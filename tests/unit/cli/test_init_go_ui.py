@@ -1,5 +1,6 @@
 import io
 import json
+import re
 import subprocess  # nosec B404 # test inspects subprocess call arguments
 import time
 from pathlib import Path
@@ -433,3 +434,33 @@ def test_model_catalog_lists_what_lobster_config_lists(monkeypatch):
     ]
     assert "ollama" not in catalog  # local models come from detection
     json.dumps(catalog)
+
+
+def test_go_fallback_offers_each_providers_python_default():
+    """Without the Python list, the Go wizard offers one model per provider: the
+    provider's own default, as Python names it."""
+    from lobster.config.providers.registry import get_provider
+
+    wizard = (
+        Path(__file__).resolve().parents[3]
+        / "lobster-tui/internal/initwizard/wizard.go"
+    ).read_text()
+    names = dict(re.findall(r'(provider\w+)\s*=\s*"([^"]+)"', wizard))
+    body = wizard[wizard.index("func providerModels()") :]
+    body = body[: body.index("\n}\n")]
+    blocks = re.findall(r"(provider\w+): \{(.*?)\n\t\t\},", body, re.S)
+    assert {names[const] for const, _ in blocks} == {
+        "anthropic",
+        "bedrock",
+        "openai",
+        "gemini",
+        "azure",
+        "openrouter",
+        "ollama-cloud",
+        "nebius",
+    }
+    for const, block in blocks:
+        provider = names[const]
+        offered = re.findall(r'Name: "([^"]+)"', block)
+        assert offered == [get_provider(provider).get_default_model()], provider
+        assert "IsDefault: true" in block, provider

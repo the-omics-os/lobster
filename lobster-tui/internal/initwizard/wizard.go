@@ -198,54 +198,36 @@ func modelsFor(provider string) []modelChoice {
 	return providerModels()[provider]
 }
 
-// providerModels lists known models per cloud provider for the model selection
-// step when the Python side sent no list (modelsEnv). They mirror KNOWN_MODELS
-// from the Python providers. providerModels is a function so descriptions
-// follow the current language.
+// providerModels gives each cloud provider's default model, for the model
+// selection step when the Python side sent no list (modelsEnv). Python owns the
+// catalogs: a Python test pins every default here to the Python one, and the
+// "Other model" entry takes any other ID. providerModels is a function so
+// descriptions follow the current language.
 func providerModels() map[string][]modelChoice {
 	return map[string][]modelChoice{
 		providerAnthropic: {
 			{Name: "claude-sonnet-5-5", Description: i18n.P("Claude Sonnet 5.5 — best balance of capability, speed & cost"), IsDefault: true},
-			{Name: "claude-haiku-5-5", Description: i18n.P("Claude Haiku 5.5 — fast and low-cost")},
-			{Name: "claude-opus-5-5", Description: i18n.P("Claude Opus 5.5 — most capable, complex reasoning")},
-			{Name: "claude-sonnet-4-20250514", Description: i18n.P("Claude Sonnet 4 — previous generation")},
 		},
 		providerBedrock: {
 			{Name: "global.anthropic.claude-sonnet-5-5", Description: i18n.P("Claude Sonnet 5.5 — best balance of capability, speed & cost"), IsDefault: true},
-			{Name: "global.anthropic.claude-haiku-5-5", Description: i18n.P("Claude Haiku 5.5 — fast and low-cost")},
-			{Name: "global.anthropic.claude-opus-5-5", Description: i18n.P("Claude Opus 5.5 — most capable")},
-			{Name: "global.openai.gpt-6.1-sol", Description: i18n.P("GPT-6.1 Sol on Bedrock")},
-			{Name: "us.anthropic.claude-sonnet-4-5-20250929-v1:0", Description: i18n.P("Claude Sonnet 4.5 — previous generation")},
 		},
 		providerOpenAI: {
-			{Name: "gpt-6.1-sol", Description: i18n.P("GPT-6.1 Sol — newest GPT model"), IsDefault: true},
-			{Name: "gpt-6-luna", Description: i18n.P("GPT-6 Luna — fast and low-cost")},
-			{Name: "gpt-6-astra", Description: i18n.P("GPT-6 Astra — most capable GPT model")},
-			{Name: "gpt-4o", Description: i18n.P("GPT-4o — previous generation")},
+			{Name: "gpt-6.2-sol", Description: i18n.P("Default - best balance of capability, speed and cost"), IsDefault: true},
 		},
 		providerGemini: {
-			{Name: "gemini-3-pro-preview", Description: i18n.P("Gemini 3 Pro — best balance of speed & capability"), IsDefault: true},
-			{Name: "gemini-3-flash-preview", Description: i18n.P("Gemini 3 Flash — fastest, free tier available")},
+			{Name: "gemini-4-neon", Description: i18n.P("Default - best balance of capability, speed and cost"), IsDefault: true},
 		},
 		providerAzure: {
-			{Name: "gpt-4o", Description: i18n.P("GPT-4o via Azure AI Foundry"), IsDefault: true},
-			{Name: "deepseek-r1", Description: i18n.P("DeepSeek R1 reasoning model")},
-			{Name: "phi-4", Description: i18n.P("Microsoft Phi-4 small language model")},
+			{Name: "gpt-6.2-sol", Description: i18n.P("Default - best balance of capability, speed and cost"), IsDefault: true},
 		},
 		providerOpenRouter: {
-			{Name: "anthropic/claude-sonnet-4-5", Description: i18n.P("Claude Sonnet 4.5 via OpenRouter"), IsDefault: true},
-			{Name: "openai/gpt-4o", Description: i18n.P("GPT-4o via OpenRouter")},
-			{Name: "google/gemini-3-pro-preview", Description: i18n.P("Gemini 3 Pro via OpenRouter")},
+			{Name: "anthropic/claude-sonnet-5.5", Description: i18n.P("Default - best balance of capability, speed and cost"), IsDefault: true},
 		},
 		providerOllamaCloud: {
-			{Name: "glm-5.2", Description: i18n.P("Hosted model, pricing varies by subscription"), IsDefault: true},
-			{Name: "gpt-oss:120b", Description: i18n.P("Hosted GPT-OSS 120B")},
-			{Name: "gpt-oss:20b", Description: i18n.P("Hosted GPT-OSS 20B")},
+			{Name: "glm-5.3", Description: i18n.P("Hosted completion and tool-calling model"), IsDefault: true},
 		},
 		providerNebius: {
 			{Name: "Qwen/Qwen3-30B-A3B-Instruct-2507", Description: i18n.P("Qwen3 30B A3B — versatile, 262k context"), IsDefault: true},
-			{Name: "Qwen/Qwen3-235B-A22B-Instruct-2507", Description: i18n.P("Qwen3 235B — flagship general reasoning")},
-			{Name: "deepseek-ai/DeepSeek-V4-Pro", Description: i18n.P("DeepSeek V4 Pro — advanced reasoning, 1M context")},
 		},
 	}
 }

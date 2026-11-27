@@ -724,7 +724,7 @@ func TestOllamaCloudWizardSelectionAndCredentials(t *testing.T) {
 	if m.step != stepModelSelect {
 		t.Fatal("cloud should offer model selection")
 	}
-	if m.modelSelect.items[m.modelSelect.cursor].value != "glm-5.2" {
+	if m.modelSelect.items[m.modelSelect.cursor].value != "glm-5.3" {
 		t.Fatal("wrong cloud default")
 	}
 	if m.result.APIKey != "test-only-cloud-key" {
