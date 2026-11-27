@@ -543,6 +543,7 @@ SUPERVISOR_UTILITY = [
     "delete_from_workspace",
     "write_todos",
     "read_todos",
+    "read_lobster_docs",
     "execute_custom_code",
     "ask_user",
 ]

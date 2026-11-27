@@ -50,6 +50,7 @@ from lobster.tools.code_tool_switch import (
     SUPERVISOR_CODE_TOOL_DEFAULT,
     attach_code_tool,
 )
+from lobster.tools.lobster_docs_tool import create_lobster_docs_tool
 from lobster.tools.todo_tools import create_todo_tools
 from lobster.tools.workspace_tool import (
     create_delete_from_workspace_tool,
@@ -96,6 +97,7 @@ PLAN_FIRST_TOOLS = frozenset(
         "write_todos",
         "read_todos",
         "ask_user",
+        "read_lobster_docs",
     }
 )
 PLAN_REFUSAL = (
@@ -880,6 +882,7 @@ def _build_supervisor_tools(
         delete_from_workspace,
         write_todos,
         read_todos,
+        create_lobster_docs_tool(),
         *code_tools,
     ]
 
