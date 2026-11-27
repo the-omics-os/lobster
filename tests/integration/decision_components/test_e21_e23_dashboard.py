@@ -192,7 +192,7 @@ def test_e23_review_screen_shows_exactly_what_is_sent(start_tui, review8):
 def test_e07_reconfirming_an_unchanged_plate_on_a_reask_marks_nothing_stale(
     start_tui, review8
 ):
-    """ROADMAP §4.3: a re-asked section with problems uses its previous answer
+    """A re-asked section with problems uses its previous answer
     as the staleness baseline, so recording the same value changes nothing.
     Checked here for the plate section of the E7 re-ask."""
     ds = review8

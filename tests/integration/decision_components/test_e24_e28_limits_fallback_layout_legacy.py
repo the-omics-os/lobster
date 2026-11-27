@@ -269,7 +269,9 @@ def test_e27_resize_mid_question_reflows_and_stays_answerable(start_tui, review8
     }
 
 
-@pytest.mark.xfail(strict=True, reason="E2E_REPORT #3")
+@pytest.mark.xfail(
+    strict=True, reason="resize does not reach a setsid child; see design.md, Limits"
+)
 def test_e27_resize_reaches_the_binary_as_the_launcher_starts_it(start_tui, review8):
     """E27: started as launch_go_tui_chat starts it (os.setsid, no controlling
     terminal), the binary must still learn about a terminal resize."""

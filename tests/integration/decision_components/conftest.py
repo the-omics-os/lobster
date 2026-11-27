@@ -1,4 +1,4 @@
-"""Fixtures for the decision-components end-to-end tests (PHASE 5).
+"""Fixtures for the decision-components end-to-end tests.
 
 Run with::
 

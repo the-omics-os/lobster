@@ -249,9 +249,9 @@ def active_section(flat_text):
 def recheck_open_sections(tui, qc_rows):
     """Answer the active section until every section is answered.
 
-    Re-confirming an unchanged plate may still mark its dependents stale
-    (see E2E_REPORT.md); each stale section is then checked again here, so
-    the journey itself can finish. That contract is asserted separately.
+    Re-confirming an unchanged plate may still mark its dependents stale;
+    each stale section is then checked again here, so the journey itself
+    can finish. That contract is asserted separately.
     Returns the sections visited, in order.
     """
     visited = []
@@ -344,7 +344,7 @@ def test_e09_exclude_with_an_empty_or_blank_reason_is_refused(start_tui, review8
     tui.ask_supervisor()
     tui.wait_render(1)
 
-    tui.key("3")  # S02: exclude → the reason box opens
+    tui.key("3")  # exclude S02 → the reason box opens
     tui.wait_screen("enter save · esc discard")
     tui.key("enter")
     tui.wait_screen("A reason is needed for exclude (S02)")

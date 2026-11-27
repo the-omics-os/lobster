@@ -418,7 +418,7 @@ func TestDraftAndPrefill(t *testing.T) {
 }
 
 // The selected sample's details (from a data reference) wrap on their own
-// lines under the current-well line, never cut. E2E_REPORT #2.
+// lines under the current-well line, never cut.
 const longNote = "Condition label unresolved; a second manifest suggests treated (suggestion only)"
 
 func withNote(t *testing.T) *SamplePlateComponent {

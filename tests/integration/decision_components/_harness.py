@@ -608,8 +608,8 @@ class TuiSession:
         self._winsize(slave, self.rows, self.cols)
         self.master = master
 
-        # Exactly the launcher's pipes and command line (launch_go_tui_chat
-        # §1), with a relay pipe on each side.
+        # Exactly the launcher's pipes and command line (launch_go_tui_chat),
+        # with a relay pipe on each side.
         p2g_r, p2g_w = os.pipe()  # relay → Go
         g2p_r, g2p_w = os.pipe()  # Go → relay
         b2r_r, b2r_w = os.pipe()  # bridge → relay
@@ -662,7 +662,7 @@ class TuiSession:
         assert handshake and handshake.get("type") == "handshake", handshake
         payload = handshake.get("payload", {})
         assert payload.get("protocol_version") in launcher._SUPPORTED_PROTOCOL_VERSIONS
-        # The launcher's startup messages (§3 and §7), then its event loop (§8).
+        # The startup messages launch_go_tui_chat sends before its event loop.
         self.bridge.send("spinner", {"active": True, "label": "Initializing agents"})
         self.bridge.send("spinner", {"active": False})
         self.bridge.send("ready", {})
@@ -864,8 +864,8 @@ class TuiSession:
             f"component_render #{number}",
         )
         offset, sent = self.log[render.index].pty_bytes, self.log[render.index].at
-        # A frame taller than the terminal is repainted without pause
-        # (E2E_REPORT #4), so continuous output for 1.5 s also counts.
+        # A frame taller than the terminal is repainted without pause, so
+        # continuous output for 1.5 s also counts.
         self._wait(
             lambda: self.out_bytes > offset
             and (time.time() - self.last_out > QUIET or time.time() - sent > 1.5),

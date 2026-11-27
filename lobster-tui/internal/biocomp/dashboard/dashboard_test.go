@@ -624,7 +624,7 @@ func TestProblemSectionRecordedChangedMakesDependantsStale(t *testing.T) {
 
 // pythonPlateAnswer is the plate answer as the Python adapter sends it
 // (_as_reply): "assignments" only, without the "changes" and
-// "reviewed_flags" the plate adds to its own reply (E2E_REPORT #1).
+// "reviewed_flags" the plate adds to its own reply.
 func pythonPlateAnswer(s01, s05 string) map[string]any {
 	return map[string]any{"assignments": map[string]any{"S01": s01, "S05": s05}}
 }
