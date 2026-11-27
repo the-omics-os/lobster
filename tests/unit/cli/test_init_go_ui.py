@@ -412,23 +412,24 @@ def test_run_init_wizard_keeps_going_when_the_catalog_fails(monkeypatch):
 
 
 def test_model_catalog_lists_what_lobster_config_lists(monkeypatch):
+    from lobster.config.providers import ollama_cloud_provider
     from lobster.config.providers.anthropic_provider import AnthropicProvider
     from lobster.config.providers.ollama_cloud_provider import OllamaCloudProvider
     from lobster.ui.wizard.manifest import model_catalog
 
+    default = ollama_cloud_provider._DEFAULT_MODEL
     live = [
-        OllamaCloudProvider._model_info("glm-5.2"),
+        OllamaCloudProvider._model_info(default),
         OllamaCloudProvider._model_info("kimi-k3"),
     ]
     monkeypatch.setattr(OllamaCloudProvider, "list_models", lambda self: live)
 
     catalog = model_catalog()
 
-    assert [m["name"] for m in catalog["ollama-cloud"]] == ["glm-5.2", "kimi-k3"]
+    assert [m["name"] for m in catalog["ollama-cloud"]] == [default, "kimi-k3"]
     assert [m["is_default"] for m in catalog["ollama-cloud"]] == [True, False]
     assert [m["name"] for m in catalog["anthropic"]] == [
         m.name for m in AnthropicProvider.KNOWN_MODELS
     ]
     assert "ollama" not in catalog  # local models come from detection
     json.dumps(catalog)
-
