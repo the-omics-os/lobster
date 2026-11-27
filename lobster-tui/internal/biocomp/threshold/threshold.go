@@ -51,8 +51,12 @@ func (c *ThresholdSliderComponent) Init(data json.RawMessage) error {
 		}
 	}
 	c.data = d
-	c.precision = max(decimalPlaces(d.Step), decimalPlaces(math.Abs(d.Min)))
-	c.value = c.snap(d.Default)
+	// Shown and sent as proposed: the precision covers the default's digits,
+	// and the default is never moved onto a grid.
+	c.precision = max(
+		decimalPlaces(d.Step), decimalPlaces(math.Abs(d.Min)), decimalPlaces(math.Abs(d.Default)),
+	)
+	c.value = clamp(d.Default, d.Min, d.Max)
 	c.pendingChange = false
 	return nil
 }
@@ -213,23 +217,16 @@ func (c *ThresholdSliderComponent) ChangeEvent() map[string]any {
 	return map[string]any{"value": roundTo(c.value, c.precision)}
 }
 
-// adjustValue changes the current value by delta, clamped to [min, max].
-// Only sets pendingChange if the value actually changed.
+// adjustValue changes the current value by delta, rounded to the shown
+// precision (repeated steps never drift: 0.75, not 0.7499999) and clamped to
+// [min, max], so both ends stay reachable. Only sets pendingChange if the
+// value actually changed.
 func (c *ThresholdSliderComponent) adjustValue(delta float64) {
 	old := c.value
-	c.value = c.snap(c.value + delta)
+	c.value = clamp(roundTo(c.value+delta, c.precision), c.data.Min, c.data.Max)
 	if c.value != old {
 		c.pendingChange = true
 	}
-}
-
-// snap puts v on the slider's grid, min + k*step, rounded to the step's
-// precision, within [min, max]: repeated steps never drift (0.75, not
-// 0.7499999), and a step of 0.01 from 0.50 can land on 0.75.
-func (c *ThresholdSliderComponent) snap(v float64) float64 {
-	v = clamp(v, c.data.Min, c.data.Max)
-	k := math.Round((v - c.data.Min) / c.data.Step)
-	return clamp(roundTo(c.data.Min+k*c.data.Step, c.precision), c.data.Min, c.data.Max)
 }
 
 // clamp restricts v to [lo, hi].
@@ -243,12 +240,10 @@ func clamp(v, lo, hi float64) float64 {
 	return v
 }
 
-// decimalPlaces returns the number of decimal places in a float step value.
-// Handles scientific notation (e.g. 1e-06 → 6 decimal places).
+// decimalPlaces returns the number of decimal places in a float value (a
+// step, a bound or a proposed value; 12.5 has one). Handles scientific
+// notation (e.g. 1e-06 → 6 decimal places).
 func decimalPlaces(step float64) int {
-	if step >= 1 {
-		return 0
-	}
 	s := fmt.Sprintf("%g", step)
 	// Handle scientific notation: 1e-06 means 6 decimal places.
 	if eIdx := strings.Index(s, "e-"); eIdx >= 0 {
