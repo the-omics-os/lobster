@@ -3829,12 +3829,14 @@ def init_impl(
                 if _binary:
                     try:
                         from lobster.ui.bridge.go_tui_bridge import run_init_wizard
+                        from lobster.ui.wizard.manifest import model_catalog
 
                         try:
                             _tui_result = run_init_wizard(
                                 _binary,
                                 lamin_default=_lamin_default(lamin, global_config),
                                 agent_packages=_saved_packages,
+                                model_catalog=model_catalog,
                             )
                         except KeyboardInterrupt:
                             _tui_result = {"cancelled": True}

@@ -6,11 +6,12 @@ import json
 import logging
 import os
 import queue
+import shutil
 import subprocess  # nosec B404 # used only to launch the terminal UI binary with an argv list
 import tempfile
 import threading
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence
 
 from lobster.cli_internal.process_group import new_group_popen_kwargs, signal_group
 from lobster.ui.bridge.protocol import (
@@ -249,6 +250,16 @@ class GoTUIBridge:
                 logger.debug("lobster-tui: %s", decoded)
 
 
+def _write_model_catalog(path: Path, model_catalog: Callable[[], dict]) -> None:
+    """Write model_catalog() to path in one step; on any failure write nothing."""
+    try:
+        staged = path.with_suffix(".tmp")
+        staged.write_text(json.dumps(model_catalog()), encoding="utf-8")
+        os.replace(staged, path)  # the wizard never reads half a file
+    except Exception as error:  # the wizard keeps its own lists
+        logger.debug("init model catalog not written: %s", error)
+
+
 def run_init_wizard(
     binary_path: str,
     *,
@@ -256,12 +267,16 @@ def run_init_wizard(
     timeout: Optional[int] = None,
     lamin_default: Optional[bool] = None,
     agent_packages: Optional[Sequence[str]] = None,
+    model_catalog: Optional[Callable[[], dict]] = None,
 ) -> dict:
     """Run one-shot Go init wizard and parse its JSON result file.
 
     Interactive setup has no deadline by default: obtaining a key can take
     longer than five minutes. POSIX terminal attributes are restored before
     returning control to Python, including timeout and interrupt exits.
+
+    model_catalog returns each provider's models for the model step; it runs in
+    the background while the wizard starts.
     """
     import sys
 
@@ -307,6 +322,19 @@ def run_init_wizard(
     child_env.pop("LOBSTER_INIT_PACKAGES", None)
     if agent_packages is not None:
         child_env["LOBSTER_INIT_PACKAGES"] = ",".join(agent_packages)
+    # The models offered at the model step. The wizard keeps its own list until
+    # the file is there, and older binaries ignore it.
+    child_env.pop("LOBSTER_INIT_MODELS_FILE", None)
+    models_dir = None
+    if model_catalog is not None:
+        models_dir = tempfile.mkdtemp(prefix="lobster-init-models-")
+        models_path = Path(models_dir) / "models.json"
+        child_env["LOBSTER_INIT_MODELS_FILE"] = str(models_path)
+        threading.Thread(
+            target=_write_model_catalog,
+            args=(models_path, model_catalog),
+            daemon=True,
+        ).start()
     try:
         proc = subprocess.run(  # nosec B603 # argv list for the bundled TUI binary; no shell
             cmd,
@@ -337,6 +365,9 @@ def run_init_wizard(
                 Path(result_path).unlink()
             except FileNotFoundError:
                 pass
+            if models_dir is not None:
+                # A writer still running then fails to write and leaves nothing.
+                shutil.rmtree(models_dir, ignore_errors=True)
 
     if payload is None:
         from signal import SIGINT  # local: this path must not rely on a module import

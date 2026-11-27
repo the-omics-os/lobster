@@ -170,19 +170,40 @@ func curatedOllamaModels() []struct {
 // customModelSentinel is the value used for the "Other model" option.
 const customModelSentinel = "__custom_model__"
 
-// providerModels lists known models per cloud provider for the model selection step.
-// These mirror KNOWN_MODELS from the Python providers — UI catalog only.
-// providerModels is a function so descriptions follow the current language.
-func providerModels() map[string][]struct {
-	Name        string
-	Description string
-	IsDefault   bool
-} {
-	return map[string][]struct {
-		Name        string
-		Description string
-		IsDefault   bool
-	}{
+// modelChoice is one model offered at the model selection step.
+type modelChoice struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	IsDefault   bool   `json:"is_default"`
+}
+
+// modelsFor returns the models offered for provider: the Python side's list in
+// the modelsEnv file when it has one, else providerModels.
+func modelsFor(provider string) []modelChoice {
+	if raw, err := os.ReadFile(os.Getenv(modelsEnv)); err == nil {
+		var catalog map[string][]modelChoice
+		if json.Unmarshal(raw, &catalog) == nil {
+			var models []modelChoice
+			for _, model := range catalog[provider] {
+				if model.Name != "" {
+					model.Description = i18n.P(model.Description)
+					models = append(models, model)
+				}
+			}
+			if len(models) > 0 {
+				return models
+			}
+		}
+	}
+	return providerModels()[provider]
+}
+
+// providerModels lists known models per cloud provider for the model selection
+// step when the Python side sent no list (modelsEnv). They mirror KNOWN_MODELS
+// from the Python providers. providerModels is a function so descriptions
+// follow the current language.
+func providerModels() map[string][]modelChoice {
+	return map[string][]modelChoice{
 		providerAnthropic: {
 			{Name: "claude-sonnet-5-5", Description: i18n.P("Claude Sonnet 5.5 — best balance of capability, speed & cost"), IsDefault: true},
 			{Name: "claude-haiku-5-5", Description: i18n.P("Claude Haiku 5.5 — fast and low-cost")},
@@ -275,6 +296,12 @@ const laminEnv = "LOBSTER_INIT_LAMIN"
 // packagesEnv names the agent packages ticked at the start, comma-separated
 // (the workspace's saved experts). Unset or empty: each package's Default.
 const packagesEnv = "LOBSTER_INIT_PACKAGES"
+
+// modelsEnv names a JSON file with each provider's models, written by the
+// Python side from the catalog `lobster config` uses (Ollama Cloud: the live
+// list): {"provider": [{"name", "description", "is_default"}]}. Unset, not
+// written yet, unreadable or without the provider: the list in providerModels.
+const modelsEnv = "LOBSTER_INIT_MODELS_FILE"
 
 const laminTitle = "LaminDB catalog"
 
@@ -410,6 +437,10 @@ type singleSelectItem struct {
 	value string
 }
 
+// maxVisibleItems is how many choices a list shows at once; a longer list
+// scrolls with the cursor.
+const maxVisibleItems = 12
+
 type singleSelectModel struct {
 	title       string
 	description string
@@ -454,7 +485,16 @@ func (m singleSelectModel) View(th *lobsterTheme.Theme) string {
 	}
 	sb.WriteString("\n")
 
-	for i, item := range m.items {
+	start, end := 0, len(m.items)
+	if end > maxVisibleItems {
+		start = min(max(m.cursor-maxVisibleItems/2, 0), end-maxVisibleItems)
+		end = start + maxVisibleItems
+	}
+	if start > 0 {
+		sb.WriteString(descStyle.Render("  ↑") + "\n")
+	}
+	for i := start; i < end; i++ {
+		item := m.items[i]
 		cursor := "  "
 		if i == m.cursor {
 			cursor = cursorStyle.Render("> ")
@@ -464,6 +504,9 @@ func (m singleSelectModel) View(th *lobsterTheme.Theme) string {
 			label = i18n.P(label)
 		}
 		sb.WriteString(cursor + itemStyle.Render(label) + "\n")
+	}
+	if end < len(m.items) {
+		sb.WriteString(descStyle.Render("  ↓") + "\n")
 	}
 
 	sb.WriteString("\n" + descStyle.Render(i18n.P("enter: select  esc: back")))
@@ -757,7 +800,7 @@ func (m WizardModel) updateAgentPackages(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.agentSelect, done, cancelled = m.agentSelect.Update(msg)
 	if cancelled {
 		// Go back to model select if the provider has a model catalog, else API key.
-		if _, ok := providerModels()[m.result.Provider]; ok {
+		if len(modelsFor(m.result.Provider)) > 0 {
 			m.step = stepModelSelect
 		} else {
 			m.step = stepAPIKey
@@ -1154,7 +1197,7 @@ func (m *WizardModel) collectAPIKeys() {
 
 func (m *WizardModel) advanceFromAPIKey() {
 	// Show model selection for providers with a known model catalog.
-	if models, ok := providerModels()[m.result.Provider]; ok && len(models) > 0 {
+	if models := modelsFor(m.result.Provider); len(models) > 0 {
 		m.initModelSelectStep(models)
 		m.step = stepModelSelect
 		return
@@ -1162,11 +1205,7 @@ func (m *WizardModel) advanceFromAPIKey() {
 	m.advanceFromModelSelect()
 }
 
-func (m *WizardModel) initModelSelectStep(models []struct {
-	Name        string
-	Description string
-	IsDefault   bool
-}) {
+func (m *WizardModel) initModelSelectStep(models []modelChoice) {
 	items := make([]singleSelectItem, 0, len(models)+1)
 	defaultIdx := 0
 	for i, model := range models {
