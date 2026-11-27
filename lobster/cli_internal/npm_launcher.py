@@ -7,7 +7,7 @@ import subprocess  # nosec B404 # used only to launch the installed chat client 
 import sys
 from typing import Optional
 
-NPM_PACKAGE = "omics-os"
+NPM_PACKAGE = "@omics-os/cli"
 
 # Environment variable the npm client reads its auth token from (argv wins if both are set).
 TOKEN_ENV_VAR = "LOBSTER_CLOUD_TOKEN"  # nosec B105 # variable name, not a secret

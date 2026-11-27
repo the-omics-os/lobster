@@ -27,7 +27,7 @@ _MINOR = "{}.{}.0".format(*lobster_release()[:2])
 pytestmark = pytest.mark.no_auto_config
 KEY = "omk_local_setup_test"
 API_KEYS_URL = "https://app.omics-os.com/account"
-NPM_INSTALL = "npm install -g omics-os"
+NPM_INSTALL = "npm install -g @omics-os/cli"
 
 
 @pytest.fixture(autouse=True)

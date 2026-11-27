@@ -391,7 +391,7 @@
   "AWS Bedrock Access Key ID": "AWS Bedrock 访问密钥 ID",
   "AWS Bedrock Secret Access Key": "AWS Bedrock 私有访问密钥",
   "Add an NCBI API key for enhanced PubMed / literature search? (Recommended for heavy use)": "是否添加 NCBI API 密钥以增强 PubMed / 文献检索？（大量使用时推荐）",
-  "Alternative npm Cloud client: npm install -g omics-os && omics-os login --device": "备用 npm 云端客户端：npm install -g omics-os && omics-os login --device",
+  "Alternative npm Cloud client: npm install -g @omics-os/cli && omics-os login --device": "备用 npm 云端客户端：npm install -g @omics-os/cli && omics-os login --device",
   "Annotation Expert": "注释专家",
   "Anthropic API Key": "Anthropic API 密钥",
   "Azure AI API Key": "Azure AI API 密钥",
