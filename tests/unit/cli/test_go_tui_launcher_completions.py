@@ -1,5 +1,8 @@
+import json
 import os
 from pathlib import Path
+
+import pytest
 
 from lobster.cli_internal import go_tui_launcher
 from lobster.cli_internal.startup_diagnostics import StartupDiagnostic
@@ -850,6 +853,623 @@ def test_answer_outside_a_wait_with_an_unhashable_id_is_refused():
     )
     alerts = [c for c in bridge.calls if c[0] == "alert"]
     assert [a[1]["code"] for a in alerts] == ["bad_answer"]
+
+
+# --- ask_user DecisionRequests (schema lobster.ask/1) ---
+
+
+def _decision_request(decision_id="dec-call_1", **field_overrides):
+    """A real ask_user DecisionRequest, as it arrives in an interrupt event."""
+    from lobster.services.interaction.component_schemas import (
+        AskUserContext,
+        DecisionRequest,
+    )
+
+    field = {
+        "key": "source",
+        "type": "choice",
+        "options": ["SRC-A", "SRC-B"],
+        **field_overrides,
+    }
+    field = {k: v for k, v in field.items() if v is not None}  # None = leave out
+    context = AskUserContext.model_validate({"fields": [field]})
+    return DecisionRequest(
+        decision_id=decision_id, question="Which source?", fields=context.fields
+    ).to_wire()
+
+
+class _GoBridge(_FakeBridge):
+    """Plays the Go TUI: each scripted reply answers the latest render's id.
+
+    A reply is (action, data), "quit", None (timeout), or ("stray", data): an
+    answer carrying an old render id.
+    """
+
+    def __init__(self, replies):
+        super().__init__()
+        self.replies = list(replies)
+        self.timeouts = []
+
+    def recv_event(self, timeout=None):
+        self.timeouts.append(timeout)
+        if not self.replies:
+            return None
+        reply = self.replies.pop(0)
+        if reply is None:
+            return None
+        if reply == "quit":
+            return {"type": "quit"}
+        renders = [c for c in self.calls if c[0] == "component_render"]
+        msg_id = renders[-1][2] if renders else ""
+        if reply[0] == "stray":
+            msg_id, reply = "old-render-id", ("submit", reply[1])
+        action, data = reply
+        return {
+            "type": "component_response",
+            "id": msg_id,
+            "payload": {"id": msg_id, "data": {**data, "action": action}},
+        }
+
+    def renders(self):
+        return [
+            (c[1]["component"], c[1]["data"])
+            for c in self.calls
+            if c[0] == "component_render"
+        ]
+
+
+def _ask_on_screens(bridge, request, version=1):
+    """Ask one DecisionRequest the way the run loop does: a decision_required
+    event through _handle_interrupt. Returns (outcome, reply)."""
+    return go_tui_launcher._handle_interrupt(
+        bridge,
+        {
+            "type": "decision_required",
+            "decision_id": request["decision_id"],
+            "request_version": version,
+            "data": request,
+        },
+    )
+
+
+def _answer_of(outcome_reply):
+    """The DecisionAnswer the screens built, from (outcome, reply)."""
+    outcome, reply = outcome_reply
+    assert outcome == "answer"
+    # The Go TUI is the scientist's own screen: its answers are human.
+    assert reply["source"] == "human"
+    return reply["answer"]
+
+
+def _resumed_answers(client, interrupt_id="intr-1"):
+    """The DecisionAnswer each resume carried in the run API's envelope."""
+    return [
+        resume[interrupt_id]["__lobster_decision__"]["answer"]
+        for resume in client.resumed_with
+    ]
+
+
+def test_handle_user_query_decision_request_renders_choice_and_resumes(monkeypatch):
+    """Full cycle: stream -> question -> choice screen -> the run API resumes
+    with the screens' answer in its envelope."""
+    monkeypatch.setattr(go_tui_launcher.time, "time", lambda: 100.0)
+    request = _decision_request()
+
+    class _QueryClient:
+        def __init__(self):
+            self.token_tracker = type(
+                "Tracker", (), {"total_tokens": 10, "total_cost": 0.001}
+            )()
+            self.resumed_with = None
+
+        def query(self, text, stream=True, cancel_event=None):
+            yield {"type": "content_delta", "delta": "Analyzing..."}
+            yield {"type": "interrupt", "data": request, "interrupt_id": "intr-1"}
+
+        def resume_from_interrupt(self, response, stream=True, cancel_event=None):
+            self.resumed_with = response
+            yield {"type": "content_delta", "delta": "Done!"}
+            yield {"type": "complete"}
+
+    client = _QueryClient()
+    bridge = _GoBridge([("submit", {"selected": [{"id": "SRC-B"}]})])
+
+    go_tui_launcher._handle_user_query(bridge, client, "analyze")
+
+    assert [component for component, _ in bridge.renders()] == ["choice"]
+    decision = client.resumed_with["intr-1"]["__lobster_decision__"]
+    assert decision["source"] == "human"
+    answer = decision["answer"]
+    assert answer["responds_to"] == {
+        "decision_id": "dec-call_1",
+        "request_version": 1,
+    }
+    assert answer["action"] == "submit"
+    assert answer["answer"] == {"source": {"id": "SRC-B"}}
+
+    text_calls = [c for c in bridge.calls if c[0] == "text"]
+    assert [c[1]["content"] for c in text_calls] == ["Analyzing...", "Done!"]
+    done_calls = [c for c in bridge.calls if c[0] == "done"]
+    assert done_calls == [
+        ("done", {"summary": "interrupt"}, ""),
+        ("done", {"summary": ""}, ""),
+    ]
+
+
+def test_two_questions_at_once_are_refused_one_decision_at_a_time(monkeypatch):
+    """The run API asks one decision at a time: two pending questions are not
+    drawn, and the paused run ends cancelled."""
+    monkeypatch.setattr(go_tui_launcher.time, "time", lambda: 100.0)
+
+    class _TwoAtOnce(_ResumingClient):
+        def query(self, text, stream=True, cancel_event=None):
+            for name in ("a", "b"):
+                yield {
+                    "type": "interrupt",
+                    "data": _decision_request(f"dec-call_{name}"),
+                    "interrupt_id": f"intr-{name}",
+                }
+
+    client = _TwoAtOnce()
+    bridge = _GoBridge([])
+    go_tui_launcher._handle_user_query(bridge, client, "analyze")
+    assert bridge.renders() == []
+    assert client.resumed_with == []
+    assert _done(bridge) == ["interrupt", "cancelled"]
+
+
+def test_stray_reply_to_an_old_render_is_ignored():
+    """Bridge fix: only a reply carrying this render's id is accepted."""
+    bridge = _GoBridge(
+        [
+            ("stray", {"selected": [{"id": "SRC-A"}]}),
+            ("submit", {"selected": [{"id": "SRC-B"}]}),
+        ]
+    )
+    answer = _answer_of(_ask_on_screens(bridge, _decision_request()))
+    assert answer["answer"] == {"source": {"id": "SRC-B"}}
+
+
+def test_cancelled_question_resumes_with_a_cancel_answer():
+    """Esc is an answer (the supervisor is told), not a dropped turn."""
+    bridge = _GoBridge([("cancel", {})])
+    answer = _answer_of(_ask_on_screens(bridge, _decision_request()))
+    assert answer["action"] == "cancel"
+    assert "answer" not in answer
+
+
+def test_decision_request_quit_abandons_the_run():
+    """If the user quits during a question, the turn ends without resuming."""
+    bridge = _GoBridge(["quit"])
+    assert _ask_on_screens(bridge, _decision_request()) == ("abandoned", None)
+
+
+def test_refused_answer_draws_the_question_again():
+    """After the run API refuses an answer (render=False), the question is
+    drawn again: its screen closed when it was submitted."""
+    bridge = _GoBridge([("submit", {"selected": [{"id": "SRC-A"}]})])
+    outcome, _ = go_tui_launcher._handle_interrupt(
+        bridge,
+        {
+            "type": "decision_required",
+            "decision_id": "dec-call_1",
+            "request_version": 1,
+            "data": _decision_request(),
+        },
+        render=False,
+    )
+    assert outcome == "answer"
+    assert [component for component, _ in bridge.renders()] == ["choice"]
+
+
+def test_decision_request_waits_with_no_deadline():
+    """A run without an answer stays paused for as long as the process lives:
+    the screen waits with no timeout, other messages (resizes) keep it
+    waiting, and nothing is closed or sent for it. Only the TUI going away
+    ends the wait, and then nothing is resumed. Other interrupts keep theirs."""
+    assert not hasattr(go_tui_launcher, "_ANSWER_TIMEOUT_S")
+
+    class _Resizing(_GoBridge):
+        def recv_event(self, timeout=None):
+            self.timeouts.append(timeout)
+            if len(self.timeouts) <= 3:
+                return {"type": "resize", "payload": {"width": 80, "height": 24}}
+            return None  # the TUI is gone
+
+    bridge = _Resizing([])
+    assert _ask_on_screens(bridge, _decision_request()) == ("abandoned", None)
+    assert bridge.timeouts == [None, None, None, None]
+    assert not [c for c in bridge.calls if c[0] == "component_close"]
+    legacy = _GoBridge([None])
+    go_tui_launcher._handle_interrupt(legacy, {"data": {"component": "text_input"}})
+    assert legacy.timeouts == [300]
+
+
+def test_a_fault_while_asking_closes_the_screen_and_tells_the_supervisor(
+    monkeypatch,
+):
+    """An error while the question is open resumes with a cancel naming only
+    the error's type, never a silent end of turn."""
+    from lobster.cli_internal import decision_screens
+
+    def broken(request, render):
+        raise KeyError("/private/path")
+
+    monkeypatch.setattr(decision_screens, "collect", broken)
+    bridge = _GoBridge([])
+    answer = _answer_of(_ask_on_screens(bridge, _decision_request()))
+    assert answer["action"] == "cancel"
+    assert "(an error (KeyError))" in answer["comment"]
+    assert "/private/path" not in json.dumps(answer)
+    (close,) = [c for c in bridge.calls if c[0] == "component_close"]
+    assert close[2] == ""  # whichever screen is open
+    assert close[1]["message"] == (
+        "This question was closed (an error (KeyError)); nothing was sent."
+    )
+
+
+def test_a_closed_tui_ends_the_wait_at_once_without_resuming():
+    """When the TUI exits, the wait (which has no deadline) must not run on:
+    the reader stops, the wait ends at once, and the turn ends (nobody is
+    there)."""
+    import time as real_time
+
+    to_go_read, to_go_write = os.pipe()
+    from_go_read, from_go_write = os.pipe()
+    bridge = go_tui_launcher._LightBridge(None, to_go_write, from_go_read)
+    try:
+        os.close(from_go_write)  # the TUI is gone
+        started = real_time.monotonic()
+        result = _ask_on_screens(bridge, _decision_request())
+        elapsed = real_time.monotonic() - started
+        assert bridge.closed.is_set()
+        assert bridge.recv_event(timeout=60) is None  # every later wait too
+    finally:
+        bridge.close()
+        os.close(to_go_read)
+    assert result == ("abandoned", None)
+    assert elapsed < 5
+    legacy = _GoBridge([None])
+    go_tui_launcher._handle_interrupt(legacy, {"data": {"component": "text_input"}})
+    assert legacy.timeouts == [300]
+
+
+def test_component_error_is_reported_and_cancels_the_question():
+    """A screen that fails is not the user's cancel: the comment says so."""
+    bridge = _GoBridge([("error", {"error": "init_failed", "detail": "bad data"})])
+    answer = _answer_of(_ask_on_screens(bridge, _decision_request()))
+    assert answer["action"] == "cancel"
+    assert answer["comment"] == (
+        "Not answered: this terminal can't show this question (bad data). Don't "
+        "ask again with the same shape; ask in chat or with a shape it can show."
+    )
+    alerts = [c[1]["message"] for c in bridge.calls if c[0] == "alert"]
+    assert alerts == ["Couldn't show the question: bad data"]
+
+
+def test_component_error_without_detail_still_says_the_screen_failed():
+    """A screen that breaks while drawing names its error code instead."""
+    request = _decision_request(
+        key="note", type="text", options=None, question="Anything else?"
+    )
+    bridge = _GoBridge([("error", {"error": "view_panic"})])
+    answer = _answer_of(_ask_on_screens(bridge, request))
+    assert answer["action"] == "cancel"
+    assert answer["comment"].startswith(
+        "Not answered: this terminal can't show this question (view_panic)."
+    )
+
+
+def test_question_the_terminal_cannot_draw_is_cancelled_with_a_reason():
+    request = _decision_request(
+        key="times", type="number", count={"min": 1}, options=None
+    )
+    bridge = _GoBridge([])
+    answer = _answer_of(_ask_on_screens(bridge, request))
+    assert bridge.renders() == []
+    assert answer["action"] == "cancel"
+    comment = answer["comment"]
+    assert comment.startswith("Not answered: this terminal can't show times: a list")
+    assert "Don't ask again with the same shape" in comment
+
+
+def test_plate_the_go_screen_would_refuse_is_cancelled_before_rendering():
+    """More than 9 options: the plate's Init would fail, so it is never sent."""
+    request = _decision_request(
+        key="groups",
+        view="plate_map",
+        for_each=["S01", "S02"],
+        options=[f"g{n}" for n in range(10)],
+    )
+    bridge = _GoBridge([])
+    answer = _answer_of(_ask_on_screens(bridge, request))
+    assert bridge.renders() == []
+    assert answer["action"] == "cancel"
+    assert answer["comment"] == (
+        "Not answered: this terminal can't show groups: a plate with 10 options "
+        "(at most 9). Don't ask again with the same shape; ask in chat or with a "
+        "shape it can show."
+    )
+
+
+def test_ask_id_beside_the_request_is_not_drawn():
+    """ask_user sends the run API's ask_id beside the request; the screens
+    take the request without it."""
+    request = {**_decision_request(), "ask_id": "dec-call_1"}
+    bridge = _GoBridge([("submit", {"selected": [{"id": "SRC-A"}]})])
+    answer = _answer_of(_ask_on_screens(bridge, request))
+    assert answer["answer"] == {"source": {"id": "SRC-A"}}
+    assert all("ask_id" not in data for _, data in bridge.renders())
+
+
+# --- Interrupts that are not DecisionRequests keep the _handle_interrupt path ---
+
+
+def test_other_interrupt_is_rendered_as_is_and_answered_through_the_run_api():
+    """A non-ask_user payload is drawn as it is; its reply goes back as it is."""
+    payload = {"component": "text_input", "data": {"question": "Q?"}}
+    bridge = _FakeBridge(
+        events=[{"type": "component_response", "payload": {"data": {"answer": "x"}}}]
+    )
+    outcome, reply = go_tui_launcher._handle_interrupt(
+        bridge, {"data": payload, "decision_id": "dec_1"}
+    )
+    assert (outcome, reply["answer"]) == ("answer", {"answer": "x"})
+    renders = [c for c in bridge.calls if c[0] == "component_render"]
+    assert [c[1] for c in renders] == [payload]
+
+
+def test_other_interrupt_cancel_abandons_the_run():
+    bridge = _FakeBridge(
+        events=[
+            {
+                "type": "component_response",
+                "payload": {"data": {"action": "cancel"}},
+            }
+        ]
+    )
+    assert go_tui_launcher._handle_interrupt(
+        bridge, {"data": {"component": "confirm"}, "decision_id": "dec_1"}
+    ) == ("abandoned", None)
+
+
+def test_stdio_host_answers_a_decision_request_with_decision_answer():
+    """A stdio host gets the request as it is and answers it like any other
+    question; the Go screens are only for the Go TUI."""
+    request = _decision_request()
+
+    class _StdioBridge(_FakeBridge):
+        forward_run_events = True
+
+    bridge = _StdioBridge(
+        events=[
+            {
+                "type": "decision_answer",
+                "payload": {
+                    "decision_id": "dec-call_1",
+                    "request_version": 1,
+                    "answer": "SRC-A",
+                    "source": "model",
+                },
+            }
+        ]
+    )
+    outcome, reply = _ask_on_screens(bridge, request)
+    assert (outcome, reply["answer"], reply["source"]) == ("answer", "SRC-A", "model")
+    renders = [c for c in bridge.calls if c[0] == "component_render"]
+    assert [(c[1], c[2]) for c in renders] == [(request, "dec-call_1")]
+
+
+def test_every_render_carries_the_whole_question_as_fallback_prompt():
+    from lobster.cli_internal.decision_screens import fallback_prompt
+
+    request = _decision_request(
+        options=["SRC-A", {"id": "SRC-C", "unavailable": "normalized"}]
+    )
+    bridge = _GoBridge([("submit", {"selected": [{"id": "SRC-A"}]})])
+    _ask_on_screens(bridge, request)
+    (render,) = [c[1] for c in bridge.calls if c[0] == "component_render"]
+    assert render["fallback_prompt"] == fallback_prompt(request)
+    assert "SRC-C (unavailable: normalized)" in render["fallback_prompt"]
+    assert render["fallback_prompt"].endswith("Write your answer in your own words.")
+
+
+def test_older_tui_text_box_reply_resumes_as_free_text():
+    """An older TUI draws its text box for "choice" and replies {"answer"}."""
+    bridge = _GoBridge([("submit", {"answer": "SRC-B, the repository one"})])
+    answer = _answer_of(_ask_on_screens(bridge, _decision_request()))
+    assert answer["action"] == "free_text"
+    assert answer["text"] == "SRC-B, the repository one"
+    assert "answer" not in answer
+
+
+class _ScriptedBridge(_FakeBridge):
+    """Plays the Go TUI from a script. ("reply", n, action, data) answers the
+    n-th render (0-based) with that render's id, so a step can repeat an old
+    render's reply; any other step is returned as the event itself."""
+
+    def __init__(self, script):
+        super().__init__()
+        self.script = list(script)
+
+    def recv_event(self, timeout=None):
+        if not self.script:
+            return None
+        step = self.script.pop(0)
+        if not (isinstance(step, tuple) and step[0] == "reply"):
+            return step
+        _, n, action, data = step
+        msg_id = [c for c in self.calls if c[0] == "component_render"][n][2]
+        payload = {"id": msg_id, "data": {**data, "action": action}}
+        return {"type": "component_response", "id": msg_id, "payload": payload}
+
+
+class _ResumingClient:
+    """query() pauses with the first event; each resume records the response
+    and pauses with the next event, until none is left (then completes)."""
+
+    def __init__(self, *pauses):
+        self.token_tracker = type(
+            "Tracker", (), {"total_tokens": 10, "total_cost": 0.001}
+        )()
+        self.pauses = list(pauses)
+        self.resumed_with = []
+
+    def query(self, text, stream=True, cancel_event=None):
+        yield self.pauses.pop(0)
+
+    def resume_from_interrupt(self, response, stream=True, cancel_event=None):
+        self.resumed_with.append(response)
+        if self.pauses:
+            yield self.pauses.pop(0)
+        else:
+            yield {"type": "complete"}
+
+
+def _done(bridge):
+    return [c[1]["summary"] for c in bridge.calls if c[0] == "done"]
+
+
+def test_duplicate_reply_after_resume_is_ignored_by_the_next_render(monkeypatch):
+    """A second copy of an answered render's reply arrives while the re-asked
+    question is shown: the next render takes only a reply with its own id."""
+    monkeypatch.setattr(go_tui_launcher.time, "time", lambda: 100.0)
+    first = _decision_request()
+    second = {
+        **first,
+        "request_version": 2,
+        "problems": [{"path": "source", "message": "pick again"}],
+    }
+    client = _ResumingClient(
+        {"type": "interrupt", "data": first, "interrupt_id": "intr-1"},
+        {"type": "interrupt", "data": second, "interrupt_id": "intr-1"},
+    )
+    bridge = _ScriptedBridge(
+        [
+            ("reply", 0, "submit", {"selected": [{"id": "SRC-A"}]}),
+            ("reply", 0, "submit", {"selected": [{"id": "SRC-A"}]}),  # duplicate
+            ("reply", 1, "submit", {"selected": [{"id": "SRC-B"}]}),
+        ]
+    )
+    go_tui_launcher._handle_user_query(bridge, client, "analyze")
+
+    answers = _resumed_answers(client)
+    assert [a["responds_to"]["request_version"] for a in answers] == [1, 2]
+    assert [a["answer"] for a in answers] == [
+        {"source": {"id": "SRC-A"}},
+        {"source": {"id": "SRC-B"}},
+    ]
+    renders = [c for c in bridge.calls if c[0] == "component_render"]
+    assert len(renders) == 2 and renders[0][2] != renders[1][2]
+    assert "⚠ pick again" in renders[1][1]["data"]["details"]
+    assert _done(bridge) == ["interrupt", "interrupt", ""]
+
+
+def test_duplicate_reply_after_the_turn_is_ignored_by_the_main_loop():
+    """A component_response that arrives when no question is shown starts
+    nothing and answers nothing."""
+
+    class _Client:
+        def query(self, *args, **kwargs):
+            raise AssertionError("a stray reply must not start a query")
+
+        def _save_session_json(self):
+            pass
+
+    stray = {
+        "type": "component_response",
+        "id": "render-1",
+        "payload": {"id": "render-1", "data": {"selected": [{"id": "SRC-A"}]}},
+    }
+    bridge = _FakeBridge(events=[stray, stray, {"type": "quit"}])
+    go_tui_launcher._go_tui_event_loop(bridge, _Client())
+    assert bridge.calls == []
+
+
+@pytest.mark.parametrize("action", ["cancel", "defer"])
+def test_cancel_or_defer_resumes_the_turn(action, monkeypatch):
+    """Esc and ctrl+d are answers: the supervisor is told, the turn goes on."""
+    monkeypatch.setattr(go_tui_launcher.time, "time", lambda: 100.0)
+    client = _ResumingClient(
+        {"type": "interrupt", "data": _decision_request(), "interrupt_id": "intr-1"}
+    )
+    bridge = _ScriptedBridge([("reply", 0, action, {})])
+    go_tui_launcher._handle_user_query(bridge, client, "analyze")
+    (answer,) = _resumed_answers(client)
+    assert answer["action"] == action
+    assert "answer" not in answer
+    assert _done(bridge) == ["interrupt", ""]
+
+
+def test_quit_while_a_question_is_shown_ends_the_turn(monkeypatch):
+    monkeypatch.setattr(go_tui_launcher.time, "time", lambda: 100.0)
+    client = _ResumingClient(
+        {"type": "interrupt", "data": _decision_request(), "interrupt_id": "intr-1"}
+    )
+    bridge = _ScriptedBridge([{"type": "quit"}])
+    go_tui_launcher._handle_user_query(bridge, client, "analyze")
+    assert client.resumed_with == []
+    assert _done(bridge) == ["interrupt", "cancelled"]
+
+
+def test_unanswered_question_stays_open_until_the_tui_goes():
+    """With a real bridge and no reply, the question stays open: nothing is
+    closed, nothing resumes. When the TUI exits, the turn ends unresumed."""
+    import threading
+    import time as real_time
+
+    to_go_read, to_go_write = os.pipe()  # what the bridge sends
+    from_go_read, from_go_write = os.pipe()  # what "Go" would send: nothing
+    bridge = go_tui_launcher._LightBridge(None, to_go_write, from_go_read)
+    client = _ResumingClient(
+        {"type": "interrupt", "data": _decision_request(), "interrupt_id": "intr-1"}
+    )
+    turn = threading.Thread(
+        target=go_tui_launcher._handle_user_query,
+        args=(bridge, client, "analyze"),
+        daemon=True,
+    )
+    try:
+        turn.start()
+        real_time.sleep(0.5)
+        still_waiting = turn.is_alive()
+        os.set_blocking(to_go_read, False)
+        sent = [json.loads(line) for line in os.read(to_go_read, 1 << 16).splitlines()]
+        os.close(from_go_write)  # the TUI exits
+        turn.join(timeout=5)
+    finally:
+        bridge.close()
+        os.close(to_go_read)
+    assert still_waiting
+    assert not turn.is_alive()
+    types = [m["type"] for m in sent]
+    assert "component_render" in types
+    assert "component_close" not in types
+    assert client.resumed_with == []
+
+
+def test_other_interrupt_payload_goes_through_upstream_handle_interrupt(monkeypatch):
+    monkeypatch.setattr(go_tui_launcher.time, "time", lambda: 100.0)
+    upstream = go_tui_launcher._handle_interrupt
+    seen = []
+
+    def spy(bridge, event, **kwargs):
+        seen.append(event)
+        return upstream(bridge, event, **kwargs)
+
+    monkeypatch.setattr(go_tui_launcher, "_handle_interrupt", spy)
+    legacy = {
+        "type": "interrupt",
+        "data": {"component": "confirm", "data": {"question": "Proceed?"}},
+        "interrupt_id": "intr-1",
+    }
+    client = _ResumingClient(legacy)
+    bridge = _FakeBridge(
+        events=[{"type": "confirm_response", "payload": {"confirm": True}}]
+    )
+    go_tui_launcher._handle_user_query(bridge, client, "analyze")
+    assert [event["data"] for event in seen] == [legacy["data"]]
+    assert _resumed_answers(client) == [{"confirmed": True}]
 
 
 # ---------------------------------------------------------------------------

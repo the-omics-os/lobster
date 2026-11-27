@@ -546,6 +546,7 @@ SUPERVISOR_UTILITY = [
     "read_lobster_docs",
     "execute_custom_code",
     "ask_user",
+    "get_dashboard_schema",
 ]
 
 
