@@ -458,6 +458,9 @@ jobs:
             test -f "$PACKAGE_DIR/pyproject.toml" || continue
             INSTALL_ARGS+=(-e "$PACKAGE_DIR")
           done
+          # Test-only: the S3 storage tests run against a local moto server. Same resolve as
+          # the extras, so boto3 follows the botocore pin of s3fs. Never in a lobster-ai extra.
+          INSTALL_ARGS+=("s3fs==2026.9.0" "moto[server]==5.2.6")
           uv pip install "${INSTALL_ARGS[@]}"
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
@@ -471,6 +474,7 @@ jobs:
             tests/unit/core/catalog/test_lamin_project_runs.py \
             tests/unit/core/catalog/test_replay_reference_project.py \
             tests/unit/mcp/test_lamin_runs.py \
+            tests/unit/core/catalog/test_lamin_remote_storage.py \
             --import-mode=importlib --no-cov -v --tb=short \
             --junit-xml=results-lamin.xml
           python scripts/check_test_results.py --require-no-skips results-lamin.xml
