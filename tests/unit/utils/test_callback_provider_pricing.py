@@ -7,6 +7,7 @@ A tracker given ``provider_for_pricing`` prefers the active provider's row and f
 to the merged table; without it nothing changes (Cloud builds its tracker that way).
 """
 
+import contextlib
 import logging
 from types import SimpleNamespace
 
@@ -113,10 +114,8 @@ def test_the_client_builds_its_tracker_with_the_active_provider(tmp_path, monkey
             super().__init__(*args, **kwargs)
 
     monkeypatch.setattr(client_module, "TokenTrackingCallback", Spy)
-    try:
+    with contextlib.suppress(Exception):  # only the tracker construction matters here
         client_module.AgentClient(workspace_path=tmp_path, provider_override="bedrock")
-    except Exception:
-        pass  # only the tracker construction matters here
     resolver = seen["provider_for_pricing"]
     assert resolver() == "bedrock"
 
@@ -163,8 +162,6 @@ def test_the_client_falls_back_to_the_configured_provider(tmp_path, monkeypatch)
     monkeypatch.setattr(
         LLMFactory, "get_current_provider", classmethod(lambda cls, path=None: "azure")
     )
-    try:
+    with contextlib.suppress(Exception):  # only the tracker construction matters here
         client_module.AgentClient(workspace_path=tmp_path)
-    except Exception:
-        pass  # only the tracker construction matters here
     assert seen["provider_for_pricing"]() == "azure"

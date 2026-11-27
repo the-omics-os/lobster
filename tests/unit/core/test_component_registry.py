@@ -14,7 +14,6 @@ Test coverage:
 """
 
 import sys
-from pathlib import Path
 from typing import Any, Dict
 from unittest.mock import MagicMock, Mock, patch
 
@@ -673,7 +672,7 @@ class TestInstallCommandHints:
         assert seen == {"extras": ["classic-tui"], "with_packages": None}
 
     def test_build_tool_install_command_preserves_existing_extras_and_packages(
-        self, monkeypatch
+        self, monkeypatch, tmp_path
     ):
         monkeypatch.setattr(
             "lobster.core.uv_tool_env.detect_uv_tool_env",
@@ -681,7 +680,7 @@ class TestInstallCommandHints:
                 tool_name="lobster-ai",
                 tool_extras=["bedrock"],
                 installed_packages=["lobster-ai", "lobster-research"],
-                prefix=Path("/tmp/lobster-tool"),
+                prefix=tmp_path / "lobster-tool",
             ),
         )
         monkeypatch.setattr(

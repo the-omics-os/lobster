@@ -494,11 +494,8 @@ class TestEdgeCases:
         limiter = NCBIRateLimiter(redis_client=fake_redis)
         limiter.window_seconds = -1  # Invalid
 
-        # Redis will reject negative TTL, should fail gracefully
-        try:
-            limiter.check_rate_limit("ncbi_esearch", "user1")
-        except Exception:
-            pass  # Expected to fail gracefully
+        # Redis rejects a negative TTL; the limiter fails open and never raises.
+        assert limiter.check_rate_limit("ncbi_esearch", "user1") is True
 
     def test_empty_api_name(self, rate_limiter):
         """Test behavior with empty API name."""

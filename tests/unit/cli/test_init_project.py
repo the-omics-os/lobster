@@ -393,7 +393,7 @@ def test_the_nested_refusal_names_the_way_out(dirs):
     assert f"lobster projects delete {dirs}" in result.output.replace("\n", "")
 
 
-@pytest.mark.parametrize("bad", ["a\x1b[31mb", "a‮b", "a​b"])
+@pytest.mark.parametrize("bad", ["a\x1b[31mb", "a\u202eb", "a\u200bb"])
 def test_init_refuses_names_with_control_or_invisible_characters(dirs, bad):
     result = run_init(str(dirs / "study"), "--name", bad)
     assert result.exit_code == 2, result.output
@@ -922,7 +922,7 @@ def test_a_rerun_does_not_say_a_setting_is_not_set_and_from_this_project(
         ("--agents-description", "an agent"),
         ("--no-ssl-verify",),
         ("--ssl-verify",),
-        ("--ssl-cert-path", "/tmp/ca.pem"),
+        ("--ssl-cert-path", "ca.pem"),
         ("--skip-ssl-test",),
     ],
 )

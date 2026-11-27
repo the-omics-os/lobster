@@ -4,7 +4,6 @@ Unit tests for GPU detection utility.
 Tests GPU detection functionality without requiring actual GPU hardware.
 """
 
-import subprocess
 from unittest.mock import MagicMock, patch
 
 import pytest
