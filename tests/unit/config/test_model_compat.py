@@ -258,7 +258,7 @@ class TestCatalog:
             BedrockProvider().get_default_model()
             == "global.anthropic.claude-sonnet-5-5"
         )
-        assert OpenAIProvider().get_default_model() == "gpt-6.1-sol"
+        assert OpenAIProvider().get_default_model() == "gpt-6.2-sol"
 
     def test_omics_os_default_waits_for_gateway(self):
         # The gateway admits 5.5 only after its catalog update; keep 4.5 until then.
@@ -281,8 +281,8 @@ class TestCatalog:
             ("bedrock", "global.anthropic.claude-sonnet-5-5", 1_000_000, 2.0, 10.0),
             ("bedrock", "us.anthropic.claude-haiku-5-5", 1_000_000, 0.11, 0.55),
             ("bedrock", "global.openai.gpt-6.1-sol", 1_050_000, 2.0, 10.0),
-            ("openai", "gpt-6.1-sol", 272_000, 2.0, 10.0),
-            ("openai", "gpt-6-luna", 272_000, 0.10, 0.50),
+            ("openai", "gpt-6.1-sol", 1_050_000, 2.0, 10.0),
+            ("openai", "gpt-6-luna", 1_050_000, 0.10, 0.50),
         ],
     )
     def test_new_models_are_priced_with_context(

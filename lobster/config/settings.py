@@ -596,7 +596,7 @@ def get_model_pricing() -> Dict[str, Any]:
 
     Example:
         >>> pricing = get_model_pricing()
-        >>> gemini_cost = pricing.get("gemini-3-pro-preview")
+        >>> gemini_cost = pricing.get("gemini-4-neon")
         >>> if gemini_cost:
         ...     print(f"Input: ${gemini_cost['input_per_million']}/M tokens")
     """

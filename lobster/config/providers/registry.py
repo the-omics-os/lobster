@@ -234,10 +234,10 @@ class ProviderRegistry:
         Returns:
             Dict mapping model names to pricing info:
             {
-                "gemini-3-pro-preview": {
-                    "input_per_million": 2.00,
-                    "output_per_million": 12.00,
-                    "display_name": "Gemini 3 Pro"
+                "gemini-4-neon": {
+                    "input_per_million": 3.00,
+                    "output_per_million": 15.00,
+                    "display_name": "Gemini 4 Neon"
                 },
                 ...
             }
@@ -248,7 +248,7 @@ class ProviderRegistry:
 
         Example:
             >>> pricing = ProviderRegistry.get_all_models_with_pricing()
-            >>> cost_info = pricing.get("gemini-3-pro-preview")
+            >>> cost_info = pricing.get("gemini-4-neon")
             >>> if cost_info:
             ...     print(f"Input: ${cost_info['input_per_million']}/M tokens")
         """

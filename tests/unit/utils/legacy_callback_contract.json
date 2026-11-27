@@ -1,9 +1,9 @@
 {
   "MODEL_PRICING": {
-    "MiniMaxAI/MiniMax-M2.5": {
-      "display_name": "MiniMax M2.5",
-      "input_per_million": 0.3,
-      "output_per_million": 1.2
+    "DeepSeek-V4-Pro": {
+      "display_name": "DeepSeek V4 Pro (Azure AI)",
+      "input_per_million": 1.74,
+      "output_per_million": 3.48
     },
     "MiniMaxAI/MiniMax-M3": {
       "display_name": "MiniMax M3",
@@ -15,78 +15,88 @@
       "input_per_million": 1.0,
       "output_per_million": 3.0
     },
-    "NousResearch/Hermes-4-70B": {
-      "display_name": "Hermes 4 70B",
-      "input_per_million": 0.13,
-      "output_per_million": 0.4
-    },
-    "Qwen/Qwen3-235B-A22B-Instruct-2507": {
-      "display_name": "Qwen3 235B A22B Instruct",
-      "input_per_million": 0.2,
-      "output_per_million": 0.6
-    },
     "Qwen/Qwen3-30B-A3B-Instruct-2507": {
       "display_name": "Qwen3 30B A3B Instruct",
       "input_per_million": 0.1,
       "output_per_million": 0.3
     },
-    "Qwen/Qwen3-32B": {
-      "display_name": "Qwen3 32B",
-      "input_per_million": 0.1,
-      "output_per_million": 0.3
-    },
-    "Qwen/Qwen3-Next-80B-A3B-Thinking": {
-      "display_name": "Qwen3 Next 80B A3B Thinking",
-      "input_per_million": 0.15,
-      "output_per_million": 1.2
-    },
-    "Qwen/Qwen3.5-397B-A17B": {
-      "display_name": "Qwen3.5 397B A17B",
-      "input_per_million": 0.6,
-      "output_per_million": 3.6
-    },
     "amazon/nova-pro-v1": {
-      "display_name": "Amazon Nova Pro",
+      "display_name": "Nova Pro 1.0",
       "input_per_million": 0.8,
       "output_per_million": 3.2
     },
     "anthropic.claude-opus-4-6-v1": {
       "display_name": "Claude Opus 4.6 (Bedrock)",
-      "input_per_million": 5.0,
-      "output_per_million": 25.0
+      "input_per_million": 5.5,
+      "output_per_million": 27.5
     },
-    "anthropic/claude-3-5-haiku": {
-      "display_name": "Claude 3.5 Haiku",
-      "input_per_million": 0.8,
-      "output_per_million": 4.0
+    "anthropic/claude-fable-5.2": {
+      "display_name": "Claude Fable 5.2",
+      "input_per_million": 8.0,
+      "output_per_million": 40.0
     },
-    "anthropic/claude-sonnet-4-5": {
-      "display_name": "Claude Sonnet 4.5",
-      "input_per_million": 3.0,
-      "output_per_million": 15.0
+    "anthropic/claude-haiku-5.5": {
+      "display_name": "Claude Haiku 5.5",
+      "input_per_million": 0.1,
+      "output_per_million": 0.5
     },
-    "claude-3-5-haiku-20241022": {
-      "display_name": "Claude 3.5 Haiku",
-      "input_per_million": 1.0,
-      "output_per_million": 5.0
+    "anthropic/claude-opus-5.5": {
+      "display_name": "Claude Opus 5.5",
+      "input_per_million": 4.0,
+      "output_per_million": 20.0
     },
-    "claude-3-5-sonnet-20241022": {
-      "display_name": "Claude 3.5 Sonnet",
-      "input_per_million": 3.0,
-      "output_per_million": 15.0
+    "anthropic/claude-sonnet-5.5": {
+      "display_name": "Claude Sonnet 5.5",
+      "input_per_million": 2.0,
+      "output_per_million": 10.0
+    },
+    "beam": {
+      "display_name": "beam",
+      "input_per_million": 0.125,
+      "output_per_million": 0.4
+    },
+    "claude-fable-5": {
+      "display_name": "Claude Fable 5",
+      "input_per_million": 10.0,
+      "output_per_million": 50.0
     },
     "claude-fable-5-1": {
       "display_name": "Claude Fable 5.1",
       "input_per_million": 10.0,
       "output_per_million": 50.0
     },
+    "claude-fable-5-2": {
+      "display_name": "Claude Fable 5.2",
+      "input_per_million": 8.0,
+      "output_per_million": 40.0
+    },
+    "claude-haiku-4-5-20251001": {
+      "display_name": "Claude Haiku 4.5",
+      "input_per_million": 1.0,
+      "output_per_million": 5.0
+    },
     "claude-haiku-5-5": {
       "display_name": "Claude Haiku 5.5",
       "input_per_million": 0.1,
       "output_per_million": 0.5
     },
-    "claude-opus-4-20250514": {
-      "display_name": "Claude Opus 4",
+    "claude-opus-4-6": {
+      "display_name": "Claude Opus 4.6",
+      "input_per_million": 5.0,
+      "output_per_million": 25.0
+    },
+    "claude-opus-4-7": {
+      "display_name": "Claude Opus 4.7",
+      "input_per_million": 5.0,
+      "output_per_million": 25.0
+    },
+    "claude-opus-4-8": {
+      "display_name": "Claude Opus 4.8",
+      "input_per_million": 5.0,
+      "output_per_million": 25.0
+    },
+    "claude-opus-5": {
+      "display_name": "Claude Opus 5",
       "input_per_million": 5.0,
       "output_per_million": 25.0
     },
@@ -95,65 +105,120 @@
       "input_per_million": 4.0,
       "output_per_million": 20.0
     },
-    "claude-sonnet-4-20250514": {
-      "display_name": "Claude Sonnet 4",
+    "claude-sonnet-4-6": {
+      "display_name": "Claude Sonnet 4.6",
       "input_per_million": 3.0,
       "output_per_million": 15.0
+    },
+    "claude-sonnet-5": {
+      "display_name": "Claude Sonnet 5",
+      "input_per_million": 2.0,
+      "output_per_million": 10.0
     },
     "claude-sonnet-5-5": {
       "display_name": "Claude Sonnet 5.5",
       "input_per_million": 2.0,
       "output_per_million": 10.0
     },
-    "cohere-command-r-plus": {
-      "display_name": "Cohere Command R+ (Azure AI)",
-      "input_per_million": 3.0,
-      "output_per_million": 15.0
+    "deepseek-v4-pro:0813": {
+      "display_name": "deepseek-v4-pro:0813",
+      "input_per_million": 1.32,
+      "output_per_million": 3.96
     },
-    "cohere/command-r-plus": {
-      "display_name": "Command R+",
-      "input_per_million": 2.5,
-      "output_per_million": 10.0
+    "deepseek-v4.1-flash": {
+      "display_name": "deepseek-v4.1-flash",
+      "input_per_million": 0.3,
+      "output_per_million": 1.2
     },
-    "deepseek-ai/DeepSeek-V4-Pro": {
-      "display_name": "DeepSeek V4 Pro",
-      "input_per_million": 1.75,
-      "output_per_million": 3.5
-    },
-    "deepseek-r1": {
-      "display_name": "DeepSeek R1 (Azure AI)",
-      "input_per_million": 0.55,
-      "output_per_million": 2.19
+    "deepseek-v4.1-flash:1017": {
+      "display_name": "deepseek-v4.1-flash:1017",
+      "input_per_million": 0.3,
+      "output_per_million": 1.2
     },
     "deepseek/deepseek-chat-v3-0324": {
-      "display_name": "DeepSeek Chat V3",
-      "input_per_million": 0.27,
-      "output_per_million": 1.1
+      "display_name": "DeepSeek V3 0324",
+      "input_per_million": 0.25,
+      "output_per_million": 1.0
     },
-    "deepseek/deepseek-r1": {
-      "display_name": "DeepSeek R1",
-      "input_per_million": 0.55,
-      "output_per_million": 2.19
+    "deepseek/deepseek-v4-pro": {
+      "display_name": "DeepSeek V4 Pro 0423",
+      "input_per_million": 0.74543,
+      "output_per_million": 1.5007
+    },
+    "deepseek/deepseek-v4.1-flash": {
+      "display_name": "DeepSeek V4.1 Flash",
+      "input_per_million": 0.0507,
+      "output_per_million": 0.2028
     },
     "gemini-3-flash-preview": {
       "display_name": "Gemini 3 Flash",
       "input_per_million": 0.5,
       "output_per_million": 3.0
     },
-    "gemini-3-pro-preview": {
-      "display_name": "Gemini 3 Pro",
+    "gemini-3.1-pro-preview": {
+      "display_name": "Gemini 3.1 Pro",
       "input_per_million": 2.0,
       "output_per_million": 12.0
+    },
+    "gemini-3.5-flash-lite": {
+      "display_name": "Gemini 3.5 Flash-Lite",
+      "input_per_million": 0.3,
+      "output_per_million": 2.5
+    },
+    "gemini-3.8-flash": {
+      "display_name": "Gemini 3.8 Flash",
+      "input_per_million": 1.5,
+      "output_per_million": 7.5
+    },
+    "gemini-4-argon": {
+      "display_name": "Gemini 4 Argon",
+      "input_per_million": 4.0,
+      "output_per_million": 20.0
+    },
+    "gemini-4-carbon": {
+      "display_name": "Gemini 4 Carbon",
+      "input_per_million": 4.0,
+      "output_per_million": 20.0
+    },
+    "gemini-4-hydrogen": {
+      "display_name": "Gemini 4 Hydrogen",
+      "input_per_million": 1.5,
+      "output_per_million": 7.5
+    },
+    "gemini-4-neon": {
+      "display_name": "Gemini 4 Neon",
+      "input_per_million": 3.0,
+      "output_per_million": 15.0
+    },
+    "gemma4:31b": {
+      "display_name": "gemma4:31b",
+      "input_per_million": 0.14,
+      "output_per_million": 0.4
     },
     "glm-5.2": {
       "display_name": "glm-5.2",
       "input_per_million": 1.4,
       "output_per_million": 4.4
     },
+    "glm-5.3": {
+      "display_name": "glm-5.3",
+      "input_per_million": 1.4,
+      "output_per_million": 4.4
+    },
+    "glm-5.3-flash": {
+      "display_name": "glm-5.3-flash",
+      "input_per_million": 0.15,
+      "output_per_million": 0.5
+    },
     "global.anthropic.claude-fable-5-1": {
       "display_name": "Claude Fable 5.1 (Bedrock global)",
       "input_per_million": 10.0,
       "output_per_million": 50.0
+    },
+    "global.anthropic.claude-fable-5-2": {
+      "display_name": "Claude Fable 5.2 (Bedrock global)",
+      "input_per_million": 8.0,
+      "output_per_million": 40.0
     },
     "global.anthropic.claude-haiku-4-5-20251001-v1:0": {
       "display_name": "Claude Haiku 4.5 (Bedrock, global)",
@@ -230,15 +295,35 @@
       "input_per_million": 2.0,
       "output_per_million": 10.0
     },
-    "google/gemini-2.0-flash-001": {
-      "display_name": "Gemini 2.0 Flash",
-      "input_per_million": 0.1,
-      "output_per_million": 0.4
+    "global.openai.gpt-6.1-terra": {
+      "display_name": "GPT-6.1 Terra (Bedrock global)",
+      "input_per_million": 1.0,
+      "output_per_million": 5.0
+    },
+    "global.openai.gpt-6.2-astra": {
+      "display_name": "GPT-6.2 Astra (Bedrock global)",
+      "input_per_million": 8.0,
+      "output_per_million": 40.0
+    },
+    "global.openai.gpt-6.2-sol": {
+      "display_name": "GPT-6.2 Sol (Bedrock global)",
+      "input_per_million": 2.0,
+      "output_per_million": 10.0
     },
     "google/gemini-2.5-pro-preview": {
-      "display_name": "Gemini 2.5 Pro Preview",
+      "display_name": "Gemini 2.5 Pro Preview 06-05",
       "input_per_million": 1.25,
       "output_per_million": 10.0
+    },
+    "google/gemini-4-hydrogen": {
+      "display_name": "Gemini 4 Hydrogen",
+      "input_per_million": 1.5,
+      "output_per_million": 7.5
+    },
+    "google/gemini-4-neon": {
+      "display_name": "Gemini 4 Neon",
+      "input_per_million": 3.0,
+      "output_per_million": 15.0
     },
     "google/gemma-3-27b-it": {
       "display_name": "Gemma 3 27B IT",
@@ -247,8 +332,8 @@
     },
     "gpt-35-turbo": {
       "display_name": "GPT-3.5 Turbo (Azure AI)",
-      "input_per_million": 0.5,
-      "output_per_million": 1.5
+      "input_per_million": 0.55,
+      "output_per_million": 1.65
     },
     "gpt-4-turbo": {
       "display_name": "GPT-4 Turbo (Azure AI)",
@@ -264,6 +349,11 @@
       "display_name": "GPT-4o Mini",
       "input_per_million": 0.15,
       "output_per_million": 0.6
+    },
+    "gpt-5.5": {
+      "display_name": "GPT-5.5 (Azure AI)",
+      "input_per_million": 5.0,
+      "output_per_million": 30.0
     },
     "gpt-5.5-2026-04-23": {
       "display_name": "GPT-5.5",
@@ -290,6 +380,21 @@
       "input_per_million": 2.0,
       "output_per_million": 10.0
     },
+    "gpt-6.1-terra": {
+      "display_name": "GPT-6.1 Terra",
+      "input_per_million": 1.0,
+      "output_per_million": 5.0
+    },
+    "gpt-6.2-astra": {
+      "display_name": "GPT-6.2 Astra",
+      "input_per_million": 8.0,
+      "output_per_million": 40.0
+    },
+    "gpt-6.2-sol": {
+      "display_name": "GPT-6.2 Sol",
+      "input_per_million": 2.0,
+      "output_per_million": 10.0
+    },
     "gpt-oss:120b": {
       "display_name": "gpt-oss:120b",
       "input_per_million": 0.15,
@@ -300,58 +405,118 @@
       "input_per_million": 0.07,
       "output_per_million": 0.3
     },
+    "hy4": {
+      "display_name": "hy4",
+      "input_per_million": 0.834,
+      "output_per_million": 2.501
+    },
+    "inkling-2-small": {
+      "display_name": "inkling-2-small",
+      "input_per_million": 0.3,
+      "output_per_million": 1.0
+    },
+    "kimi-k2.6": {
+      "display_name": "kimi-k2.6",
+      "input_per_million": 0.95,
+      "output_per_million": 4.0
+    },
+    "kimi-k2.7-code": {
+      "display_name": "kimi-k2.7-code",
+      "input_per_million": 0.95,
+      "output_per_million": 4.0
+    },
+    "kimi-k3": {
+      "display_name": "kimi-k3",
+      "input_per_million": 3.0,
+      "output_per_million": 15.0
+    },
+    "kimi-k3.1-pro": {
+      "display_name": "kimi-k3.1-pro",
+      "input_per_million": 2.0,
+      "output_per_million": 10.0
+    },
     "meta-llama/llama-3.1-8b-instruct": {
       "display_name": "Llama 3.1 8B Instruct",
-      "input_per_million": 0.06,
-      "output_per_million": 0.06
+      "input_per_million": 0.05,
+      "output_per_million": 0.08
     },
     "meta-llama/llama-3.3-70b-instruct": {
       "display_name": "Llama 3.3 70B Instruct",
+      "input_per_million": 0.59,
+      "output_per_million": 0.79
+    },
+    "meta-llama/llama-4-maverick": {
+      "display_name": "Llama 4 Maverick",
       "input_per_million": 0.35,
-      "output_per_million": 0.4
+      "output_per_million": 1.0
     },
     "microsoft/phi-4": {
-      "display_name": "Phi-4",
+      "display_name": "Phi 4",
       "input_per_million": 0.07,
       "output_per_million": 0.14
     },
-    "mistral-large": {
-      "display_name": "Mistral Large (Azure AI)",
-      "input_per_million": 4.0,
-      "output_per_million": 12.0
+    "mimo-v2.6-flash": {
+      "display_name": "mimo-v2.6-flash",
+      "input_per_million": 0.14,
+      "output_per_million": 0.28
+    },
+    "mimo-v2.6-pro": {
+      "display_name": "mimo-v2.6-pro",
+      "input_per_million": 0.435,
+      "output_per_million": 0.87
+    },
+    "minimax-m3": {
+      "display_name": "minimax-m3",
+      "input_per_million": 0.6,
+      "output_per_million": 2.4
+    },
+    "minimax-m3.1-flash": {
+      "display_name": "minimax-m3.1-flash",
+      "input_per_million": 0.15,
+      "output_per_million": 0.6
+    },
+    "mistral-large-4": {
+      "display_name": "mistral-large-4",
+      "input_per_million": 0.7,
+      "output_per_million": 2.1
     },
     "mistralai/mistral-large": {
       "display_name": "Mistral Large",
       "input_per_million": 2.0,
       "output_per_million": 6.0
     },
+    "mistralai/mistral-large-4-0": {
+      "display_name": "Mistral Large 4",
+      "input_per_million": 0.7,
+      "output_per_million": 2.1
+    },
     "mistralai/mistral-nemo": {
       "display_name": "Mistral Nemo",
-      "input_per_million": 0.13,
-      "output_per_million": 0.13
+      "input_per_million": 0.029,
+      "output_per_million": 0.03
     },
-    "moonshotai/Kimi-K2.6": {
-      "display_name": "Kimi K2.6",
-      "input_per_million": 0.95,
-      "output_per_million": 4.0
+    "moonshotai/kimi-k3.1-pro": {
+      "display_name": "Kimi K3.1 Pro",
+      "input_per_million": 0.2403,
+      "output_per_million": 8.4023
     },
-    "moonshotai/Kimi-K2.7-Code": {
-      "display_name": "Kimi K2.7 Code",
-      "input_per_million": 0.95,
-      "output_per_million": 4.0
+    "muse-spark-open": {
+      "display_name": "muse-spark-open",
+      "input_per_million": 1.25,
+      "output_per_million": 4.25
     },
-    "nvidia/Cosmos3-Super-Reasoner": {
-      "display_name": "Cosmos3 Super Reasoner",
+    "nemotron-3-super": {
+      "display_name": "nemotron-3-super",
+      "input_per_million": 0.015,
+      "output_per_million": 0.6
+    },
+    "nemotron-3-ultra": {
+      "display_name": "nemotron-3-ultra",
       "input_per_million": 0.1,
-      "output_per_million": 0.3
+      "output_per_million": 3.0
     },
     "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B": {
       "display_name": "Nemotron 3 Nano 30B A3B",
-      "input_per_million": 0.06,
-      "output_per_million": 0.24
-    },
-    "nvidia/Nemotron-3-Nano-Omni": {
-      "display_name": "Nemotron 3 Nano Omni",
       "input_per_million": 0.06,
       "output_per_million": 0.24
     },
@@ -360,30 +525,10 @@
       "input_per_million": 1.0,
       "output_per_million": 3.0
     },
-    "nvidia/llama-3.1-nemotron-70b-instruct": {
-      "display_name": "Nemotron 70B",
-      "input_per_million": 0.35,
-      "output_per_million": 0.4
-    },
     "nvidia/nemotron-3-super-120b-a12b": {
       "display_name": "Nemotron 3 Super 120B A12B",
       "input_per_million": 0.3,
       "output_per_million": 0.9
-    },
-    "o1": {
-      "display_name": "o1 (Reasoning)",
-      "input_per_million": 15.0,
-      "output_per_million": 60.0
-    },
-    "o1-mini": {
-      "display_name": "o1 Mini",
-      "input_per_million": 3.0,
-      "output_per_million": 12.0
-    },
-    "o3-mini": {
-      "display_name": "o3 Mini",
-      "input_per_million": 1.1,
-      "output_per_million": 4.4
     },
     "openai/gpt-4o": {
       "display_name": "GPT-4o",
@@ -391,34 +536,54 @@
       "output_per_million": 10.0
     },
     "openai/gpt-4o-mini": {
-      "display_name": "GPT-4o Mini",
+      "display_name": "GPT-4o-mini",
       "input_per_million": 0.15,
       "output_per_million": 0.6
     },
-    "openai/o1": {
-      "display_name": "o1 (Reasoning)",
-      "input_per_million": 15.0,
-      "output_per_million": 60.0
+    "openai/gpt-6-luna": {
+      "display_name": "GPT-6 Luna",
+      "input_per_million": 0.1,
+      "output_per_million": 0.5
     },
-    "openai/o3-mini": {
-      "display_name": "o3 Mini",
-      "input_per_million": 1.1,
-      "output_per_million": 4.4
+    "openai/gpt-6.1-terra": {
+      "display_name": "GPT-6.1 Terra",
+      "input_per_million": 1.0,
+      "output_per_million": 5.0
+    },
+    "openai/gpt-6.2-astra": {
+      "display_name": "GPT-6.2 Astra",
+      "input_per_million": 8.0,
+      "output_per_million": 40.0
+    },
+    "openai/gpt-6.2-sol": {
+      "display_name": "GPT-6.2 Sol",
+      "input_per_million": 2.0,
+      "output_per_million": 10.0
     },
     "phi-4": {
       "display_name": "Phi-4 (Azure AI)",
-      "input_per_million": 0.07,
-      "output_per_million": 0.14
+      "input_per_million": 0.125,
+      "output_per_million": 0.5
     },
     "qwen/qwen-2.5-72b-instruct": {
-      "display_name": "Qwen 2.5 72B Instruct",
-      "input_per_million": 0.35,
+      "display_name": "Qwen2.5 72B Instruct",
+      "input_per_million": 0.36,
       "output_per_million": 0.4
+    },
+    "qwen/qwen3.8-flash": {
+      "display_name": "Qwen3.8 Flash",
+      "input_per_million": 0.15,
+      "output_per_million": 0.47
     },
     "us.anthropic.claude-fable-5-1": {
       "display_name": "Claude Fable 5.1 (Bedrock US)",
       "input_per_million": 11.0,
       "output_per_million": 55.0
+    },
+    "us.anthropic.claude-fable-5-2": {
+      "display_name": "Claude Fable 5.2 (Bedrock US)",
+      "input_per_million": 8.8,
+      "output_per_million": 44.0
     },
     "us.anthropic.claude-haiku-4-5-20251001-v1:0": {
       "display_name": "Claude Haiku 4.5 (Bedrock)",
@@ -500,15 +665,15 @@
       "input_per_million": 2.2,
       "output_per_million": 11.0
     },
-    "x-ai/grok-2-1212": {
-      "display_name": "Grok 2",
+    "x-ai/grok-4.7": {
+      "display_name": "Grok 4.7",
       "input_per_million": 2.0,
-      "output_per_million": 10.0
+      "output_per_million": 6.0
     },
-    "zai-org/GLM-5.1": {
-      "display_name": "GLM-5.1",
-      "input_per_million": 1.4,
-      "output_per_million": 4.4
+    "z-ai/glm-5.3": {
+      "display_name": "GLM 5.3",
+      "input_per_million": 0.0699,
+      "output_per_million": 1.4
     },
     "zai-org/GLM-5.2": {
       "display_name": "GLM-5.2",

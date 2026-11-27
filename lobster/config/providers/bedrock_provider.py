@@ -59,6 +59,9 @@ class BedrockProvider(ILLMProvider):
     # In-region rows, 2026-11-09 feed): Opus 4.5/4.7/4.8/5, Sonnet 4.5, Opus 4.6 input.
     # INFERRED (Anthropic: premium applies to Opus 4.7, Haiku 4.5 and later; every
     # published geo row is exactly 1.1x): Haiku 4.5, Sonnet 4.6, Opus 4.6 output.
+    # In-region IDs (no prefix) use the Geo and In-region rows. Claude Fable 5.2 and the
+    # global GPT-6.x rows were read 2026-11-27 (AWS price page and AWS Price List);
+    # the us.openai rows are global x 1.1 and were not re-read.
     # All cross-region IDs for maximum availability
     KNOWN_MODELS = [
         ModelInfo(
@@ -102,6 +105,16 @@ class BedrockProvider(ILLMProvider):
             output_cost_per_million=50.0,
         ),
         ModelInfo(
+            name="global.anthropic.claude-fable-5-2",
+            display_name="Claude Fable 5.2 (Bedrock global)",
+            description="Most capable model for demanding reasoning and long agentic work",
+            provider="bedrock",
+            context_window=1000000,
+            is_default=False,
+            input_cost_per_million=8.0,
+            output_cost_per_million=40.0,
+        ),
+        ModelInfo(
             name="global.openai.gpt-6.1-sol",
             display_name="GPT-6.1 Sol (Bedrock global)",
             description="OpenAI GPT-6.1 Sol; price shown for prompts up to 272K tokens",
@@ -142,6 +155,36 @@ class BedrockProvider(ILLMProvider):
             output_cost_per_million=50.0,
         ),
         ModelInfo(
+            name="global.openai.gpt-6.2-sol",
+            display_name="GPT-6.2 Sol (Bedrock global)",
+            description="Best balance of capability, speed and cost",
+            provider="bedrock",
+            context_window=1050000,
+            is_default=False,
+            input_cost_per_million=2.0,
+            output_cost_per_million=10.0,
+        ),
+        ModelInfo(
+            name="global.openai.gpt-6.2-astra",
+            display_name="GPT-6.2 Astra (Bedrock global)",
+            description="Strong model for complex reasoning and coding",
+            provider="bedrock",
+            context_window=1050000,
+            is_default=False,
+            input_cost_per_million=8.0,
+            output_cost_per_million=40.0,
+        ),
+        ModelInfo(
+            name="global.openai.gpt-6.1-terra",
+            display_name="GPT-6.1 Terra (Bedrock global)",
+            description="Lower-cost option for everyday work",
+            provider="bedrock",
+            context_window=1050000,
+            is_default=False,
+            input_cost_per_million=1.0,
+            output_cost_per_million=5.0,
+        ),
+        ModelInfo(
             name="us.anthropic.claude-sonnet-5-5",
             display_name="Claude Sonnet 5.5 (Bedrock US)",
             description="Claude Sonnet 5.5 - best balance of capability, speed and cost",
@@ -180,6 +223,16 @@ class BedrockProvider(ILLMProvider):
             is_default=False,
             input_cost_per_million=11.0,
             output_cost_per_million=55.0,
+        ),
+        ModelInfo(
+            name="us.anthropic.claude-fable-5-2",
+            display_name="Claude Fable 5.2 (Bedrock US)",
+            description="Most capable model for demanding reasoning and long agentic work",
+            provider="bedrock",
+            context_window=1000000,
+            is_default=False,
+            input_cost_per_million=8.8,
+            output_cost_per_million=44.0,
         ),
         ModelInfo(
             name="us.openai.gpt-6.1-sol",
@@ -268,8 +321,8 @@ class BedrockProvider(ILLMProvider):
             provider="bedrock",
             context_window=1000000,
             is_default=False,
-            input_cost_per_million=5.0,
-            output_cost_per_million=25.0,
+            input_cost_per_million=5.5,
+            output_cost_per_million=27.5,
         ),
         # Cross-region inference profiles.
         #

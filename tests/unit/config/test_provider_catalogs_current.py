@@ -1,0 +1,174 @@
+"""Static provider catalogs: current defaults, no retired IDs, a price for every default.
+
+Vendor facts (read 2026-11-27) come from each vendor's own pages; the catalog modules
+cite them. These tests pin only what a stale catalog gets wrong: a default that the
+vendor shut down, a retired model still offered, a missing price or context.
+"""
+
+import pytest
+
+from lobster.config.providers import ollama_cloud_provider
+from lobster.config.providers.registry import ProviderRegistry
+from lobster.pricing import get_rates
+
+# Engine providers whose models are priced from a market price list.
+MARKET = ("anthropic", "azure", "bedrock", "gemini", "nebius", "openai", "openrouter")
+STATIC = MARKET + ("ollama-cloud",)
+
+EXPECTED_DEFAULTS = {
+    "ollama-cloud": "glm-5.3",
+    "openai": "gpt-6.2-sol",
+    "gemini": "gemini-4-neon",
+    "azure": "gpt-6.2-sol",
+    "openrouter": "anthropic/claude-sonnet-5.5",
+}
+
+# Retired or shut down by the vendor before 2026-11-27 (each vendor's deprecation page).
+RETIRED = {
+    "anthropic": {
+        "claude-sonnet-4-20250514",
+        "claude-opus-4-20250514",
+        "claude-3-5-sonnet-20241022",
+        "claude-3-5-haiku-20241022",
+    },
+    "openai": {"o1", "o1-mini", "o3-mini"},
+    "gemini": {"gemini-3-pro-preview"},
+    "azure": {"deepseek-r1", "cohere-command-r-plus", "mistral-large"},
+    "openrouter": {
+        "anthropic/claude-sonnet-4-5",
+        "anthropic/claude-3-5-haiku",
+        "openai/o1",
+        "openai/o3-mini",
+        "deepseek/deepseek-r1",
+        "google/gemini-2.0-flash-001",
+        "x-ai/grok-2-1212",
+        "cohere/command-r-plus",
+        "nvidia/llama-3.1-nemotron-70b-instruct",
+    },
+    "nebius": {
+        "MiniMaxAI/MiniMax-M2.5",
+        "NousResearch/Hermes-4-70B",
+        "nvidia/Cosmos3-Super-Reasoner",
+        "nvidia/Nemotron-3-Nano-Omni",
+        "Qwen/Qwen3-32B",
+        "Qwen/Qwen3-Next-80B-A3B-Thinking",
+        "zai-org/GLM-5.1",
+        "deepseek-ai/DeepSeek-V4-Pro",
+        "Qwen/Qwen3.5-397B-A17B",
+        "Qwen/Qwen3-235B-A22B-Instruct-2507",
+        "moonshotai/Kimi-K2.6",
+        "moonshotai/Kimi-K2.7-Code",
+    },
+}
+
+# Ollama Cloud models with completion + tools in https://ollama.com/api/tags on 2026-11-27.
+OLLAMA_CLOUD_TOOL_MODELS = {
+    "beam",
+    "deepseek-v4-pro:0813",
+    "deepseek-v4.1-flash",
+    "deepseek-v4.1-flash:1017",
+    "gemma4:31b",
+    "glm-5.2",
+    "glm-5.3",
+    "glm-5.3-flash",
+    "gpt-oss:120b",
+    "gpt-oss:20b",
+    "hy4",
+    "inkling-2-small",
+    "kimi-k2.6",
+    "kimi-k2.7-code",
+    "kimi-k3",
+    "kimi-k3.1-pro",
+    "mimo-v2.6-flash",
+    "mimo-v2.6-pro",
+    "minimax-m3",
+    "minimax-m3.1-flash",
+    "mistral-large-4",
+    "muse-spark-open",
+    "nemotron-3-super",
+    "nemotron-3-ultra",
+}
+
+
+def _static(name):
+    provider = ProviderRegistry.get(name)
+    if hasattr(provider, "KNOWN_MODELS"):
+        return provider, list(provider.KNOWN_MODELS)
+    return provider, provider.static_models()
+
+
+@pytest.mark.parametrize("name", STATIC)
+def test_default_is_offered_and_priced(name):
+    provider, models = _static(name)
+    by_name = {m.name: m for m in models}
+    default = provider.get_default_model()
+    assert default in by_name, (name, default)
+    model = by_name[default]
+    assert model.is_default, (name, default)
+    assert model.input_cost_per_million and model.output_cost_per_million, default
+    assert [m.name for m in models if m.is_default] == [default], name
+
+
+@pytest.mark.parametrize("name,expected", sorted(EXPECTED_DEFAULTS.items()))
+def test_default_is_the_current_vendor_model(name, expected):
+    assert ProviderRegistry.get(name).get_default_model() == expected
+
+
+@pytest.mark.parametrize("name", sorted(RETIRED))
+def test_no_retired_model_is_offered(name):
+    _, models = _static(name)
+    assert not RETIRED[name] & {m.name for m in models}
+
+
+@pytest.mark.parametrize("name", [n for n in MARKET if n != "nebius"])
+def test_market_default_has_a_cache_rate(name):
+    # Without a rate the cache cost falls back to pricing_identity_unknown.
+    default = ProviderRegistry.get(name).get_default_model()
+    assert get_rates(name, default) is not None, (name, default)
+
+
+def test_ollama_cloud_fallback_covers_the_hosted_tool_models():
+    pricing, context = ollama_cloud_provider._PRICING, ollama_cloud_provider._CONTEXT
+    assert OLLAMA_CLOUD_TOOL_MODELS <= set(pricing)
+    assert set(pricing) == set(context)
+    assert ollama_cloud_provider._DEFAULT_MODEL in pricing
+    fallback = {
+        m.name for m in ollama_cloud_provider.OllamaCloudProvider.static_models()
+    }
+    assert OLLAMA_CLOUD_TOOL_MODELS <= fallback
+
+
+def test_openai_context_windows_match_the_vendor():
+    # 272K is OpenAI's long-context price threshold, not the window (1,050,000).
+    _, models = _static("openai")
+    for model in models:
+        if model.name.startswith(("gpt-6", "gpt-5")):
+            assert model.context_window == 1_050_000, model.name
+
+
+def test_nebius_context_windows_match_the_catalog_pages():
+    # 8000 was a placeholder; the supervisor's budget is taken from this window.
+    _, models = _static("nebius")
+    windows = {m.name: m.context_window for m in models}
+    assert windows["zai-org/GLM-5.2"] == 432_000
+    assert windows["MiniMaxAI/MiniMax-M3"] == 1_048_576
+
+
+def test_every_nebius_model_has_a_price_lookup():
+    _, models = _static("nebius")
+    assert [m.name for m in models if get_rates("nebius", m.name) is None] == []
+
+
+def test_model_help_examples_are_offered_models():
+    from lobster.cli import app
+    from lobster.cli_internal.command_registry import build_manifest
+
+    offered = {m.name for name in STATIC for m in _static(name)[1]}
+    examples = {
+        example.strip()
+        for command in build_manifest(app)["commands"]
+        for arg in command["args"]
+        if arg["name"] == "model" and "(e.g.," in (arg.get("help") or "")
+        for example in arg["help"].split("(e.g.,")[1].split(")")[0].split(",")
+    }
+    assert examples and examples <= offered, sorted(examples - offered)

@@ -9,7 +9,7 @@ import typer
 from lobster.config import provider_setup
 from lobster.config.constants import VALID_PROVIDERS
 from lobster.config.global_config import GlobalProviderConfig
-from lobster.config.providers import get_provider
+from lobster.config.providers import get_provider, ollama_cloud_provider
 from lobster.config.providers.ollama_cloud_provider import OllamaCloudProvider
 from lobster.config.workspace_config import WorkspaceProviderConfig
 
@@ -42,38 +42,76 @@ def test_configuration(monkeypatch, key, expected):
     p = get_provider("ollama-cloud")
     assert p.is_configured() == expected
     assert p.is_available() == expected
-    assert p.get_default_model() == "glm-5.2"
+    assert p.get_default_model() == "glm-5.3"
     assert provider_setup.create_ollama_cloud_config(key).success == expected
 
 
+def show(context):
+    return reply(
+        {"model_info": {"general.architecture": "x", "x.context_length": context}}
+    )
+
+
+@patch("requests.post")
 @patch("requests.get")
-def test_discovery_metadata_filter_cache(get):
-    get.side_effect = [
-        reply(
-            tags(
-                model(),
-                model(),
-                model("new-model"),
-                model("clef", ["decision"]),
-                None,
-                model("bad name"),
-            )
-        ),
-        reply({"models": [{"slug": "glm-5.2", "context_window": 1000000}]}),
-    ]
+def test_discovery_metadata_filter_cache(get, post):
+    get.return_value = reply(
+        tags(
+            model(),
+            model(),
+            model("new-model"),
+            model("clef", ["decision"]),
+            None,
+            model("bad name"),
+        )
+    )
+    post.return_value = show(262144)
     p = OllamaCloudProvider()
     rows = p.list_models()
     assert [m.name for m in rows] == ["glm-5.2", "new-model"]
-    assert rows[0].context_window == 1000000
+    assert rows[0].context_window == 1_048_576
     assert rows[0].input_cost_per_million > 0
     assert rows[1].input_cost_per_million is None
-    assert rows[1].context_window == 8192
+    # A model missing from _CONTEXT gets the context /api/show reports, once per process.
+    assert rows[1].context_window == 262144
     rows[0].name = "mutated"
     assert p.list_models()[0].name == "glm-5.2"
-    assert get.call_count == 2
-    assert all(
-        c.kwargs == {"timeout": 5, "allow_redirects": False} for c in get.call_args_list
-    )
+    assert get.call_count == 1
+    assert get.call_args.kwargs == {"timeout": 5, "allow_redirects": False}
+    assert post.call_count == 1
+    assert post.call_args.args == ("https://ollama.com/api/show",)
+    assert post.call_args.kwargs["json"] == {"model": "new-model"}
+    assert post.call_args.kwargs["allow_redirects"] is False
+    assert 0 < post.call_args.kwargs["timeout"] <= 5
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        requests.Timeout(),
+        reply({}, 500),
+        reply(None),
+        reply({"model_info": None}),
+        show(0),
+    ],
+)
+@patch("requests.post")
+@patch("requests.get")
+def test_context_lookup_failure_keeps_the_fallback_window(get, post, outcome):
+    get.return_value = reply(tags(model("brand-new")))
+    post.side_effect = [outcome]
+    rows = OllamaCloudProvider().list_models()
+    assert [(m.name, m.context_window) for m in rows] == [("brand-new", 8192)]
+
+
+@patch("requests.post")
+@patch("requests.get")
+def test_context_lookups_share_one_deadline(get, post, monkeypatch):
+    monkeypatch.setattr(ollama_cloud_provider, "_SHOW_DEADLINE", 0)
+    get.return_value = reply(tags(model("brand-new"), model("other-new")))
+    rows = OllamaCloudProvider().list_models()
+    assert {m.context_window for m in rows} == {8192}
+    post.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -84,7 +122,8 @@ def test_discovery_metadata_filter_cache(get):
 def test_bad_catalog_fallback(get, payload):
     get.return_value = reply(payload)
     rows = OllamaCloudProvider().list_models()
-    assert [m.name for m in rows] == ["glm-5.2", "gpt-oss:120b", "gpt-oss:20b"]
+    assert rows[0].name == "glm-5.3"
+    assert {m.name for m in rows} == set(ollama_cloud_provider._PRICING)
     assert sum(m.is_default for m in rows) == 1
 
 
@@ -95,15 +134,18 @@ def test_http_failure(get, status):
     assert OllamaCloudProvider().list_models()[0].is_default
 
 
+@patch("requests.post", side_effect=requests.Timeout())
 @patch("requests.get")
-def test_metadata_failure_preserves_catalog(get):
-    get.side_effect = [reply(tags(model("brand-new"))), requests.Timeout()]
+def test_metadata_failure_preserves_catalog(get, post):
+    get.return_value = reply(tags(model("brand-new")))
     assert OllamaCloudProvider().list_models()[0].name == "brand-new"
 
 
 @patch("requests.get", side_effect=requests.Timeout())
 def test_timeout_fallback(get):
-    assert len(OllamaCloudProvider().list_models()) == 3
+    assert len(OllamaCloudProvider().list_models()) == len(
+        ollama_cloud_provider._PRICING
+    )
 
 
 @patch("langchain_openai.ChatOpenAI")

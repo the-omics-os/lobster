@@ -12,7 +12,7 @@ Run Lobster as a machine interface for other programs (NDJSON on stdin and stdou
   - `workspace` (path, optional) - Workspace directory. Can also be set via LOBSTER_WORKSPACE env var. Default: ./.lobster_workspace
   - `session-id` (string, optional) - Session ID to continue (use 'latest' for most recent session in workspace)
   - `provider` (string, optional) - LLM provider to use (anthropic, bedrock, ollama, gemini, azure, openai, openrouter, nebius, ollama-cloud, omics-os). Overrides auto-detection.
-  - `model` (string, optional) - Model to use (e.g., claude-4-sonnet, llama3:70b-instruct, mixtral:8x7b). Overrides configuration.
+  - `model` (string, optional) - Model to use (e.g., claude-sonnet-5-5, gpt-6.2-sol, glm-5.3). Overrides configuration.
 
 ### `lobster agents info`
 
@@ -69,7 +69,7 @@ Start an interactive chat session with the multi-agent system.
   - `debug` (boolean, optional) - Enable debug mode with enhanced error reporting
   - `profile-timings` (boolean, optional) - Enable timing diagnostics for data manager operations
   - `provider` (string, optional) - LLM provider to use (anthropic, bedrock, ollama, gemini, azure, openai, openrouter, nebius, ollama-cloud, omics-os). Overrides auto-detection.
-  - `model` (string, optional) - Model to use (e.g., claude-4-sonnet, llama3:70b-instruct, mixtral:8x7b). Overrides configuration.
+  - `model` (string, optional) - Model to use (e.g., claude-sonnet-5-5, gpt-6.2-sol, glm-5.3). Overrides configuration.
   - `no-intro` (boolean, optional) - Disable the Go TUI inline intro animation (useful for automation and PTY capture).
   - `stream` (boolean, optional) - Enable real-time text streaming (default: on)
   - `ui` (string, optional) - UI mode: auto (Go TUI, then classic), go (Go TUI), classic (Rich terminal)
