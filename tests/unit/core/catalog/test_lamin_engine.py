@@ -9,7 +9,7 @@ import importlib.util
 import json
 import os
 import re
-import subprocess
+import subprocess  # nosec B404 # the scenarios run as child processes
 import sys
 import textwrap
 from pathlib import Path
@@ -77,7 +77,7 @@ def _run(
     env = _isolated_env(tmp_path, env_extra, drop_enable)
     cwd = Path(cwd or tmp_path / "cwd")
     cwd.mkdir(exist_ok=True)
-    proc = subprocess.run(
+    proc = subprocess.run(  # nosec B603 # fixed interpreter and test code, no shell
         [sys.executable, "-c", PRELUDE + textwrap.dedent(code)],
         cwd=cwd,
         env=env,
@@ -2048,7 +2048,7 @@ def test_stdout_clean_with_catalog(tmp_path):
     env = _isolated_env(tmp_path, {}, False)
     cwd = tmp_path / "cwd"
     cwd.mkdir()
-    proc = subprocess.run(
+    proc = subprocess.run(  # nosec B603 # fixed interpreter and test code, no shell
         [
             sys.executable,
             "-c",
@@ -2702,17 +2702,17 @@ SECRET_LOGS = {
     "openrouter": "sk-" + "or-v1-abcdefghijklmnopqrstuvwx",
     "aws_sts": "ASIA" + "ABCDEFGHIJKLMNOP",
     "slack": "xox" + "b-1234567890-abcdefghij",
-    "aws_secret_name": "AWS_SECRET_ACCESS_KEY=abcdefghijklmnopqrstuvwx",
-    "secret_key": 'secret_key: "abcdefghijklmnop"',
+    "aws_secret_name": "AWS_SECRET_ACCESS_KEY=abcdefghijklmnopqrstuvwx",  # nosec B105 # fake secret for the scan test
+    "secret_key": 'secret_key: "abcdefghijklmnop"',  # nosec B105 # fake secret for the scan test
     "header_name": "x-api-key: abcdefghijklmnop",
-    "access_token": '"access_token": "abcdefghijklmnop"',
+    "access_token": '"access_token": "abcdefghijklmnop"',  # nosec B105 # fake secret for the scan test
     "plural_tokens": "tokens=abcdefghijklmnop",
     "upper_case": "API_KEY=abcdefghijklmnop and PASSWORD=hunter2hunter2hunter2",
 }
 CLEAN_LOGS = {
     "hash": "sha256 " + "0123456789abcdef" * 4,  # a 64-hex hash alone is no secret
-    "token_counts": 'max_tokens: 4096 and "tokens": 4096 and token_count: 123',
-    "password_column": "password_column: user_password_col",
+    "token_counts": 'max_tokens: 4096 and "tokens": 4096 and token_count: 123',  # nosec B105 # harmless text for the scan test
+    "password_column": "password_column: user_password_col",  # nosec B105 # harmless text for the scan test
     # One benign string per newer pattern: the name or prefix without a token.
     "asia_in_prose": "the ASIA region and ASIAN markets; ASIA-PACIFIC",
     "xox_in_words": "xox and xoxo, a boxoxen, xoxb-123 is too short",
@@ -2720,7 +2720,7 @@ CLEAN_LOGS = {
     # ``sk-`` inside a word is no key: slugs of papers, tasks and disks.
     "sk_inside_words": "risk-adjusted-return-series-v2, task-based-workflow-model-v3, "
     "disk-backed-store-of-large-matrices, task-ant-colony",
-    "secret_key_in_prose": "pass secret_key as an argument; secret_key: see docs",
+    "secret_key_in_prose": "pass secret_key as an argument; secret_key: see docs",  # nosec B105 # harmless text for the scan test
     "header_name_only": "send the x-api-key header; x-api-key: required",
     "name_without_value": "set AWS_SECRET_ACCESS_KEY in the environment; tokens: none",
     # Short or spaced passwords stay out: a deliberate limit of the scan.
@@ -2853,7 +2853,7 @@ def test_a_notebook_that_looks_like_it_holds_a_secret_is_not_registered(tmp_path
     """
     clean = {
         **CLEAN_LOGS,
-        "token_in_prose": "A token is one unit of text; the model reads tokens: "
+        "token_in_prose": "A token is one unit of text; the model reads tokens: "  # nosec B105 # harmless text for the scan test
         "words and pieces of words.",
     }
     texts = {**SECRET_LOGS, **clean}
@@ -3197,8 +3197,8 @@ def test_an_instance_not_set_up_here_says_so_offline(tmp_path):
     assert r["net"] == []
 
 
-def test_a_named_instance_with_remote_storage_is_refused(tmp_path):
-    """Only local instance storage is supported: a remote one is refused, offline."""
+def test_a_named_instance_on_storage_lobster_cannot_write_is_refused(tmp_path):
+    """Local, S3 and GCS storage are recorded into; another kind is refused, offline."""
     inst = tmp_path / "inst"
     _run(
         f"""
@@ -3215,10 +3215,10 @@ def test_a_named_instance_with_remote_storage_is_refused(tmp_path):
         from lobster.core.catalog import factory
         connect = lamindb_setup.connect
 
-        def connect_remote(*args, **kwargs):  # connected: storage reads as s3://
+        def connect_remote(*args, **kwargs):  # connected: storage reads as hf://
             connect(*args, **kwargs)
-            StorageSettings.type = property(lambda self: "s3")
-            StorageSettings.root = property(lambda self: "s3://lobster-test/inst")
+            StorageSettings.type = property(lambda self: "hf")
+            StorageSettings.root = property(lambda self: "hf://datasets/lobster/inst")
 
         lamindb_setup.connect = connect_remote
         ws = Path(os.environ["WS"]).resolve()
@@ -3244,8 +3244,10 @@ def test_a_named_instance_with_remote_storage_is_refused(tmp_path):
         },
     )
     assert r["degraded"]
-    assert "records only into local storage; the LaminDB instance " in r["reason"]
-    assert "anonymous/remote is remote (s3://lobster-test/inst)" in r["reason"]
+    assert (
+        "the LaminDB instance anonymous/remote keeps its files on hf://, which "
+        "Lobster does not record into" in r["reason"]
+    )
     assert r["stray"] == [] and r["net"] == []
 
 
@@ -3260,10 +3262,10 @@ def test_an_instance_whose_settings_name_remote_storage_is_refused_offline(tmp_p
         settings = Path(os.environ["HOME"]) / ".lamin" / "instance--anonymous--cloudy.env"
         text = settings.read_text().replace(
             "lamindb_instance_storage_root={inst.resolve()}",
-            "lamindb_instance_storage_root=s3://lobster-test/inst",
+            "lamindb_instance_storage_root=hf://datasets/lobster/inst",
         )
         settings.write_text(text)
-        emit(edited="s3://lobster-test/inst" in settings.read_text())
+        emit(edited="hf://datasets/lobster/inst" in settings.read_text())
         """,
         tmp_path,
     )
@@ -3294,8 +3296,10 @@ def test_an_instance_whose_settings_name_remote_storage_is_refused_offline(tmp_p
         },
     )
     assert r["degraded"] and r["ref"]
-    assert "records only into local storage; the LaminDB instance " in r["reason"]
-    assert "anonymous/cloudy is remote (s3://lobster-test/inst)" in r["reason"]
+    assert (
+        "the LaminDB instance anonymous/cloudy keeps its files on hf://, which "
+        "Lobster does not record into" in r["reason"]
+    )
     assert r["stray"] == [] and r["net"] == []
 
 

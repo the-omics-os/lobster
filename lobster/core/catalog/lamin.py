@@ -24,12 +24,16 @@ Two modes:
   nothing (or put back a copy that left the storage). The workspace file is not changed.
   A run's environment (package names and versions) and step log are copied into the
   same storage, at ``<storage root>/lobster/<workspace id>/environments/`` and
-  ``.../reports/``; ``INSTANCE_ENVIRONMENT`` below switches the environment off. Only an
-  instance with local storage is supported. For a local instance this needs no
-  server; LaminDB itself may contact Lamin's servers for a hub-registered one, and,
-  as for any of its users, creates ``~/.lamin`` and may rewrite the instance's
-  branch marker there. Two processes saving the same new bytes at once may each
-  make a copy and a record; both hold those bytes.
+  ``.../reports/``; ``INSTANCE_ENVIRONMENT`` below switches the environment off. The
+  storage may be a local folder, or S3 or GCS with ``s3fs`` or ``gcsfs`` installed:
+  a copy there is uploaded straight to its final key, which an object store shows
+  only once complete. An instance that is not set up on this machine is refused
+  before LaminDB is asked about it. For a local instance on local storage this needs
+  no server; LaminDB itself contacts Lamin's servers to connect to an instance
+  registered there (as every instance with S3 or GCS storage is), and for credentials
+  when its storage is on AWS S3, and, as for any of its users, creates ``~/.lamin``
+  and may rewrite the instance's branch marker there. Two processes saving the same
+  new bytes at once may each make a copy and a record; both hold those bytes.
 
 The mapping (one Transform per Lobster version, one Run per session or command,
 one Artifact version per explicit save, and per Run its environment, one hidden
@@ -55,6 +59,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import importlib.util
 import json
 import logging
 import os
@@ -225,7 +230,11 @@ class LaminCatalog:
         import lamindb as ln  # after connect: lamindb binds to the connected instance
 
         self.ln = ln
-        self._storage_root = Path(str(self._setup.settings.instance.storage.root))
+        storage = self._setup.settings.instance.storage
+        # A named instance may keep its files on S3 or GCS: the root then stays
+        # LaminDB's UPath, and the file operations below take their remote branch.
+        self._remote = self.mode == "instance" and storage.type != "local"
+        self._storage_root = storage.root if self._remote else Path(str(storage.root))
 
     # -- connection --------------------------------------------------------------
 
@@ -289,18 +298,26 @@ class LaminCatalog:
 
         _log_to_stderr(lamindb_setup)
         self._setup = lamindb_setup
+        from lamindb_setup.core._settings_store import instance_settings_file
+
         owner, _, name = instance.rpartition("/")
-        root = _stored_storage_root(owner, name) if owner and name else None
-        if root is not None and _is_remote_root(root):
-            # Refused before connect, which would reach the remote storage first.
-            raise CatalogUnavailable(_remote_storage_reason(instance, root))
+        if owner and name:
+            if not instance_settings_file(name, owner).is_file():
+                # Connecting would ask Lamin's servers where the instance is.
+                raise CatalogUnavailable(
+                    f"the LaminDB instance {instance} is not set up on this machine; "
+                    f"run `lamin connect {instance}` first"
+                )
+            root = _stored_storage_root(owner, name)
+            # Checked before connect, which reaches the storage first.
+            problem = None if root is None else _remote_root_problem(instance, root)
+            if problem is not None:
+                raise CatalogUnavailable(problem)
         try:
             lamindb_setup.connect(instance, _write_settings=False)
         except Exception as exc:
-            from lamindb_setup.core._settings_store import instance_settings_file
-
-            if owner and name and not instance_settings_file(name, owner).is_file():
-                # LaminDB then needs (anonymous: cannot use) Lamin's servers.
+            if not (owner and name):
+                # A name without its owner: LaminDB looked for it on Lamin's servers.
                 raise CatalogUnavailable(
                     f"the LaminDB instance {instance} is not set up on this machine "
                     f"({type(exc).__name__})"
@@ -308,9 +325,9 @@ class LaminCatalog:
             raise
         isettings = lamindb_setup.settings.instance
         if isettings.storage.type != "local":
-            raise CatalogUnavailable(
-                _remote_storage_reason(isettings.slug, isettings.storage.root)
-            )
+            problem = _remote_root_problem(isettings.slug, str(isettings.storage.root))
+            if problem is not None:
+                raise CatalogUnavailable(problem)
         return isettings.slug
 
     # -- Catalog -----------------------------------------------------------------
@@ -483,33 +500,29 @@ class LaminCatalog:
         """Instance mode: copy the bytes into the instance's storage, register there."""
         ln = self.ln
         folder = self._storage_root / "lobster" / instance_name(self.home) / key
-        staged = None
         for _ in range(COPY_ATTEMPTS):
             current = _sha256(path)
             records = self._records_of_bytes(path, current)
-            record = next((r for r in records if Path(str(r.path)).is_file()), None)
+            record = next((r for r in records if self._file_of(r).is_file()), None)
             if record is not None:
                 break
-            # The bytes that are stored give the record and the copy's name: a file
-            # rewritten since it was read is copied again, with the hash of the copy.
-            staged = _staged_copy(path, folder, current)
-            if staged is not None:
+            # Recorded, but its copy left the instance's storage: the bytes go back
+            # there. The bytes that are stored give the record and the copy's name:
+            # a file rewritten since it was read is copied again, with the hash of
+            # the copy.
+            back = bool(records) and self._in_storage(self._file_of(records[0]))
+            copy = (
+                self._file_of(records[0]) if back else folder / (current + path.suffix)
+            )
+            if self._put(path, copy, current):
+                record = records[0] if back else None
                 break
         else:
             self._warn_once(
                 "%s changed while it was being copied; it is not recorded.", key
             )
             return None
-        if record is None and records:
-            # Recorded, but its copy left the instance's storage: put the bytes back.
-            stored = Path(str(records[0].path))
-            if self._in_storage(stored):
-                stored.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(staged, stored)
-                record = records[0]
         if record is None:
-            copy = folder / (current + path.suffix)
-            os.replace(staged, copy)
 
             def build(skip_hash_lookup: bool):
                 return ln.Artifact(
@@ -544,10 +557,29 @@ class LaminCatalog:
         return ArtifactRef(
             uid=artifact.uid,
             key=artifact.key,
-            path=Path(str(artifact.path)),
+            path=self._file_of(artifact),
             version=artifact.version,
             existing=existing,
         )
+
+    def _put(self, source: Path, target: Any, sha256: str) -> bool:
+        """Copy ``source`` to ``target`` whole; False when the copy's bytes are not ``sha256``.
+
+        A local copy is staged and checked first. An object store shows an object
+        only once it is complete, so a remote copy is uploaded straight to ``target``
+        and checked without reading it back: its size, and the source hashed again.
+        """
+        if not self._remote:
+            staged = _staged_copy(source, target.parent, sha256)
+            if staged is None:
+                return False
+            os.replace(staged, target)
+            return True
+        target.upload_from(source, print_progress=False)
+        if target.stat().st_size == source.stat().st_size and _sha256(source) == sha256:
+            return True
+        target.unlink(missing_ok=True)  # other bytes under this hash's name
+        return False
 
     def note_unrecorded(self, path: Path) -> None:
         path = Path(path)
@@ -584,7 +616,7 @@ class LaminCatalog:
         return ArtifactRef(
             uid=artifact.uid,
             key=artifact.key,
-            path=Path(str(artifact.path)),
+            path=self._file_of(artifact),
             version=artifact.version,
             existing=True,
         )
@@ -1058,7 +1090,7 @@ class LaminCatalog:
             if record is not None:
                 # Its own file, which another workspace on the same instance may
                 # have written: no second copy without a record.
-                path = Path(str(record.path))
+                path = self._file_of(record)
                 if not self._in_storage(path):
                     raise ValueError(
                         f"the record's file is outside the storage: {path}"
@@ -1155,16 +1187,26 @@ class LaminCatalog:
         return self._storage_root / "lobster" / instance_name(self.home) / subdir
 
     def _storage_key(self, path: Path) -> Optional[str]:
+        if self._remote:
+            root = str(self._storage_root).rstrip("/") + "/"
+            text = str(path)
+            return text[len(root) :] if text.startswith(root) else None
         try:
             return path.resolve().relative_to(self._storage_root.resolve()).as_posix()
         except ValueError:
             return None
 
     def _in_storage(self, path: Path) -> bool:
-        """Whether ``path`` is a local file path inside this instance's storage."""
+        """Whether ``path`` is a file path inside this instance's storage."""
+        if self._remote:
+            return self._storage_key(path) is not None
         return path.is_absolute() and path.resolve().is_relative_to(
             self._storage_root.resolve()
         )
+
+    def _file_of(self, record: Any) -> Any:
+        """The file a record points at: a local path, or LaminDB's UPath of an object."""
+        return record.path if self._remote else Path(str(record.path))
 
     def _records_at(self, path: Path):
         """Artifacts whose file is ``path`` in this instance's storage, newest first."""
@@ -1192,9 +1234,12 @@ class LaminCatalog:
         """
         from django.db.models import Q
 
-        candidates = self._files().filter(
-            Q(hash=_lamin_hash(path)) | Q(hash=_own_hash(sha256))
-        )
+        query = Q(hash=_lamin_hash(path)) | Q(hash=_own_hash(sha256))
+        if self._remote:
+            # LaminDB hashes an object by its ETag, which for a large file is not the
+            # local file's hash: the SHA-256 this engine recorded finds it.
+            query |= Q(extra_data__lobster__sha256=sha256)
+        candidates = self._files().filter(query)
         return [
             r for r in candidates.order_by("-created_at") if _holds_sha(r, path, sha256)
         ]
@@ -1421,6 +1466,8 @@ class LaminCatalog:
 
     def _stored_path(self, artifact: Any) -> Path:
         """Where the record says its file is (``artifact.path`` may name the new file)."""
+        if self._remote:
+            return artifact.path  # an instance's records are saved: the object
         from lamindb.core.storage.paths import auto_storage_key_from_artifact
 
         return Path(str(artifact.storage.root)) / auto_storage_key_from_artifact(
@@ -1524,11 +1571,26 @@ def _run_row(run: Any) -> Dict[str, Any]:
     }
 
 
-def _remote_storage_reason(slug: str, root: Any) -> str:
-    return (
-        f"this release records only into local storage; the LaminDB "
-        f"instance {slug} is remote ({root})"
-    )
+# The fsspec package each remote storage protocol needs. Not a lobster-ai extra:
+# installing s3fs moves boto3, which Bedrock users rely on.
+_REMOTE_PACKAGES = {"s3": "s3fs", "gs": "gcsfs"}
+
+
+def _remote_root_problem(slug: str, root: str) -> Optional[str]:
+    """Why the instance ``slug`` with storage ``root`` cannot be recorded into, or None."""
+    if not _is_remote_root(root):
+        return None
+    text = root.strip().lower()
+    scheme = "s3" if text.startswith("create-s3") else text.partition("://")[0]
+    package = _REMOTE_PACKAGES.get(scheme)
+    if package is None:
+        return (
+            f"the LaminDB instance {slug} keeps its files on {scheme}://, "
+            "which Lobster does not record into"
+        )
+    if importlib.util.find_spec(package) is None:
+        return f"install {package} next to lobster-ai[lamin] to record into {slug}"
+    return None
 
 
 def _stored_storage_root(owner: str, name: str) -> Optional[str]:
@@ -1581,8 +1643,11 @@ def _staged_copy(source: Path, folder: Path, sha256: str) -> Optional[Path]:
     return None
 
 
-def _write_whole(target: Path, data: bytes) -> None:
+def _write_whole(target: Any, data: bytes) -> None:
     """Write ``data`` to ``target`` whole or not at all."""
+    if not isinstance(target, Path):  # an object store shows an object once complete
+        target.write_bytes(data)
+        return
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
         dir=target.parent, prefix=f".{target.name}.", suffix=".partial", delete=False

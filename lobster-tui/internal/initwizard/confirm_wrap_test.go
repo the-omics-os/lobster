@@ -18,7 +18,7 @@ func assertFits(t *testing.T, view string, width int) {
 		}
 	}
 	flat := strings.Join(strings.Fields(ansi.Strip(view)), " ")
-	if !strings.Contains(flat, "not set up on this machine.") {
+	if !strings.Contains(flat, "every instance with S3 storage is.") {
 		t.Fatalf("the end of the LaminDB question is missing: %q", flat)
 	}
 }

@@ -289,6 +289,8 @@ class ThreadedCatalog:
         # used on the worker only.
         self._hold_handle: Any = None
         self._hold_count = 0
+        # Registrations that have not finished: one running at exit is not recorded.
+        self._saving: set = set()
         self._exit_lock = threading.RLock()  # a Ctrl-C handler may re-enter
         self._worker = _Worker(name="lobster-catalog", on_exit=self._drop_hold)
         self._worker.submit(lambda: self._build(engine_factory))
@@ -457,6 +459,7 @@ class ThreadedCatalog:
             future = self._worker.submit(end)
         except RuntimeError:
             return None  # stopped: the worker let the lock go when it stopped
+        self._track_saving(future)
         try:
             return future.result(timeout=min(self._timeout, REGISTER_WAIT_S))
         except FutureTimeout:  # it finishes in the background, then lets go
@@ -702,7 +705,27 @@ class ThreadedCatalog:
             self.end_run(status, report, None, reason, timeout=timeout)
             if starting and wait_for_build:
                 self._wait_for_worker(deadline)
+        with self._state_lock:  # counted once: a later end finds none
+            saving = sum(not future.done() for future in self._saving)
+            self._saving.clear()
+        if saving:
+            logger.warning(
+                "Catalog: %d saved file%s still being recorded at exit and %s not in "
+                "the catalog.",
+                saving,
+                " was" if saving == 1 else "s were",
+                "is" if saving == 1 else "are",
+            )
         self._worker.stop()
+
+    def _track_saving(self, future: Future) -> None:
+        with self._state_lock:
+            self._saving.add(future)
+        future.add_done_callback(self._untrack_saving)
+
+    def _untrack_saving(self, future: Future) -> None:
+        with self._state_lock:
+            self._saving.discard(future)
 
     def _wait_for_worker(self, deadline: float) -> None:
         """Wait until the calls queued behind a still-running build have run.
@@ -801,6 +824,8 @@ class ThreadedCatalog:
             future = self._worker.submit(body)
         except RuntimeError:
             return default
+        if op == "register_artifact":
+            self._track_saving(future)
         if not wait:
             future.add_done_callback(lambda done: self._observe(op, done))
             return default

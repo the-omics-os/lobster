@@ -293,10 +293,10 @@ const laminText = "Record what Lobster does in a LaminDB catalog? Datasets saved
 	"hashes; `lobster lamin ls` lists them. The catalog lives in the workspace, " +
 	"works offline and contacts no server. Optional; needs lobster-ai[lamin]. " +
 	"If you later point Lobster at a LaminDB instance of your own (`lobster " +
-	"lamin use`), saved files are copied into that instance's storage (local " +
-	"storage only), and LaminDB contacts Lamin's servers (lamin.ai) only if the " +
-	"instance is registered there, or to look up an instance that is not set " +
-	"up on this machine."
+	"lamin use`), saved files are copied into that instance's storage (a local " +
+	"folder, or S3 with s3fs installed), and LaminDB contacts Lamin's servers " +
+	"(lamin.ai) only if the instance is registered there, as every instance " +
+	"with S3 storage is."
 
 // initLanguages are shown in their own language and never translated.
 var initLanguages = []singleSelectItem{

@@ -86,7 +86,8 @@ def test_use_writes_the_instance_to_the_workspace(ws, target, slug):
     assert (
         "Lamin's servers (lamin.ai) only if the instance is registered" in result.output
     )
-    assert "to look up an instance that is not set up on this machine" in result.output
+    assert "as every instance with S3 storage is" in result.output
+    assert "to look up an instance" not in result.output
 
 
 def test_use_a_local_instance_folder(ws, tmp_path):

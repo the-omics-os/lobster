@@ -269,10 +269,9 @@ def _build(workspace: Path, config: CatalogConfig) -> Catalog:
     else:
         logger.warning(
             "The LaminDB catalog records this session in the instance '%s' (setting "
-            "from %s). Saved files are copied into that instance's storage (local "
-            "storage only). LaminDB contacts Lamin's servers (lamin.ai) only if the "
-            "instance is registered there, or to look up an instance that is not set "
-            "up on this machine.",
+            "from %s). Saved files are copied into that instance's storage. LaminDB "
+            "contacts Lamin's servers (lamin.ai) only if the instance is registered "
+            "there, as every instance with S3 storage is.",
             instance,
             config.instance_source or config.source,
         )

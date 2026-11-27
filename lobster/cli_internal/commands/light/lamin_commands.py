@@ -3,7 +3,7 @@
 Registration is light: LaminDB is imported only inside a command, and only when
 that command has to open a catalog. A named instance is opened only when the
 workspace is set to use one (`lamin use`), the same way recording opens it, so
-the same Lamin server contact applies; remote storage is refused before connecting.
+the same Lamin server contact applies.
 """
 
 from __future__ import annotations
@@ -99,10 +99,10 @@ def init_question() -> Tuple[str, str]:
         "hashes; `lobster lamin ls` lists them. The catalog lives in the workspace, "
         "works offline and contacts no server. Optional; needs lobster-ai[lamin]. "
         "If you later point Lobster at a LaminDB instance of your own (`lobster "
-        "lamin use`), saved files are copied into that instance's storage (local "
-        "storage only), and LaminDB contacts Lamin's servers (lamin.ai) only if the "
-        "instance is registered there, or to look up an instance that is not set "
-        "up on this machine."
+        "lamin use`), saved files are copied into that instance's storage (a local "
+        "folder, or S3 with s3fs installed), and LaminDB contacts Lamin's servers "
+        "(lamin.ai) only if the instance is registered there, as every instance "
+        "with S3 storage is."
     )
 
 
@@ -264,15 +264,15 @@ def overview(workspace: Path) -> Dict[str, Any]:
         except Exception as exc:  # status never fails on a damaged catalog
             info["problem"] = _problem(exc)
         if engine is not None:
-            try:  # the files prune would remove: one function answers both
+            # The files prune would remove: one function answers both. On a failure
+            # the size stays unknown; the rest of the status stands.
+            with contextlib.suppress(Exception):
                 with contextlib.redirect_stdout(sys.stderr):
                     kept = engine.kept_versions()
                 info["versions"] = {
                     "files": len(kept),
                     "bytes": sum(row["bytes"] for row in kept),
                 }
-            except Exception:
-                pass  # the size stays unknown; the rest of the status stands
     return info
 
 
@@ -304,12 +304,14 @@ def status_cmd(
                 instance=info["instance"]
             )
         )
+        if info.get("location"):
+            typer.echo(h("Storage: {location}").format(location=info["location"]))
         typer.echo(
             h(
-                "Saved files are copied into that instance's storage (local storage "
-                "only). LaminDB contacts Lamin's servers (lamin.ai) only if the "
-                "instance is registered there, or to look up an instance that is not "
-                "set up on this machine. Browse it with LaminDB's own tools."
+                "Saved files are copied into that instance's storage (a local folder, "
+                "or S3 with s3fs installed). LaminDB contacts Lamin's servers "
+                "(lamin.ai) only if the instance is registered there, as every "
+                "instance with S3 storage is. Browse it with LaminDB's own tools."
             )
         )
     elif info["project"]:
@@ -606,10 +608,10 @@ def use_cmd(
     )
     typer.echo(
         h(
-            "Saved files are copied into that instance's storage (local storage "
-            "only). LaminDB contacts Lamin's servers (lamin.ai) only if the "
-            "instance is registered there, or to look up an instance that is not "
-            "set up on this machine."
+            "Saved files are copied into that instance's storage (a local folder, "
+            "or S3 with s3fs installed). LaminDB contacts Lamin's servers "
+            "(lamin.ai) only if the instance is registered there, as every "
+            "instance with S3 storage is."
         )
     )
 

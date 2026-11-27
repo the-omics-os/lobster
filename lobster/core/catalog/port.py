@@ -40,7 +40,8 @@ class SessionInfo:
 class ArtifactRef:
     """A file recorded in the catalog.
 
-    ``path`` is the file the record points at. ``existing`` is True when identical
+    ``path`` is the file the record points at (for an instance whose storage is on
+    S3 or GCS, LaminDB's UPath of the object). ``existing`` is True when identical
     content was already recorded under the key: no new version was created and
     ``path`` is that earlier version's file.
     """
