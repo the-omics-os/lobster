@@ -1162,6 +1162,7 @@ def create_bioinformatics_graph(
         config=supervisor_config,
         active_agents=supervisor_accessible_names,
         interactive=interactive,
+        tool_names=[t.name for t in all_supervisor_tools],
     )
 
     # ==========================================================================

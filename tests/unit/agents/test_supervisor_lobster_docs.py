@@ -80,11 +80,6 @@ def test_the_docs_tool_answers_a_lamindb_question_in_the_real_graph(lamin_turn):
     assert "lobster lamin init" in tool_messages[0].content
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="The rule to read the docs first lands with the supervisor prompt "
-    "change (feature/supervisor-self-knowledge-133), which flips this test.",
-)
 def test_the_supervisor_prompt_sends_lobster_questions_to_the_docs(lamin_turn):
     system = lamin_turn[0][0]
     assert system.type == "system"
