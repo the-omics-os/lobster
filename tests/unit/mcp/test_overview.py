@@ -8,7 +8,7 @@ does not do. Read again on every call; nothing of the engine is imported.
 from __future__ import annotations
 
 import json
-import subprocess
+import subprocess  # nosec B404 # the test runs a child process
 import sys
 
 import pytest
@@ -27,7 +27,7 @@ pytestmark = pytest.mark.no_auto_config
 EXE = "/opt/lobster env/bin/lobster"  # a path with a space: printed quoted
 SHOWN = "'/opt/lobster env/bin/lobster'"
 KEY = "OLLAMA_API_KEY"
-SECRET = "sk-overview-0123456789"
+SECRET = "sk-overview-0123456789"  # nosec B105 # fake key for the test
 INSTALLED = {"research_agent", "data_expert_agent", "transcriptomics_expert"}
 
 
@@ -310,7 +310,7 @@ def test_the_overview_imports_nothing_of_the_engine(project):
         " 'lobster.core.component_registry', 'lobster.cli_internal.commands.heavy')))\n"
         "print(','.join(heavy))\n"
     )
-    done = subprocess.run(
+    done = subprocess.run(  # nosec B603 # fixed argv from the test, no shell
         [sys.executable, "-c", code], capture_output=True, text=True, timeout=120
     )
     assert done.returncode == 0, done.stderr

@@ -6,7 +6,7 @@ running init got a configured workspace without its analysis packages.
 
 import importlib.util
 import re
-import subprocess
+import subprocess  # nosec B404 # only CompletedProcess for fakes; runs nothing
 import sys
 from pathlib import Path
 from types import SimpleNamespace

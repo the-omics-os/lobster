@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 import shlex
-import subprocess
+import subprocess  # nosec B404 # only list2cmdline, to quote a command
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple

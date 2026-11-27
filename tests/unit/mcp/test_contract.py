@@ -12,7 +12,7 @@ import ast
 import json
 import queue
 import re
-import subprocess
+import subprocess  # nosec B404 # the test runs a child process
 import sys
 import threading
 import time
@@ -42,7 +42,7 @@ class Host:
     """A minimal MCP client: newline-delimited JSON-RPC over the child's pipes."""
 
     def __init__(self, argv=(sys.executable, "-c", _SERVER)):
-        self.proc = subprocess.Popen(
+        self.proc = subprocess.Popen(  # nosec B603 # fixed argv from the test, no shell
             list(argv),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -651,7 +651,7 @@ def test_lobster_mcp_stdio_command_answers_initialize():
 
 
 def test_lobster_mcp_without_stdio_exits_non_zero():
-    result = subprocess.run(
+    result = subprocess.run(  # nosec B603 # fixed argv from the test, no shell
         [sys.executable, "-m", "lobster", "mcp"],
         capture_output=True,
         text=True,

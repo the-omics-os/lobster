@@ -123,7 +123,7 @@ def _detect_existing_state() -> dict:
         "has_cloud_credentials": False,
         "cloud_user_email": None,
         "cloud_tier": None,
-        "cloud_token_expired": None,
+        "cloud_token_expired": None,  # nosec B105 # protocol field name, not a password
         "has_local_env": False,
         "current_provider": None,
         "current_profile": None,

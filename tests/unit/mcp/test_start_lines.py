@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import os
 import shlex
-import subprocess
+import subprocess  # nosec B404 # the test runs a child process
 import sys
 from pathlib import Path
 
@@ -89,7 +89,7 @@ def test_the_printed_line_run_without_a_terminal_makes_the_project(
     # that sets XDG_CONFIG_HOME (GitHub's Ubuntu images do).
     home = tmp_path / "home"
     env = {**os.environ, "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config")}
-    done = subprocess.run(
+    done = subprocess.run(  # nosec B603 # fixed argv from the test, no shell
         [sys.executable, "-m", "lobster", *argv[1:]],
         stdin=subprocess.DEVNULL,
         capture_output=True,
