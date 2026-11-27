@@ -73,7 +73,7 @@ def test_a_logged_warning_keeps_the_extras(monkeypatch):
     console = _console()
     try:
         console_manager.LobsterConsoleManager._setup_logging(
-            types.SimpleNamespace(_console=console)
+            types.SimpleNamespace(_error_console=console)
         )
     finally:
         for name, level in levels.items():

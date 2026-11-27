@@ -204,8 +204,10 @@ class LobsterConsoleManager:
         log_level = log_level_map.get(log_level_name, logging.WARNING)
 
         # Configure rich handler for main logging
+        # Logs go to stderr: stdout is the command's output, which hosts and
+        # scripts parse (the --json commands, the init protocol).
         rich_handler = RichHandler(
-            console=self._console,
+            console=self._error_console,
             show_time=True,
             show_level=True,
             show_path=True,
