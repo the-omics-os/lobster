@@ -37,6 +37,14 @@ def dirs(monkeypatch, tmp_path):
         "LOBSTER_WORKSPACE",
     ):
         monkeypatch.delenv(name, raising=False)
+    # Every provider's key variables, from the list the no-setup refusal reads:
+    # a key in the developer's shell must not change what these tests see.
+    from lobster.cli_internal.provider_hint import key_variables
+    from lobster.config.constants import VALID_PROVIDERS
+
+    for provider in VALID_PROVIDERS:
+        for name in key_variables(provider):
+            monkeypatch.delenv(name, raising=False)
     return work
 
 
