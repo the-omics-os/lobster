@@ -15,7 +15,10 @@ import time
 import pytest
 
 CHAT_CHILD = textwrap.dedent("""
-    import atexit, io, sys, time
+    import atexit, io, signal, sys, time
+    # A launcher started in the background (cmd &, nohup) hands its children
+    # SIGINT ignored, and Python then keeps it ignored; start as a terminal does.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     from pathlib import Path
     from types import SimpleNamespace
     from rich.console import Console

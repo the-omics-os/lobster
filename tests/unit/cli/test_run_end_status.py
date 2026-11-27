@@ -1052,7 +1052,10 @@ def test_the_hard_exit_exits_even_when_ending_the_run_fails(monkeypatch):
 
 
 CTRL_C_CHILD = textwrap.dedent("""
-    import atexit, sys, time
+    import atexit, signal, sys, time
+    # A launcher started in the background (cmd &, nohup) hands its children
+    # SIGINT ignored, and Python then keeps it ignored; start as a terminal does.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     from pathlib import Path
     from types import SimpleNamespace
     from lobster.cli_internal.commands.heavy import query_commands
