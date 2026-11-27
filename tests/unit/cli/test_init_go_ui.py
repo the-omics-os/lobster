@@ -436,6 +436,26 @@ def test_model_catalog_lists_what_lobster_config_lists(monkeypatch):
     json.dumps(catalog)
 
 
+def test_model_catalog_offers_openrouters_curated_models(monkeypatch):
+    """OpenRouter has no KNOWN_MODELS; its curated, offline list is offered."""
+    from lobster.config.providers.ollama_cloud_provider import OllamaCloudProvider
+    from lobster.config.providers.openrouter_provider import OpenRouterProvider
+    from lobster.ui.wizard.manifest import model_catalog
+
+    monkeypatch.setattr(OllamaCloudProvider, "list_models", lambda self: [])
+    monkeypatch.setattr(
+        OpenRouterProvider, "list_models", lambda self: pytest.fail("network")
+    )
+
+    catalog = model_catalog()
+
+    curated = OpenRouterProvider().static_models()
+    assert [m["name"] for m in catalog["openrouter"]] == [m.name for m in curated]
+    assert [m["name"] for m in catalog["openrouter"] if m["is_default"]] == [
+        OpenRouterProvider().get_default_model()
+    ]
+
+
 def test_go_fallback_offers_each_providers_python_default():
     """Without the Python list, the Go wizard offers one model per provider: the
     provider's own default, as Python names it."""

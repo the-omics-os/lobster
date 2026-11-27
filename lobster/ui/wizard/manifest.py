@@ -262,18 +262,23 @@ def build_init_manifest(detect_ollama: bool = True) -> WizardManifest:
         model_sel = _MODEL_SELECTION.get(name, "explicit")
         creds = _PROVIDER_CREDENTIALS.get(name, [])
 
-        # Get models from provider's KNOWN_MODELS
+        # Get models from provider's KNOWN_MODELS, or its curated offline list
+        # (OpenRouter's live catalog is too long to pick from)
         models: list[ModelDef] = []
         if model_sel == "explicit":
             provider = ProviderRegistry.get(name)
+            curated = getattr(provider, "static_models", None)
             if provider and (
-                name == "ollama-cloud" or hasattr(provider, "KNOWN_MODELS")
+                name == "ollama-cloud"
+                or hasattr(provider, "KNOWN_MODELS")
+                or callable(curated)
             ):
-                catalog = (
-                    provider.list_models()
-                    if name == "ollama-cloud"
-                    else provider.KNOWN_MODELS
-                )
+                if name == "ollama-cloud":
+                    catalog = provider.list_models()
+                elif hasattr(provider, "KNOWN_MODELS"):
+                    catalog = provider.KNOWN_MODELS
+                else:
+                    catalog = curated()
                 for mi in catalog:
                     models.append(
                         ModelDef(
