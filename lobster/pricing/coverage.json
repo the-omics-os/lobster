@@ -61,8 +61,8 @@
       "sources": [
         "openrouter_provider.py:_FALLBACK_MODELS"
       ],
-      "engine_models": 29,
-      "priced_by_snapshot": 15,
+      "engine_models": 28,
+      "priced_by_snapshot": 14,
       "priced_by_override": 14,
       "unpriced": []
     }
@@ -97,8 +97,8 @@
     ]
   },
   "totals": {
-    "engine_models": 120,
-    "priced": 120,
+    "engine_models": 119,
+    "priced": 119,
     "unpriced": 0
   }
 }

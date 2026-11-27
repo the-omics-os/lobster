@@ -322,16 +322,6 @@ _FALLBACK_MODELS: List[ModelInfo] = [
         output_cost_per_million=0.4,
     ),
     ModelInfo(
-        name="microsoft/phi-4",
-        display_name="Phi 4",
-        description="Via OpenRouter",
-        provider="openrouter",
-        context_window=16384,
-        is_default=False,
-        input_cost_per_million=0.07,
-        output_cost_per_million=0.14,
-    ),
-    ModelInfo(
         name="amazon/nova-pro-v1",
         display_name="Nova Pro 1.0",
         description="Via OpenRouter",

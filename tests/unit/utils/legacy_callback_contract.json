@@ -450,11 +450,6 @@
       "input_per_million": 0.35,
       "output_per_million": 1.0
     },
-    "microsoft/phi-4": {
-      "display_name": "Phi 4",
-      "input_per_million": 0.07,
-      "output_per_million": 0.14
-    },
     "mimo-v2.6-flash": {
       "display_name": "mimo-v2.6-flash",
       "input_per_million": 0.14,

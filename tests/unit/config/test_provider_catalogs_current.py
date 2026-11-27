@@ -61,6 +61,9 @@ RETIRED = {
     },
 }
 
+# Listed without tool calling, which Lobster's agents need (OpenRouter model list, 2026-11-27).
+WITHOUT_TOOLS = {"openrouter": {"microsoft/phi-4"}}
+
 # Ollama Cloud models with completion + tools in https://ollama.com/api/tags on 2026-11-27.
 OLLAMA_CLOUD_TOOL_MODELS = {
     "beam",
@@ -118,6 +121,12 @@ def test_default_is_the_current_vendor_model(name, expected):
 def test_no_retired_model_is_offered(name):
     _, models = _static(name)
     assert not RETIRED[name] & {m.name for m in models}
+
+
+@pytest.mark.parametrize("name", sorted(WITHOUT_TOOLS))
+def test_no_model_without_tool_calling_is_offered(name):
+    _, models = _static(name)
+    assert not WITHOUT_TOOLS[name] & {m.name for m in models}
 
 
 @pytest.mark.parametrize("name", [n for n in MARKET if n != "nebius"])
