@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
+import subprocess  # nosec B404 # the test runs a child process
 import sys
 
 import pytest
@@ -43,7 +43,7 @@ def test_json_on_stdout_with_debug_logs(tmp_path, argv):
     work.mkdir()
     # No provider key and no Lobster setting from the developer's shell.
     env = {"PATH": os.environ["PATH"], "HOME": str(home), "LOBSTER_LOG_LEVEL": "DEBUG"}
-    done = subprocess.run(
+    done = subprocess.run(  # nosec B603 # fixed argv from the test, no shell
         [sys.executable, "-c", _PRELUDE, *argv],
         cwd=work,
         env=env,
