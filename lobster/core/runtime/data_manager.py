@@ -1169,7 +1169,7 @@ class DataManagerV2:
                 if isinstance(session_id, str):
                     reason = "invalid_format"
             except Exception:
-                pass
+                logger.debug("client session id: type check failed", exc_info=True)
         try:
             with self._client_session_lock:
                 try:
@@ -1199,7 +1199,7 @@ class DataManagerV2:
                 self._client_session_unknown = True
                 self._client_session_id = None
             except Exception:
-                pass
+                logger.debug("client session id: clearing failed", exc_info=True)
         if reason:
             logger.warning(
                 "Notebook export: client session identity is unknown (%s)", reason

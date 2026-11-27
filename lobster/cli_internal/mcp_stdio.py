@@ -25,6 +25,7 @@ that); the two commands share no framing.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sys
@@ -166,7 +167,8 @@ class RunProgress:
         try:
             fields = probe()
         except Exception:  # unknown stays absent, never invented
-            pass
+            # stdout is claimed for JSON-RPC (_claim_stdout), so this reaches stderr only.
+            logging.getLogger(__name__).debug("status probe failed", exc_info=True)
         from lobster.utils import download_activity  # heavy package: not at start
 
         download = download_activity.snapshot()

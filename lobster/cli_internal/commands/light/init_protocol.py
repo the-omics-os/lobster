@@ -11,6 +11,7 @@ Protocol version 1:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 from pathlib import Path
@@ -113,7 +114,11 @@ def apply_init_result(
 
 
 def _detect_existing_state() -> dict:
-    """Detect existing credentials and configuration."""
+    """Detect existing credentials and configuration.
+
+    Each probe is best effort: a failure leaves its default. Nothing is logged,
+    because this command's stdout is JSON and a log handler can write there.
+    """
     state = {
         "has_cloud_credentials": False,
         "cloud_user_email": None,
@@ -126,15 +131,13 @@ def _detect_existing_state() -> dict:
         "npm_cli_available": False,
     }
 
-    try:
+    with contextlib.suppress(Exception):
         from lobster.config.credentials import get_api_key
 
         # Lobster's own key; the email, tier and expiry fields stay empty.
         state["has_cloud_credentials"] = get_api_key() is not None
-    except Exception:
-        pass
 
-    try:
+    with contextlib.suppress(Exception):
         from lobster.core.workspace import resolve_workspace
 
         ws = resolve_workspace(None, create=False)
@@ -147,23 +150,17 @@ def _detect_existing_state() -> dict:
                     state["current_provider"] = line.split("=", 1)[1].strip()
                 elif line.startswith("LOBSTER_PROFILE="):
                     state["current_profile"] = line.split("=", 1)[1].strip()
-    except Exception:
-        pass
 
-    try:
+    with contextlib.suppress(Exception):
         from lobster.core.component_registry import component_registry
 
         agents = component_registry.list_agents()
         state["installed_agents"] = [a.name for a in agents]
-    except Exception:
-        pass
 
-    try:
+    with contextlib.suppress(Exception):
         from lobster.cli_internal.npm_launcher import find_npm_binary
 
         state["npm_cli_available"] = find_npm_binary() is not None
-    except Exception:
-        pass
 
     return state
 
@@ -181,18 +178,14 @@ def _detect_environment() -> dict:
         "platform": sys.platform,
     }
 
-    try:
+    with contextlib.suppress(Exception):
         from lobster.core.uv_tool_env import is_uv_tool_env
 
         env["is_uv_tool_env"] = is_uv_tool_env()
-    except Exception:
-        pass
 
-    try:
+    with contextlib.suppress(Exception):
         from lobster.core.workspace import resolve_workspace
 
         env["workspace_path"] = str(resolve_workspace(None, create=False))
-    except Exception:
-        pass
 
     return env
