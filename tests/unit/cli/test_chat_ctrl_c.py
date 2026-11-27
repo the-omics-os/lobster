@@ -6,7 +6,7 @@ langgraph ToolNode, whose executor waits for it before a Ctrl-C leaves the graph
 """
 
 import signal
-import subprocess
+import subprocess  # nosec B404 # the test runs a child process
 import sys
 import textwrap
 import threading
@@ -139,7 +139,7 @@ def _chat(tmp_path, mode, turns, answers, presses):
     Returns the exit code and each output line with the seconds since the first
     tool started."""
     pytest.importorskip("langgraph.prebuilt")
-    child = subprocess.Popen(
+    child = subprocess.Popen(  # nosec B603 # fixed argv from the test, no shell
         [sys.executable, "-c", CHAT_CHILD, mode, turns, answers],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
