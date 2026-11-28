@@ -514,6 +514,15 @@ def tool_results(client: Any) -> Dict[str, Any]:
     return out
 
 
+def answers_in(response: Dict[str, Any]) -> Dict[str, Any]:
+    """The answer in each value the launcher resumed with, keyed by interrupt
+    id: the run API wraps every answer in an envelope that also says who
+    answered. Mutating an answer mutates the resume value."""
+    from lobster.core.runs import DECISION_ENVELOPE
+
+    return {key: value[DECISION_ENVELOPE]["answer"] for key, value in response.items()}
+
+
 def pending_interrupts(client: Any) -> List[Any]:
     state = client.graph.get_state({"configurable": {"thread_id": client.session_id}})
     return [i for task in state.tasks for i in task.interrupts]

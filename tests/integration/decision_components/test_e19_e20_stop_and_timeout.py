@@ -10,6 +10,7 @@ from langchain_core.messages import AIMessage
 from tests.integration.decision_components._harness import (
     QC_CHECKS,
     answer_rows,
+    answers_in,
     ask,
     dashboard_context,
     direction_field,
@@ -195,7 +196,7 @@ def test_e19_ctrl_c_cancels_only_the_question_second_ctrl_c_quits(start_tui, rev
     assert tui.wait_turn_end() == ""
     assert not tui.messages("from_go", "cancel")  # the turn was not cancelled
     (resumed,) = tui.resumes
-    assert [v["action"] for v in resumed.values()] == ["cancel"]
+    assert [a["action"] for a in answers_in(resumed).values()] == ["cancel"]
     assert tool_results(tui.client)[cid]["action"] == "cancel"
     assert tui.proc.poll() is None  # still running
 

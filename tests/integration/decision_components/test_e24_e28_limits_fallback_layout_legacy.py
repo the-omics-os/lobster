@@ -13,6 +13,7 @@ from langchain_core.tools import InjectedToolCallId, tool
 from tests.integration.decision_components._harness import (
     QC_CHECKS,
     answer_rows,
+    answers_in,
     ask,
     call,
     groups_field,
@@ -308,7 +309,7 @@ def e2e_confirm_deletion(tool_call_id: Annotated[str, InjectedToolCallId]) -> st
 
 def test_e28_legacy_deletion_payload_is_handled_as_upstream(start_tui, review8):
     """E28: a non-ask_user payload goes through upstream _handle_interrupt:
-    rendered as sent, a single pending one resumes with the bare reply."""
+    rendered as sent; the reply resumes it in the run API's envelope."""
     cid = new_id("del")
     tui = start_tui(
         [call("e2e_confirm_deletion", cid)], extra_tools=[e2e_confirm_deletion]
@@ -327,10 +328,9 @@ def test_e28_legacy_deletion_payload_is_handled_as_upstream(start_tui, review8):
     tui.key("enter")
     assert tui.wait_turn_end() == ""
     (resumed,) = tui.resumes
-    assert resumed == {"answer": "yes", "action": "submit"}  # bare, not keyed
-    assert tool_results(tui.client)[cid] == {
-        "resumed_with": {"answer": "yes", "action": "submit"}
-    }
+    assert list(answers_in(resumed).values()) == [{"answer": "yes", "action": "submit"}]
+    (value,) = resumed.values()
+    assert tool_results(tui.client)[cid] == {"resumed_with": value}
     assert render.msg_id
 
 

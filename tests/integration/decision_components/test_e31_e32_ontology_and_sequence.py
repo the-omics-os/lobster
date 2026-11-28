@@ -9,7 +9,11 @@ from __future__ import annotations
 import networkx as nx
 
 from lobster.services.interaction import view_sources
-from lobster.services.interaction.view_sources import Ontology, OntologyUnavailable
+from lobster.services.interaction.view_sources import (
+    INSTALL_HINT,
+    Ontology,
+    OntologyUnavailable,
+)
 from tests.integration.decision_components._harness import (
     ask,
     new_id,
@@ -84,7 +88,7 @@ def test_e31_without_the_ontology_the_user_gets_a_plain_choice_and_a_notice(
     render = tui.wait_render(1)
     assert render.component == "choice"
     tui.wait_screen("Lobster: ontology browsing isn't installed")
-    tui.wait_screen("lobster-ai[vector-search]")
+    tui.wait_screen(INSTALL_HINT)
     tui.key("down", "enter")
     assert tui.wait_turn_end() == ""
     result = tool_results(tui.client)[cid]

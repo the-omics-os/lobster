@@ -2,18 +2,18 @@
 duplicate replies and two pending questions.
 
 "Crafted" replies are written into the protocol pipe towards the bridge (as
-if the binary had sent them), or made by rewriting the answer envelope the
-launcher hands to the real ``client.resume_from_interrupt``.
+if the binary had sent them), or made by rewriting the answer inside the
+envelope the launcher hands to the real ``client.resume_from_interrupt``.
 """
 
 from __future__ import annotations
 
-import re
 import time
 
 from tests.integration.decision_components._harness import (
     QC_CHECKS,
     answer_rows,
+    answers_in,
     ask,
     groups_field,
     groups_kept,
@@ -163,8 +163,8 @@ def test_e14_reply_to_version_1_after_version_2_is_shown_is_reasked(start_tui, r
 
     # (b) Version 2's answer, rewritten to claim version 1.
     def to_version_1(response):
-        (envelope,) = response.values()
-        envelope["responds_to"]["request_version"] = 1
+        (answer,) = answers_in(response).values()
+        answer["responds_to"]["request_version"] = 1
         return response
 
     tui.rewrite_resume = to_version_1
@@ -257,8 +257,8 @@ def test_e16_answer_for_another_decision_is_reasked_not_consumed(start_tui, revi
     tui.wait_render(1)
 
     def to_other_decision(response):
-        (envelope,) = response.values()
-        envelope["responds_to"]["decision_id"] = "dec-some-other-call"
+        (answer,) = answers_in(response).values()
+        answer["responds_to"]["decision_id"] = "dec-some-other-call"
         return response
 
     tui.rewrite_resume = to_other_decision
@@ -311,8 +311,10 @@ def test_e17_duplicate_reply_and_reply_after_the_turn_are_ignored(start_tui, rev
 # --- E18 -------------------------------------------------------------------
 
 
-def test_e18_two_parallel_questions_answered_in_reverse_order(start_tui, review8):
-    """E18: two ask_user calls in one message; resumed in reverse key order."""
+def test_e18_two_parallel_questions_end_the_run_unasked(start_tui, review8):
+    """E18: two ask_user calls in one message. The run API asks one decision
+    at a time, so neither question is drawn and the paused run ends
+    cancelled; the supervisor is told to ask one question per turn."""
     ds = review8
     cid_source, cid_qc = new_id("src"), new_id("qc")
     qc_context = {"fields": [qc_field(ds)], "checks": QC_CHECKS}
@@ -324,30 +326,8 @@ def test_e18_two_parallel_questions_answered_in_reverse_order(start_tui, review8
             )
         ]
     )
-    tui.rewrite_resume = lambda response: dict(reversed(list(response.items())))
     tui.ask_supervisor()
-
-    first = tui.wait_render(1)
-    if first.component == "choice":
-        tui.key("2")
-        tui.wait_render(2)
-        answer_rows(tui, [("defer", None), ("retain", None)])
-    else:
-        answer_rows(tui, [("defer", None), ("retain", None)])
-        tui.wait_render(2)
-        tui.key("2")
-    assert tui.wait_turn_end() == ""
-
-    (response,) = tui.resumes
-    assert len(response) == 2
-    by_decision = {v["responds_to"]["decision_id"]: k for k, v in response.items()}
-    # decision_id is dec-<tool_call_id>-<8 hex> (U-26 #3): one per call.
-    assert sorted(re.sub(r"-[0-9a-f]{8}$", "", d) for d in by_decision) == sorted(
-        [f"dec-{cid_source}", f"dec-{cid_qc}"]
-    )
-    assert all(re.fullmatch(r"dec-.+-[0-9a-f]{8}", d) for d in by_decision)
-    results = tool_results(tui.client)
-    assert results[cid_source]["answer"] == {"source": {"id": "SRC-B"}}
-    assert results[cid_qc]["answer"] == {
-        "qc": {"S02": {"id": "defer"}, "S06": {"id": "retain"}}
-    }
+    assert tui.wait_turn_end() == "cancelled"
+    assert tui.renders() == []
+    assert tui.resumes == []
+    assert tool_results(tui.client) == {}
