@@ -21,7 +21,7 @@
     },
     {
       "payload": {
-        "text": "Ready \u00b7 Duration: #s"
+        "text": "Tokens: # | Cost: $# \u00b7 Duration: #s"
       },
       "type": "status"
     },

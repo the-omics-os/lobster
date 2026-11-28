@@ -61,7 +61,12 @@ def test_decision_answer_echoes_the_render_id(tmp_path, monkeypatch):
     renders = [m["id"] for m in bridge.sent if m["type"] == "component_render"]
     answered = [m["id"] for m in bridge.answered]
     assert answered and answered == renders[: len(answered)]
-    assert set(answered) <= set(runs_for(client).decisions)
+    # Each draw of ask_user's question has its own id, so a reply to an
+    # earlier draw is never taken for this one's; the answer settles the
+    # decision the run recorded.
+    assert len(set(renders)) == len(renders)
+    [decision] = runs_for(client).decisions.values()
+    assert decision.state == "answered"
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS)
