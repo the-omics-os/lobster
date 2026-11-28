@@ -1256,8 +1256,18 @@ def test_stdio_host_answers_a_decision_request_with_decision_answer():
     )
     outcome, reply = _ask_on_screens(bridge, request)
     assert (outcome, reply["answer"], reply["source"]) == ("answer", "SRC-A", "model")
-    renders = [c for c in bridge.calls if c[0] == "component_render"]
-    assert [(c[1], c[2]) for c in renders] == [(request, "dec-call_1")]
+    from lobster.cli_internal.decision_screens import fallback_prompt
+
+    # The protocol requires a component: the question comes under "ask/1",
+    # with all of it as text for a host that can't draw it; the render id is
+    # the decision id, as for every other question.
+    (render,) = [c for c in bridge.calls if c[0] == "component_render"]
+    assert render[1] == {
+        "component": "ask/1",
+        "data": request,
+        "fallback_prompt": fallback_prompt(request),
+    }
+    assert render[2] == "dec-call_1"
 
 
 def test_every_render_carries_the_whole_question_as_fallback_prompt():

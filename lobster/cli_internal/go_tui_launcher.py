@@ -1346,11 +1346,21 @@ def _handle_interrupt(
     """
     data = interrupt_event.get("data", {})
     decision_id = interrupt_event.get("decision_id")
-    if _is_decision_request(data) and not getattr(bridge, "forward_run_events", False):
-        # The Go TUI draws ask_user's question on its own screens, again after a
-        # refused answer (its screen closed on submit). A stdio host answers it
-        # below with decision_answer, like any other question.
-        return _ask_on_screens(bridge, interrupt_event)
+    if _is_decision_request(data):
+        if not getattr(bridge, "forward_run_events", False):
+            # The Go TUI draws ask_user's question on its own screens, again
+            # after a refused answer (its screen closed on submit).
+            return _ask_on_screens(bridge, interrupt_event)
+        from lobster.cli_internal.decision_screens import fallback_prompt
+
+        # A stdio host gets it under one component name, as the protocol
+        # requires, with the whole question as text for a host that can't draw
+        # it, and answers below with decision_answer, like any other question.
+        data = {
+            "component": "ask/1",
+            "data": data,
+            "fallback_prompt": fallback_prompt(data),
+        }
     # The render's message id is the decision id, so a host answers by it.
     msg_id = decision_id or str(uuid.uuid4())
 
