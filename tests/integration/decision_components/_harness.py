@@ -921,6 +921,29 @@ class TuiSession:
 
         return self._wait(check, timeout, f"screen text {needle!r}")
 
+    def settle(self, since: Optional[int] = None, timeout: float = WAIT) -> str:
+        """Wait for the screen to be quiet and return it. With ``since`` (an output
+        byte count), first wait for output after it; a key that redraws nothing
+        counts as drawn after 1 s."""
+        start = time.time()
+        self._wait(
+            lambda: (
+                since is None or self.out_bytes > since or time.time() - start > 1.0
+            )
+            and time.time() - self.last_out > QUIET,
+            timeout,
+            "the screen to settle",
+            poll=0.03,
+        )
+        return self.flat()
+
+    def press(self, name: str) -> str:
+        """Press one key and return the screen once its redraw is complete."""
+        with self._cond:
+            since = self.out_bytes
+        self.key(name)
+        return self.settle(since)
+
     def output_rate(self, seconds: float = 1.0) -> float:
         """Screen output in bytes per second over the next ``seconds``."""
         before = self.out_bytes
