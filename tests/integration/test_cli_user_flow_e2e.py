@@ -34,6 +34,7 @@ def _isolated_env(tmp_path: Path, *, hide_npm_cli: bool = True) -> dict[str, str
         }
     )
     env.pop("LOBSTER_CLI_BINARY", None)
+    env.pop("LOBSTER_TUI_BINARY", None)
     env.pop("LOBSTER_ENDPOINT", None)
     env.pop("LOBSTER_CLOUD_KEY", None)
     env.pop("OMICS_OS_API_KEY", None)
