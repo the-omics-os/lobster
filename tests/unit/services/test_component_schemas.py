@@ -1450,3 +1450,77 @@ def test_number_limits_written_as_text_are_compared_as_numbers():
         AskUserContext.model_validate(
             {"fields": [{"key": "n", "type": "number", "min": "abc", "max": 1}]}
         )
+
+
+# --- tables, ontologies and sequences are read only for top-level fields ----
+
+
+def _nested_in_record(field):
+    return {"key": "sample", "type": "record", "fields": [field]}
+
+
+def _nested_in_option(field):
+    return {
+        "key": "origin",
+        "type": "choice",
+        "options": ["blood", {"id": "tissue", "fields": [field]}],
+    }
+
+
+@pytest.mark.parametrize(
+    "context, path, key",
+    [
+        (
+            _nested_in_record(
+                {
+                    "key": "group",
+                    "type": "choice",
+                    "options": ["a", "b"],
+                    "items_from": {"file": "data/s.csv", "id": "sample"},
+                }
+            ),
+            "sample.group",
+            "items_from",
+        ),
+        (
+            _nested_in_option(
+                {
+                    "key": "term",
+                    "type": "choice",
+                    "view": "ontology_browser",
+                    "options": [{"id": "UBERON:FAKE", "label": "made up"}],
+                    "options_from": {"ontology": "uberon", "suggest": ["liver"]},
+                }
+            ),
+            "origin.tissue.term",
+            "options_from",
+        ),
+        (
+            _nested_in_record(
+                {
+                    "key": "guide",
+                    "type": "choice",
+                    "view": "sequence",
+                    "options": [{"id": "g1", "start": 1, "end": 4}],
+                    "sequence_from": {
+                        "file": "data/none.fa",
+                        "sequence": "ACGTACGTAC",
+                        "kind": "dna",
+                    },
+                }
+            ),
+            "sample.guide",
+            "sequence_from",
+        ),
+    ],
+)
+def test_a_table_ontology_or_sequence_below_the_top_level_is_refused(
+    context, path, key
+):
+    """Nested, they were accepted and never read: the user was shown ids and
+    letters the model typed as if Lobster had read them."""
+    (problem,) = check_request(_context(context))
+    assert problem.path == path
+    assert problem.message == (
+        f"{key} works only on a top-level field; ask it as its own field"
+    )

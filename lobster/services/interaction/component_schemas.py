@@ -1388,6 +1388,7 @@ def check_request(context: AskUserContext) -> List[Problem]:
     """
     by_key = {field.key: field for field in context.fields}
     problems: List[Problem] = _removals_without_reason(context.fields, "")
+    problems += _sources_below_the_top(context.fields, "", top=True)
     for spec in context.checks:
         entry = CHECKS[spec["check"]]
         if entry["on"] == "request":
@@ -1443,6 +1444,40 @@ def _removals_without_reason(fields: List[Any], path: str) -> List[Problem]:
                         f"give it a reason field, {REASON_FIELD}, or mark it "
                         '"removes": false if it doesn\'t',
                     )
+                )
+    return problems
+
+
+# Python reads these only for a top-level field (expand_items_from,
+# expand_view_sources). Deeper, they would never be read, and options or
+# letters the model typed would be shown as if Lobster had read them.
+_READ_BY_PYTHON = ("items_from", "options_from", "sequence_from")
+
+
+def _sources_below_the_top(fields: List[Any], path: str, top: bool) -> List[Problem]:
+    """Fields inside a record or an option that name a table, an ontology or
+    a sequence to read."""
+    problems: List[Problem] = []
+    for field in fields:
+        where = f"{path}{field.key}"
+        if field.type == "record":
+            problems += _sources_below_the_top(field.fields, f"{where}.", top=False)
+        if field.type != "choice":
+            continue
+        if not top:
+            problems += [
+                _problem(
+                    where,
+                    f"{key} works only on a top-level field; ask it as its "
+                    "own field",
+                )
+                for key in _READ_BY_PYTHON
+                if getattr(field, key) is not None
+            ]
+        for option in field.options:
+            if option.fields:
+                problems += _sources_below_the_top(
+                    option.fields, f"{where}.{option.id}.", top=False
                 )
     return problems
 
