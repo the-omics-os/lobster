@@ -54,6 +54,8 @@ def mock_data_manager(tmp_path):
     data_manager.cache_dir = tmp_path / ".cache"
     data_manager.cache_dir.mkdir(exist_ok=True)
     data_manager.log_tool_usage = MagicMock()
+    # A fresh session has loaded no result file, so a derived name stays as it is.
+    data_manager.unloaded_name.side_effect = lambda name: name
 
     return data_manager, mock_adata
 
