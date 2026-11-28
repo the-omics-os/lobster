@@ -667,3 +667,25 @@ def test_publish_workflows_never_allow_a_tester_label():
         if "verify_release_artifacts" in text:
             assert "--tester-build" not in text, path.name
             assert "tester_label" not in text, path.name
+
+
+def test_testing_ci_runs_the_protocol_and_equivalence_suites():
+    document = workflow("ci-testing")
+    job = document["jobs"]["protocol-tests"]
+    assert job["if"] == "${{ !cancelled() }}"
+    assert "needs" not in job and "continue-on-error" not in job
+    run = step(job, name="Run protocol and equivalence tests")
+    assert run["env"]["PYTHONPATH"] == "${{ github.workspace }}"
+    command = " ".join(run["run"].replace("\\\n", " ").split())
+    assert "python -m pytest tests/protocol tests/equivalence" in command
+    assert '-m "not slow and not real_api"' in command
+    assert "--deselect" not in command and "--ignore" not in command
+    assert (
+        "scripts/check_test_results.py --require-no-skips results-protocol.xml"
+        in command
+    )
+    summary = document["jobs"]["test-summary"]
+    assert "protocol-tests" in summary["needs"]
+    check = step(summary, name="Check job results")["run"]
+    assert 'PROTOCOL_RESULT="${{ needs.protocol-tests.result }}"' in check
+    assert '[ "$PROTOCOL_RESULT" != "success" ]' in check

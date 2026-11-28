@@ -249,7 +249,7 @@ jobs:
   go-tui-validation:
     name: Go TUI Validation
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
     - name: Check for Go TUI changes
@@ -262,7 +262,7 @@ jobs:
     - name: Detect Go TUI changes
       id: detect
       run: |
-        tui_changes=$(git diff --name-only origin/${{ github.event.pull_request.base.ref }}..HEAD | awk '/^lobster-tui\/|^lobster\/i18n\/|^tests\/unit\/i18n\/|^lobster\/cli_internal\/go_tui_launcher\.py$|^lobster\/ui\/callbacks\/protocol_callback\.py$|^lobster\/ui\/bridge\// {count++} END {print count+0}')
+        tui_changes=$(git diff --name-only origin/${{ github.event.pull_request.base.ref }}..HEAD | awk '/^lobster-tui\/|^lobster\/i18n\/|^tests\/unit\/i18n\/|^lobster\/cli_internal\/go_tui_launcher\.py$|^lobster\/ui\/callbacks\/protocol_callback\.py$|^lobster\/ui\/bridge\/|^lobster\/services\/interaction\/|^lobster\/tools\/user_interaction\.py$|^lobster\/cli_internal\/(classic_interaction|decision_screens)\.py$|^tests\/integration\/decision_components\// {count++} END {print count+0}')
         if [ "$tui_changes" -gt 0 ]; then
           echo "has_changes=true" >> $GITHUB_OUTPUT
         else
@@ -286,7 +286,7 @@ jobs:
     - name: Run Go tests
       if: steps.detect.outputs.has_changes == 'true'
       working-directory: lobster-tui
-      run: go test ./internal/chat ./internal/protocol ./internal/initwizard ./internal/i18n -v
+      run: go test ./... -v
 
     - name: Build Go binary
       if: steps.detect.outputs.has_changes == 'true'
@@ -295,6 +295,36 @@ jobs:
         go build -ldflags "-X main.Version=${{ steps.version.outputs.version }}" \
           -o lobster-tui ./cmd/lobster-tui
         ./lobster-tui version
+
+    - name: Set up Python 3.12
+      if: steps.detect.outputs.has_changes == 'true'
+      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      with:
+        python-version: 3.12
+
+    - name: Set up uv
+      if: steps.detect.outputs.has_changes == 'true'
+      uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
+
+    - name: Install for the decision-component end-to-end tests
+      if: steps.detect.outputs.has_changes == 'true'
+      run: |
+        uv venv --python 3.12 .venv
+        # networkx is test-only here: test_e31 builds its small ontology with it.
+        uv pip install -e ".[dev]" "networkx==3.7"
+        echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+    - name: Decision components end to end (real binary on a pty)
+      if: steps.detect.outputs.has_changes == 'true'
+      env:
+        LOBSTER_TUI_BINARY: ${{ github.workspace }}/lobster-tui/lobster-tui
+      # The tests skip themselves unless -m names e2e_tui; check_test_results.py fails
+      # an all-skipped run, so a missing binary or a lost opt-in cannot pass.
+      run: |
+        python -m pytest tests/integration/decision_components -m e2e_tui \
+          --import-mode=importlib --timeout=300 \
+          --junit-xml=e2e-tui-results.xml -v
+        python scripts/check_test_results.py e2e-tui-results.xml
 
     - name: Skip (no Go TUI changes)
       if: steps.detect.outputs.has_changes == 'false'
