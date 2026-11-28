@@ -10,7 +10,7 @@ from __future__ import annotations
 import io
 import json
 import os
-import subprocess
+import subprocess  # nosec B404 # the real-engine tests start the MCP server as a child process
 import sys
 import time
 from pathlib import Path
