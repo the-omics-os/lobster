@@ -261,7 +261,7 @@ def _ask_one(field: Any, render: Render, item: Any, notes: Sequence[str]) -> Any
             for sub in field.fields
         }
     component, data = _render_one(field, item, notes)
-    value = _shown(field, render, component, data)
+    value = _shown(field, render, component, data, item)
     if field.type != "choice":
         return value
     # An option with fields asks its follow-up fields once it is picked.
@@ -301,13 +301,15 @@ def _picked_fields(default: Any, option_id: str) -> Dict[str, Any]:
     return {}
 
 
-def _shown(field: Any, render: Render, component: str, data: Dict[str, Any]) -> Any:
+def _shown(
+    field: Any, render: Render, component: str, data: Dict[str, Any], item: Any = None
+) -> Any:
     """Render until the reply translates to a valid value, or the user stops."""
     first = data
     while True:
         reply = _show(render, component, data)
         try:
-            return _from_reply(field, component, data, reply)
+            return _from_reply(field, component, data, reply, item)
         except ValueError as error:
             # Only typed-in numbers can fail here; ask again with the reason
             # above the whole question (its details and bounds).
@@ -785,8 +787,13 @@ def _plain(item: Any) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _from_reply(field: Any, component: str, data: Dict[str, Any], reply: Any) -> Any:
-    """Translate one component's own reply into the field's answer shape."""
+def _from_reply(
+    field: Any, component: str, data: Dict[str, Any], reply: Any, item: Any = None
+) -> Any:
+    """Translate one component's own reply into the field's answer shape.
+
+    ``item`` is the for_each item the component was drawn for, if any.
+    """
     reply = reply or {}
     if component == "plate_map":
         # A reason comes back keyed by sample id; it becomes the fields of the
@@ -816,8 +823,10 @@ def _from_reply(field: Any, component: str, data: Dict[str, Any], reply: Any) ->
         value = reply.get("value")
         return int(value) if field.integer and value is not None else value
     text = str(reply.get("answer", "")).strip()
-    if not text and "placeholder" in data:  # Enter on an empty box keeps the default
-        return field.default
+    if not text and "placeholder" in data:
+        # Enter on an empty box keeps the value the placeholder showed: for a
+        # per-item field that is the item's own default, not the whole map.
+        return _item_default(field, item)
     if field.type != "number":
         return text
     plain = text.replace(",", "") if _THOUSANDS.fullmatch(text) else text

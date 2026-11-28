@@ -342,6 +342,17 @@ def test_text_needs_an_answer(capsys):
     assert "An answer is needed." in shown
 
 
+def test_per_item_number_keeps_each_items_own_default_on_enter(capsys):
+    field = {
+        "key": "dose",
+        "type": "number",
+        "for_each": ["S1", "S2"],
+        "default": {"S1": 5, "S2": 7},
+    }
+    result, _ = _classic(_decision(field), ["", ""], capsys)
+    assert result["answer"] == {"dose": {"S1": 5, "S2": 7}}
+
+
 def _small_dashboard():
     return _decision(
         {**SOURCE, "question": "Count source?"},

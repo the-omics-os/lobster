@@ -228,6 +228,36 @@ def test_text_with_default_keeps_it_on_empty_enter():
     assert result["answer"] == {"note": "looks fine"}
 
 
+def test_per_item_number_keeps_each_items_own_default_on_empty_enter():
+    field = {
+        "key": "dose",
+        "type": "number",
+        "for_each": ["S1", "S2"],
+        "default": {"S1": 5, "S2": 7},
+    }
+    drawn, result = _ask(
+        _request(field), ("submit", {"answer": ""}), ("submit", {"answer": ""})
+    )
+    assert [d["placeholder"] for _, d in drawn] == [
+        "Enter = keep 5",
+        "Enter = keep 7",
+    ]
+    assert result["answer"] == {"dose": {"S1": 5, "S2": 7}}
+
+
+def test_per_item_text_keeps_each_items_own_default_on_empty_enter():
+    field = {
+        "key": "note",
+        "type": "text",
+        "for_each": ["S1", "S2"],
+        "default": {"S1": "fine", "S2": "re-run"},
+    }
+    drawn, result = _ask(
+        _request(field), ("submit", {"answer": ""}), ("submit", {"answer": ""})
+    )
+    assert result["answer"] == {"note": {"S1": "fine", "S2": "re-run"}}
+
+
 def test_record_asks_each_sub_field_in_order():
     field = {
         "key": "mito",
