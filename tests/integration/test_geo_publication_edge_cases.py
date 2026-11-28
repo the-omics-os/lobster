@@ -15,7 +15,7 @@ These tests use realistic scenarios with real file corruption, network simulatio
 and stress testing to ensure production resilience.
 """
 
-import ftplib
+import ftplib  # nosec B402 # the tests patch the FTP client and raise its errors; no connection is made
 import gzip
 import io
 import socket
