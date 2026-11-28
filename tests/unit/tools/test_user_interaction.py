@@ -317,8 +317,10 @@ def test_submitted_answer_reaches_the_supervisor():
 def test_answer_that_breaks_the_question_is_asked_again():
     graph, first = _ask(SOURCE)
     second = _answer_pending(graph, first, {"source": {"id": "SRC-C"}})
-    assert second.id == first.id  # same pause, asked again
-    assert second.value["request_version"] == 2
+    # The same question asked again. Newer langgraph gives each re-ask its
+    # own interrupt id, so the decision id is what stays.
+    assert second.value["decision_id"] == first.value["decision_id"]
+    assert second.value["request_version"] == first.value["request_version"] + 1
     assert second.value["problems"] == [
         {
             "path": "source",
@@ -684,8 +686,8 @@ def test_resume_with_a_non_pending_interrupt_id():
     graph, first = _ask(SOURCE)
     reply = _reply(first.value, {"source": {"id": "SRC-A"}})
     (second,) = _run(graph, Command(resume={"not-a-pending-id": reply}))
-    assert second.id == first.id
-    assert second.value["request_version"] == 2
+    assert second.value["decision_id"] == first.value["decision_id"]
+    assert second.value["request_version"] == first.value["request_version"] + 1
     assert "call_1" not in _tool_results(graph)
 
 
