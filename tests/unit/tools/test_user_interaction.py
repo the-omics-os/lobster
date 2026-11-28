@@ -372,6 +372,17 @@ def test_invalid_context_never_pauses():
     assert any("view 'slider' needs max" in p["message"] for p in result["problems"])
 
 
+@pytest.mark.parametrize("question", ["", "   "])
+def test_empty_question_is_invalid_context_and_never_pauses(question):
+    graph = _graph(("call_1", question, SOURCE))
+    assert _run(graph, {"messages": []}) == []
+    result = _tool_results(graph)["call_1"]
+    assert result["action"] == "invalid_context"
+    assert result["problems"] == [
+        {"path": "question", "message": "the question is empty: write what to ask"}
+    ]
+
+
 def test_hint_style_context_still_works():
     graph = _graph(("call_1", "Which method?", {"options": ["DESeq2", "edgeR"]}))
     (pending,) = _run(graph, {"messages": []})

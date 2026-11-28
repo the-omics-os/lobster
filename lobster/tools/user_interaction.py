@@ -562,6 +562,11 @@ def _build_request(
     """
     from lobster.services.interaction.component_mapper import map_question
 
+    if not question.strip():
+        # The request refuses an empty question (and would show a blank one).
+        return [
+            Problem(path="question", message="the question is empty: write what to ask")
+        ]
     context, problems = expand_items_from(context, workspace)
     if problems:
         return problems
