@@ -22,12 +22,21 @@ from typing import Any, Callable, Iterator, List
 
 import pytest
 
-from tests.integration.decision_components._harness import (
-    TuiSession,
-    binary_path,
-    make_client,
-    make_dataset,
-)
+try:
+    import fcntl  # noqa: F401
+    import pty  # noqa: F401
+    import termios  # noqa: F401
+except ImportError:
+    # The harness drives the binary through a pseudo-terminal, which Windows
+    # lacks: skip the folder there instead of failing a plain `pytest tests/`.
+    collect_ignore_glob = ["*"]
+else:
+    from tests.integration.decision_components._harness import (
+        TuiSession,
+        binary_path,
+        make_client,
+        make_dataset,
+    )
 
 _HERE = Path(__file__).resolve().parent
 
