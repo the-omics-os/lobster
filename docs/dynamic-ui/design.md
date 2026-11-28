@@ -695,7 +695,7 @@ review screen.
 - **Go tests outside CI.** The upstream workflows run `go test ./internal/chat ./internal/protocol
   ./internal/initwizard`, so the new `biocomp` tests run only locally (`cd lobster-tui && go test ./...`).
 - **Dependency.** `lobster-tui` requires `github.com/the-omics-os/crust` for the plate map. See
-  "Crust dependency" below: the plate now needs an unreleased Crust change.
+  "Crust dependency" below: the plate needs a Crust commit later than v0.1.0, which go.mod pins.
 
 ### The plate map
 
