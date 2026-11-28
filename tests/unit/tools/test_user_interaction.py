@@ -1594,7 +1594,8 @@ def test_words_in_the_envelope_are_free_text_with_the_comment():
         )
         result = _invoke(ask_user, "Which count source?", SOURCE)
     assert result["action"] == "free_text"
-    assert result["text"] == "SRC-A, the raw one\n\nComment: as in the pilot"
+    assert result["text"] == "SRC-A, the raw one"
+    assert result["comment"] == "as in the pilot"
     assert result["checked"] is False
     assert "confirm" in result["note"]
     assert "terminal" not in result["note"]

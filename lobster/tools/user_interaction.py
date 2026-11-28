@@ -144,9 +144,8 @@ def _from_envelope(request: DecisionRequest, raw: Any) -> Any:
 
     A typed answer (a terminal's screen) passes as it is. Anything else (an
     MCP host answers in words) becomes a free_text answer to the version the
-    envelope names, with the comment added to the text: a free_text result
-    carries only the text. A value without the envelope (an older caller)
-    passes unchanged.
+    envelope names, with the envelope's comment as its comment. A value
+    without the envelope (an older caller) passes unchanged.
     """
     envelope = raw.get(_ENVELOPE) if isinstance(raw, dict) else None
     if not isinstance(envelope, dict):
@@ -154,11 +153,8 @@ def _from_envelope(request: DecisionRequest, raw: Any) -> Any:
     answer = envelope.get("answer")
     if isinstance(answer, dict) and "responds_to" in answer:
         return answer
-    text = answer if isinstance(answer, str) else json.dumps(answer)
-    if envelope.get("comment"):
-        text = f"{text}\n\nComment: {envelope['comment']}"
     version = envelope.get("request_version")
-    return {
+    words = {
         "responds_to": {
             "decision_id": request.decision_id,
             "request_version": (
@@ -166,8 +162,11 @@ def _from_envelope(request: DecisionRequest, raw: Any) -> Any:
             ),
         },
         "action": "free_text",
-        "text": text,
+        "text": answer if isinstance(answer, str) else json.dumps(answer),
     }
+    if envelope.get("comment"):
+        words["comment"] = envelope["comment"]
+    return words
 
 
 def _record(data_manager: Any, question: str, result: Dict[str, Any], raw: Any) -> None:
