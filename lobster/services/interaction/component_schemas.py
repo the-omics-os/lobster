@@ -26,6 +26,7 @@ import sys
 import uuid
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 from typing import (
     Annotated,
     Any,
@@ -1066,6 +1067,7 @@ def read_items(
         )
 
     names = _option_names(options)
+    proposable = _proposable_options(options)
     items: List[Dict[str, Any]] = []
     defaults: Dict[str, Any] = {}
     for item_id, row in zip(ids, rows):
@@ -1101,7 +1103,10 @@ def read_items(
                 for o, alias in names
                 if any(same(row[spec.default], n) for n in alias)
             ]
-            if len(picked) == 1:  # one option: proposed; none or several: unresolved
+            # One option: proposed; none or several: unresolved. A row naming
+            # an option with fields (the table can't fill them) or a removal
+            # (never pre-filled) starts unresolved too.
+            if len(picked) == 1 and picked[0] in proposable:
                 defaults[item_id] = {"id": picked[0]}
     return items, defaults, []
 
@@ -1151,6 +1156,22 @@ def _option_names(options: Any) -> List[Tuple[str, List[str]]]:
             if not option.get("unavailable"):
                 named.append((option["id"], names))
     return named
+
+
+def _proposable_options(options: Any) -> set:
+    """Ids of the options a table row may propose: no fields, not a removal."""
+    ids = set()
+    for option in options or []:
+        if isinstance(option, str):
+            option = {"id": option}
+        if not isinstance(option, dict) or not isinstance(option.get("id"), str):
+            continue
+        if option.get("fields") or option.get("removes"):
+            continue
+        named = SimpleNamespace(id=option["id"], label=option.get("label") or "")
+        if option.get("removes") is False or not sounds_like_removal(named):
+            ids.add(option["id"])
+    return ids
 
 
 # ---------------------------------------------------------------------------

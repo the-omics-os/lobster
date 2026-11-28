@@ -270,6 +270,36 @@ def test_an_option_has_no_position():
         AskUserContext.model_validate(context)
 
 
+def test_a_row_naming_a_removal_or_an_option_with_fields_starts_unresolved(
+    workspace,
+):
+    (workspace / "data" / "sheet.csv").write_text(
+        "sample,condition\nS1,vehicle\nS2,treated\nS3,leave_out\nS4,omit\n"
+    )
+    spec = {"file": "data/sheet.csv", "id": "sample", "default": "condition"}
+    reason = [{"key": "reason", "type": "text"}]
+    options = [
+        "vehicle",
+        "treated",
+        {"id": "leave_out", "fields": reason},
+        {"id": "omit", "removes": True, "fields": reason},
+    ]
+    context, problems = _expand(workspace, spec, view="default", options=options)
+    assert problems == []
+    # The table can't give a reason, and exclusions are never pre-filled.
+    assert context["fields"][0]["default"] == {
+        "S1": {"id": "vehicle"},
+        "S2": {"id": "treated"},
+    }
+    AskUserContext.model_validate(context)  # a valid question
+    # A removal by its name alone is never proposed either (the question
+    # itself is then refused for the missing reason).
+    context, _ = _expand(
+        workspace, spec, view="default", options=["vehicle", "leave_out"]
+    )
+    assert context["fields"][0]["default"] == {"S1": {"id": "vehicle"}}
+
+
 def test_unavailable_rows_sit_greyed_with_their_reason(workspace):
     spec = {k: v for k, v in SPEC.items() if k != "where"}
     spec["unavailable"] = {
