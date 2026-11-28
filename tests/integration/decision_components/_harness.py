@@ -914,23 +914,34 @@ class TuiSession:
     def wait_screen(
         self, needle: Union[str, Callable[[str], bool]], timeout: float = WAIT
     ) -> str:
+        """Wait for ``needle`` on screen; return the screen once it is drawn.
+
+        The first frame that shows the needle can belong to a screen still
+        being drawn, so the screen settles first. A needle that is gone by
+        then (a passing status) returns the frame that showed it."""
+
+        def found(text: str) -> bool:
+            return needle(text) if callable(needle) else _norm(needle) in text
+
         def check():
             text = self.flat()
-            ok = needle(text) if callable(needle) else _norm(needle) in text
-            return text if ok else None
+            return text if found(text) else None
 
-        return self._wait(check, timeout, f"screen text {needle!r}")
+        shown = self._wait(check, timeout, f"screen text {needle!r}")
+        settled = self.settle()
+        return settled if found(settled) else shown
 
     def settle(self, since: Optional[int] = None, timeout: float = WAIT) -> str:
         """Wait for the screen to be quiet and return it. With ``since`` (an output
         byte count), first wait for output after it; a key that redraws nothing
-        counts as drawn after 1 s."""
+        counts as drawn after 1 s, and a screen that keeps repainting after
+        1.5 s (as in wait_render)."""
         start = time.time()
         self._wait(
             lambda: (
                 since is None or self.out_bytes > since or time.time() - start > 1.0
             )
-            and time.time() - self.last_out > QUIET,
+            and (time.time() - self.last_out > QUIET or time.time() - start > 1.5),
             timeout,
             "the screen to settle",
             poll=0.03,
