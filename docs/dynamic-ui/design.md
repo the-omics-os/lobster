@@ -792,16 +792,13 @@ The plate puts each sample into one group (`plate_map`). What it shows, and why:
 
 ### Crust dependency
 
-**The plate needs a Crust change that is not released yet.** Crust v0.1.0 draws every sample as `.`,
-with no way to show a group. The Groups view (`platemap.ViewGroups`, `Well.Group`, `Noted`,
-`Flagged`, `Excluded`, `PlateData.Groups`, `Theme.Groups`, `WithGridOnly`, `GroupColor`) is on the
-Crust branch `platemap-groups-view` (with `WithGroupNumbers` and the focused row and column
-headers bold and underlined), written to be offered to the Crust repository as its own pull
-request. Until Crust merges and releases it and `lobster-tui/go.mod` requires that version, this
-branch's `lobster-tui` **does not build against the `go.mod` as committed**. Locally it builds
-with an uncommitted `lobster-tui/go.work` that uses the Crust branch; that file is never committed.
-Once Crust is released: bump the `require` in `go.mod`, delete `go.work`, and run
-`cd lobster-tui && go test ./...`.
+The plate needs Crust's platemap Groups view (`platemap.ViewGroups`, `Well.Group`, `Noted`,
+`Flagged`, `Excluded`, `PlateData.Groups`, `Theme.Groups`, `WithGridOnly`, `GroupColor`,
+`WithGroupNumbers`). Crust v0.1.0 does not have it: it draws every sample as `.`. `lobster-tui/go.mod`
+therefore requires a later commit of Crust (MIT licence) by pseudo-version,
+`v0.1.1-0.20261127222736-436f4760d75b`, which contains the Groups view. The committed `go.mod`
+builds as is, with no `go.work`. When Crust tags a release that includes the view, move the
+`require` to that tag and run `cd lobster-tui && go test ./...`.
 
 ---
 

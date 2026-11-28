@@ -4,10 +4,8 @@
 //
 // CRUST DEPENDENCY: this needs Crust's platemap Groups view (ViewGroups,
 // Well.Group/Noted/Flagged/Excluded, PlateData.Groups, WithGridOnly,
-// GroupColor). It is proposed upstream on the Crust branch
-// platemap-groups-view and is NOT in Crust v0.1.0, the version go.mod
-// requires. Until Crust releases it and go.mod is bumped, lobster-tui builds
-// only with a local, uncommitted go.work that uses that Crust branch (see
+// GroupColor), which Crust v0.1.0 lacks. go.mod pins a later Crust commit by
+// pseudo-version that has it, so lobster-tui builds without a go.work (see
 // docs/dynamic-ui/design.md, "Crust dependency").
 //
 // Crust draws the grid: each sample's group as a dot in the group's colour.
