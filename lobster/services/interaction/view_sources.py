@@ -9,7 +9,7 @@ never types ids or letters it could get wrong:
   real term id, and fills ``options`` with the suggestions and the terms
   around them (their path to the top, siblings and children). An unknown name
   is a problem the supervisor fixes. When the ontology can't be loaded (the
-  optional ``lobster-ai[vector-search]`` install is missing, or the download
+  optional ``lobster-vector[graph]`` install is missing, or the download
   fails), the question is asked as a plain choice of the suggested names
   instead, with a notice to the user and a note to the supervisor.
 - ``sequence_from`` (view "sequence"): the supervisor names a FASTA file and
@@ -57,7 +57,8 @@ _SIBLINGS_MAX = 10
 _CHILDREN_MAX = 30
 _DEPTH_MAX = 40  # a path to the top longer than this is cut
 
-INSTALL_HINT = "lobster-ai[vector-search]"
+# The extra that brings obonet, the OBO reader the view needs.
+INSTALL_HINT = "lobster-vector[graph]"
 
 # The first word of a suggested term's details: screens list these first.
 SUGGESTED = "suggested"

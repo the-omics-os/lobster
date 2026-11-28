@@ -3,8 +3,10 @@
 A made-up ontology and synthetic sequences only; no network."""
 
 import builtins
+import re
 import sys
 import types
+from pathlib import Path
 
 import networkx as nx
 import pytest
@@ -18,6 +20,7 @@ from lobster.services.interaction.component_schemas import (
     DecisionRequest,
 )
 from lobster.services.interaction.view_sources import (
+    INSTALL_HINT,
     Ontology,
     OntologyUnavailable,
     expand_view_sources,
@@ -147,8 +150,23 @@ def test_without_the_ontology_it_is_a_plain_choice_with_a_notice():
     assert [o.id for o in asked.options] == ["liver", "lung"]
     assert asked.default == {"S01": {"id": "liver"}}  # "heart" isn't shown
     assert asked.details.startswith("Lobster: ontology browsing isn't installed")
-    assert "lobster-ai[vector-search]" in asked.details
+    assert f"Install {INSTALL_HINT} to browse" in asked.details
+    assert "/" not in asked.details  # no path on disk; it can reach the model
     assert "names, not toy ids" in notes[0]
+
+
+def test_the_install_hint_names_an_extra_that_brings_obonet():
+    """The hint named an extra without obonet, so following it changed nothing."""
+    import tomllib
+
+    package, extra = re.fullmatch(r"([\w-]+)\[([\w-]+)\]", INSTALL_HINT).groups()
+    root = Path(__file__).resolve().parents[3]
+    folder = root if package == "lobster-ai" else root / "packages" / package
+    with open(folder / "pyproject.toml", "rb") as handle:
+        project = tomllib.load(handle)["project"]
+    assert project["name"] == package
+    wanted = project["optional-dependencies"][extra]
+    assert any(re.match(r"obonet\b", requirement) for requirement in wanted)
 
 
 def test_the_supervisor_gets_the_note_with_the_answer():
