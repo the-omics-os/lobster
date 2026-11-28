@@ -1230,6 +1230,11 @@ class RespondsTo(BaseModel):
     request_version: int = Field(ge=1)
 
 
+# The longest text an answer carries (free text, a comment, a text field):
+# all of it goes into the supervisor's context.
+ANSWER_TEXT_MAX = 10_000
+
+
 class DecisionAnswer(BaseModel):
     """What a surface sends back for one DecisionRequest."""
 
@@ -1240,9 +1245,11 @@ class DecisionAnswer(BaseModel):
     answer_id: str = Field(default_factory=lambda: f"ans-{uuid.uuid4()}")
     action: AnswerAction
     answer: Dict[str, Any] = Field(default_factory=dict)
-    comment: Optional[str] = None
+    comment: Optional[str] = Field(default=None, max_length=ANSWER_TEXT_MAX)
     text: Optional[str] = Field(
-        default=None, description="The user's own words; only for free_text"
+        default=None,
+        max_length=ANSWER_TEXT_MAX,
+        description="The user's own words; only for free_text",
     )
 
     @model_validator(mode="after")
@@ -1326,14 +1333,14 @@ def check_answer(
         "answer_id": answer.answer_id,
         "action": answer.action,
     }
+    if answer.comment:
+        result["comment"] = answer.comment
     if answer.action == "free_text":
         return {**result, "text": answer.text}
     if answer.action not in request.actions:
         raise AnswerRejected(
             [_problem("action", f"action {answer.action!r} is not allowed here")]
         )
-    if answer.comment:
-        result["comment"] = answer.comment
     if answer.action == "submit":
         if request.snapshot is not None and current_snapshot is not None:
             changed = _changed_files(request.snapshot, current_snapshot)
@@ -1648,6 +1655,8 @@ def _check_number(field: NumberField, value: Any, path: str) -> Union[int, float
 def _check_text(field: TextField, value: Any, path: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise AnswerRejected([_problem(path, "expected non-empty text")])
+    if len(value.strip()) > ANSWER_TEXT_MAX:
+        raise AnswerRejected([_problem(path, f"at most {ANSWER_TEXT_MAX} characters")])
     return value.strip()
 
 

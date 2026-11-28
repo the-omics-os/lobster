@@ -1078,6 +1078,32 @@ def test_free_text_is_returned_without_shape_or_answer_checks():
     assert "free_text" not in request.actions
 
 
+def test_free_text_keeps_the_users_comment():
+    request = _checked_request(GROUPS_8)
+    answer = _answer(request, action="free_text", text="all control", comment="c")
+    assert check_answer(request, answer)["comment"] == "c"
+
+
+TEXT_FIELD = {"key": "note", "type": "text"}
+
+
+@pytest.mark.parametrize("where", ["text", "comment", "field"])
+def test_answer_text_is_capped_at_ten_thousand_characters(where):
+    request = _request(TEXT_FIELD)
+
+    def answer(size):
+        words = "x" * size
+        if where == "text":
+            return _answer(request, action="free_text", text=words)
+        if where == "comment":
+            return _answer(request, {"note": "ok"}, comment=words)
+        return _answer(request, {"note": words})
+
+    assert check_answer(request, answer(10_000))["action"]  # at the limit: fine
+    with pytest.raises(ValueError, match="at most 10000 characters"):
+        check_answer(request, answer(10_001))
+
+
 # --- data_files fingerprints ---
 
 
