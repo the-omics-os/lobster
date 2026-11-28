@@ -1155,6 +1155,30 @@ def test_fingerprint_refuses_a_link_out_of_the_workspace(tmp_path):
         fingerprint(["data/link.csv"], workspace)
 
 
+def test_a_link_loop_is_refused_without_the_workspace_path(tmp_path):
+    """A link loop raised RuntimeError carrying the absolute path, which
+    crashed ask_user and could reach the model."""
+    from lobster.services.interaction.view_sources import read_fasta
+
+    workspace = _workspace(tmp_path / "ws", **{"counts.csv": "x"})
+    for name in ("loop.csv", "loop.fa"):
+        (workspace / "data" / name).symlink_to(workspace / "data" / name)
+    # "(a link loop)" on Python 3.12; 3.13 reaches the OS's own reason.
+    expected = "can't read 'data/loop.csv' in the workspace ("
+
+    with pytest.raises(ValueError) as error:
+        fingerprint(["data/loop.csv"], workspace)
+    assert str(error.value).startswith(expected)
+    field = {"key": "g", "type": "choice", "options": ["a"]}
+    field["items_from"] = {"file": "data/loop.csv", "id": "sample"}
+    _, (problem,) = component_schemas.expand_items_from({"fields": [field]}, workspace)
+    assert problem.message.startswith(expected)
+    with pytest.raises(ValueError) as error:
+        read_fasta(workspace, "data/loop.fa", None)
+    assert str(error.value).startswith(expected.replace("loop.csv", "loop.fa"))
+    assert tmp_path.name not in problem.message + str(error.value)
+
+
 def test_fingerprint_may_report_a_missing_file_instead_of_refusing(tmp_path):
     workspace = _workspace(tmp_path, **{"counts.csv": "x"})
     snapshot = fingerprint(

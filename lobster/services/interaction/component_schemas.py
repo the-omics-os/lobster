@@ -880,7 +880,12 @@ def _file_inside(root: Path, relative: Path, raw: str) -> Path:
         raise ValueError(
             f"{raw!r} must be a path inside the workspace (relative, without '..')"
         )
-    resolved = (root / relative).resolve()
+    try:
+        resolved = (root / relative).resolve()
+    except (OSError, RuntimeError):
+        # RuntimeError: a link loop on Python < 3.13. Its text holds the
+        # absolute path, which must not reach the model.
+        raise ValueError(f"can't read {raw!r} in the workspace (a link loop)") from None
     if not resolved.is_relative_to(root):
         raise ValueError(f"{raw!r} leads outside the workspace")
     try:
