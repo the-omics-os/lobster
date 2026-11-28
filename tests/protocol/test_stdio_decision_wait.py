@@ -2,7 +2,9 @@
 
 The stdio session runs in-process on the ``decision`` replay script with the
 launcher's decision timeout shortened, so the test proves in a second what the
-real 300 s would do. The Go TUI path keeps its timeout (``lobster chat``).
+real 300 s would do. On the Go TUI path (``lobster chat``) a component outside
+ask_user keeps that timeout; ask_user's own question screens wait without one,
+until an answer, quit, cancel or the TUI going away.
 """
 
 from __future__ import annotations
@@ -87,6 +89,81 @@ def _is_state(state):
 
 
 @pytest.fixture
+def legacy_component(monkeypatch):
+    """The question arrives in the shape a component outside ask_user has
+    (ask_user's own before its typed questions): the Go TUI draws it as it is."""
+    import langgraph.types
+
+    real = langgraph.types.interrupt
+
+    def as_legacy(value):
+        return real(
+            {
+                "component": "threshold_slider",
+                "data": {"label": value["question"], "min": 0.0, "max": 1.0},
+                "fallback_prompt": value["question"],
+                "mode": "overlay",
+                "ask_id": value["ask_id"],
+            }
+        )
+
+    monkeypatch.setattr(langgraph.types, "interrupt", as_legacy)
+
+
+class _GoTui:
+    """Plays the Go TUI on the two pipes of a real ``_LightBridge``."""
+
+    def __init__(self):
+        to_tui, engine_out = os.pipe()
+        engine_in, from_tui = os.pipe()
+        self.bridge = launcher._LightBridge(None, engine_out, engine_in)
+        self._replies = os.fdopen(from_tui, "w", encoding="utf-8", buffering=1)
+        self.messages: "queue.Queue[dict]" = queue.Queue()
+        stream = os.fdopen(to_tui, "r", encoding="utf-8")
+        threading.Thread(target=self._pump, args=(stream,), daemon=True).start()
+
+    def _pump(self, stream) -> None:
+        for line in stream:
+            if line.strip():
+                self.messages.put(json.loads(line))
+
+    def until(self, predicate, timeout: float = 60.0) -> dict:
+        deadline = time.monotonic() + timeout
+        while True:
+            message = self.messages.get(timeout=deadline - time.monotonic())
+            if predicate(message):
+                return message
+
+    def reply(self, msg_type: str, payload: dict, msg_id: str = "") -> None:
+        message = {"version": 1, "type": msg_type, "id": msg_id, "payload": payload}
+        self._replies.write(json.dumps(message) + "\n")
+
+    def exit(self) -> None:
+        """The TUI process goes away: its end of the pipe closes."""
+        self._replies.close()
+
+
+@pytest.fixture
+def go_tui(tmp_path, monkeypatch):
+    """A Go TUI turn paused on ask_user's question: (tui, client, turn, render)."""
+    monkeypatch.setattr(launcher, "DECISION_TIMEOUT_S", SHORT_TIMEOUT_S)
+    client = make_client(tmp_path / "workspace", monkeypatch, "decision")
+    tui = _GoTui()
+    turn = threading.Thread(
+        target=launcher._handle_user_query,
+        args=(tui.bridge, client, "Run QC on my pbmc3k data."),
+        daemon=True,
+    )
+    turn.start()
+    render = tui.until(lambda m: m["type"] == "component_render")
+    yield tui, client, turn, render
+    if not tui._replies.closed:
+        tui.exit()
+    turn.join(timeout=30)
+    tui.bridge.close()
+
+
+@pytest.fixture
 def paused(tmp_path, monkeypatch):
     """A stdio session whose run is paused on the replay's decision."""
     monkeypatch.setattr(launcher, "DECISION_TIMEOUT_S", SHORT_TIMEOUT_S)
@@ -100,7 +177,9 @@ def paused(tmp_path, monkeypatch):
         session.loop.join(timeout=30)
 
 
-def test_tui_path_still_cancels_a_paused_run_after_the_timeout(tmp_path, monkeypatch):
+def test_tui_path_still_cancels_a_paused_run_after_the_timeout(
+    tmp_path, monkeypatch, legacy_component
+):
     monkeypatch.setattr(launcher, "DECISION_TIMEOUT_S", SHORT_TIMEOUT_S)
     client = make_client(tmp_path / "workspace", monkeypatch, "decision")
     bridge = RecordingBridge(answers=[])
@@ -295,7 +374,9 @@ def test_interrupt_id_never_reaches_the_wire(paused):
     assert "consumer_closed" not in wire
 
 
-def test_tui_timeout_cancels_with_decision_abandoned(tmp_path, monkeypatch):
+def test_tui_timeout_cancels_with_decision_abandoned(
+    tmp_path, monkeypatch, legacy_component
+):
     from lobster.core.runs import runs_for
 
     monkeypatch.setattr(launcher, "DECISION_TIMEOUT_S", SHORT_TIMEOUT_S)
@@ -310,7 +391,9 @@ def test_tui_timeout_cancels_with_decision_abandoned(tmp_path, monkeypatch):
     assert run.events[-1]["reason"] == "decision_abandoned"
 
 
-def test_render_error_cancels_with_decision_unsupported(tmp_path, monkeypatch):
+def test_render_error_cancels_with_decision_unsupported(
+    tmp_path, monkeypatch, legacy_component
+):
     from lobster.core.runs import runs_for
 
     client = make_client(tmp_path / "workspace", monkeypatch, "decision")
@@ -338,6 +421,61 @@ def test_stdio_render_error_says_decision_unsupported(paused):
     session.until(_alert("decision_unsupported"), timeout=10)
     cancelled = session.until(_is_state("cancelled"), timeout=10)
     assert cancelled["payload"]["reason"] == "decision_unsupported"
+
+
+# --- ask_user's question screens on the Go TUI ------------------------------
+# No deadline: a plate map or a dashboard can take longer than any timer, and
+# a timer would throw the entries away. An answer, quit, cancel or the TUI
+# going away ends the wait.
+
+
+def test_tui_question_screen_waits_without_a_deadline(go_tui):
+    from lobster.core.runs import runs_for
+
+    tui, client, turn, render = go_tui
+    assert render["payload"]["component"] == "threshold_slider"
+    turn.join(timeout=SHORT_TIMEOUT_S * 10)
+    assert turn.is_alive(), "the question screen must keep waiting"
+
+    tui.reply("component_response", {"data": {"value": 0.1}}, msg_id=render["id"])
+    turn.join(timeout=30)
+    assert not turn.is_alive()
+    [decision] = runs_for(client).decisions.values()
+    assert decision.state == "answered"
+    assert {run.state for run in runs_for(client).runs.values()} == {"completed"}
+
+
+def test_tui_exit_while_a_question_screen_waits_ends_the_turn_at_once(go_tui):
+    from lobster.core.runs import runs_for
+
+    tui, client, turn, _ = go_tui
+    tui.exit()
+    turn.join(timeout=10)
+    assert not turn.is_alive(), "nobody can answer once the TUI is gone"
+    [run] = runs_for(client).runs.values()
+    assert run.state == "cancelled"
+    assert run.events[-1]["reason"] == "decision_abandoned"
+    [decision] = runs_for(client).decisions.values()
+    assert decision.state == "cancelled"
+
+
+def test_tui_question_screen_error_is_a_cancel_the_supervisor_reads(
+    tmp_path, monkeypatch
+):
+    from lobster.core.runs import runs_for
+
+    client = make_client(tmp_path / "workspace", monkeypatch, "decision")
+    bridge = RecordingBridge(answers=[{"action": "error", "detail": "too small"}])
+    launcher._handle_user_query(bridge, client, "Run QC on my pbmc3k data.")
+
+    [alert] = [m for m in bridge.sent if m["type"] == "alert"]
+    assert "too small" in alert["payload"]["message"]
+    [decision] = runs_for(client).decisions.values()
+    assert decision.state == "answered"
+    # The turn goes on: the supervisor got a cancel saying why and finished.
+    assert {run.state for run in runs_for(client).runs.values()} == {"completed"}
+    dones = [m["payload"]["summary"] for m in bridge.sent if m["type"] == "done"]
+    assert dones == ["interrupt", ""]
 
 
 # --- Every run ends with exactly one terminal run_state -------------------------
