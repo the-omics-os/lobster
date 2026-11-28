@@ -734,25 +734,63 @@ class TestPartialDownloadRecovery:
         self, mock_ftp_class, geo_service, temp_cache_dir
     ):
         """Test cleanup of failed partial downloads."""
-        partial_file = temp_cache_dir / "failed_download.gz"
-        partial_file.write_bytes(b"Failed partial data")
+        target = temp_cache_dir / "failed_download.gz"
+        # A transfer writes beside the target, so a dropped one can resume.
+        partial_file = target.with_name(target.name + ".part")
 
         mock_ftp = MagicMock()
-        mock_ftp.retrbinary.side_effect = Exception("Download interrupted")
+        mock_ftp.size.return_value = 1000
+        sent = []
+
+        def interrupted(cmd, callback, blocksize=8192, rest=None):
+            # The first transfer writes some bytes before it drops; later ones drop at once.
+            if not sent:
+                sent.append(cmd)
+                callback(b"Failed partial data")
+            raise Exception("Download interrupted")
+
+        mock_ftp.retrbinary.side_effect = interrupted
         mock_ftp_class.return_value = mock_ftp
 
         # Download fails, should clean up partial file
         with patch("time.sleep"):
             success = geo_service.geo_downloader._download_with_retry(
                 "ftp://ftp.ncbi.nlm.nih.gov/geo/test.gz",
-                partial_file,
+                target,
                 "Failed download",
                 max_retries=2,
             )
 
         assert success is False
-        # Partial file should be cleaned up
+        assert sent, "the transfer never started"
+        # Partial file should be cleaned up, and nothing left at the target
         assert not partial_file.exists()
+        assert not target.exists()
+
+    @patch("ftplib.FTP")
+    def test_failed_download_keeps_an_existing_file_at_the_target(
+        self, mock_ftp_class, geo_service, temp_cache_dir
+    ):
+        """A failed download never removes a file it did not write."""
+        target = temp_cache_dir / "earlier_download.gz"
+        target.write_bytes(b"earlier complete file")
+
+        mock_ftp = MagicMock()
+        mock_ftp.size.return_value = 1000
+        mock_ftp.retrbinary.side_effect = Exception("Download interrupted")
+        mock_ftp_class.return_value = mock_ftp
+
+        with patch("time.sleep"):
+            success = geo_service.geo_downloader._download_with_retry(
+                "ftp://ftp.ncbi.nlm.nih.gov/geo/test.gz",
+                target,
+                "Failed download",
+                max_retries=2,
+            )
+
+        assert success is False
+        assert target.read_bytes() == b"earlier complete file"
+        assert not target.with_name(target.name + ".part").exists()
 
 
 # ===============================================================================
