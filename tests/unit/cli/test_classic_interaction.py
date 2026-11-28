@@ -400,10 +400,26 @@ def test_d_and_q_still_work_at_the_confirm_prompt(key, action, capsys):
 
 @pytest.mark.parametrize("key, action", [("d", "defer"), ("q", "cancel")])
 def test_d_defers_and_q_cancels_at_any_prompt(key, action, capsys):
-    result, _ = _classic(_decision(SOURCE), [key], capsys)
+    result, _ = _classic(_decision(SOURCE), [key], capsys)  # at once on a pick
     assert result["action"] == action
-    result, _ = _classic(_decision(QC), ["2", key], capsys)  # at the reason prompt
+    # At the reason prompt the letter could be the reason: confirmed first.
+    result, _ = _classic(_decision(QC), ["2", key, "y"], capsys)
     assert result["action"] == action
+
+
+def test_q_typed_as_a_text_answer_is_kept_unless_cancel_is_confirmed(capsys):
+    field = {"key": "arm", "type": "text", "question": "Which arm, p or q?"}
+    with patch("builtins.input", side_effect=["q", "n"]) as prompt:
+        reply = handle_interrupt_classic(_decision(field))
+    assert prompt.call_args.args[0] == "Cancel this question? [y/N]: "
+    assert (reply["action"], reply["answer"]) == ("submit", {"arm": "q"})
+    result, _ = _classic(_decision(field), ["q", "y"], capsys)
+    assert result["action"] == "cancel"
+
+
+def test_d_typed_as_a_reason_is_kept_unless_decide_later_is_confirmed(capsys):
+    result, _ = _classic(_decision(QC), ["2", "d", "", "1"], capsys)
+    assert result["answer"]["qc"]["S02"] == {"id": "exclude", "fields": {"reason": "d"}}
 
 
 def test_reask_prints_the_problems_first_and_keeps_the_answers(capsys):

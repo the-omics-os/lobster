@@ -171,6 +171,10 @@ def _handle_text_input(fallback: str, data: Dict[str, Any]) -> Dict[str, Any]:
 # the contract's checks and re-asks apply unchanged.
 
 _STOP_KEYS = {"d": "defer", "q": "cancel"}
+_STOP_CONFIRM = {
+    "defer": "Decide later on this question? [y/N]: ",
+    "cancel": "Cancel this question? [y/N]: ",
+}
 
 
 class _Stop(Exception):
@@ -213,6 +217,16 @@ def _read(prompt: str) -> str:
     text = input(prompt).strip()
     if text.lower() in _STOP_KEYS:
         raise _Stop(_STOP_KEYS[text.lower()])
+    return text
+
+
+def _read_typed(prompt: str) -> str:
+    """One typed answer. d or q alone may be the answer itself ("p or q?"),
+    so it stops the question only once confirmed; else the letter is kept."""
+    text = input(prompt).strip()
+    action = _STOP_KEYS.get(text.lower())
+    if action and input(_STOP_CONFIRM[action]).strip().lower() in ("y", "yes"):
+        raise _Stop(action)
     return text
 
 
@@ -391,7 +405,7 @@ def _read_text(label: str, kept: Optional[str]) -> str:
     """Non-empty text; empty input keeps ``kept`` when there is one."""
     keep = f" [Enter = keep: {kept}]" if kept else ""
     while True:
-        text = _read(f"  {label.rstrip(':?')}{keep}: ")
+        text = _read_typed(f"  {label.rstrip(':?')}{keep}: ")
         if text or kept:
             return text or kept
         print("  An answer is needed.")
@@ -472,7 +486,7 @@ def _draw_text(data: Dict[str, Any]) -> Dict[str, Any]:
     _show(data.get("question") or "")
     keep = data.get("placeholder")
     while True:
-        text = _read(f"[{keep}]: " if keep else "> ")
+        text = _read_typed(f"[{keep}]: " if keep else "> ")
         if text or keep:
             return {"answer": text}
         print("An answer is needed.")
