@@ -56,7 +56,13 @@ def test_agent_stdio_scenario(scenario, tmp_path):
     assert states[-1] == EXPECTED_END[scenario]
     if scenario == "decision":
         render = next(m for m in protocol if m["type"] == "component_render")
-        assert render["id"].startswith("dec_")
+        waiting = next(
+            m
+            for m in protocol
+            if m["type"] == "run_state" and m["payload"]["state"] == "needs_decision"
+        )
+        assert render["id"] == waiting["payload"]["decision"]["decision_id"]
+        assert render["payload"]["component"] == "ask/1"
         assert states == [
             "running",
             "needs_decision",
