@@ -26,6 +26,7 @@ import (
 	"github.com/the-omics-os/crust/sequenceviewer"
 
 	"github.com/the-omics-os/lobster-tui/internal/biocomp"
+	"github.com/the-omics-os/lobster-tui/internal/i18n"
 )
 
 func init() {
@@ -316,7 +317,7 @@ func (c *Component) KeyBindings() []key.Binding {
 		key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "colours")),
 		key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "pick")),
 		key.NewBinding(key.WithKeys("ctrl+d"), key.WithHelp("ctrl+d", "defer")),
-		key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "twice: cancel")),
+		key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", i18n.P("twice: cancel"))),
 	}
 }
 

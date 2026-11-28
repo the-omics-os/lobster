@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/the-omics-os/lobster-tui/internal/i18n"
 	"github.com/the-omics-os/lobster-tui/internal/protocol"
 )
 
@@ -75,6 +76,24 @@ func TestTurnEndRemovesALeftoverScreen(t *testing.T) {
 		if sent := parseCapturedMessages(out); len(sent) != 0 {
 			t.Fatalf("done %q sent %+v", summary, sent)
 		}
+	}
+}
+
+func TestQuestionNoticesReadInChinese(t *testing.T) {
+	t.Cleanup(func() { i18n.Set("en") })
+	i18n.Set("zh")
+
+	m, _ := withScreen(t, "render-1")
+	updated, _ := m.handleProtocol(testProtocolMsg(t, protocol.TypeDone, protocol.DonePayload{Summary: "cancelled"}))
+	if _, text := lastAlert(updated.(Model)); text != "此问题已关闭，未发送任何内容。" {
+		t.Errorf("closed question: alert = %q", text)
+	}
+
+	m, _ = withScreen(t, "render-1")
+	m.isStreaming = true
+	updated, _ = m.handleKey(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	if _, text := lastAlert(updated.(Model)); text != "已取消问题" {
+		t.Errorf("cancelled question: alert = %q", text)
 	}
 }
 

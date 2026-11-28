@@ -19,6 +19,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/the-omics-os/lobster-tui/internal/biocomp"
+	"github.com/the-omics-os/lobster-tui/internal/i18n"
 )
 
 func init() {
@@ -380,7 +381,7 @@ func (c *Component) KeyBindings() []key.Binding {
 			key.NewBinding(key.WithKeys("up", "down"), key.WithHelp("↑/↓", "move")),
 			key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "pick")),
 			key.NewBinding(key.WithKeys("ctrl+d"), key.WithHelp("ctrl+d", "defer")),
-			key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "twice: cancel")),
+			key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", i18n.P("twice: cancel"))),
 		}
 	}
 	return []key.Binding{
@@ -388,7 +389,7 @@ func (c *Component) KeyBindings() []key.Binding {
 		key.NewBinding(key.WithKeys("space"), key.WithHelp("space", "toggle")),
 		key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "submit")),
 		key.NewBinding(key.WithKeys("ctrl+d"), key.WithHelp("ctrl+d", "defer")),
-		key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "twice: cancel")),
+		key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", i18n.P("twice: cancel"))),
 	}
 }
 

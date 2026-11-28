@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/the-omics-os/lobster-tui/internal/i18n"
 )
 
 // Hinter is a component that says, in a few words, what to do next on the
@@ -15,9 +16,9 @@ type Hinter interface {
 }
 
 // The instructions screens share, so the same action always reads the same.
+// They stay English here; HintFor translates them when they are drawn.
 const (
 	HintPickOne       = "Choose one option, then press enter."
-	hintPickSome      = "Tick %s with space, then press enter."
 	HintPickEach      = "Choose an option for every row, then press enter."
 	HintPlate         = "Give every well a group with its number key, then press enter."
 	HintReason        = "Type the reason, then press enter to keep it."
@@ -32,33 +33,34 @@ const (
 	HintRegion        = "Compare the regions with ↑/↓, then press enter to choose one."
 )
 
-// HintPickSome is the checklist instruction for picking min to max options.
+// HintPickSome is the checklist instruction for picking min to max options,
+// already translated: a sentence with numbers in it is not in the catalog.
 func HintPickSome(low, high int) string {
 	switch {
 	case low == high:
-		return fmt.Sprintf(hintPickSome, fmt.Sprintf("exactly %d", low))
+		return fmt.Sprintf(i18n.P("Tick exactly %d with space, then press enter."), low)
 	case low == 0:
-		return fmt.Sprintf(hintPickSome, fmt.Sprintf("up to %d", high))
+		return fmt.Sprintf(i18n.P("Tick up to %d with space, then press enter."), high)
 	default:
-		return fmt.Sprintf(hintPickSome, fmt.Sprintf("%d to %d", low, high))
+		return fmt.Sprintf(i18n.P("Tick %d to %d with space, then press enter."), low, high)
 	}
 }
 
-// HintFor is a component's instruction: its own, or for the upstream
-// components (which don't implement Hinter), one chosen by name.
+// HintFor is a component's instruction in the UI language: its own, or for
+// the upstream components (which don't implement Hinter), one chosen by name.
 func HintFor(c BioComponent) string {
 	if h, ok := c.(Hinter); ok {
-		return h.Hint()
+		return i18n.P(h.Hint())
 	}
 	switch c.Name() {
 	case "threshold_slider":
-		return HintSlider
+		return i18n.P(HintSlider)
 	case "text_input":
-		return HintText
+		return i18n.P(HintText)
 	case "confirm":
-		return HintYesNo
+		return i18n.P(HintYesNo)
 	case "select", "bioselect", "cell_type_selector":
-		return HintPickOne
+		return i18n.P(HintPickOne)
 	}
 	return ""
 }

@@ -914,7 +914,7 @@ func (m Model) handleProtocol(msg protocolMsg) (tea.Model, tea.Cmd) {
 			// The turn is over, so nothing reads this screen's reply any
 			// more: never leave it drawn to be answered into the void.
 			m.dropComponent()
-			m.appendMessage(alertMessage("warning", staleComponentNotice), false)
+			m.appendMessage(alertMessage("warning", i18n.P(staleComponentNotice)), false)
 		}
 
 		if dp.Summary == "cancelled" {
@@ -1252,7 +1252,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if msg.String() == "ctrl+c" && m.activeComponent != nil {
 		m.sendComponentResponse(m.activeComponent.MsgID, "cancel", map[string]any{"reason": "ctrl+c"})
 		m.dropComponent()
-		m.appendMessage(alertMessage("warning", questionCancelledNotice), false)
+		m.appendMessage(alertMessage("warning", i18n.P(questionCancelledNotice)), false)
 		return m, nil
 	}
 

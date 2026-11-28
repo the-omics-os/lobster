@@ -26,6 +26,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/the-omics-os/lobster-tui/internal/biocomp"
+	"github.com/the-omics-os/lobster-tui/internal/i18n"
 )
 
 func init() {
@@ -664,7 +665,7 @@ func (c *Component) optionLine(j int, o option, width int) string {
 		text += dimStyle.Render(" — " + o.Details)
 	}
 	if o.Reason != nil {
-		text += dimStyle.Render(" · needs a reason")
+		text += dimStyle.Render(" " + i18n.P("· needs a reason"))
 	}
 	return hang(prefix, text, width, normalStyle)
 }
@@ -696,7 +697,7 @@ func (c *Component) row(i, width int) string {
 	}
 	switch {
 	case c.picked[i] < 0:
-		parts = append(parts, normalStyle.Width(w).Render("→ not decided yet"))
+		parts = append(parts, normalStyle.Width(w).Render(i18n.P("→ not decided yet")))
 	default:
 		o := c.options[c.picked[i]]
 		choice := "→ " + o.Label
@@ -716,7 +717,7 @@ func (c *Component) row(i, width int) string {
 		parts = append(parts,
 			boxStyle.Width(w).Render(q),
 			hang("┃ ", c.box.text+"▏", w, normalStyle),
-			dimStyle.Width(w).Render("enter save · esc discard"))
+			dimStyle.Width(w).Render(i18n.P("enter save · esc discard")))
 	}
 	return lipgloss.JoinHorizontal(lipgloss.Top, pointer+mark, strings.Join(parts, "\n"))
 }
@@ -754,7 +755,7 @@ func (c *Component) Hint() string {
 func (c *Component) KeyBindings() []key.Binding {
 	if c.box.open {
 		return []key.Binding{
-			key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "save reason")),
+			key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", i18n.P("save reason"))),
 			key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "discard")),
 			key.NewBinding(key.WithKeys("left", "right"), key.WithHelp("←/→", "option")),
 		}
@@ -765,6 +766,6 @@ func (c *Component) KeyBindings() []key.Binding {
 		key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "submit")),
 		key.NewBinding(key.WithKeys("ctrl+d"), key.WithHelp("ctrl+d", "defer")),
 		// Help key stays "esc" so a dashboard can leave it out (it has its own).
-		key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "twice: cancel")),
+		key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", i18n.P("twice: cancel"))),
 	}
 }

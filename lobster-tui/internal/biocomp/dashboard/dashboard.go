@@ -39,6 +39,7 @@ import (
 	"github.com/the-omics-os/lobster-tui/internal/biocomp"
 	"github.com/the-omics-os/lobster-tui/internal/biocomp/choicelist"
 	"github.com/the-omics-os/lobster-tui/internal/biocomp/sampleplate"
+	"github.com/the-omics-os/lobster-tui/internal/i18n"
 )
 
 func init() {
@@ -527,7 +528,7 @@ func (c *Component) reviewView(width, height int) string {
 	content := []string{
 		hang("", reviewTitle, width, activeStyle),
 		hang("", c.question, width, titleStyle),
-		hang("", reviewNote, width, dimStyle),
+		hang("", i18n.P(reviewNote), width, dimStyle),
 		dimStyle.Render(strings.Repeat("─", max(width, 1))),
 	}
 	answers, _ := c.pending["answers"].(map[string]any)

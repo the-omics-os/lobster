@@ -44,6 +44,7 @@ import (
 	"github.com/the-omics-os/crust/platemap"
 
 	"github.com/the-omics-os/lobster-tui/internal/biocomp"
+	"github.com/the-omics-os/lobster-tui/internal/i18n"
 )
 
 // unresolved is the assignment of a sample the user has not resolved yet. It
@@ -807,7 +808,7 @@ func (c *SamplePlateComponent) currentWell(width int) (line string, details []st
 		if c.box.text == "" && s.Warning != "" {
 			box += " " + dimStyle.Render(s.Warning+"  ← tab inserts")
 		}
-		help := dimStyle.Render("    enter save · esc undo")
+		help := dimStyle.Render("    " + i18n.P("enter save · esc undo"))
 		return box + "\n" + help, details
 	}
 
@@ -928,10 +929,10 @@ func (c *SamplePlateComponent) KeyBindings() []key.Binding {
 		key.NewBinding(key.WithKeys("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"), key.WithHelp("1-9/0", "assign")),
 		key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "reason")),
 		key.NewBinding(key.WithKeys("n"), key.WithHelp("n", "numbers")),
-		key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "submit all")),
+		key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", i18n.P("submit all"))),
 		key.NewBinding(key.WithKeys("ctrl+d"), key.WithHelp("ctrl+d", "defer")),
 		// Help key stays "esc" so a dashboard can leave it out (it has its own).
-		key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "twice: cancel")),
+		key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", i18n.P("twice: cancel"))),
 	}
 }
 

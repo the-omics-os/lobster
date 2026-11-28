@@ -25,6 +25,7 @@ import (
 	crustob "github.com/the-omics-os/crust/ontologybrowser"
 
 	"github.com/the-omics-os/lobster-tui/internal/biocomp"
+	"github.com/the-omics-os/lobster-tui/internal/i18n"
 )
 
 func init() {
@@ -372,7 +373,7 @@ func (c *Component) View(width, height int) string {
 }
 
 func (c *Component) listView(width, room int) string {
-	lines := []string{dimStyle.Render("Suggested terms:")}
+	lines := []string{dimStyle.Render(i18n.P("Suggested terms:"))}
 	for i, id := range c.list {
 		pointer, style := "  ", lipgloss.NewStyle()
 		if i == c.cursor {
@@ -414,7 +415,7 @@ func (c *Component) KeyBindings() []key.Binding {
 	if c.browsing {
 		return []key.Binding{
 			key.NewBinding(key.WithKeys("up", "down"), key.WithHelp("↑/↓", "move")),
-			key.NewBinding(key.WithKeys("right", "left"), key.WithHelp("→/←", "open/close")),
+			key.NewBinding(key.WithKeys("right", "left"), key.WithHelp("→/←", i18n.P("open/close"))),
 			key.NewBinding(key.WithKeys("space"), key.WithHelp("space", "pick")),
 			key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "search")),
 			key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "back")),
@@ -425,7 +426,7 @@ func (c *Component) KeyBindings() []key.Binding {
 		key.NewBinding(key.WithKeys("up", "down"), key.WithHelp("↑/↓", "move")),
 		key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "pick")),
 		key.NewBinding(key.WithKeys("ctrl+d"), key.WithHelp("ctrl+d", "defer")),
-		key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "twice: cancel")),
+		key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", i18n.P("twice: cancel"))),
 	}
 }
 
