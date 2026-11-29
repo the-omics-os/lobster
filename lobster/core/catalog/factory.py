@@ -428,6 +428,21 @@ def end_run_when_exit_begins() -> None:
     _ending_early = True
 
 
+def end_run_before_shutdown() -> None:
+    """End the bound run while the interpreter is still whole.
+
+    The CLI calls this as its root context closes. From ``atexit`` it is too
+    late for an S3 instance: Python's exit has already stopped
+    ``concurrent.futures``, which aiobotocore's uploads need, so the run's
+    environment, its step log and the cloud SQLite push would fail. ``atexit``
+    stays the fallback for a run this never reaches; an ended run ends nothing.
+    """
+    try:
+        _end_run_now()
+    except Exception:  # an exit must not fail because its run could not end
+        logger.debug("Catalog: run not ended before shutdown", exc_info=True)
+
+
 def _end_run_now() -> None:
     bound = _process_catalog
     end = getattr(None if bound is None else bound[1], "end_at_exit", None)

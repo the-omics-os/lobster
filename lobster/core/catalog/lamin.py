@@ -1147,9 +1147,13 @@ class LaminCatalog:
                     run=False,
                 ).save()
             return record
-        except Exception:
+        except Exception as exc:
             logger.debug("Catalog: could not record the environment", exc_info=True)
-            self._warn_once("The environment of the run could not be recorded.")
+            # The type only: a message may carry a path or a key.
+            self._warn_once(
+                "The environment of the run could not be recorded (%s).",
+                type(exc).__name__,
+            )
             return None
 
     def _report(self, run: Any, report_path: Optional[Path]):
@@ -1199,9 +1203,11 @@ class LaminCatalog:
             except Exception:
                 snapshot.unlink(missing_ok=True)  # no copy without a record
                 raise
-        except Exception:
+        except Exception as exc:
             logger.debug("Catalog: could not record the step log", exc_info=True)
-            self._warn_once("The step log of a run could not be recorded.")
+            self._warn_once(
+                "The step log of a run could not be recorded (%s).", type(exc).__name__
+            )
             return None
 
     def _scan_for_secret(self, data: bytes, what: str) -> Optional[str]:
