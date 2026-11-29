@@ -152,3 +152,71 @@ def test_the_omics_os_key_prompt_shows_no_empty_default(home, monkeypatch):
     except typer.Exit as done:
         assert done.exit_code == 0
     assert shown and "()" not in shown[0], shown
+
+
+def test_an_empty_key_is_asked_again(home, monkeypatch, capsys):
+    """An empty key ended the setup with "❌ Configuration failed: 1"; the Go
+    wizard asks again, and so does the classic one now."""
+    answers = iter(["", "   ", "sk-ant-synthetic-classic"])
+    asked = []
+
+    def ask(prompt, *args, default=None, **kwargs):
+        text = str(prompt)
+        if "Choose provider" in text:
+            return "2"
+        if "Claude API key" in text:
+            asked.append(text)
+            return next(answers)
+        return default if default is not None else ""
+
+    monkeypatch.setattr("sys.stdin", type("TTY", (), {"isatty": lambda self: True})())
+    monkeypatch.setattr(init_commands.Prompt, "ask", ask)
+    monkeypatch.setattr(
+        init_commands.Confirm, "ask", lambda *a, default=False, **k: default
+    )
+    monkeypatch.setattr(init_commands, "_ask_language", lambda **kwargs: None)
+    try:
+        init_commands.init_impl(
+            global_config=True,
+            force=False,
+            non_interactive=False,
+            skip_extras=True,
+            skip_ssl_test=True,
+            agents=None,
+            preset=None,
+            lamin=False,
+            ui_mode="classic",
+        )
+    except typer.Exit as done:
+        assert done.exit_code == 0, capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert len(asked) == 3, out
+    assert "Configuration failed" not in out
+    saved = (home / "credentials.env").read_text()
+    assert "ANTHROPIC_API_KEY=sk-ant-synthetic-classic" in saved
+
+
+def test_an_exit_inside_the_wizard_is_not_reported_as_a_failure(
+    home, monkeypatch, capsys
+):
+    def ask(prompt, *args, default=None, **kwargs):
+        if "Choose provider" in str(prompt):
+            raise typer.Exit(1)
+        return default if default is not None else ""
+
+    monkeypatch.setattr("sys.stdin", type("TTY", (), {"isatty": lambda self: True})())
+    monkeypatch.setattr(init_commands.Prompt, "ask", ask)
+    monkeypatch.setattr(init_commands, "_ask_language", lambda **kwargs: None)
+    with pytest.raises(typer.Exit):
+        init_commands.init_impl(
+            global_config=True,
+            force=False,
+            non_interactive=False,
+            skip_extras=True,
+            skip_ssl_test=True,
+            agents=None,
+            preset=None,
+            lamin=False,
+            ui_mode="classic",
+        )
+    assert "Configuration failed" not in capsys.readouterr().out
