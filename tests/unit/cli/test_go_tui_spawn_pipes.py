@@ -198,3 +198,90 @@ def test_handshake_wait_and_failure_reason(monkeypatch, windows, code, wait_s, m
     with pytest.raises(RuntimeError, match=message):
         launcher.launch_go_tui_chat("/bin/lobster-tui")
     assert _NoHandshakeBridge.timeouts == [wait_s]
+
+
+def test_chat_restores_the_console_modes_saved_before_the_spawn(monkeypatch):
+    """A TUI killed after a failed start leaves the console raw on Windows."""
+    order = []
+    monkeypatch.setattr(launcher, "protocol_pipe_args", lambda fds: (["3", "4"], {}))
+    monkeypatch.setattr(launcher, "new_group_popen_kwargs", lambda: {})
+    monkeypatch.setattr(
+        launcher, "save_console_modes", lambda: order.append("save") or "modes"
+    )
+    monkeypatch.setattr(
+        launcher, "restore_console_modes", lambda saved: order.append(saved)
+    )
+
+    def popen(cmd, **kw):
+        order.append("spawn")
+        return _ExitedProc(2)
+
+    monkeypatch.setattr(launcher.subprocess, "Popen", popen)
+    monkeypatch.setattr(launcher, "_LightBridge", _NoHandshakeBridge)
+    with pytest.raises(RuntimeError):
+        launcher.launch_go_tui_chat("/bin/lobster-tui")
+    assert order == ["save", "spawn", "modes"]
+
+
+@pytest.mark.parametrize("outcome", ["interrupt", "timeout", "success"])
+def test_init_wizard_restores_the_console_modes(monkeypatch, outcome):
+    import json
+    from pathlib import Path
+
+    from lobster.ui.bridge import go_tui_bridge
+
+    order = []
+    monkeypatch.setattr(
+        go_tui_bridge, "save_console_modes", lambda: order.append("save") or "modes"
+    )
+    monkeypatch.setattr(
+        go_tui_bridge, "restore_console_modes", lambda saved: order.append(saved)
+    )
+
+    def run(argv, **kwargs):
+        order.append("run")
+        if outcome == "timeout":
+            raise subprocess.TimeoutExpired(argv, 0.1)
+        if outcome == "interrupt":
+            raise KeyboardInterrupt
+        Path(argv[argv.index("--result-file") + 1]).write_text(
+            json.dumps({"cancelled": True})
+        )
+        return types.SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(go_tui_bridge.subprocess, "run", run)
+    try:
+        go_tui_bridge.run_init_wizard("/synthetic/lobster-tui", timeout=0.1)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        assert outcome != "success"
+    assert order == ["save", "run", "modes"]
+
+
+def test_quarantine_swaps_python_stdio_on_windows(monkeypatch):
+    """Console stdio writes to a NUL fd can raise on Windows; print() must not."""
+
+    class WindowsOs(types.ModuleType):
+        name = "nt"
+
+        def __getattr__(self, attr):
+            return getattr(os, attr)
+
+    monkeypatch.setattr(launcher, "os", WindowsOs("os"))
+    before = (sys.stdout, sys.stderr)
+    quarantine = launcher._PythonTerminalQuarantine.activate()
+    try:
+        assert sys.stdout is not before[0] and sys.stderr is not before[1]
+        print("hidden")
+        print("hidden", file=sys.stderr)
+    finally:
+        quarantine.restore()
+    assert (sys.stdout, sys.stderr) == before
+
+
+def test_quarantine_keeps_python_stdio_on_posix():
+    before = (sys.stdout, sys.stderr)
+    quarantine = launcher._PythonTerminalQuarantine.activate()
+    try:
+        assert (sys.stdout, sys.stderr) == before
+    finally:
+        quarantine.restore()

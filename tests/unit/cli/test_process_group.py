@@ -109,3 +109,57 @@ def test_windows_protocol_pipes_inherit_the_handles(windows_handles):
     assert "pass_fds" not in kwargs
     assert kwargs["close_fds"] is True
     assert kwargs["startupinfo"].lpAttributeList == {"handle_list": [1005, 1006]}
+
+
+class FakeKernel32:
+    """Console modes per std handle; handle 0 means no console."""
+
+    def __init__(self, modes):
+        self.modes = dict(modes)
+        self.set_calls = []
+
+    def GetStdHandle(self, std):
+        return 100 - std if std in self.modes else 0
+
+    def GetConsoleMode(self, handle, mode_ref):
+        std = 100 - handle
+        if std not in self.modes:
+            return 0
+        mode_ref._obj.value = self.modes[std]
+        return 1
+
+    def SetConsoleMode(self, handle, mode):
+        self.set_calls.append((100 - handle, mode))
+        self.modes[100 - handle] = mode
+        return 1
+
+
+def test_posix_has_no_console_modes(posix):
+    assert pg.save_console_modes() is None
+    pg.restore_console_modes(None)
+
+
+def test_windows_console_modes_come_back_after_a_killed_child(windows, monkeypatch):
+    """A killed TUI skips its own restore; the parent puts the modes back."""
+    kernel32 = FakeKernel32({-10: 0x1F7, -11: 0x3})
+    monkeypatch.setattr(pg, "_kernel32", lambda: kernel32)
+    saved = pg.save_console_modes()
+    kernel32.modes = {-10: 0x200, -11: 0x7}  # raw VT input, as a killed TUI leaves it
+    pg.restore_console_modes(saved)
+    assert kernel32.modes == {-10: 0x1F7, -11: 0x3}
+
+
+def test_windows_without_a_console_saves_nothing(windows, monkeypatch):
+    kernel32 = FakeKernel32({})
+    monkeypatch.setattr(pg, "_kernel32", lambda: kernel32)
+    saved = pg.save_console_modes()
+    pg.restore_console_modes(saved)
+    assert saved == {}
+    assert kernel32.set_calls == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="real Windows console API")
+def test_console_modes_on_real_windows():
+    saved = pg.save_console_modes()
+    assert isinstance(saved, dict)
+    pg.restore_console_modes(saved)
