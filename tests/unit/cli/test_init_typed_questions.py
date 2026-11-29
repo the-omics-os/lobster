@@ -336,9 +336,8 @@ def test_the_go_wizard_asks_the_same_question():
     )
     body = go[go.index("const typedQuestionsText = ") :]
     body = body[: body.index("\n\n")]
-    title, text = init_question()
+    _, text = init_question()
     assert "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', body)) == text
-    assert f'const typedQuestionsTitle = "{title}"' in go
 
 
 def test_the_go_wizard_asks_with_the_python_prompt():

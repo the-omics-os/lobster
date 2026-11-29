@@ -2071,7 +2071,7 @@
   "Give on or off.": "请给出 on 或 off。",
   "Typed questions: {state} (saved in {path}).": "表单提问：{state}（已保存到 {path}）。",
   "Typed questions: {state} ({where}).": "表单提问：{state}（{where}）。",
-  "It stays {state} here, because {where} sets it.": "这里仍为{state}：设定它的是{where}。",
+  "Typed questions stay {state} here, because {where} sets it.": "这里的表单提问仍为{state}：设定它的是{where}。",
   "LaminDB catalog: off.": "LaminDB 目录：关闭。",
   "LaminDB catalog: on for every workspace without its own setting.": "LaminDB 目录：对所有没有单独设置的工作区开启。",
   "LaminDB catalog: on. `lobster lamin status` shows it.": "LaminDB 目录：开启。用 `lobster lamin status` 查看。",

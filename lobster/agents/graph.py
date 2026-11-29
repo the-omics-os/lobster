@@ -98,6 +98,7 @@ PLAN_FIRST_TOOLS = frozenset(
         "read_todos",
         "ask_user",
         "get_dashboard_schema",
+        "get_question_reference",
         "read_lobster_docs",
     }
 )
@@ -810,6 +811,7 @@ def _build_supervisor_tools(
     store,
     llm=None,
     interactive: bool = True,
+    typed_questions: bool = True,
 ) -> Tuple[List, List[str]]:
     """Build all supervisor tools: handoff, workspace, code execution, and todo.
 
@@ -821,6 +823,7 @@ def _build_supervisor_tools(
         store: Optional InMemoryStore for dual-write
         llm: Optional supervisor LLM for ask_user component selection
         interactive: Whether running in interactive mode. When False, ask_user is excluded.
+        typed_questions: The typed-questions setting; False excludes ask_user too.
 
     Returns:
         (all_supervisor_tools, supervisor_accessible_names):
@@ -890,9 +893,7 @@ def _build_supervisor_tools(
     # Only include ask_user (and its dashboard and reference instructions) in interactive
     # mode (chat). In non-interactive mode (query), the supervisor must use
     # best-judgment.
-    from lobster.config.typed_questions import typed_questions_on
-
-    if interactive and typed_questions_on(data_manager.workspace_path):
+    if interactive and typed_questions:
         from lobster.tools.user_interaction import (
             create_ask_user_tool,
             create_dashboard_schema_tool,
@@ -1019,6 +1020,12 @@ def _log_dependency_versions() -> None:
         logger.debug("Could not report dependency versions: %s", exc)
 
 
+def _typed_questions_on(workspace_path) -> bool:
+    from lobster.config.typed_questions import typed_questions_on
+
+    return typed_questions_on(workspace_path)
+
+
 def create_bioinformatics_graph(
     data_manager: DataManagerV2,
     checkpointer: InMemorySaver = None,
@@ -1037,6 +1044,7 @@ def create_bioinformatics_graph(
     interactive: bool = True,
     inference_context: Optional[InferenceContext] = None,
     model_factory: Optional[BoundModelFactory] = None,
+    typed_questions: Optional[bool] = None,
 ) -> Tuple:
     """Create the bioinformatics multi-agent graph using langgraph_supervisor.
 
@@ -1168,6 +1176,11 @@ def create_bioinformatics_graph(
         store=store,
         llm=supervisor_model,
         interactive=interactive,
+        typed_questions=(
+            _typed_questions_on(data_manager.workspace_path)
+            if typed_questions is None
+            else typed_questions
+        ),
     )
 
     # Create supervisor prompt with active agents list

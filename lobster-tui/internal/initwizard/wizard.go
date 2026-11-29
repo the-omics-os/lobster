@@ -303,7 +303,8 @@ const laminText = "Record what Lobster does in a LaminDB catalog? Datasets saved
 	"(lamin.ai) only if the instance is registered there, as every instance " +
 	"with S3 storage is."
 
-const typedQuestionsTitle = "Typed questions"
+// typedQuestionsPrompt is the same English text as typed_questions.init_prompt.
+const typedQuestionsPrompt = "Use typed questions?"
 
 // typedQuestionsText is the same English text as typed_questions.init_question.
 const typedQuestionsText = "When Lobster needs a decision from you (which samples go in which group, " +
@@ -1438,7 +1439,7 @@ func (m *WizardModel) initOptionalKeys() {
 
 	if v := os.Getenv(typedQuestionsEnv); v == "0" || v == "1" {
 		m.askTyped = true
-		m.typedConfirm = confirmModel{title: typedQuestionsTitle, description: typedQuestionsText, value: v == "1"}
+		m.typedConfirm = confirmModel{title: typedQuestionsPrompt, description: typedQuestionsText, value: v == "1"}
 	}
 	if v := os.Getenv(laminEnv); v == "0" || v == "1" {
 		m.askLamin = true

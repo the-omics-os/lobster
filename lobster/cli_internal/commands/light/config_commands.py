@@ -2236,7 +2236,7 @@ def config_typed_questions_impl(
     from lobster.config.typed_questions import (
         ENV_VAR,
         FROM_ENV,
-        FROM_WORKSPACE,
+        override_note,
         save_typed_questions,
         typed_questions_setting,
     )
@@ -2244,7 +2244,9 @@ def config_typed_questions_impl(
     from lobster.core.projects import run_workspace
     from lobster.core.runtime.workspace import resolve_workspace
 
-    ws = resolve_workspace(run_workspace(Path(workspace)) if workspace else None)
+    ws = resolve_workspace(
+        run_workspace(Path(workspace)) if workspace else None, create=False
+    )
     if value is not None:
         flag = parse_flag(value)
         if flag is None:
@@ -2258,22 +2260,16 @@ def config_typed_questions_impl(
                 state=h("on") if flag else h("off"), path=path
             )
         )
-    on, source = typed_questions_setting(ws)
     if value is None:
+        on, source = typed_questions_setting(ws)
         where = h(source) + (f" {ENV_VAR}" if source == FROM_ENV else "")
         typer.echo(
             h("Typed questions: {state} ({where}).").format(
                 state=h("on") if on else h("off"), where=where
             )
         )
-    elif source == FROM_ENV or (global_config and source == FROM_WORKSPACE):
-        typer.echo(
-            h("It stays {state} here, because {where} sets it.").format(
-                state=h("on") if on else h("off"),
-                where=h(source) + (f" {ENV_VAR}" if source == FROM_ENV else ""),
-            ),
-            err=True,
-        )
+    elif note := override_note(ws, global_config=global_config):
+        typer.echo(note, err=True)
 
 
 def generate_env_impl():

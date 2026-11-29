@@ -754,10 +754,10 @@ item:    {"id", "label", "details", "warning", "unavailable",
          option or item that exists but can't be used (ruled out by a rule
          or by the data) stays in the list with "unavailable": "<reason>",
          so the user sees why; never drop it or mention it only in "details".
-data_files: workspace paths of the files the decision is about (the
-         originals, not a copy you built); if one changes before the user
-         answers, they are asked again. Without it, every file in data/ is
-         watched.
+data_files: workspace-relative paths of the files the decision is about
+         (the originals, not a copy you built); if one changes before the
+         user answers, they are asked again. Without it, every file in data/
+         is watched.
 To put items into groups, ask ONE choice field with for_each over
 every item; never one field per item: checks only see groups asked as
 one field. Also ask, as its own choice field, which group is compared with which

@@ -1149,6 +1149,8 @@ def _create_workspace_config(config_dict: Dict[str, Any], workspace_path: Path) 
         # Ensure workspace directory exists and save config
         workspace_path.mkdir(parents=True, exist_ok=True)
         workspace_config.save(workspace_path)
+        if isinstance(config_dict.get("typed_questions"), bool):
+            _say_typed_questions_override(global_config=False, workspace=workspace_path)
 
         logger.info(
             f"Created workspace config at {workspace_path / 'provider_config.json'}"
@@ -1853,6 +1855,17 @@ def _typed_questions_default(
     return init_default(workspace, global_config=global_config)
 
 
+def _say_typed_questions_override(
+    *, global_config: bool, workspace: Optional[Path]
+) -> None:
+    """After init saved an answer: say when the shell or the project overrides it."""
+    from lobster.config.typed_questions import override_note
+
+    note = override_note(workspace, global_config=global_config)
+    if note:
+        console.print(note, markup=False)
+
+
 def _ask_typed_questions(global_config: bool, workspace: Optional[Path]) -> bool:
     """The classic flow's typed-questions question."""
     from lobster.config.typed_questions import init_prompt, init_question
@@ -2511,6 +2524,11 @@ def _init_without_terminal(
         say(
             f"  typed questions: {'on' if typed_questions else 'off'} (set for this project)"
         )
+        from lobster.config.typed_questions import override_note
+
+        note = override_note(init_ws, global_config=False)
+        if note:
+            say(f"  {note}")
     if not (pin_provider or written or kept_experts or provider.source == "project"):
         say(
             f"  Run {cmd('init', folder_text)} in a terminal to give this project its own settings."

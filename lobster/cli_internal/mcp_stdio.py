@@ -70,6 +70,10 @@ INTERNAL_ERROR = -32603
 # a decision the host answers with ``lobster_answer``. Without the tool every
 # question would stop the run again, so the two ship together.
 INTERACTIVE = True
+# The typed-questions setting is about forms in a terminal. An MCP host answers
+# through lobster_answer, and the plan-first turn asks with ask_user, so MCP runs
+# keep the tools whatever the setting says.
+TYPED_QUESTIONS = True
 # How long EOF waits for the active run to stop at its next graph event.
 SHUTDOWN_WAIT_S = 5.0
 # How often lobster_wait re-reads a run's status.
@@ -2408,6 +2412,7 @@ def _build_client(
     return init_client_or_raise_startup_diagnostic(
         workspace=workspace,
         interactive=INTERACTIVE,
+        typed_questions=TYPED_QUESTIONS,
         credentials_from=project_ws,
         **kwargs,
     )

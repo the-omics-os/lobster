@@ -36,9 +36,13 @@ def typed_questions_on(
     global_config_path: Optional[Path] = None,
 ) -> bool:
     """True unless a setting turns typed questions off; never raises."""
-    return typed_questions_setting(
-        workspace_path, environ=environ, global_config_path=global_config_path
-    )[0]
+    try:
+        return typed_questions_setting(
+            workspace_path, environ=environ, global_config_path=global_config_path
+        )[0]
+    except Exception:  # a setting that cannot be read means on
+        logger.debug("typed-questions setting unreadable; on", exc_info=True)
+        return True
 
 
 def typed_questions_setting(
@@ -84,6 +88,19 @@ def init_question() -> Tuple[str, str]:
 
 def init_prompt() -> str:
     return h("Use typed questions?")
+
+
+def override_note(
+    workspace_path: Optional[Path], *, global_config: bool
+) -> Optional[str]:
+    """After an answer is saved: the line saying it does not apply here, or None."""
+    on, source = typed_questions_setting(workspace_path)
+    if source != FROM_ENV and not (global_config and source == FROM_WORKSPACE):
+        return None
+    return h("Typed questions stay {state} here, because {where} sets it.").format(
+        state=h("on") if on else h("off"),
+        where=h(source) + (f" {ENV_VAR}" if source == FROM_ENV else ""),
+    )
 
 
 def init_default(workspace_path: Optional[Path], *, global_config: bool) -> bool:
