@@ -77,25 +77,25 @@ def run_scenario(
     env = replay_env(scenario, workspace)
     workspace.parent.mkdir(parents=True, exist_ok=True)
     stderr_path = workspace.parent / "agent-stderr.txt"
-    stderr_file = stderr_path.open("w", encoding="utf-8")
-    proc = subprocess.Popen(  # nosec B603
-        [
-            sys.executable,
-            "-m",
-            "lobster",
-            "agent",
-            "--stdio",
-            "--workspace",
-            str(workspace),
-        ],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=stderr_file,
-        text=True,
-        env=env,
-        cwd=str(workspace.parent),
-    )
-    stderr_file.close()  # the child keeps its own handle
+    with stderr_path.open("w", encoding="utf-8") as stderr_file:
+        # The child keeps its own handle after this file closes.
+        proc = subprocess.Popen(  # nosec B603
+            [
+                sys.executable,
+                "-m",
+                "lobster",
+                "agent",
+                "--stdio",
+                "--workspace",
+                str(workspace),
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=stderr_file,
+            text=True,
+            env=env,
+            cwd=str(workspace.parent),
+        )
     lines: "queue.Queue[str | None]" = queue.Queue()
 
     def pump():

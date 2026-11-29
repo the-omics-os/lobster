@@ -64,8 +64,8 @@ Flags for init:
   --result-file <path>  Write wizard result JSON to a file instead of stdout
 
 Flags for chat:
-  --proto-fd-in <fd>   File descriptor for protocol input (required)
-  --proto-fd-out <fd>  File descriptor for protocol output (required)
+  --proto-fd-in <fd>   File descriptor (a HANDLE on Windows) for protocol input (required)
+  --proto-fd-out <fd>  File descriptor (a HANDLE on Windows) for protocol output (required)
   --theme <name>       Theme to use (lobster-dark, lobster-light). Default: auto-detect
   --inline             Run in inline mode (no alternate screen, cleaner rendering)
 `), Version)

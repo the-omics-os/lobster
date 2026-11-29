@@ -32,7 +32,7 @@ After the release, testers run `uv tool install --reinstall "lobster-ai[full]==X
 
 Push the approved commit's annotated `vX.Y.Z-test` tag. Both publisher workflows
 build and verify the artifacts, publish to TestPyPI, and compare registry hashes.
-The package suite waits for all four TUI wheels and a successful TUI workflow.
+The package suite waits for every TUI wheel (five platforms) and a successful TUI workflow.
 Verification installs all thirteen exact first-party wheel URLs/hashes from
 TestPyPI; third-party dependencies resolve from production PyPI only.
 
