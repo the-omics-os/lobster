@@ -566,6 +566,20 @@ def test_supervisor_tools_per_mode(tmp_path, monkeypatch, mode):
             assert tool.metadata == CODE_EXEC and tool.tags == ["CODE_EXEC"]
 
 
+def test_typed_questions_off_takes_the_question_tools_away(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOBSTER_TYPED_QUESTIONS", "0")
+    tools, _ = _build_graph(tmp_path, enabled_agents=[], expected_workers=[])
+    names = [t.name for t in tools]
+    for name in ("ask_user", "get_dashboard_schema", "get_question_reference"):
+        assert name not in names
+    expected = [
+        n
+        for n in SUPERVISOR_UTILITY
+        if n not in ("ask_user", "get_dashboard_schema", "get_question_reference")
+    ]
+    assert names[-len(expected) :] == expected
+
+
 def test_supervisor_switch_off_by_its_own_env_var(tmp_path, monkeypatch):
     monkeypatch.setenv(agent_env_var("supervisor"), "0")
     tools, _ = _build_graph(tmp_path, enabled_agents=[], expected_workers=[])
