@@ -823,6 +823,42 @@ def _filter_unpublished_preset_agents(
     return filtered
 
 
+def _extra_packages(extras: list[str]) -> set[str]:
+    """Packages lobster-ai installs through ``extras``, nested extras included.
+
+    The reinstall keeps the tool's extras, so these need no ``--with``.
+    """
+    import importlib.metadata
+
+    from packaging.requirements import InvalidRequirement, Requirement
+    from packaging.utils import canonicalize_name
+
+    try:
+        requirements = []
+        for line in importlib.metadata.requires("lobster-ai") or []:
+            try:
+                requirements.append(Requirement(line))
+            except InvalidRequirement:
+                continue
+    except importlib.metadata.PackageNotFoundError:
+        return set()
+    names: set[str] = set()
+    todo, seen = list(extras), set()
+    while todo:
+        extra = todo.pop()
+        if extra in seen:
+            continue
+        seen.add(extra)
+        for req in requirements:
+            if req.marker is None or not req.marker.evaluate({"extra": extra}):
+                continue
+            if canonicalize_name(req.name) == "lobster-ai":
+                todo.extend(req.extras)
+            else:
+                names.add(canonicalize_name(req.name))
+    return names
+
+
 def _build_uv_tool_init_command(
     provider_name: str | None,
     selected_agents: list[str] | None,
@@ -868,7 +904,8 @@ def _build_uv_tool_init_command(
     installed_packages = set()
     if info:
         installed_packages = {
-            pkg.lower().replace("-", "_") for pkg in info.installed_packages
+            pkg.lower().replace("-", "_")
+            for pkg in [*info.installed_packages, *_extra_packages(info.tool_extras)]
         }
 
     with_packages: list[str] = []
