@@ -1033,9 +1033,9 @@ def test_classic_no_runs_through_the_real_prompts(
 def test_classic_yes_runs_through_the_real_prompts(
     monkeypatch, capsys, tmp_path, opened
 ):
-    # language, Omics-OS, Yes, the key, no NCBI key, no catalog
+    # language, Omics-OS, Yes, the key, no NCBI key, typed questions, no catalog
     code, out = run_classic_for_real(
-        monkeypatch, capsys, ["1", "1", "1", KEY, "n", "n"]
+        monkeypatch, capsys, ["1", "1", "1", KEY, "n", "y", "n"]
     )
 
     assert code == 0, out

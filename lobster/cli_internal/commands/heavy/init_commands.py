@@ -1142,6 +1142,10 @@ def _create_workspace_config(config_dict: Dict[str, Any], workspace_path: Path) 
                     provider, config_dict["model_id"]
                 )
 
+        # Only an answer changes it; a run that did not ask keeps the saved one.
+        if isinstance(config_dict.get("typed_questions"), bool):
+            workspace_config.typed_questions = config_dict["typed_questions"]
+
         # Ensure workspace directory exists and save config
         workspace_path.mkdir(parents=True, exist_ok=True)
         workspace_config.save(workspace_path)
@@ -1241,6 +1245,12 @@ def _create_global_config(config_dict: Dict[str, Any]) -> Path:
         # A setting this run did not ask about survives it.
         global_config.lamin_enabled = config_dict.get(
             "lamin_enabled", GlobalProviderConfig.load().lamin_enabled
+        )
+        typed = config_dict.get("typed_questions")
+        global_config.typed_questions = (
+            typed
+            if isinstance(typed, bool)
+            else GlobalProviderConfig.load().typed_questions
         )
 
         # Set provider (required)
@@ -1832,6 +1842,30 @@ def _ask_lamin(global_config: bool) -> bool:
     )
 
 
+def _typed_questions_default(
+    flag: Optional[bool], global_config: bool, workspace: Optional[Path]
+) -> Optional[bool]:
+    """What the typed-questions question starts at; None when a flag answered it."""
+    if flag is not None:
+        return None
+    from lobster.config.typed_questions import init_default
+
+    return init_default(workspace, global_config=global_config)
+
+
+def _ask_typed_questions(global_config: bool, workspace: Optional[Path]) -> bool:
+    """The classic flow's typed-questions question."""
+    from lobster.config.typed_questions import init_prompt, init_question
+
+    title, text = init_question()
+    console.print(f"\n[bold white]{_markup_escape(title)}[/bold white]")
+    console.print(text, markup=False)
+    return Confirm.ask(
+        init_prompt(),
+        default=_typed_questions_default(None, global_config, workspace),
+    )
+
+
 def _save_lamin_choice(
     choice: Optional[bool], workspace_path: Path, *, previous: Dict[str, str]
 ) -> None:
@@ -2154,6 +2188,7 @@ def _init_without_terminal(
     preset: Any,
     auto_agents: Any,
     lamin: Optional[bool] = None,
+    typed_questions: Optional[bool] = None,
 ) -> None:
     """``lobster init <folder>`` with no terminal and no key flag: a host's call.
 
@@ -2161,7 +2196,8 @@ def _init_without_terminal(
     the user already has: nothing secret is read into, copied or written under the
     project. ``--provider``, ``--model`` and ``--agents``/``--preset`` go into the
     project's own settings; ``--lamin``/``--no-lamin`` writes the catalog switch (no
-    secret) into the project's ``.env``. Every check comes before the first write, so
+    secret) into the project's ``.env``, ``--typed-questions``/``--no-typed-questions``
+    the question setting into its provider config. Every check comes before the first write, so
     a refused call changes nothing.
     """
     import shutil
@@ -2200,6 +2236,10 @@ def _init_without_terminal(
         caller_flags += ["--agents", agents]
     if lamin is not None:
         caller_flags.append("--lamin" if lamin else "--no-lamin")
+    if typed_questions is not None:
+        caller_flags.append(
+            "--typed-questions" if typed_questions else "--no-typed-questions"
+        )
 
     def cmd(*args: str) -> str:
         return provider_hint.command_line(*args)
@@ -2322,7 +2362,9 @@ def _init_without_terminal(
         )
 
     pin_provider = bool(flag) or provider.source == "shell" or bool(new_model)
-    if existing is not None and not (pin_provider or written or lamin is not None):
+    if existing is not None and not (
+        pin_provider or written or lamin is not None or typed_questions is not None
+    ):
         say(
             f"Already a project: {existing.name} at {existing.root}. Nothing was changed."
         )
@@ -2406,6 +2448,10 @@ def _init_without_terminal(
                 raise OSError(f"{init_ws / 'config.toml'} does not hold the experts")
         if lamin is not None:
             _save_lamin_choice(lamin, init_ws, previous=lamin_before)
+        if typed_questions is not None:
+            from lobster.config.typed_questions import save_typed_questions
+
+            save_typed_questions(typed_questions, init_ws, global_config=False)
     except ProjectError as exc:
         give_back()
         refuse(2, f"✗ {exc.code}: {exc.message}")
@@ -2461,6 +2507,10 @@ def _init_without_terminal(
 
     for note in init_notes(lamin, global_config=False):
         say(note)
+    if typed_questions is not None:
+        say(
+            f"  typed questions: {'on' if typed_questions else 'off'} (set for this project)"
+        )
     if not (pin_provider or written or kept_experts or provider.source == "project"):
         say(
             f"  Run {cmd('init', folder_text)} in a terminal to give this project its own settings."
@@ -2752,6 +2802,7 @@ def init_impl(
     project_name: Optional[str] = None,
     provider_flag: Optional[str] = None,
     lamin: Optional[bool] = None,
+    typed_questions: Optional[bool] = None,
 ):
     """
     Initialize Lobster AI configuration.
@@ -2972,6 +3023,7 @@ def init_impl(
             preset,
             auto_agents,
             lamin,
+            typed_questions,
         )
     _check_agents_flag(agents, preset)
 
@@ -2996,6 +3048,8 @@ def init_impl(
         env_path = init_root / ".env"
     # The LaminDB catalog answer (--lamin/--no-lamin, else asked when interactive).
     lamin_previous = {} if global_config else _lamin_saved(config_path.parent)
+    # The typed-questions answer (--typed-questions/--no-typed-questions, else asked).
+    typed_workspace = None if global_config else config_path.parent
 
     # Cloud is additive: retain the established priority of explicit providers.
     # Resolve/validate its input before a skipped configuration or force backup
@@ -3270,6 +3324,8 @@ def init_impl(
 
         # Initialize structured config dict for workspace config
         config_dict = {}
+        if typed_questions is not None:
+            config_dict["typed_questions"] = typed_questions
 
         # Validate provider configuration using provider_setup module
         has_anthropic = anthropic_key is not None
@@ -3835,6 +3891,9 @@ def init_impl(
                             _tui_result = run_init_wizard(
                                 _binary,
                                 lamin_default=_lamin_default(lamin, global_config),
+                                typed_questions_default=_typed_questions_default(
+                                    typed_questions, global_config, typed_workspace
+                                ),
                                 agent_packages=_saved_packages,
                                 model_catalog=model_catalog,
                             )
@@ -3849,6 +3908,8 @@ def init_impl(
                         )
                         if lamin is not None:
                             _tui_result["lamin_enabled"] = lamin
+                        if typed_questions is not None:
+                            _tui_result["typed_questions"] = typed_questions
                         if _flag_profile:
                             _tui_result["profile"] = _flag_profile
 
@@ -3961,10 +4022,15 @@ def init_impl(
                 _q_result = run_questionary_init(
                     build_init_manifest(),
                     lamin_default=_lamin_default(lamin, global_config),
+                    typed_questions_default=_typed_questions_default(
+                        typed_questions, global_config, typed_workspace
+                    ),
                     agent_packages=_saved_packages,
                 )
                 if lamin is not None:
                     _q_result["lamin_enabled"] = lamin
+                if typed_questions is not None:
+                    _q_result["typed_questions"] = typed_questions
                 if _flag_profile:
                     _q_result["profile"] = _flag_profile
                 if _q_lang:
@@ -4478,7 +4544,10 @@ def init_impl(
             )
             env_lines.extend(smart_std_lines)
 
-        # Step 7 — LaminDB catalog (default No)
+        # Step 7 — typed questions (default Yes), then the LaminDB catalog (default No)
+        if typed_questions is None:
+            typed_questions = _ask_typed_questions(global_config, typed_workspace)
+        config_dict["typed_questions"] = typed_questions
         if lamin is None:
             lamin = _ask_lamin(global_config)
         if global_config and lamin is not None:

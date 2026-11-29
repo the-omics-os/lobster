@@ -917,6 +917,11 @@ def init(
     lamin: Optional[bool] = typer.Option(
         None, "--lamin/--no-lamin", help=h("Keep a LaminDB catalog (default: ask; No)")
     ),
+    typed_questions: Optional[bool] = typer.Option(
+        None,
+        "--typed-questions/--no-typed-questions",
+        help=h("Ask decisions with forms in the terminal (default: ask; Yes)"),
+    ),
 ):
     """
     Initialize Lobster AI configuration.
@@ -1706,6 +1711,37 @@ def config_models(
     from lobster.cli_internal.commands.light.config_commands import config_models_impl
 
     config_models_impl(workspace=workspace)
+
+
+@config_app.command(
+    name="typed-questions",
+    help=h(
+        "Show or set whether Lobster asks for decisions with forms in the terminal."
+    ),
+)
+def config_typed_questions(
+    value: Optional[str] = typer.Argument(
+        None, help=h("on or off; leave it out to show the setting")
+    ),
+    global_config: bool = typer.Option(
+        False,
+        "--global",
+        "-g",
+        help=h("Set it for every workspace without its own setting"),
+    ),
+    workspace: Optional[str] = typer.Option(
+        None,
+        "--workspace",
+        "-w",
+        help=h("Workspace path (default: current directory)"),
+    ),
+):
+    """Show or set whether Lobster asks for decisions with forms in the terminal."""
+    from lobster.cli_internal.commands.light.config_commands import (
+        config_typed_questions_impl,
+    )
+
+    config_typed_questions_impl(value, global_config=global_config, workspace=workspace)
 
 
 @config_app.command(

@@ -11,12 +11,22 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Tuple
+
+from lobster.i18n import h
 
 logger = logging.getLogger(__name__)
 
 ENV_VAR = "LOBSTER_TYPED_QUESTIONS"
 CONFIG_KEY = "typed_questions"
+
+# Where the setting came from, as typed_questions_setting() names it.
+FROM_ENV, FROM_WORKSPACE, FROM_GLOBAL, FROM_DEFAULT = (
+    "environment variable",
+    "workspace config",
+    "global user config",
+    "default",
+)
 
 
 def typed_questions_on(
@@ -26,21 +36,88 @@ def typed_questions_on(
     global_config_path: Optional[Path] = None,
 ) -> bool:
     """True unless a setting turns typed questions off; never raises."""
+    return typed_questions_setting(
+        workspace_path, environ=environ, global_config_path=global_config_path
+    )[0]
+
+
+def typed_questions_setting(
+    workspace_path: Optional[Path],
+    *,
+    environ: Optional[Mapping[str, str]] = None,
+    global_config_path: Optional[Path] = None,
+) -> Tuple[bool, str]:
+    """The setting in force and where it came from (one of the FROM_ names)."""
     from lobster.core.catalog.factory import parse_flag
 
     env = os.environ if environ is None else environ
     flag = parse_flag(env.get(ENV_VAR))
-    if flag is None and workspace_path is not None:
+    if flag is not None:
+        return flag, FROM_ENV
+    if workspace_path is not None:
         from lobster.config.workspace_config import CONFIG_FILE_NAME
 
         flag = parse_flag(_read(Path(workspace_path) / CONFIG_FILE_NAME))
-    if flag is None:
-        if global_config_path is None:
-            from lobster.config.global_config import CONFIG_DIR, CONFIG_FILE_NAME
+        if flag is not None:
+            return flag, FROM_WORKSPACE
+    if global_config_path is None:
+        from lobster.config.global_config import CONFIG_DIR, CONFIG_FILE_NAME
 
-            global_config_path = CONFIG_DIR / CONFIG_FILE_NAME
-        flag = parse_flag(_read(Path(global_config_path)))
-    return True if flag is None else flag
+        global_config_path = CONFIG_DIR / CONFIG_FILE_NAME
+    flag = parse_flag(_read(Path(global_config_path)))
+    if flag is not None:
+        return flag, FROM_GLOBAL
+    return True, FROM_DEFAULT
+
+
+def init_question() -> Tuple[str, str]:
+    """Title and text of the init question; its default answer is Yes."""
+    return h("Typed questions"), h(
+        "When Lobster needs a decision from you (which samples go in which group, "
+        "a threshold), it can ask with a form in the terminal instead of a question "
+        "in its reply. The form's instructions are sent with every request, about "
+        "1,700 tokens each time. Turn typed questions off to save those tokens; "
+        "Lobster then asks in plain text and you answer in your next message. "
+        "Change it later with `lobster config typed-questions on` or `off`."
+    )
+
+
+def init_prompt() -> str:
+    return h("Use typed questions?")
+
+
+def init_default(workspace_path: Optional[Path], *, global_config: bool) -> bool:
+    """The answer the init question starts at: the saved setting (shell ignored)."""
+    if global_config:
+        from lobster.config.global_config import GlobalProviderConfig
+
+        saved = GlobalProviderConfig.load().typed_questions
+        return True if saved is None else saved
+    return typed_questions_setting(workspace_path, environ={})[0]
+
+
+def save_typed_questions(
+    value: bool, workspace_path: Optional[Path], *, global_config: bool
+) -> Path:
+    """Write the setting into the workspace's or the global config; returns the file."""
+    if global_config:
+        from lobster.config.global_config import GlobalProviderConfig
+
+        config = GlobalProviderConfig.load()
+        config.typed_questions = value
+        config.save()
+        return GlobalProviderConfig.get_config_path()
+    from lobster.config.workspace_config import (
+        CONFIG_FILE_NAME,
+        WorkspaceProviderConfig,
+    )
+
+    workspace = Path(workspace_path)
+    config = WorkspaceProviderConfig.load(workspace)
+    config.typed_questions = value
+    workspace.mkdir(parents=True, exist_ok=True)
+    config.save(workspace)
+    return workspace / CONFIG_FILE_NAME
 
 
 def _read(path: Path) -> Any:
