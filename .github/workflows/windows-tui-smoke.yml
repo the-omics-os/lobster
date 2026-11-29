@@ -83,6 +83,14 @@ jobs:
           tests/unit/cli/test_process_group.py::test_console_modes_on_real_windows \
           -v -p no:cacheprovider -o addopts=""
 
+    # Real exits of query, command and classic chat; the signal and Go TUI
+    # stand-in scenarios are POSIX-only and skip here.
+    - name: Catalog runs end before Python's exit
+      if: ${{ !cancelled() }}
+      run: |
+        python -m pytest tests/unit/core/catalog/test_run_ends_before_shutdown.py \
+          -v -rs -p no:cacheprovider -o addopts=""
+
     - name: Go tests on Windows
       if: ${{ !cancelled() }}
       working-directory: lobster-tui
