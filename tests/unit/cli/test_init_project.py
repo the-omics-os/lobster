@@ -1182,6 +1182,26 @@ def test_the_catalog_flag_alone_changes_an_existing_project(
     assert _lamin_setting(study) == "1"
 
 
+def _typed_setting(folder):
+    from lobster.config.workspace_config import WorkspaceProviderConfig
+
+    return WorkspaceProviderConfig.load(folder / ".lobster_workspace").typed_questions
+
+
+def test_the_typed_questions_flags_work_without_a_terminal(dirs, installed):
+    global_setup()
+    study = dirs / "study"
+    result = run_plain(str(study), "--no-typed-questions")
+    assert result.exit_code == 0, result.output
+    text = " ".join(result.output.split())
+    assert "typed questions: off (set for this project)" in text
+    assert _typed_setting(study) is False
+    result = run_plain(str(study), "--typed-questions")  # alone, on the project
+    assert result.exit_code == 0, result.output
+    assert "Nothing was changed" not in result.output
+    assert _typed_setting(study) is True
+
+
 @pytest.mark.parametrize("existing", [False, True])
 def test_a_failed_catalog_write_gives_the_folder_back(
     dirs, installed, monkeypatch, existing
