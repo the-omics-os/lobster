@@ -180,13 +180,8 @@ def find_tui_binary_fast() -> Optional[str]:
 
     Returns the absolute path to the binary, or ``None`` if not found.
     """
-    # Both launch paths pass pass_fds, which Windows Popen rejects.
-    if os.name == "nt":
-        print(
-            "The Go TUI does not run on Windows; using the classic interface.",
-            file=sys.stderr,
-        )
-        return None
+    # The Windows wheel ships lobster-tui.exe; PATH lookup also accepts the suffix.
+    name = "lobster-tui.exe" if os.name == "nt" else "lobster-tui"
     # 1. Explicit override (useful for local dev/debugging).
     override = os.environ.get("LOBSTER_TUI_BINARY", "").strip()
     if override:
@@ -207,7 +202,7 @@ def find_tui_binary_fast() -> Optional[str]:
     # 3. Development build -- walk up from this file.
     current = Path(__file__).resolve().parent
     for _ in range(8):
-        candidate = current / "lobster-tui" / "lobster-tui"
+        candidate = current / "lobster-tui" / name
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
         if current.parent == current:
@@ -215,7 +210,7 @@ def find_tui_binary_fast() -> Optional[str]:
         current = current.parent
 
     # 4. User cache
-    cache_bin = Path.home() / ".cache" / "lobster" / "bin" / "lobster-tui"
+    cache_bin = Path.home() / ".cache" / "lobster" / "bin" / name
     if (
         cache_bin.is_file()
         and os.access(cache_bin, os.X_OK)

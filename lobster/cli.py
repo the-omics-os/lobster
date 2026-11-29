@@ -1077,7 +1077,7 @@ def _resolve_go_chat_binary(ui_mode: str) -> Optional[str]:
     from lobster.core.component_registry import get_install_command
 
     binary = find_tui_binary_fast()
-    if binary or ui_mode != "go" or os.name == "nt":
+    if binary or ui_mode != "go":
         return binary
     _raise_cli_error(
         f"Error: Go TUI binary not found. Install with: {get_install_command('lobster-ai-tui')}"
@@ -1135,7 +1135,7 @@ def _maybe_launch_go_chat_ui(
 
     binary = _resolve_go_chat_binary(ui_mode)
     if not binary:
-        if ui_mode == "auto" and os.name != "nt":
+        if ui_mode == "auto":
             import sys
 
             from lobster.core.component_registry import get_install_command

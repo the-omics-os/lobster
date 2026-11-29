@@ -3932,7 +3932,7 @@ def init_impl(
                                 "[dim]Go TUI unavailable ({_go_exc}), falling back.[/dim]"
                             ).format(_go_exc=_go_exc)
                         )
-                elif ui_mode == "go" and os.name != "nt":
+                elif ui_mode == "go":
                     # --ui go was explicitly requested but binary not found
                     console.print(
                         h(
