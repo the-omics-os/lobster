@@ -3426,3 +3426,67 @@ def test_an_instance_not_set_up_here_is_refused_by_ls_status_and_prune(tmp_path)
     for name, (exit_code, text) in r["out"].items():
         assert exit_code == 1, (name, text)
         assert "not set up on this machine" in text, (name, text)
+
+
+NAMED_SAVE = """
+    from pathlib import Path
+    from unittest.mock import MagicMock, patch
+    import anndata as ad, numpy as np
+    from lobster.core.catalog import factory
+    from lobster.core.runtime.data_manager import DataManagerV2
+
+    ws = Path(os.environ["WS"])
+    def adata(seed):
+        rng = np.random.default_rng(seed)
+        return ad.AnnData(rng.poisson(1.0, size=(30, 8)).astype(np.float32))
+
+    dm = DataManagerV2(workspace_path=ws)
+    catalog = factory.begin_session_run(dm, ws, "session_20260101_100000")
+    captured = {}
+    settings = MagicMock()
+    settings.get_agent_llm_params.return_value = {}
+    llm = MagicMock()
+    llm.with_config.return_value = llm
+    module = "lobster.agents.data_expert.data_expert"
+    with patch(module + ".get_settings", return_value=settings), patch(
+        module + ".create_llm", return_value=llm
+    ), patch(
+        module + ".create_react_agent",
+        side_effect=lambda **kw: captured.update(kw) or MagicMock(),
+    ):
+        from lobster.agents.data_expert.data_expert import data_expert
+        data_expert(data_manager=dm, workspace_path=ws)
+    save = {t.name: t for t in captured["tools"]}["save_modality"]
+    # "Save it as pbmc_clustered", then the same again after more work.
+    dm.store_modality("pbmc_clustered", adata(1), step_summary="first version")
+    first = save.invoke({"modality_name": "pbmc_clustered", "filename": "pbmc_clustered"})
+    dm.store_modality("pbmc_clustered", adata(2), step_summary="second version")
+    second = save.invoke({"modality_name": "pbmc_clustered", "filename": "pbmc_clustered.h5ad"})
+    catalog.close("completed")
+
+    os.environ["LAMIN_SETTINGS_DIR"] = str(ws / ".lamindb" / "settings")
+    import lamindb_setup as lns
+    slug = json.loads((ws / ".lamindb" / "lobster.json").read_text())["slug"]
+    lns.connect(slug, _write_settings=False)
+    import lamindb as ln
+    fam = list(ln.Artifact.filter(key="data/pbmc_clustered.h5ad").order_by("created_at"))
+    run = ln.Run.get(name="session_20260101_100000")
+    emit(first=first, second=second,
+         versions=[[a.version, a.is_latest, a._real_key] for a in fam],
+         outputs=sorted({a.key for a in run.output_artifacts.all()}))
+"""
+
+
+def test_a_named_save_by_data_expert_is_recorded_and_versioned(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    r = _run(NAMED_SAVE, tmp_path, env_extra={"WS": str(ws)})
+    assert r["net"] == []
+    for reply in (r["first"], r["second"]):
+        assert reply.startswith("## Saved Modality"), reply
+        assert "**Catalog**: on." in reply, reply
+    assert r["versions"] == [
+        ["0000", False, ".lamindb/versions/data/pbmc_clustered.h5ad/v0000.h5ad"],
+        ["0001", True, None],
+    ]
+    assert r["outputs"] == ["data/pbmc_clustered.h5ad"]
