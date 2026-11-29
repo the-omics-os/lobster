@@ -120,3 +120,26 @@ def test_child_ends_are_closed_when_the_spawn_fails(spawn, monkeypatch):
     _launch()
     p2g_r, p2g_w, g2p_r, g2p_w = opened
     assert _closed(p2g_r) and _closed(g2p_w)
+
+
+def test_bridge_spawn_uses_the_same_pipe_args(monkeypatch):
+    """GoTUIBridge.start hands its pipes over the same way as lobster chat."""
+    from lobster.ui.bridge import go_tui_bridge
+
+    seen = {}
+
+    def popen(cmd, **kwargs):
+        seen["cmd"], seen["kwargs"] = cmd, kwargs
+        raise OSError("stop")
+
+    monkeypatch.setattr(go_tui_bridge.subprocess, "Popen", popen)
+    monkeypatch.setattr(
+        go_tui_bridge,
+        "protocol_pipe_args",
+        lambda fds: (["H1", "H2"], {"close_fds": True, "startupinfo": "S"}),
+    )
+    with pytest.raises(go_tui_bridge.BridgeError):
+        go_tui_bridge.GoTUIBridge("/bin/lobster-tui").start()
+    assert seen["cmd"][1:6] == ["chat", "--proto-fd-in", "H1", "--proto-fd-out", "H2"]
+    assert seen["kwargs"]["startupinfo"] == "S"
+    assert "pass_fds" not in seen["kwargs"]
