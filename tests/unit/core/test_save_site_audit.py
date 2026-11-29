@@ -76,6 +76,16 @@ ALLOWED = {
         )
     },
     (f"{TX}/de_analysis_expert.py", "_two_group_de", "de_modality_name"): DE_BRANCH,
+    **{
+        (path, "save_modality", "modality_name"): (
+            "a named save of a modality as it is: nothing is stored first, and "
+            "save_modality refuses a loaded file before the write"
+        )
+        for path in (
+            "packages/lobster-research/lobster/agents/data_expert/data_expert.py",
+            "lobster/services/data_management/modality_management_service.py",
+        )
+    },
     (f"{TX}/de_analysis_expert.py", "run_de_with_formula", "pseudobulk_modality"): (
         "saves an existing modality to a new PATH built with unloaded_name()"
     ),
