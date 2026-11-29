@@ -304,16 +304,12 @@ class LaminCatalog:
 
         _log_to_stderr(lamindb_setup)
         self._setup = lamindb_setup
-        from lamindb_setup.core._settings_store import instance_settings_file
-
         owner, _, name = instance.rpartition("/")
         if owner and name:
-            if not instance_settings_file(name, owner).is_file():
+            problem = instance_problem(instance)
+            if problem is not None:
                 # Connecting would ask Lamin's servers where the instance is.
-                raise CatalogUnavailable(
-                    f"the LaminDB instance {instance} is not set up on this machine; "
-                    f"run `lamin connect {instance}` first"
-                )
+                raise CatalogUnavailable(problem)
             root = _stored_storage_root(owner, name)
             # Checked before connect, which reaches the storage first.
             problem = None if root is None else _remote_root_problem(instance, root)
@@ -1620,6 +1616,23 @@ def _run_row(run: Any) -> Dict[str, Any]:
 # The fsspec package each remote storage protocol needs. Not a lobster-ai extra:
 # installing s3fs moves boto3, which Bedrock users rely on.
 _REMOTE_PACKAGES = {"s3": "s3fs", "gs": "gcsfs"}
+
+
+def instance_problem(instance: str) -> Optional[str]:
+    """Why the instance ``owner/name`` cannot be opened on this machine, or None.
+
+    Offline: an instance is set up here when LaminDB keeps its settings file. A name
+    without its owner cannot be told without asking Lamin's servers: None.
+    """
+    from lamindb_setup.core._settings_store import instance_settings_file
+
+    owner, _, name = instance.rpartition("/")
+    if owner and name and not instance_settings_file(name, owner).is_file():
+        return (
+            f"the LaminDB instance {instance} is not set up on this machine; "
+            f"run `lamin connect {instance}` first"
+        )
+    return None
 
 
 def _remote_root_problem(slug: str, root: str) -> Optional[str]:

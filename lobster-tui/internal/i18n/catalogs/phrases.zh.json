@@ -2302,5 +2302,6 @@
   "save reason": "保存原因",
   "This is exactly what will be sent.": "将按此内容原样发送。",
   "Suggested terms:": "推荐的术语：",
-  "open/close": "展开/收起"
+  "open/close": "展开/收起",
+  "Warning: {problem}. Until then, nothing is recorded.": "警告：{problem}。在此之前，不会记录任何内容。"
 }

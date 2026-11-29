@@ -621,6 +621,23 @@ def use_cmd(
             "instance with S3 storage is."
         )
     )
+    # A typo is saved like any name: say now that nothing will be recorded.
+    if not _engine_installed():
+        typer.echo(
+            h("LaminDB is not installed. Install the 'lamin' extra of lobster-ai."),
+            err=True,
+        )
+        return
+    from lobster.core.catalog.lamin import instance_problem
+
+    problem = instance_problem(slug)
+    if problem is not None:
+        typer.echo(
+            h("Warning: {problem}. Until then, nothing is recorded.").format(
+                problem=problem
+            ),
+            err=True,
+        )
 
 
 def instance_slug(target: str, workspace: Path) -> str:
