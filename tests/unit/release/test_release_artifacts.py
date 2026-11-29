@@ -134,7 +134,13 @@ def metadata(name, version):
 
 def binary(platform):
     config = POLICY[platform]
-    if config["goos"] == "linux":
+    if config["goos"] == "windows":
+        data = bytearray(0x84)
+        data[:2] = b"MZ"
+        struct.pack_into("<I", data, 0x3C, 0x80)
+        data[0x80:0x84] = b"PE\0\0"
+        data += struct.pack("<H", {"amd64": 0x8664}[config["goarch"]])
+    elif config["goos"] == "linux":
         data = bytearray(64)
         data[:7] = b"\x7fELF\x02\x01\x01"
         struct.pack_into(
@@ -184,7 +190,7 @@ def make_wheel(
         ).encode(),
         "module/__init__.py": b"# package\n",
     }
-    bin_path = "lobster_ai_tui/bin/lobster-tui"
+    bin_path = v.binary_member(platform) if platform else None
     if platform and not omit_binary:
         files[bin_path] = binary(platform) if binary_data is None else binary_data
     files.update(extra or {})
@@ -366,7 +372,8 @@ def test_publisher_side_effects_do_not_mutate_verification_reference(
 def test_source_and_suite(suite):
     assert set(v.source(VERSION)) == set(NAMES)
     assert len(NAMES) == 13
-    assert len(POLICY) == 4
+    assert len(POLICY) == 5
+    assert POLICY["windows-amd64"]["wheel_plat"] == "win_amd64"
 
 
 @pytest.mark.parametrize(
@@ -455,7 +462,7 @@ def test_missing_manifest(suite):
 
 def test_valid_artifacts(suite, tmp_path):
     assert len(make_artifacts(tmp_path / "core")) == 2
-    assert len(make_artifacts(tmp_path / "tui", v.TUI)) == 4
+    assert len(make_artifacts(tmp_path / "tui", v.TUI)) == 5
 
 
 @pytest.mark.parametrize("platform", POLICY)
@@ -565,7 +572,11 @@ def test_zip_duplicate_and_symlink(suite, tmp_path):
 )
 def test_bad_tui(suite, tmp_path, platform, fault):
     options = {}
-    if fault == "architecture":
+    if fault == "architecture" and platform.startswith("windows"):
+        data = bytearray(binary(platform))
+        struct.pack_into("<H", data, 0x84, 0xAA64)  # arm64 PE
+        options["binary_data"] = bytes(data)
+    elif fault == "architecture":
         other = (
             platform.replace("amd64", "arm64")
             if "amd64" in platform
@@ -823,3 +834,16 @@ def test_installed_missing(suite, monkeypatch):
     )
     with pytest.raises(v.importlib.metadata.PackageNotFoundError):
         v.installed(VERSION)
+
+
+def test_windows_wheel_carries_the_exe(suite, tmp_path):
+    assert v.binary_member("windows-amd64") == "lobster_ai_tui/bin/lobster-tui.exe"
+    assert v.binary_member("linux-amd64") == "lobster_ai_tui/bin/lobster-tui"
+
+
+def test_windows_wheel_rejects_a_non_pe_binary(suite, tmp_path):
+    path = make_wheel(
+        tmp_path, v.TUI, "windows-amd64", binary_data=binary("linux-amd64")
+    )
+    with pytest.raises(v.VerificationError, match="Expected PE32\\+ TUI"):
+        v.check_wheel(path, v.TUI, VERSION, "windows-amd64")

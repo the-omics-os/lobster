@@ -592,7 +592,13 @@ def test_single_release_owner_and_scoped_permissions():
             assert "release" not in action.get("uses", "").lower()
     assert {
         row["platform"] for row in TUI["jobs"]["build"]["strategy"]["matrix"]["include"]
-    } == {"linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64"}
+    } == {
+        "linux-amd64",
+        "linux-arm64",
+        "darwin-amd64",
+        "darwin-arm64",
+        "windows-amd64",
+    }
 
 
 @pytest.mark.parametrize(
@@ -608,7 +614,7 @@ def test_waiter_requires_inventory_and_successful_tui_run(
     job = SUITE["jobs"]["wait-for-tui"]
     assert 0 < int(job["timeout-minutes"]) <= 20
     result = shell.run(
-        step(job, name="Require all four TUI wheels")["run"],
+        step(job, name="Require every TUI wheel")["run"],
         config={
             "waiter": True,
             "inventory_status": inventory_status,
