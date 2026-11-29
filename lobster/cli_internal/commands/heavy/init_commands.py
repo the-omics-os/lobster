@@ -1225,6 +1225,33 @@ def _init_lang(stored: Optional[str]) -> str:
     return stored or current_lang()
 
 
+# What a --global setup saves to credentials.env: keys, the Azure endpoint (half
+# of the Azure pair), SSL settings and the embedding provider.
+_GLOBAL_CREDENTIAL_PARTS = (
+    "API_KEY",
+    "ACCESS_KEY",
+    "SECRET_KEY",
+    "CLOUD_KEY",
+    "CREDENTIAL",
+    "LOBSTER_SSL",
+)
+_GLOBAL_CREDENTIAL_NAMES = {"AZURE_AI_ENDPOINT", "LOBSTER_EMBEDDING_PROVIDER"}
+
+
+def _global_credentials(env_lines: List[str]) -> Dict[str, str]:
+    """The settings in env_lines that a --global setup saves to credentials.env."""
+    credentials = {}
+    for line in env_lines:
+        if "=" in line and not line.startswith("#"):
+            key, _, value = line.partition("=")
+            key = key.strip()
+            if key in _GLOBAL_CREDENTIAL_NAMES or any(
+                part in key for part in _GLOBAL_CREDENTIAL_PARTS
+            ):
+                credentials[key] = value.strip()
+    return credentials
+
+
 def _create_global_config(config_dict: Dict[str, Any]) -> Path:
     """
     Create global user-level provider configuration.
@@ -3725,24 +3752,7 @@ def init_impl(
             try:
                 from lobster.config.global_config import save_global_credentials
 
-                # Extract credentials and settings from env_lines
-                credentials = {}
-                for line in env_lines:
-                    if "=" in line and not line.startswith("#"):
-                        key, _, value = line.partition("=")
-                        key = key.strip()
-                        # Save API keys and SSL settings
-                        if any(
-                            cred_key in key
-                            for cred_key in [
-                                "API_KEY",
-                                "ACCESS_KEY",
-                                "SECRET_KEY",
-                                "CLOUD_KEY",
-                                "LOBSTER_SSL",  # SSL settings (LOBSTER_SSL_VERIFY, LOBSTER_SSL_CERT_PATH)
-                            ]
-                        ):
-                            credentials[key] = value.strip()
+                credentials = _global_credentials(env_lines)
 
                 # Save provider config
                 if lamin is not None:
@@ -4584,21 +4594,7 @@ def init_impl(
             try:
                 from lobster.config.global_config import save_global_credentials
 
-                credentials = {}
-                for line in env_lines:
-                    if "=" in line and not line.startswith("#"):
-                        key, _, value = line.partition("=")
-                        key = key.strip()
-                        if any(
-                            tok in key
-                            for tok in [
-                                "API_KEY",
-                                "ACCESS_KEY",
-                                "SECRET_KEY",
-                                "CLOUD_KEY",
-                            ]
-                        ):
-                            credentials[key] = value.strip()
+                credentials = _global_credentials(env_lines)
 
                 global_config_path = _create_global_config(config_dict)
 
