@@ -2625,6 +2625,18 @@ def _has_omics_os_account() -> bool:
     return False
 
 
+def _ask_required(prompt: str, empty: str, password: bool = True, **kwargs) -> str:
+    """Ask until the answer is not blank, saying ``empty`` after each blank one.
+
+    Ctrl-C still cancels the wizard.
+    """
+    while True:
+        answer = Prompt.ask(prompt, password=password, **kwargs)
+        if answer.strip():
+            return answer
+        console.print(empty)
+
+
 def _creates_project(func):
     """Run ``func`` (``init_impl``); when it ends normally, project the folder.
 
@@ -4239,9 +4251,9 @@ def init_impl(
             )
 
             console.print(OMICS_OS_AUTH_GUIDANCE, markup=False)
-            api_key = Prompt.ask(
+            api_key = _ask_required(
                 h("[bold white]Enter your Omics-OS API key[/bold white]"),
-                password=True,
+                h("[red]❌ API key cannot be empty[/red]"),
                 default="",
                 show_default=False,
             )
@@ -4260,12 +4272,10 @@ def init_impl(
                     "Get your API key from: [link]https://console.anthropic.com/[/link]\n"
                 )
             )
-            api_key = Prompt.ask(
-                h("[bold white]Enter your Claude API key[/bold white]"), password=True
+            api_key = _ask_required(
+                h("[bold white]Enter your Claude API key[/bold white]"),
+                h("[red]❌ API key cannot be empty[/red]"),
             )
-            if not api_key.strip():
-                console.print(h("[red]❌ API key cannot be empty[/red]"))
-                raise typer.Exit(1)
             env_lines.append(f"ANTHROPIC_API_KEY={api_key.strip()}")
             config_dict["provider"] = "anthropic"
 
@@ -4276,15 +4286,13 @@ def init_impl(
                     "You'll need AWS access key and secret key with Bedrock permissions.\n"
                 )
             )
-            access_key = Prompt.ask(
-                h("[bold white]Enter your AWS access key[/bold white]"), password=True
+            empty = h("[red]❌ AWS credentials cannot be empty[/red]")
+            access_key = _ask_required(
+                h("[bold white]Enter your AWS access key[/bold white]"), empty
             )
-            secret_key = Prompt.ask(
-                h("[bold white]Enter your AWS secret key[/bold white]"), password=True
+            secret_key = _ask_required(
+                h("[bold white]Enter your AWS secret key[/bold white]"), empty
             )
-            if not access_key.strip() or not secret_key.strip():
-                console.print(h("[red]❌ AWS credentials cannot be empty[/red]"))
-                raise typer.Exit(1)
             env_lines.append(f"AWS_BEDROCK_ACCESS_KEY={access_key.strip()}")
             env_lines.append(f"AWS_BEDROCK_SECRET_ACCESS_KEY={secret_key.strip()}")
             config_dict["provider"] = "bedrock"
@@ -4375,12 +4383,10 @@ def init_impl(
                     "Get your API key from: [link]https://aistudio.google.com/apikey[/link]\n"
                 )
             )
-            api_key = Prompt.ask(
-                h("[bold white]Enter your Google API key[/bold white]"), password=True
+            api_key = _ask_required(
+                h("[bold white]Enter your Google API key[/bold white]"),
+                h("[red]❌ API key cannot be empty[/red]"),
             )
-            if not api_key.strip():
-                console.print(h("[red]❌ API key cannot be empty[/red]"))
-                raise typer.Exit(1)
             config = provider_setup.create_gemini_config(api_key)
             if config.success:
                 for key, value in config.env_vars.items():
@@ -4393,19 +4399,16 @@ def init_impl(
             console.print(
                 h("You'll need Azure AI Foundry endpoint and API credential.\n")
             )
-            endpoint = Prompt.ask(
+            empty = h("[red]❌ Azure endpoint and credential cannot be empty[/red]")
+            endpoint = _ask_required(
                 h("[bold white]Enter your Azure AI endpoint[/bold white]"),
+                empty,
+                password=False,
                 default="https://your-project.inference.ai.azure.com/",
             )
-            credential = Prompt.ask(
-                h("[bold white]Enter your Azure API credential[/bold white]"),
-                password=True,
+            credential = _ask_required(
+                h("[bold white]Enter your Azure API credential[/bold white]"), empty
             )
-            if not endpoint.strip() or not credential.strip():
-                console.print(
-                    h("[red]❌ Azure endpoint and credential cannot be empty[/red]")
-                )
-                raise typer.Exit(1)
             config = provider_setup.create_azure_config(endpoint, credential)
             if config.success:
                 for key, value in config.env_vars.items():
@@ -4427,12 +4430,10 @@ def init_impl(
                     "Get your API key from: [link]https://platform.openai.com/api-keys[/link]\n"
                 )
             )
-            api_key = Prompt.ask(
-                h("[bold white]Enter your OpenAI API key[/bold white]"), password=True
+            api_key = _ask_required(
+                h("[bold white]Enter your OpenAI API key[/bold white]"),
+                h("[red]❌ API key cannot be empty[/red]"),
             )
-            if not api_key.strip():
-                console.print(h("[red]❌ API key cannot be empty[/red]"))
-                raise typer.Exit(1)
             config = provider_setup.create_openai_config(api_key)
             if config.success:
                 for key, value in config.env_vars.items():
@@ -4445,13 +4446,10 @@ def init_impl(
             console.print(
                 h("Get your API key from: [link]https://openrouter.ai/keys[/link]\n")
             )
-            api_key = Prompt.ask(
+            api_key = _ask_required(
                 h("[bold white]Enter your OpenRouter API key[/bold white]"),
-                password=True,
+                h("[red]❌ API key cannot be empty[/red]"),
             )
-            if not api_key.strip():
-                console.print(h("[red]❌ API key cannot be empty[/red]"))
-                raise typer.Exit(1)
             config = provider_setup.create_openrouter_config(api_key)
             if config.success:
                 for key, value in config.env_vars.items():
@@ -4471,12 +4469,10 @@ def init_impl(
                 h("\n[bold white]🧬 Nebius AI Studio Configuration[/bold white]")
             )
             console.print(h("Get your API key from: [link]https://nebius.com[/link]\n"))
-            api_key = Prompt.ask(
-                h("[bold white]Enter your Nebius API key[/bold white]"), password=True
+            api_key = _ask_required(
+                h("[bold white]Enter your Nebius API key[/bold white]"),
+                h("[red]❌ API key cannot be empty[/red]"),
             )
-            if not api_key.strip():
-                console.print(h("[red]❌ API key cannot be empty[/red]"))
-                raise typer.Exit(1)
             config = provider_setup.create_nebius_config(api_key)
             if config.success:
                 for key, value in config.env_vars.items():
@@ -4500,13 +4496,10 @@ def init_impl(
                     "Get your API key from: [link]https://ollama.com/settings/keys[/link]\n"
                 )
             )
-            api_key = Prompt.ask(
+            api_key = _ask_required(
                 h("[bold white]Enter your Ollama Cloud API key[/bold white]"),
-                password=True,
+                h("[red]❌ API key cannot be empty[/red]"),
             )
-            if not api_key.strip():
-                console.print(h("[red]❌ API key cannot be empty[/red]"))
-                raise typer.Exit(1)
             config = provider_setup.create_ollama_cloud_config(api_key)
             if config.success:
                 for key, value in config.env_vars.items():
@@ -4715,6 +4708,8 @@ def init_impl(
     except (KeyboardInterrupt, EOFError):  # Ctrl-C or Ctrl-D at a prompt
         console.print(h("\n[yellow]⚠️  Configuration cancelled[/yellow]"))
         raise typer.Exit(1)
+    except typer.Exit:  # a step already said why it stopped
+        raise
     except Exception as e:
         console.print(
             h("\n[red]❌ Configuration failed: {str}[/red]").format(
