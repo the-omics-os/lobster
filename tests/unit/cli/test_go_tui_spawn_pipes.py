@@ -143,3 +143,58 @@ def test_bridge_spawn_uses_the_same_pipe_args(monkeypatch):
     assert seen["cmd"][1:6] == ["chat", "--proto-fd-in", "H1", "--proto-fd-out", "H2"]
     assert seen["kwargs"]["startupinfo"] == "S"
     assert "pass_fds" not in seen["kwargs"]
+
+
+class _NoHandshakeBridge:
+    timeouts = []
+
+    def __init__(self, proc, writer_fd, reader_fd):
+        os.close(writer_fd)
+        os.close(reader_fd)
+
+    def recv_event(self, *, timeout=None):
+        self.timeouts.append(timeout)
+        return None
+
+    def close(self):
+        pass
+
+
+class _ExitedProc:
+    def __init__(self, code):
+        self.code = code
+
+    def poll(self):
+        return self.code
+
+
+@pytest.mark.parametrize(
+    ("windows", "code", "wait_s", "message"),
+    [
+        (False, None, 5.0, "did not receive handshake within 5 seconds"),
+        (True, None, 15.0, "did not receive handshake within 15 seconds"),
+        (True, 3, 15.0, "lobster-tui exited with code 3"),
+    ],
+)
+def test_handshake_wait_and_failure_reason(monkeypatch, windows, code, wait_s, message):
+    """Windows scans a new .exe on first start; an exited TUI says so."""
+    import types as _types
+
+    class WindowsOs(_types.ModuleType):
+        name = "nt"
+
+        def __getattr__(self, attr):
+            return getattr(os, attr)
+
+    _NoHandshakeBridge.timeouts = []
+    if windows:
+        monkeypatch.setattr(launcher, "os", WindowsOs("os"))
+    monkeypatch.setattr(launcher, "protocol_pipe_args", lambda fds: (["3", "4"], {}))
+    monkeypatch.setattr(launcher, "new_group_popen_kwargs", lambda: {})
+    monkeypatch.setattr(
+        launcher.subprocess, "Popen", lambda cmd, **kw: _ExitedProc(code)
+    )
+    monkeypatch.setattr(launcher, "_LightBridge", _NoHandshakeBridge)
+    with pytest.raises(RuntimeError, match=message):
+        launcher.launch_go_tui_chat("/bin/lobster-tui")
+    assert _NoHandshakeBridge.timeouts == [wait_s]
