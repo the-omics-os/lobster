@@ -548,7 +548,11 @@ _SESSION_CONTEXT_NOTE = (
     "A user message can start with a <Session context> block. Lobster adds it, "
     "not the user: today's date, this Lobster's version and LaminDB catalog "
     "state, and the data in the workspace when the message was sent. It is "
-    "repeated only when something changed, so the newest block is current."
+    "repeated only when something changed, so the newest block is current. "
+    "The catalog records only the files Lobster's own steps save, load or "
+    "export; a named save goes through data_expert's save_modality. A file "
+    "written by shell or custom code is not recorded, whatever it contains: "
+    "never tell the user the catalog keeps a version of it."
 )
 
 # Bounds a user-set instance name in the session context.
