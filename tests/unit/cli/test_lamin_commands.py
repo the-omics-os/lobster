@@ -90,6 +90,15 @@ def test_use_writes_the_instance_to_the_workspace(ws, target, slug):
     assert "to look up an instance" not in result.output
 
 
+def test_use_without_lamindb_says_nothing_is_recorded(ws, monkeypatch):
+    monkeypatch.setattr(lamin_commands, "_engine_installed", lambda: False)
+    result = _invoke("use", "lab/shared", "-w", str(ws))
+    assert result.exit_code == 0, result.output
+    assert dotenv_values(ws / ".env")["LOBSTER_LAMIN_INSTANCE"] == "lab/shared"
+    assert "LaminDB is not installed" in result.output
+    assert "Install the 'lamin' extra of lobster-ai" in result.output
+
+
 def test_use_a_local_instance_folder(ws, tmp_path):
     store = tmp_path / "store"
     (store / ".lamindb").mkdir(parents=True)

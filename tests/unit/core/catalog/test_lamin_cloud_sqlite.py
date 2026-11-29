@@ -260,6 +260,38 @@ def test_a_lamin_command_unlocks_before_the_exit(instance, command):
     ]
 
 
+def test_use_warns_when_the_instance_is_not_set_up_here(instance):
+    """A typo in `lobster lamin use` was accepted in silence: nothing was recorded."""
+    env, cwd = instance
+    r = _run(
+        """
+        import contextlib, io
+        from typer.testing import CliRunner
+        from lobster.cli_internal.commands.light.lamin_commands import lamin_app
+        ws = Path(os.environ["WS"]); ws.mkdir(parents=True, exist_ok=True)
+        out = {}
+        for slug in ("anonymous/csq-typo", "anonymous/csq"):
+            result = CliRunner().invoke(lamin_app, ["use", slug, "-w", str(ws)])
+            out[slug] = [result.exit_code, result.output]
+        emit(out=out)
+        """,
+        env,
+        cwd,
+        cloud=False,
+    )
+    assert r["net"] == []
+    code, said = r["out"]["anonymous/csq-typo"]
+    said = " ".join(said.split())
+    assert code == 0
+    assert (
+        "the LaminDB instance anonymous/csq-typo is not set up on this machine" in said
+    )
+    assert "run `lamin connect anonymous/csq-typo` first" in said
+    assert "nothing is recorded" in said
+    code, said = r["out"]["anonymous/csq"]
+    assert code == 0 and "not set up" not in said
+
+
 def test_a_session_whose_upload_outlasts_the_exit_says_its_records_stay_here(instance):
     env, cwd = instance
     r = _run(
