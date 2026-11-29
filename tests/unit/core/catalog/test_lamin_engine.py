@@ -3470,6 +3470,9 @@ NAMED_SAVE = """
     first = save.invoke({"modality_name": "pbmc_clustered", "filename": "pbmc_clustered"})
     dm.store_modality("pbmc_clustered", adata(2), step_summary="second version")
     second = save.invoke({"modality_name": "pbmc_clustered", "filename": "pbmc_clustered.h5ad"})
+    # Nothing changed since: no new version. The same bytes under another name.
+    again = save.invoke({"modality_name": "pbmc_clustered", "filename": "data/pbmc_clustered.h5ad"})
+    copy = save.invoke({"modality_name": "pbmc_clustered", "filename": "copy.h5ad"})
     catalog.close("completed")
 
     os.environ["LAMIN_SETTINGS_DIR"] = str(ws / ".lamindb" / "settings")
@@ -3479,7 +3482,7 @@ NAMED_SAVE = """
     import lamindb as ln
     fam = list(ln.Artifact.filter(key="data/pbmc_clustered.h5ad").order_by("created_at"))
     run = ln.Run.get(name="session_20260101_100000")
-    emit(first=first, second=second,
+    emit(first=first, second=second, again=again, copy=copy,
          versions=[[a.version, a.is_latest, a._real_key] for a in fam],
          outputs=sorted({a.key for a in run.output_artifacts.all()}))
 """
@@ -3490,9 +3493,25 @@ def test_a_named_save_by_data_expert_is_recorded_and_versioned(tmp_path):
     ws.mkdir()
     r = _run(NAMED_SAVE, tmp_path, env_extra={"WS": str(ws)})
     assert r["net"] == []
-    for reply in (r["first"], r["second"]):
+    for reply in (r["first"], r["second"], r["again"], r["copy"]):
         assert reply.startswith("## Saved Modality"), reply
-        assert "**Catalog**: on." in reply, reply
+    # The reply says what the catalog did with this save (round 2, R2-2: it said
+    # "recorded" for a save the catalog had not recorded).
+    assert (
+        "**Catalog**: recorded as `data/pbmc_clustered.h5ad`, version 0000." in r["first"]
+    )
+    assert (
+        "**Catalog**: recorded as `data/pbmc_clustered.h5ad`, version 0001." in r["second"]
+    )
+    assert (
+        "**Catalog**: `data/pbmc_clustered.h5ad` is unchanged since its recorded "
+        "version 0001, so no new version was made." in r["again"]
+    )
+    assert (
+        "**Catalog**: these bytes are already recorded as "
+        "`data/pbmc_clustered.h5ad`. The catalog keeps one record for the same "
+        "bytes, so `data/copy.h5ad` has no record of its own." in r["copy"]
+    )
     assert r["versions"] == [
         ["0000", False, ".lamindb/versions/data/pbmc_clustered.h5ad/v0000.h5ad"],
         ["0001", True, None],

@@ -103,3 +103,74 @@ def test_an_unknown_modality_is_refused_with_the_loaded_ones(save):
 def test_save_modality_is_a_utility_tool(save):
     assert save.metadata == {"categories": ["UTILITY"], "provenance": False}
     assert save.tags == ["UTILITY"]
+
+
+def test_a_name_given_with_the_data_folder_is_not_put_in_a_second_one(dm, save):
+    # Round 2 (R2-2): "data/x.h5ad" was written to data/data/x.h5ad.
+    for filename in ("data/kept.h5ad", ".lobster_workspace/data/kept2"):
+        reply = save.invoke({"modality_name": "pbmc_clustered", "filename": filename})
+        assert reply.startswith("## Saved Modality"), reply
+    assert (dm.data_dir / "kept.h5ad").is_file()
+    assert (dm.data_dir / "kept2.h5ad").is_file()
+    assert not (dm.data_dir / "data").exists()
+    assert not (dm.data_dir / ".lobster_workspace").exists()
+
+
+@pytest.fixture
+def loaded(tmp_path):
+    """A session that loaded data/x.h5ad as modality x, then changed x."""
+    from lobster.core.runtime.data_manager import DataManagerV2
+
+    ws = tmp_path / "ws"
+    (ws / "data").mkdir(parents=True)
+    ad.AnnData(np.ones((3, 2), dtype=np.float32)).write_h5ad(ws / "data" / "x.h5ad")
+    manager = DataManagerV2(workspace_path=ws)
+    assert "x" in manager.list_modalities()
+    manager.modalities["x"] = ad.AnnData(np.zeros((3, 2), dtype=np.float32))
+    return manager
+
+
+@pytest.mark.parametrize("filename", ["x.h5ad", "data/x.h5ad", "x"])
+def test_the_file_a_modality_was_loaded_from_is_not_saved_over(
+    loaded, tmp_path, filename
+):
+    target = loaded.data_dir / "x.h5ad"
+    before = target.read_bytes()
+    save = _tools(loaded, tmp_path)["save_modality"]
+    reply = save.invoke({"modality_name": "x", "filename": filename})
+    assert reply.startswith("Not saved"), reply
+    for said in ("data/x.h5ad", "loaded", "unchanged", "another file name"):
+        assert said in reply, reply
+    assert "modality name" not in reply  # the remedy is a file name
+    assert target.read_bytes() == before
+    assert not (loaded.data_dir / "data").exists()
+
+
+def test_a_load_says_that_no_file_was_saved(dm, tmp_path):
+    # Round 2 (R2-1): "load it and save it as pbmc_sv" ran only load_modality,
+    # and the reply said the data was saved.
+    from lobster.services.data_management.modality_management_service import (
+        ModalityManagementService,
+    )
+
+    stats = {
+        "modality_name": "pbmc_sv",
+        "shape": {"n_obs": 3, "n_vars": 2},
+        "adapter": "h5ad",
+        "file_path": "data/x.h5ad",
+        "dataset_type": "custom",
+        "validation_status": "passed",
+        "quality_metrics_count": 0,
+    }
+    dm.log_tool_usage = MagicMock()
+    with patch.object(
+        ModalityManagementService,
+        "load_modality",
+        return_value=(None, stats, MagicMock()),
+    ):
+        load = _tools(dm, tmp_path)["load_modality"]
+        reply = load.invoke(
+            {"modality_name": "pbmc_sv", "file_path": "x.h5ad", "adapter": "h5ad"}
+        )
+    assert reply.startswith("## Loaded Modality"), reply
+    assert "No file was saved" in reply and "save_modality" in reply
