@@ -396,5 +396,5 @@ def test_every_place_that_offers_the_setting_says_mcp_keeps_them(project):
         CliRunner().invoke(app, ["init", "--help"]).stdout,
     ]
     for shown in helps:
-        flat = " ".join(shown.split())
+        flat = " ".join(shown.replace("│", " ").split())  # help wraps in a box
         assert "lobster mcp always keeps them" in flat, flat[-400:]
