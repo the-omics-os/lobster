@@ -258,8 +258,9 @@ class ModalityManagementService:
             shown = (Path(self.data_manager.data_dir.name) / relative).as_posix()
             raise RecordedInputError(
                 f"{shown} is the file this session loaded as modality "
-                f"'{loaded_as}'. Lobster does not save over a loaded file, so it is "
-                "unchanged. Save under another file name."
+                f"'{loaded_as}'. Lobster never saves over a file this session loaded, "
+                "even after the modality is removed, so it is unchanged. Save under "
+                "another file name."
             )
         path = self.data_manager.save_modality(modality_name, relative)
         adata = self.data_manager.get_modality(modality_name)
