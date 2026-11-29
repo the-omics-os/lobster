@@ -368,3 +368,26 @@ def test_init_says_when_the_shell_overrides_the_answer(project, monkeypatch):
         "Typed questions stay on here, because environment variable "
         "LOBSTER_TYPED_QUESTIONS sets it." in out
     )
+
+
+MCP_KEEPS = "lobster mcp"
+
+
+def test_every_place_that_offers_the_setting_says_mcp_keeps_them(project):
+    from lobster.cli_internal.commands.light.config_commands import (
+        _typed_questions_row,
+    )
+    from typer.testing import CliRunner
+
+    from lobster.cli import app
+
+    _, text = init_question()
+    assert "`lobster mcp` always keeps them" in text
+    assert "lobster mcp: always on" in _typed_questions_row(project)[2]
+    helps = [
+        CliRunner().invoke(app, ["config", "typed-questions", "--help"]).stdout,
+        CliRunner().invoke(app, ["init", "--help"]).stdout,
+    ]
+    for shown in helps:
+        flat = " ".join(shown.split())
+        assert "lobster mcp always keeps them" in flat, flat[-400:]

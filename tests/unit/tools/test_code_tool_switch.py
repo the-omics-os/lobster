@@ -581,12 +581,18 @@ def test_typed_questions_off_takes_the_question_tools_away(tmp_path, monkeypatch
     assert names[-len(expected) :] == expected
 
 
-def test_a_caller_that_needs_typed_questions_keeps_them(tmp_path, monkeypatch):
+def test_mcp_keeps_typed_questions_when_they_are_off(tmp_path, monkeypatch):
     # lobster mcp: its plan-first turn asks with ask_user, and the host answers
     # through lobster_answer, so the setting (forms in a terminal) does not apply.
+    # mcp_stdio._build_client passes TYPED_QUESTIONS (test_client_typed_questions).
+    from lobster.cli_internal import mcp_stdio
+
     monkeypatch.setenv("LOBSTER_TYPED_QUESTIONS", "0")
     tools, _ = _build_graph(
-        tmp_path, enabled_agents=[], expected_workers=[], typed_questions=True
+        tmp_path,
+        enabled_agents=[],
+        expected_workers=[],
+        typed_questions=mcp_stdio.TYPED_QUESTIONS,
     )
     names = [t.name for t in tools]
     for name in ("ask_user", "get_dashboard_schema", "get_question_reference"):
