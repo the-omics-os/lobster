@@ -235,10 +235,17 @@ class ModalityManagementService:
         Returns:
             Tuple of the absolute path written, statistics and the AnalysisStep.
 
+        ``stats["catalog"]`` says what the catalog did with the save: ``state`` is
+        ``off``, ``not_recorded``, ``unconfirmed`` (no answer in time), ``recorded``
+        (a new version), ``unchanged`` (the bytes of the latest version) or
+        ``same_bytes`` (already recorded under ``recorded_as``).
+
         Raises:
             ValueError: an unknown modality, or a name outside the data folder.
+            RecordedInputError: the name is a file this session loaded.
         """
         from lobster.core.catalog.null import NullCatalog
+        from lobster.core.runtime.data_manager import RecordedInputError
 
         if modality_name not in self.data_manager.list_modalities():
             raise ValueError(
@@ -246,6 +253,14 @@ class ModalityManagementService:
                 f"Available: {', '.join(self.data_manager.list_modalities())}"
             )
         relative = _data_folder_name(filename)
+        loaded_as = self.data_manager.recorded_input(relative)
+        if loaded_as is not None:
+            shown = (Path(self.data_manager.data_dir.name) / relative).as_posix()
+            raise RecordedInputError(
+                f"{shown} is the file this session loaded as modality "
+                f"'{loaded_as}'. Lobster does not save over a loaded file, so it is "
+                "unchanged. Save under another file name."
+            )
         path = self.data_manager.save_modality(modality_name, relative)
         adata = self.data_manager.get_modality(modality_name)
         catalog = getattr(self.data_manager, "catalog", None)
@@ -253,7 +268,10 @@ class ModalityManagementService:
             "modality_name": modality_name,
             "path": str(path),
             "shape": {"n_obs": adata.n_obs, "n_vars": adata.n_vars},
-            "catalog_on": catalog is not None and not isinstance(catalog, NullCatalog),
+            "catalog": _catalog_outcome(
+                catalog is not None and not isinstance(catalog, NullCatalog),
+                getattr(self.data_manager, "last_catalog_save", None),
+            ),
         }
         ir = self._create_save_ir(modality_name=modality_name, filename=filename)
         return str(path), stats, ir
@@ -764,13 +782,38 @@ else:
         )
 
 
+def _catalog_outcome(catalog_on: bool, last_save: Any) -> Dict[str, Any]:
+    """What the catalog did with a save (see ``save_modality``)."""
+    if not catalog_on:
+        return {"state": "off"}
+    if last_save is None:
+        return {"state": "not_recorded"}
+    key, ref = last_save
+    if ref is None:
+        return {"state": "unconfirmed", "key": key}
+    if not ref.existing:
+        state = "recorded"
+    else:
+        state = "unchanged" if ref.key == key else "same_bytes"
+    return {"state": state, "key": key, "recorded_as": ref.key, "version": ref.version}
+
+
 def _data_folder_name(filename: str) -> str:
     """``filename`` as a path inside the data folder (POSIX), ``.h5ad`` added if none.
 
     Refuses an absolute path, a ``..`` part, an empty name and any suffix other
-    than ``.h5ad``: the file lands in the workspace's data folder or nowhere.
+    than ``.h5ad``: the file lands in the workspace's data folder or nowhere. A
+    name spelled from the workspace or the project (``data/x.h5ad``,
+    ``.lobster_workspace/data/x.h5ad``) means that file, not a ``data`` folder
+    inside the data folder.
     """
+    from lobster.core.runtime.workspace import WORKSPACE_FOLDER_NAME
+
     text = (filename or "").strip().replace("\\", "/")
+    for prefix in (f"{WORKSPACE_FOLDER_NAME}/data/", "./data/", "data/"):
+        if text.startswith(prefix):
+            text = text[len(prefix) :]
+            break
     path = Path(text)
     if not text or path.is_absolute() or text.startswith("/") or ".." in path.parts:
         raise ValueError(

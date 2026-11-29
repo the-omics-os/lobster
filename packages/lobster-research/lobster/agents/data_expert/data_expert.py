@@ -58,7 +58,7 @@ from lobster.config.inference_runtime import capture_inference_binding
 from lobster.config.llm_factory import create_llm
 from lobster.config.settings import get_settings
 from lobster.core.exceptions import HdfReadRefusal, reraise_inference_refusal
-from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.runtime.data_manager import DataManagerV2, RecordedInputError
 from lobster.core.runtime.workspace import WORKSPACE_FOLDER_NAME
 from lobster.core.schemas.download_queue import DownloadStatus, ValidationStatus
 
@@ -127,6 +127,42 @@ def _display_names(keys, *, layers: bool = False) -> List[str]:
     is skipped for layers only.
     """
     return [str(key) for key in keys if not (layers and key is None)]
+
+
+def _catalog_line(catalog: dict) -> str:
+    """The reply's catalog line: what the catalog did with this save, no more."""
+    state = catalog["state"]
+    key, version = catalog.get("key"), catalog.get("version")
+    if state == "recorded":
+        return f"**Catalog**: recorded as `{key}`" + (
+            f", version {version}." if version else "."
+        )
+    if state == "unchanged":
+        since = f"its recorded version {version}" if version else "it was recorded"
+        return (
+            f"**Catalog**: `{key}` is unchanged since {since}, so no new version "
+            "was made."
+        )
+    if state == "same_bytes":
+        return (
+            f"**Catalog**: these bytes are already recorded as "
+            f"`{catalog['recorded_as']}`. The catalog keeps one record for the same "
+            f"bytes, so `{key}` has no record of its own."
+        )
+    if state == "unconfirmed":
+        return (
+            "**Catalog**: the catalog did not confirm this save in time; "
+            f"`lobster lamin ls` shows whether `{key}` is recorded."
+        )
+    if state == "not_recorded":
+        return (
+            "**Catalog**: on, but this save is not recorded. "
+            "`lobster lamin status` shows the catalog's state."
+        )
+    return (
+        "**Catalog**: the LaminDB catalog is off here, so this save is not recorded "
+        "and no earlier version is kept."
+    )
 
 
 def _resolve_relative_file_argument(file_root: Optional[Path], file_path: str) -> str:
@@ -746,19 +782,11 @@ You can now analyze this dataset using the appropriate analysis tools.
             response = f"## Saved Modality: {modality_name}\n\n"
             response += f"**File**: {path}\n"
             response += f"**Shape**: {stats['shape']['n_obs']} obs × {stats['shape']['n_vars']} vars\n"
-            if stats["catalog_on"]:
-                response += (
-                    "**Catalog**: on. The save is recorded unless Lobster shows a "
-                    "catalog warning; a save under a name already recorded adds a "
-                    "version and keeps the earlier one.\n"
-                )
-            else:
-                response += (
-                    "**Catalog**: the LaminDB catalog is off here, so this save is "
-                    "not recorded and no earlier version is kept.\n"
-                )
+            response += _catalog_line(stats["catalog"]) + "\n"
             return response
 
+        except RecordedInputError as e:
+            return f"Not saved: {e}"
         except Exception as e:
             logger.error(f"Error saving modality {modality_name}: {e}")
             return f"Error saving modality: {str(e)}"
@@ -884,7 +912,8 @@ You can now analyze this dataset using the appropriate analysis tools.
             response += f"**Validation**: {stats['validation_status']}\n"
             response += f"**Quality Metrics**: {stats['quality_metrics_count']} metrics calculated\n"
             response += (
-                f"\nThe modality '{modality_name}' is now available for analysis.\n"
+                f"\nThe modality '{modality_name}' is now available for analysis. "
+                "No file was saved: a named save is save_modality.\n"
             )
 
             return response
