@@ -292,3 +292,18 @@ func TestPlaceholdersShowWhole(t *testing.T) {
 		t.Errorf("NCBI placeholder is cut: %q", flat(render(m)))
 	}
 }
+
+// The package list said "esc: cancel", but esc there goes back a step.
+func TestThePackagesHintSaysWhatEscDoes(t *testing.T) {
+	m := keys(typeText(atProvider(t, providerAnthropic), "sk-ant"), "enter", "enter")
+	if m.step != stepAgentPackages {
+		t.Fatalf("not at the package list: step %d", m.step)
+	}
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "esc: back") {
+		t.Errorf("the package list does not say esc goes back:\n%s", view)
+	}
+	back := keys(m, "esc")
+	if back.done || back.step != stepModelSelect {
+		t.Errorf("esc on the package list: done %v, step %d", back.done, back.step)
+	}
+}
