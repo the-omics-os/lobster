@@ -1017,19 +1017,16 @@ func (m *WizardModel) initAPIKeyStep() {
 
 	switch m.result.Provider {
 	case providerAnthropic:
-		ti := textinput.New()
-		ti.Placeholder = "sk-ant-..."
+		ti := newInput("sk-ant-...")
 		ti.EchoMode = textinput.EchoPassword
 		ti.Focus()
 		m.apiKeyInputs = []textinput.Model{ti}
 		m.apiKeyLabels = []string{"Anthropic API Key"}
 
 	case providerBedrock:
-		ti1 := textinput.New()
-		ti1.Placeholder = "AKIAIOSFODNN7EXAMPLE"
+		ti1 := newInput("AKIAIOSFODNN7EXAMPLE")
 		ti1.Focus()
-		ti2 := textinput.New()
-		ti2.Placeholder = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+		ti2 := newInput("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
 		ti2.EchoMode = textinput.EchoPassword
 		m.apiKeyInputs = []textinput.Model{ti1, ti2}
 		m.apiKeyLabels = []string{"AWS Bedrock Access Key ID", "AWS Bedrock Secret Access Key"}
@@ -1045,64 +1042,55 @@ func (m *WizardModel) initAPIKeyStep() {
 			cursor:      defaultChoice,
 		}
 		// Also prepare custom model input.
-		ti := textinput.New()
-		ti.Placeholder = defaultOllamaModel
+		ti := newInput(defaultOllamaModel)
 		ti.Focus()
 		m.ollamaCustom = ti
 
 	case providerGemini:
-		ti := textinput.New()
-		ti.Placeholder = "AIzaSy..."
+		ti := newInput("AIzaSy...")
 		ti.EchoMode = textinput.EchoPassword
 		ti.Focus()
 		m.apiKeyInputs = []textinput.Model{ti}
 		m.apiKeyLabels = []string{"Google API Key"}
 
 	case providerAzure:
-		ti1 := textinput.New()
-		ti1.Placeholder = "https://your-resource.openai.azure.com/"
+		ti1 := newInput("https://your-resource.openai.azure.com/")
 		ti1.Focus()
-		ti2 := textinput.New()
-		ti2.Placeholder = "your-azure-api-key"
+		ti2 := newInput("your-azure-api-key")
 		ti2.EchoMode = textinput.EchoPassword
 		m.apiKeyInputs = []textinput.Model{ti1, ti2}
 		m.apiKeyLabels = []string{"Azure AI Endpoint URL", "Azure AI API Key"}
 
 	case providerOpenAI:
-		ti := textinput.New()
-		ti.Placeholder = "sk-..."
+		ti := newInput("sk-...")
 		ti.EchoMode = textinput.EchoPassword
 		ti.Focus()
 		m.apiKeyInputs = []textinput.Model{ti}
 		m.apiKeyLabels = []string{"OpenAI API Key"}
 
 	case providerOpenRouter:
-		ti := textinput.New()
-		ti.Placeholder = "sk-or-..."
+		ti := newInput("sk-or-...")
 		ti.EchoMode = textinput.EchoPassword
 		ti.Focus()
 		m.apiKeyInputs = []textinput.Model{ti}
 		m.apiKeyLabels = []string{"OpenRouter API Key"}
 
 	case providerOllamaCloud:
-		ti := textinput.New()
-		ti.Placeholder = i18n.P("API key from ollama.com/settings/keys")
+		ti := newInput(i18n.P("API key from ollama.com/settings/keys"))
 		ti.EchoMode = textinput.EchoPassword
 		ti.Focus()
 		m.apiKeyInputs = []textinput.Model{ti}
 		m.apiKeyLabels = []string{"Ollama API Key"}
 
 	case providerNebius:
-		ti := textinput.New()
-		ti.Placeholder = "your-nebius-api-key"
+		ti := newInput("your-nebius-api-key")
 		ti.EchoMode = textinput.EchoPassword
 		ti.Focus()
 		m.apiKeyInputs = []textinput.Model{ti}
 		m.apiKeyLabels = []string{"Nebius API Key"}
 
 	case providerOmicsOS:
-		ti := textinput.New()
-		ti.Placeholder = i18n.P("Paste your API key from app.omics-os.com/account")
+		ti := newInput(i18n.P("Paste your API key from app.omics-os.com/account"))
 		ti.EchoMode = textinput.EchoPassword
 		ti.Focus()
 		m.apiKeyInputs = []textinput.Model{ti}
@@ -1220,6 +1208,15 @@ func (m WizardModel) updateAPIKey(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+// newInput is a text input wide enough for its whole placeholder: with no width
+// set, an input shows only the placeholder's first character.
+func newInput(placeholder string) textinput.Model {
+	ti := textinput.New()
+	ti.Placeholder = placeholder
+	ti.SetWidth(max(lipgloss.Width(placeholder), 40))
+	return ti
+}
+
 // firstEmptyKey is the first key field left empty, or -1.
 func (m WizardModel) firstEmptyKey() int {
 	for i, input := range m.apiKeyInputs {
@@ -1275,8 +1272,7 @@ func (m *WizardModel) initModelSelectStep(models []modelChoice) {
 		items:       items,
 		cursor:      defaultIdx,
 	}
-	ti := textinput.New()
-	ti.Placeholder = models[defaultIdx].Name
+	ti := newInput(models[defaultIdx].Name)
 	ti.Focus()
 	m.modelCustom = ti
 	m.modelIsCustom = false
@@ -1464,8 +1460,7 @@ func (m *WizardModel) initOptionalKeys() {
 		description: "Add an NCBI API key for enhanced PubMed / literature search? (Recommended for heavy use)",
 		value:       false,
 	}
-	ti := textinput.New()
-	ti.Placeholder = "your-ncbi-api-key"
+	ti := newInput("your-ncbi-api-key")
 	ti.EchoMode = textinput.EchoPassword
 	m.ncbiInput = ti
 
@@ -1482,8 +1477,7 @@ func (m *WizardModel) initOptionalKeys() {
 		description: desc,
 		value:       false,
 	}
-	ti3 := textinput.New()
-	ti3.Placeholder = "sk-..."
+	ti3 := newInput("sk-...")
 	ti3.EchoMode = textinput.EchoPassword
 	m.smartStdInput = ti3
 
