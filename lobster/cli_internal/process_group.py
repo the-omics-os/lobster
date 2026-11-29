@@ -5,7 +5,8 @@ Stdlib only: ``go_tui_launcher`` must stay free of heavy imports.
 POSIX puts the child in a new session (``os.setsid``) and signals the whole
 group with ``os.killpg``. Windows has neither; it starts the child with
 ``CREATE_NEW_PROCESS_GROUP`` and sends ``CTRL_BREAK_EVENT`` to that group,
-with ``proc.kill()`` (TerminateProcess) as the hard stop.
+with ``proc.kill()`` (TerminateProcess) as the hard stop. A killed TUI skips
+its own console restore, so the parent saves and restores the console modes.
 
 The protocol pipes reach the child with ``pass_fds`` on POSIX. Windows
 rejects ``pass_fds``: the child inherits the pipe HANDLEs listed in
@@ -18,7 +19,10 @@ import os
 import signal
 import subprocess  # nosec B404 # only types and constants are used here
 import sys
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+# GetStdHandle ids: STD_INPUT_HANDLE, STD_OUTPUT_HANDLE.
+_CONSOLE_STD_HANDLES = (-10, -11)
 
 
 def _is_windows() -> bool:
@@ -66,3 +70,56 @@ def protocol_pipe_args(child_fds: Sequence[int]) -> Tuple[List[str], Dict[str, A
             "startupinfo": startupinfo,
         }
     return [str(fd) for fd in child_fds], {"pass_fds": tuple(child_fds)}
+
+
+def _kernel32() -> Any:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetStdHandle.argtypes = [wintypes.DWORD]
+    kernel32.GetStdHandle.restype = wintypes.HANDLE
+    kernel32.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.GetConsoleMode.restype = wintypes.BOOL
+    kernel32.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.SetConsoleMode.restype = wintypes.BOOL
+    return kernel32
+
+
+def save_console_modes() -> Optional[Dict[int, int]]:
+    """Windows: the console input and output modes; ``None`` on POSIX.
+
+    Keyed by std handle id, not by handle: the stdout handle changes while
+    the terminal quarantine redirects fd 1, but the mode belongs to the
+    console buffer.
+    """
+    if not _is_windows():
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    saved: Dict[int, int] = {}
+    try:
+        kernel32 = _kernel32()
+        for std in _CONSOLE_STD_HANDLES:
+            handle = kernel32.GetStdHandle(std)
+            mode = wintypes.DWORD()
+            if handle and kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+                saved[std] = mode.value
+    except (OSError, AttributeError):
+        pass  # nosec B110 # no console API: nothing to restore later
+    return saved
+
+
+def restore_console_modes(saved: Optional[Dict[int, int]]) -> None:
+    """Put back what ``save_console_modes`` saved; best effort, never raises."""
+    if not saved:
+        return
+    try:
+        kernel32 = _kernel32()
+        for std, mode in saved.items():
+            handle = kernel32.GetStdHandle(std)
+            if handle:
+                kernel32.SetConsoleMode(handle, mode)
+    except (OSError, AttributeError):
+        pass  # nosec B110 # terminal teardown: a failed restore must not raise

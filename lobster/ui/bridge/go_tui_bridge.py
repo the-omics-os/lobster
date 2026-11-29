@@ -16,6 +16,8 @@ from typing import Callable, Optional, Sequence
 from lobster.cli_internal.process_group import (
     new_group_popen_kwargs,
     protocol_pipe_args,
+    restore_console_modes,
+    save_console_modes,
     signal_group,
 )
 from lobster.ui.bridge.protocol import (
@@ -277,8 +279,9 @@ def run_init_wizard(
     """Run one-shot Go init wizard and parse its JSON result file.
 
     Interactive setup has no deadline by default: obtaining a key can take
-    longer than five minutes. POSIX terminal attributes are restored before
-    returning control to Python, including timeout and interrupt exits.
+    longer than five minutes. POSIX terminal attributes and Windows console
+    modes are restored before returning control to Python, including timeout
+    and interrupt exits.
 
     model_catalog returns each provider's models for the model step; it runs in
     the background while the wizard starts.
@@ -340,6 +343,8 @@ def run_init_wizard(
             args=(models_path, model_catalog),
             daemon=True,
         ).start()
+    # Windows has no termios: the console modes come back the same way.
+    console_modes = save_console_modes()
     try:
         proc = subprocess.run(  # nosec B603 # argv list for the bundled TUI binary; no shell
             cmd,
@@ -362,6 +367,7 @@ def run_init_wizard(
             payload = None
     finally:
         try:
+            restore_console_modes(console_modes)
             if terminal_state is not None:
                 terminal_fd, attributes = terminal_state
                 termios.tcsetattr(terminal_fd, termios.TCSANOW, attributes)

@@ -46,6 +46,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from lobster.cli_internal.process_group import (
     new_group_popen_kwargs,
     protocol_pipe_args,
+    restore_console_modes,
+    save_console_modes,
     signal_group,
 )
 from lobster.cli_internal.startup_diagnostics import (
@@ -89,6 +91,10 @@ class _PythonTerminalQuarantine:
     stdout_dup_fd: int
     stderr_dup_fd: int
     logging_disable_level: int
+    # Windows: (stdout, stderr, devnull file). A console stream writes with
+    # WriteConsoleW, which fails once its fd points at NUL, so print() would
+    # raise; Python's stdio objects are swapped as well.
+    python_stdio: Optional[Tuple[Any, Any, Any]] = None
 
     @classmethod
     def activate(cls) -> "_PythonTerminalQuarantine":
@@ -111,10 +117,16 @@ class _PythonTerminalQuarantine:
         stdout_dup_fd = os.dup(stdout_fd)
         stderr_dup_fd = os.dup(stderr_fd)
 
+        python_stdio = None
+        if os.name == "nt":
+            sink = open(os.devnull, "w", encoding="utf-8")
+            python_stdio = (sys.stdout, sys.stderr, sink)
         try:
             os.dup2(devnull_fd, stdout_fd)
             os.dup2(devnull_fd, stderr_fd)
             logging.disable(logging.CRITICAL)
+            if python_stdio is not None:
+                sys.stdout = sys.stderr = python_stdio[2]
         except Exception:
             for fd in (stdout_dup_fd, stderr_dup_fd, devnull_fd):
                 try:
@@ -129,6 +141,7 @@ class _PythonTerminalQuarantine:
             stdout_dup_fd=stdout_dup_fd,
             stderr_dup_fd=stderr_dup_fd,
             logging_disable_level=previous_disable,
+            python_stdio=python_stdio,
         )
 
     def restore(self) -> None:
@@ -146,6 +159,9 @@ class _PythonTerminalQuarantine:
                 except Exception:  # nosec B110
                     pass
             logging.disable(self.logging_disable_level)
+            if self.python_stdio is not None:
+                sys.stdout, sys.stderr, sink = self.python_stdio
+                sink.close()
 
 
 # ---------------------------------------------------------------------------
@@ -1946,6 +1962,8 @@ def launch_go_tui_chat(
         inline_mode = False
 
     (proto_in, proto_out), pipe_kwargs = protocol_pipe_args((p2g_r, g2p_w))
+    # Windows: put the console back even if the TUI is killed before it can.
+    console_modes = save_console_modes()
     cmd = [
         binary,
         "chat",
@@ -2111,6 +2129,7 @@ def launch_go_tui_chat(
 
         if terminal_quarantine is not None:
             terminal_quarantine.restore()
+        restore_console_modes(console_modes)
 
         if should_emit_exit_footer and client is not None:
             _emit_go_tui_exit_footer(client)
