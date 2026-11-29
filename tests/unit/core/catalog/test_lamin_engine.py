@@ -3498,10 +3498,12 @@ def test_a_named_save_by_data_expert_is_recorded_and_versioned(tmp_path):
     # The reply says what the catalog did with this save (round 2, R2-2: it said
     # "recorded" for a save the catalog had not recorded).
     assert (
-        "**Catalog**: recorded as `data/pbmc_clustered.h5ad`, version 0000." in r["first"]
+        "**Catalog**: recorded as `data/pbmc_clustered.h5ad`, version 0000."
+        in r["first"]
     )
     assert (
-        "**Catalog**: recorded as `data/pbmc_clustered.h5ad`, version 0001." in r["second"]
+        "**Catalog**: recorded as `data/pbmc_clustered.h5ad`, version 0001."
+        in r["second"]
     )
     assert (
         "**Catalog**: `data/pbmc_clustered.h5ad` is unchanged since its recorded "
@@ -3517,3 +3519,44 @@ def test_a_named_save_by_data_expert_is_recorded_and_versioned(tmp_path):
         ["0001", True, None],
     ]
     assert r["outputs"] == ["data/pbmc_clustered.h5ad"]
+
+
+def test_a_named_save_into_a_named_instance_says_what_the_catalog_did(tmp_path):
+    """The same replies when the workspace records into a LaminDB instance (S3 for
+    the users of round 2; a local instance here): its copies are found by bytes."""
+    store = tmp_path / "store"
+    store.mkdir()
+    created = _run(
+        """
+        import lamindb_setup as lns
+        lns.init(storage=os.environ["STORE"], name="shared")
+        emit(slug=lns.settings.instance.slug)
+        """,
+        tmp_path,
+        env_extra={"STORE": str(store)},
+    )
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    env = {"WS": str(ws), "SLUG": created["slug"]}
+    _run(
+        "from typer.testing import CliRunner\n"
+        "from lobster.cli_internal.commands.light.lamin_commands import lamin_app\n"
+        "cli = CliRunner()\n"
+        "assert cli.invoke(lamin_app, ['init', '-w', os.environ['WS']]).exit_code == 0\n"
+        "assert cli.invoke(lamin_app, ['use', os.environ['SLUG'], '-w', "
+        "os.environ['WS']]).exit_code == 0\nemit(done=True)",
+        tmp_path,
+        env_extra=env,
+        drop_enable=True,
+    )
+    script = NAMED_SAVE.split("    catalog.close(")[0] + (
+        "    catalog.close('completed')\n"
+        "    emit(mode=type(catalog).__name__, first=first, second=second, "
+        "again=again, copy=copy)\n"
+    )
+    r = _run(script, tmp_path, env_extra=env, drop_enable=True)
+    assert r["mode"] != "NullCatalog", r
+    assert "recorded as `data/pbmc_clustered.h5ad`, version" in r["first"], r
+    assert "recorded as `data/pbmc_clustered.h5ad`, version" in r["second"], r
+    assert "is unchanged since its recorded version" in r["again"], r
+    assert "these bytes are already recorded as `data/pbmc_clustered.h5ad`" in r["copy"]
