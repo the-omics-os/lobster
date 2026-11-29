@@ -80,6 +80,7 @@ from lobster.core.catalog.layout import (  # noqa: F401 - the names callers use 
     catalog_layout,
     instance_name,
 )
+from lobster.core.catalog.notices import warn
 from lobster.core.catalog.port import (
     ArtifactRef,
     CatalogStatus,
@@ -1586,7 +1587,7 @@ class LaminCatalog:
         if message in self._warned:
             return
         self._warned.add(message)
-        logger.warning("Catalog: " + message, *args)
+        warn(logger, "Catalog: " + message, *args)
 
 
 def _iso(value: Any) -> Optional[str]:

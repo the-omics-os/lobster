@@ -41,7 +41,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from lobster.cli_internal.process_group import (
     new_group_popen_kwargs,
@@ -2011,6 +2011,7 @@ def launch_go_tui_chat(
     bridge = _LightBridge(proc, p2g_w, g2p_r)
     terminal_quarantine: Optional[_PythonTerminalQuarantine] = None
     rich_output_muted = False
+    stop_catalog_alerts: Optional[Callable[[], None]] = None
     client: Any = None
     should_emit_exit_footer = False
     startup_diagnostic: Optional[StartupDiagnostic] = None
@@ -2077,6 +2078,13 @@ def launch_go_tui_chat(
 
         rich_output_muted = get_console_manager().mute_terminal_output()
 
+        # The quarantine holds the catalog's warnings back too; the TUI shows them.
+        from lobster.core.catalog.notices import listen
+
+        stop_catalog_alerts = listen(
+            lambda text: bridge.send("alert", {"level": "warning", "message": text})
+        )
+
         client = _open_session_client(
             bridge,
             workspace=workspace,
@@ -2116,6 +2124,8 @@ def launch_go_tui_chat(
         _await_startup_diagnostic_ack(bridge)
 
     finally:
+        if stop_catalog_alerts is not None:
+            stop_catalog_alerts()  # later warnings reach the terminal again
         bridge.close()
         try:
             from lobster.cli_internal.commands.heavy.session_infra import (

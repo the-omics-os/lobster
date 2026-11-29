@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional, Tuple
 
 from lobster.core.catalog.layout import Layout, catalog_layout
+from lobster.core.catalog.notices import warn
 from lobster.core.catalog.null import NullCatalog
 from lobster.core.catalog.port import Catalog
 from lobster.core.catalog.thread import ThreadedCatalog, workspace_lock
@@ -250,7 +251,8 @@ def _build(workspace: Path, config: CatalogConfig) -> Catalog:
     if engine_class is None:
         if not _hinted:
             _hinted = True
-            logger.warning(
+            warn(
+                logger,
                 "The LaminDB catalog is switched on (setting from %s) but not "
                 "installed; this session is not recorded. Install the 'lamin' extra "
                 "of lobster-ai.",
@@ -266,10 +268,11 @@ def _build(workspace: Path, config: CatalogConfig) -> Catalog:
 
         conflict = layout.runs_refusal or workspace_settings_conflict(workspace)
         if conflict:
-            logger.warning("The LaminDB catalog is off for this session: %s.", conflict)
+            warn(logger, "The LaminDB catalog is off for this session: %s.", conflict)
             return NullCatalog(reason=conflict)
     else:
-        logger.warning(
+        warn(
+            logger,
             "The LaminDB catalog records this session in the instance '%s' (setting "
             "from %s). Saved files are copied into that instance's storage. LaminDB "
             "contacts Lamin's servers (lamin.ai) only if the instance is registered "
