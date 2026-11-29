@@ -465,7 +465,7 @@ def _installed_agents():
     }
 
 
-def _build_graph(tmp_path, enabled_agents, expected_workers):
+def _build_graph(tmp_path, enabled_agents, expected_workers, **options):
     """Build the real graph with real agent factories; no model is created or run.
 
     Every agent passes the tier filter, and the build must create exactly
@@ -527,6 +527,7 @@ def _build_graph(tmp_path, enabled_agents, expected_workers):
             aquadif_monitor=monitor,
             subscription_tier="free",
             agent_filter=lambda name, config: True,
+            **options,
         )
     supervisor_tools = [kw for kw in captured if "tools" in kw][-1]["tools"]
     tool_map = monitor._tool_metadata_map
@@ -578,6 +579,26 @@ def test_typed_questions_off_takes_the_question_tools_away(tmp_path, monkeypatch
         if n not in ("ask_user", "get_dashboard_schema", "get_question_reference")
     ]
     assert names[-len(expected) :] == expected
+
+
+def test_a_caller_that_needs_typed_questions_keeps_them(tmp_path, monkeypatch):
+    # lobster mcp: its plan-first turn asks with ask_user, and the host answers
+    # through lobster_answer, so the setting (forms in a terminal) does not apply.
+    monkeypatch.setenv("LOBSTER_TYPED_QUESTIONS", "0")
+    tools, _ = _build_graph(
+        tmp_path, enabled_agents=[], expected_workers=[], typed_questions=True
+    )
+    names = [t.name for t in tools]
+    for name in ("ask_user", "get_dashboard_schema", "get_question_reference"):
+        assert name in names
+
+
+def test_the_plan_gate_lets_the_question_reference_through():
+    from lobster.agents.graph import PLAN_FIRST_TOOLS
+
+    assert {"ask_user", "get_dashboard_schema", "get_question_reference"} <= (
+        PLAN_FIRST_TOOLS
+    )
 
 
 def test_supervisor_switch_off_by_its_own_env_var(tmp_path, monkeypatch):

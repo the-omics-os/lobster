@@ -89,3 +89,12 @@ def test_the_reference_tool_is_a_utility_without_provenance():
     assert tool.name == "get_question_reference"
     assert tool.metadata == {"categories": ["UTILITY"], "provenance": False}
     assert tool.tags == ["UTILITY"]
+
+
+def test_data_files_still_asks_for_workspace_relative_paths():
+    # The fingerprint refuses an absolute path; the old text said "relative".
+    from lobster.tools.user_interaction import create_ask_user_tool
+
+    assert "data_files: workspace-relative paths of the files the decision" in (
+        create_ask_user_tool().description
+    )

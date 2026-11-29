@@ -304,7 +304,10 @@ def test_config_shows_sets_and_names_what_overrides_it(project, monkeypatch):
     # a global setting under a workspace one: saved, and the user is told
     glob = _config("on", "--global", "-w", str(ws))
     assert glob.exit_code == 0 and GlobalProviderConfig.load().typed_questions is True
-    assert "It stays off here, because workspace config sets it." in glob.stderr
+    assert (
+        "Typed questions stay off here, because workspace config sets it."
+        in glob.stderr
+    )
     monkeypatch.setenv("LOBSTER_TYPED_QUESTIONS", "1")
     env = _config("-w", str(ws)).stdout
     assert "Typed questions: on (environment variable LOBSTER_TYPED_QUESTIONS)." in env
@@ -336,3 +339,33 @@ def test_the_go_wizard_asks_the_same_question():
     title, text = init_question()
     assert "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', body)) == text
     assert f'const typedQuestionsTitle = "{title}"' in go
+
+
+def test_the_go_wizard_asks_with_the_python_prompt():
+    from lobster.config.typed_questions import init_prompt
+
+    root = Path(init_commands.__file__).resolve().parents[4]
+    go = (root / "lobster-tui" / "internal" / "initwizard" / "wizard.go").read_text(
+        encoding="utf-8"
+    )
+    assert f'const typedQuestionsPrompt = "{init_prompt()}"' in go
+    assert "title: typedQuestionsPrompt" in go
+
+
+def test_config_does_not_make_a_workspace_to_show_or_set_globally(project):
+    assert _config().exit_code == 0
+    assert _config("off", "--global").exit_code == 0
+    assert not (project / ".lobster_workspace").exists()
+    assert GlobalProviderConfig.load().typed_questions is False
+
+
+def test_init_says_when_the_shell_overrides_the_answer(project, monkeypatch):
+    ws = project / ".lobster_workspace"
+    monkeypatch.setenv("LOBSTER_WORKSPACE", str(ws))
+    monkeypatch.setenv("LOBSTER_TYPED_QUESTIONS", "1")
+    _run_init(typed_questions=False)
+    out = " ".join(init_commands.console.file.getvalue().split())
+    assert (
+        "Typed questions stay on here, because environment variable "
+        "LOBSTER_TYPED_QUESTIONS sets it." in out
+    )

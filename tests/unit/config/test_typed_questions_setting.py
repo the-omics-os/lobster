@@ -67,3 +67,9 @@ def test_both_configs_keep_the_setting(tmp_path):
     assert WorkspaceProviderConfig.load(ws).typed_questions is False
     assert GlobalProviderConfig(typed_questions=False).typed_questions is False
     assert GlobalProviderConfig().typed_questions is None
+
+
+def test_a_setting_that_cannot_be_read_means_on():
+    from lobster.config.typed_questions import typed_questions_on
+
+    assert typed_questions_on(12345, environ={}) is True  # not a path
