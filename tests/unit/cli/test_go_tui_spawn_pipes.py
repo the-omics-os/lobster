@@ -118,8 +118,20 @@ def test_child_ends_are_closed_when_the_spawn_fails(spawn, monkeypatch):
     _seen, opened = spawn
     monkeypatch.setattr(pg.sys, "platform", "linux")
     _launch()
-    p2g_r, p2g_w, g2p_r, g2p_w = opened
-    assert _closed(p2g_r) and _closed(g2p_w)
+    assert all(_closed(fd) for fd in opened)
+
+
+def test_no_pipe_is_open_when_the_child_env_fails(spawn, monkeypatch):
+    """Windows makes the child ends inheritable: none may outlive a failed start."""
+    _seen, opened = spawn
+
+    def boom(*args, **kwargs):
+        raise FileNotFoundError("cwd is gone")
+
+    monkeypatch.setattr(launcher, "_prepare_go_tui_chat_env", boom)
+    with pytest.raises(FileNotFoundError):
+        launcher.launch_go_tui_chat("/bin/lobster-tui")
+    assert all(_closed(fd) for fd in opened)
 
 
 def test_bridge_spawn_uses_the_same_pipe_args(monkeypatch):
@@ -161,10 +173,17 @@ class _NoHandshakeBridge:
 
 
 class _ExitedProc:
+    """``poll`` can lag a child that is still exiting; ``wait`` cannot."""
+
     def __init__(self, code):
         self.code = code
 
     def poll(self):
+        return None
+
+    def wait(self, timeout=None):
+        if self.code is None:
+            raise subprocess.TimeoutExpired("lobster-tui", timeout)
         return self.code
 
 
@@ -273,11 +292,41 @@ def test_quarantine_swaps_python_stdio_on_windows(monkeypatch):
         assert sys.stdout is not before[0] and sys.stderr is not before[1]
         print("hidden")
         print("hidden", file=sys.stderr)
+        sink = sys.stdout
     finally:
         quarantine.restore()
     assert (sys.stdout, sys.stderr) == before
+    # A logging handler made during the session keeps the sink: it must
+    # still accept writes after the session.
+    print("after", file=sink)
 
 
+def test_quarantine_closes_the_sink_when_it_cannot_start(monkeypatch):
+    class WindowsOs(types.ModuleType):
+        name = "nt"
+
+        def __getattr__(self, attr):
+            return getattr(os, attr)
+
+        def dup2(self, *args):
+            raise OSError("dup2 failed")
+
+    sinks = []
+
+    def fake_open(*args, **kwargs):
+        sinks.append(open(*args, **kwargs))
+        return sinks[-1]
+
+    monkeypatch.setattr(launcher, "os", WindowsOs("os"))
+    monkeypatch.setattr(launcher, "open", fake_open, raising=False)
+    before = (sys.stdout, sys.stderr)
+    with pytest.raises(OSError, match="dup2 failed"):
+        launcher._PythonTerminalQuarantine.activate()
+    assert (sys.stdout, sys.stderr) == before
+    assert len(sinks) == 1 and sinks[0].closed
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX behaviour")
 def test_quarantine_keeps_python_stdio_on_posix():
     before = (sys.stdout, sys.stderr)
     quarantine = launcher._PythonTerminalQuarantine.activate()
