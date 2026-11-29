@@ -4243,6 +4243,7 @@ def init_impl(
                 h("[bold white]Enter your Omics-OS API key[/bold white]"),
                 password=True,
                 default="",
+                show_default=False,
             )
             config = provider_setup.create_omics_os_config(api_key)
             if not config.success:
