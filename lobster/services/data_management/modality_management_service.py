@@ -222,6 +222,42 @@ class ModalityManagementService:
             logger.error(f"Error removing modality '{modality_name}': {e}")
             raise
 
+    def save_modality(
+        self, modality_name: str, filename: str
+    ) -> Tuple[str, Dict[str, Any], AnalysisStep]:
+        """Save a loaded modality as ``filename`` in the workspace's data folder.
+
+        ``filename`` is relative to the data folder; ``.h5ad`` is added when it has
+        no suffix. The save goes through ``DataManagerV2.save_modality``, so the
+        workspace catalog, when it is on, records the file, and a save under a
+        recorded name adds a version and keeps the earlier one.
+
+        Returns:
+            Tuple of the absolute path written, statistics and the AnalysisStep.
+
+        Raises:
+            ValueError: an unknown modality, or a name outside the data folder.
+        """
+        from lobster.core.catalog.null import NullCatalog
+
+        if modality_name not in self.data_manager.list_modalities():
+            raise ValueError(
+                f"Modality '{modality_name}' not found. "
+                f"Available: {', '.join(self.data_manager.list_modalities())}"
+            )
+        relative = _data_folder_name(filename)
+        path = self.data_manager.save_modality(modality_name, relative)
+        adata = self.data_manager.get_modality(modality_name)
+        catalog = getattr(self.data_manager, "catalog", None)
+        stats = {
+            "modality_name": modality_name,
+            "path": str(path),
+            "shape": {"n_obs": adata.n_obs, "n_vars": adata.n_vars},
+            "catalog_on": catalog is not None and not isinstance(catalog, NullCatalog),
+        }
+        ir = self._create_save_ir(modality_name=modality_name, filename=filename)
+        return str(path), stats, ir
+
     def validate_compatibility(
         self, modality_names: List[str]
     ) -> Tuple[Dict[str, Any], Dict[str, Any], AnalysisStep]:
@@ -598,6 +634,42 @@ print({{ ("provenance: modality '" ~ modality_name ~ "' removed here (no-op in r
             output_entities=[],
         )
 
+    def _create_save_ir(self, modality_name: str, filename: str) -> AnalysisStep:
+        """Create provenance IR for save_modality operation."""
+        return AnalysisStep(
+            operation="modality_management.save_modality",
+            exportable=False,
+            # A state change (a file written): replayed, not curated output.
+            replayable=True,
+            tool_name="ModalityManagementService.save_modality",
+            description=f"Save modality '{modality_name}' as '{filename}'",
+            library="lobster",
+            imports=[],
+            code_template="""# Save modality: {{ modality_name | string | repr }} as {{ filename | string | repr }}
+# Recorded state change from the original session.
+#
+# The session wrote that NAMED REGISTRY ENTRY to the workspace's data folder. This
+# notebook works on a single `adata` object, which need not be that entry, so
+# nothing is written here.
+print({{ ("provenance: modality '" ~ modality_name ~ "' saved as '" ~ filename ~ "' here (no-op in replay)") | repr }})
+""",
+            parameters={"modality_name": modality_name, "filename": filename},
+            parameter_schema={
+                "modality_name": {
+                    "type": "string",
+                    "required": True,
+                    "description": "Name of the modality to save",
+                },
+                "filename": {
+                    "type": "string",
+                    "required": True,
+                    "description": "File name in the workspace's data folder",
+                },
+            },
+            input_entities=[modality_name],
+            output_entities=[],
+        )
+
     def _create_validate_ir(self, modality_names: List[str]) -> AnalysisStep:
         """Create provenance IR for validate_compatibility operation."""
         return AnalysisStep(
@@ -690,3 +762,23 @@ else:
             input_entities=[file_path],
             output_entities=[modality_name],
         )
+
+
+def _data_folder_name(filename: str) -> str:
+    """``filename`` as a path inside the data folder (POSIX), ``.h5ad`` added if none.
+
+    Refuses an absolute path, a ``..`` part, an empty name and any suffix other
+    than ``.h5ad``: the file lands in the workspace's data folder or nowhere.
+    """
+    text = (filename or "").strip().replace("\\", "/")
+    path = Path(text)
+    if not text or path.is_absolute() or text.startswith("/") or ".." in path.parts:
+        raise ValueError(
+            f"'{filename}' is not a name inside the workspace's data folder: "
+            "give a file name such as 'pbmc_clustered.h5ad'"
+        )
+    if not path.suffix:
+        path = path.with_suffix(".h5ad")
+    if path.suffix.lower() != ".h5ad":
+        raise ValueError(f"'{filename}': only .h5ad files can be saved this way")
+    return path.as_posix()

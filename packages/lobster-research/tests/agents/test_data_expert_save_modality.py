@@ -23,13 +23,15 @@ def _tools(dm, tmp_path):
     settings.get_agent_llm_params.return_value = {}
     llm = MagicMock()
     llm.with_config.return_value = llm
-    with patch(
-        "lobster.agents.data_expert.data_expert.get_settings", return_value=settings
-    ), patch(
-        "lobster.agents.data_expert.data_expert.create_llm", return_value=llm
-    ), patch(
-        "lobster.agents.data_expert.data_expert.create_react_agent",
-        side_effect=capture_agent,
+    with (
+        patch(
+            "lobster.agents.data_expert.data_expert.get_settings", return_value=settings
+        ),
+        patch("lobster.agents.data_expert.data_expert.create_llm", return_value=llm),
+        patch(
+            "lobster.agents.data_expert.data_expert.create_react_agent",
+            side_effect=capture_agent,
+        ),
     ):
         from lobster.agents.data_expert.data_expert import data_expert
 
@@ -79,7 +81,10 @@ def test_the_save_is_logged_with_its_step(dm, save):
     }
     ir = activity["ir"]
     assert ir["operation"] == "modality_management.save_modality"
-    assert ir["parameters"] == {"modality_name": "pbmc_clustered", "filename": "a/b.h5ad"}
+    assert ir["parameters"] == {
+        "modality_name": "pbmc_clustered",
+        "filename": "a/b.h5ad",
+    }
     assert ir["input_entities"] == ["pbmc_clustered"]
 
 

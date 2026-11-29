@@ -715,6 +715,58 @@ You can now analyze this dataset using the appropriate analysis tools.
     remove_modality.tags = ["UTILITY"]
 
     @tool
+    def save_modality(modality_name: str, filename: str) -> str:
+        """
+        Save a loaded modality as an .h5ad file under the name the user asks for.
+
+        Use this for every named save ("save it as X", "keep a copy as Y"), never
+        shell or custom code: only this save is recorded in the workspace's LaminDB
+        catalog when it is on, and saving again under the same name adds a version
+        there and keeps the earlier one.
+
+        Args:
+            modality_name: Name of the loaded modality to save
+            filename: File name in the workspace's data folder, e.g.
+                "pbmc_clustered.h5ad" (".h5ad" is added when missing)
+
+        Returns:
+            str: Where the file was written and whether the catalog recorded it
+        """
+        try:
+            path, stats, ir = modality_service.save_modality(modality_name, filename)
+
+            data_manager.log_tool_usage(
+                tool_name="save_modality",
+                parameters={"modality_name": modality_name, "filename": filename},
+                agent=agent_name,
+                description=f"Saved modality {modality_name} as {filename}: {stats['shape']['n_obs']} obs x {stats['shape']['n_vars']} vars",
+                ir=ir,
+            )
+
+            response = f"## Saved Modality: {modality_name}\n\n"
+            response += f"**File**: {path}\n"
+            response += f"**Shape**: {stats['shape']['n_obs']} obs × {stats['shape']['n_vars']} vars\n"
+            if stats["catalog_on"]:
+                response += (
+                    "**Catalog**: on. The save is recorded unless Lobster shows a "
+                    "catalog warning; a save under a name already recorded adds a "
+                    "version and keeps the earlier one.\n"
+                )
+            else:
+                response += (
+                    "**Catalog**: the LaminDB catalog is off here, so this save is "
+                    "not recorded and no earlier version is kept.\n"
+                )
+            return response
+
+        except Exception as e:
+            logger.error(f"Error saving modality {modality_name}: {e}")
+            return f"Error saving modality: {str(e)}"
+
+    save_modality.metadata = {"categories": ["UTILITY"], "provenance": False}
+    save_modality.tags = ["UTILITY"]
+
+    @tool
     def validate_modality_compatibility(modality_names: List[str]) -> str:
         """
         Validate compatibility between multiple modalities for integration.
@@ -1321,6 +1373,7 @@ To save, run again with save_to_file=True"""
         get_modality_details,
         load_modality,
         remove_modality,
+        save_modality,
         validate_modality_compatibility,
         # HELPER
         get_adapter_info,
