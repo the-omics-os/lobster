@@ -167,10 +167,28 @@ def expanded_tags(tag):
     return set(itertools.product(*(part.split(".") for part in tag.split("-"))))
 
 
+def binary_member(platform):
+    """The binary's path inside the TUI wheel; Windows needs the .exe suffix."""
+    exe = ".exe" if platforms()[platform]["goos"] == "windows" else ""
+    return f"lobster_ai_tui/bin/lobster-tui{exe}"
+
+
 def check_binary(data, mode, platform):
     require(mode & 0o111, "TUI binary is not executable")
     config = platforms()[platform]
-    if config["goos"] == "linux":
+    if config["goos"] == "windows":
+        require(
+            len(data) >= 0x40 and data[:2] == b"MZ",
+            "Expected PE32+ TUI",
+        )
+        header = struct.unpack_from("<I", data, 0x3C)[0]
+        require(
+            len(data) >= header + 6 and data[header : header + 4] == b"PE\0\0",
+            "Expected PE32+ TUI",
+        )
+        machine = struct.unpack_from("<H", data, header + 4)[0]
+        require(machine == {"amd64": 0x8664}[config["goarch"]], "PE target mismatch")
+    elif config["goos"] == "linux":
         require(
             len(data) >= 64 and data[:7] == b"\x7fELF\x02\x01\x01",
             "Expected little-endian ELF64 TUI",
@@ -284,7 +302,7 @@ def check_wheel(path, name, version, platform):
         require(recorded == files.keys(), "RECORD membership mismatch")
         check_test_support_files(files)
         if platform is not None:
-            binary = "lobster_ai_tui/bin/lobster-tui"
+            binary = binary_member(platform)
             require(binary in files, "Missing TUI binary")
             check_binary(
                 archive.read(binary), files[binary].external_attr >> 16, platform

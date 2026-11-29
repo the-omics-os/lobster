@@ -6,7 +6,7 @@
 #
 # Architecture:
 # - Direct publishing from uv workspace packages
-# - 12 Python distributions plus 4 platform wheels from publish-tui.yml
+# - 12 Python distributions plus the platform wheels from publish-tui.yml
 # - TestPyPI builds artifacts; production promotes the successful test run's bytes
 # - Complete release verification includes stable and experimental distributions
 # - OIDC Trusted Publishing with per-package environments (monorepo pattern)
@@ -224,7 +224,7 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
-      - name: Require all four TUI wheels
+      - name: Require every TUI wheel
         env:
           VERSION: ${{ needs.validate-version.outputs.version }}
           INDEX: ${{ needs.validate-version.outputs.is_test == 'true' && 'testpypi' || 'pypi' }}

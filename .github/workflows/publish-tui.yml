@@ -97,6 +97,10 @@ jobs:
             runner: macos-latest
           - platform: darwin-amd64
             runner: macos-latest
+          # Cross-compiled on Linux (CGO_ENABLED=0), which keeps the exec bit
+          # that verify_release_artifacts.py checks.
+          - platform: windows-amd64
+            runner: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -122,11 +126,16 @@ jobs:
           .venv/bin/python packages/lobster-ai-tui/build_wheel.py --platform "$PLATFORM" --version "$VERSION"
           python scripts/verify_release_artifacts.py artifacts "$VERSION" lobster-ai-tui packages/lobster-ai-tui/dist --platform "$PLATFORM"
           python - <<'PY'
+          import os
+          import sys
           from pathlib import Path
           import zipfile
+          sys.path.insert(0, 'scripts')
+          from verify_release_artifacts import binary_member
           wheel, = Path('packages/lobster-ai-tui/dist').glob('*.whl')
           with zipfile.ZipFile(wheel) as archive:
-              Path('lobster-tui/lobster-tui').write_bytes(archive.read('lobster_ai_tui/bin/lobster-tui'))
+              member = binary_member(os.environ['PLATFORM'])
+              Path('lobster-tui/lobster-tui').write_bytes(archive.read(member))
           PY
           uvx twine check packages/lobster-ai-tui/dist/*.whl
       - name: Promote verified TestPyPI wheel without rebuilding
