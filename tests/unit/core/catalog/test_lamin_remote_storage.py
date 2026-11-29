@@ -474,3 +474,73 @@ def test_exit_while_an_upload_runs_says_it_is_not_recorded(cloud):
     assert r["net"] == []
     assert r["ref"] is None
     assert "1 saved file" in r["stderr"] and "not in the catalog" in r["stderr"]
+
+
+# The child ends as the CLI ends: the real `lobster query` (its model stood in) or
+# the real `lobster command files`, then Python's own exit. The tests above end the
+# run by calling it; on S3 only a real exit showed the run's end failing.
+EXIT = """
+    import atexit
+    atexit.register(lambda: emit())  # registered first: runs after every other hook
+    from pathlib import Path
+    from types import SimpleNamespace
+    from lobster.core.catalog import factory, thread
+    from lobster.cli import app
+    thread.AT_EXIT_TIMEOUT_S = 120.0  # what is tested is when the run ends, not how long
+    ws = Path(os.environ["WS"]); (ws / "data").mkdir(parents=True, exist_ok=True)
+    if os.environ["HOW"] == "command":
+        app(["command", "files", "--workspace", str(ws)])
+    sessions = ws / ".lobster" / "sessions" / "s1"
+    sessions.mkdir(parents=True)
+    (sessions / "provenance.jsonl").write_text('{"step": 1}\\n')
+    class Client:
+        callbacks = []
+        def __init__(self):
+            self.data_manager = SimpleNamespace(catalog=None)
+            self.data_manager.attach_catalog = (
+                lambda c: setattr(self.data_manager, "catalog", c)
+            )
+            factory.begin_session_run(self.data_manager, ws, "s1", session_dir=sessions)
+        def query(self, question, stream=False):
+            x = ws / "data" / "x.csv"
+            x.write_text("x\\n1\\n")
+            self.data_manager.catalog.register_artifact(
+                x, key="data/x.csv", kind="dataset", otype=None, description="d", meta={}
+            )
+            return {"success": True, "response": "an answer"}
+    from lobster.cli_internal.commands.heavy import query_commands
+    query_commands.init_client = lambda *a, **k: Client()
+    query_commands.validate_startup_or_raise_startup_diagnostic = lambda **k: None
+    app(["query", "--no-stream", "hello"])
+"""
+
+LAST_RUN = """
+    from pathlib import Path
+    from lobster.core.catalog.lamin import LaminCatalog
+    eng = LaminCatalog(Path(os.environ["WS"]), instance="anonymous/cloud")
+    run = eng.ln.Run.filter().order_by("-started_at").first()
+    emit(name=run.name, status=run.status, finished=run.finished_at is not None,
+         environment=run.environment_id is not None, report=run.report_id is not None,
+         saved=eng.ln.Artifact.filter(key="data/x.csv").count())
+"""
+
+
+@pytest.mark.parametrize(
+    "how, name, report, saved",
+    [("query", "s1", True, 1), ("command", "command_", False, 0)],
+)
+def test_a_real_exit_records_the_environment_and_step_log_on_s3(
+    cloud, how, name, report, saved
+):
+    env, cwd, objects, _, _ = cloud
+    ended = _run(EXIT, {**env, "HOW": how}, cwd)
+    assert ended["net"] == []
+    assert "could not be recorded" not in ended["stderr"], ended["stderr"][-3000:]
+    r = _run(LAST_RUN, env, cwd)  # a fresh process, as a colleague would look
+    assert r["net"] == []
+    assert r["name"].startswith(name)
+    assert (r["status"], r["finished"], r["environment"]) == ("completed", True, True)
+    assert (r["report"], r["saved"]) == (report, saved)
+    keys = objects()
+    assert any("/environments/" in k for k in keys)
+    assert any("/reports/" in k for k in keys) is report
