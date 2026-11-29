@@ -10,6 +10,8 @@ permissions:
 
 env:
   PYTHONPATH: ${{ github.workspace }}
+  # The runner's cp1252 console cannot encode the TUI's symbols.
+  PYTHONUTF8: "1"
   PIP_CONSTRAINT: ${{ github.workspace }}/.github/ci-constraints.txt
   UV_CONSTRAINT: ${{ github.workspace }}/.github/ci-constraints.txt
 
@@ -68,3 +70,13 @@ jobs:
       run: |
         python -m pytest "tests/protocol/test_agent_stdio.py::test_agent_stdio_scenario[query]" \
           -v -p no:cacheprovider -o addopts=""
+
+    # The unit tests fake Windows on POSIX; this one runs the real spawn.
+    - name: Protocol pipes reach the real binary (handshake)
+      run: |
+        python -m pytest tests/integration/test_tui_protocol_pipes.py \
+          -v -p no:cacheprovider -o addopts=""
+
+    - name: Go tests on Windows
+      working-directory: lobster-tui
+      run: go test ./...
