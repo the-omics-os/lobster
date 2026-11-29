@@ -225,15 +225,17 @@ func TestSingleSelectCancel(t *testing.T) {
 func TestConfirmModelYesNo(t *testing.T) {
 	cm := confirmModel{title: "Test?", value: false}
 
-	cm, done, _ := cm.Update(makeKeyPress("y"))
+	cm, _, _ = cm.Update(makeKeyPress("y"))
+	cm, done, _ := cm.Update(makeKeyPress("enter"))
 	if !done || !cm.value {
-		t.Fatal("expected done=true, value=true after 'y'")
+		t.Fatal("expected done=true, value=true after 'y', enter")
 	}
 
 	cm = confirmModel{title: "Test?", value: true}
-	cm, done, _ = cm.Update(makeKeyPress("n"))
+	cm, _, _ = cm.Update(makeKeyPress("n"))
+	cm, done, _ = cm.Update(makeKeyPress("enter"))
 	if !done || cm.value {
-		t.Fatal("expected done=true, value=false after 'n'")
+		t.Fatal("expected done=true, value=false after 'n', enter")
 	}
 }
 
@@ -524,9 +526,8 @@ func TestCloudKeySkippedForOmicsOS(t *testing.T) {
 	m.initOptionalKeys()
 	m.step = stepOptionalKeys
 
-	// We're at NCBI confirm. Say no (n = done immediately).
-	result, _ := m.Update(makeKeyPress("n"))
-	m = result.(WizardModel)
+	// We're at NCBI confirm. Say no.
+	m = keys(m, "n", "enter")
 
 	// Should skip cloud and go to smart std.
 	if m.optionalSub != subStepSmartStdConfirm {
@@ -565,8 +566,8 @@ func TestCloudKeySkippedForOmicsOSAfterNCBIYes(t *testing.T) {
 	m.step = stepOptionalKeys
 
 	// NCBI confirm: say yes.
-	result, _ := m.Update(makeKeyPress("y"))
-	m = result.(WizardModel)
+	m = keys(m, "y", "enter")
+	var result tea.Model
 
 	if m.optionalSub != subStepNCBIKey {
 		t.Fatalf("expected subStepNCBIKey after 'y', got %d", m.optionalSub)
@@ -654,8 +655,8 @@ func TestNoCloudKeyQuestionForOtherProviders(t *testing.T) {
 	m.initOptionalKeys()
 	m.step = stepOptionalKeys
 
-	result, _ := m.Update(makeKeyPress("n"))
-	m = result.(WizardModel)
+	m = keys(m, "n", "enter")
+	var result tea.Model
 	if m.optionalSub != subStepSmartStdConfirm {
 		t.Fatalf("expected subStepSmartStdConfirm after NCBI no, got %d", m.optionalSub)
 	}
@@ -669,8 +670,7 @@ func TestNoCloudKeyQuestionForOtherProviders(t *testing.T) {
 		t.Fatalf("expected subStepNCBIConfirm after esc, got %d", m.optionalSub)
 	}
 
-	result, _ = m.Update(makeKeyPress("y"))
-	m = result.(WizardModel)
+	m = keys(m, "y", "enter")
 	for _, ch := range "test-ncbi-key" {
 		result, _ = m.Update(tea.KeyPressMsg{Code: ch, Text: string(ch)})
 		m = result.(WizardModel)

@@ -7,7 +7,7 @@ import (
 
 func TestCloudSetupViewNamesSupportedAPIKeyAndNPMDevicePaths(t *testing.T) {
 	m := NewWizardModel("", "")
-	providerView := m.providerSelect.View(m.theme)
+	providerView := m.providerSelect.View(m.theme, 0)
 	if strings.Contains(strings.ToLower(providerView), "login via browser") {
 		t.Errorf("Cloud provider choice offers unsupported browser login: %s", providerView)
 	}
@@ -19,7 +19,7 @@ func TestCloudSetupViewNamesSupportedAPIKeyAndNPMDevicePaths(t *testing.T) {
 	if m.result.Provider != providerOmicsOS || m.step != stepAPIKey {
 		t.Fatal("Cloud choice did not enter its credential step")
 	}
-	view := m.viewAPIKey()
+	view := flat(render(m))
 	for _, expected := range []string{"app.omics-os.com", "npm install -g @omics-os/cli", "omics-os login --device"} {
 		if !strings.Contains(view, expected) {
 			t.Errorf("Cloud credential view missing supported guidance %q: %s", expected, view)

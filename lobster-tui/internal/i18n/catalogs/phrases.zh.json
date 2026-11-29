@@ -2314,5 +2314,6 @@
   "save reason": "保存原因",
   "This is exactly what will be sent.": "将按此内容原样发送。",
   "Suggested terms:": "推荐的术语：",
-  "open/close": "展开/收起"
+  "open/close": "展开/收起",
+  "Fill in this field to continue, or press esc to choose another provider.": "请填写此项后继续，或按 esc 选择其他模型服务。"
 }
