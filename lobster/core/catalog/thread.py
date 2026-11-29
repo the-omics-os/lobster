@@ -750,7 +750,7 @@ class ThreadedCatalog:
         except FutureTimeout:
             # The run's begin and end die with the process: never a silent loss.
             logger.warning(
-                "Catalog: the catalog had not connected when the command ended; "
+                "Catalog: the catalog had not connected when Lobster exited; "
                 "this run is not recorded."
             )
 

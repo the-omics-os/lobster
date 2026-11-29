@@ -9,8 +9,7 @@ log and the cloud SQLite push, and a short command lost its whole run.
 Each scenario runs the real CLI in a child process that really exits, with the real
 factory and ThreadedCatalog around an engine that stands in for LaminCatalog: its
 connect and its end make the executor call aiobotocore makes. Only the model, the
-user's typing and (for the Go TUI) the terminal program are stood in for. The live
-check against an S3 instance is in the release evidence.
+user's typing and (for the Go TUI) the terminal program are stood in for.
 """
 
 from __future__ import annotations
@@ -34,9 +33,10 @@ POSIX_ONLY = pytest.mark.skipif(
 )
 
 CHILD = textwrap.dedent("""
-    import asyncio, json, os, sys, time
+    import asyncio, json, os, signal, sys, time
     from pathlib import Path
     from types import SimpleNamespace
+    signal.signal(signal.SIGINT, signal.default_int_handler)  # even if inherited ignored
 
     OUT, HOW, WS = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
 
@@ -243,11 +243,11 @@ def test_a_short_command_run_ends_after_a_connect_slower_than_the_command(tmp_pa
 
 def test_a_run_lost_to_a_connect_slower_than_the_exit_budget_says_so(tmp_path):
     # The run's begin and end wait behind the connect and die with the process.
-    returncode, end, output = _run(tmp_path, "command", connect_s=9, EXIT_BUDGET_S="1")
+    returncode, end, output = _run(tmp_path, "command", connect_s=60, EXIT_BUDGET_S="1")
     assert returncode == 0, output[-3000:]
     assert end is None
     text = " ".join(output.split())
-    assert "the catalog had not connected when the command ended" in text, output[
+    assert "the catalog had not connected when Lobster exited" in text, output[
         -3000:
     ]
     assert "this run is not recorded" in text

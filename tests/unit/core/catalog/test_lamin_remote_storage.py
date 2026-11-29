@@ -486,7 +486,9 @@ EXIT = """
     from types import SimpleNamespace
     from lobster.core.catalog import factory, thread
     from lobster.cli import app
-    thread.AT_EXIT_TIMEOUT_S = 120.0  # what is tested is when the run ends, not how long
+    # What is tested is when the run ends, not how long it may take: the wait at
+    # exit becomes the catalog's call timeout (30 s), not the 10 s budget.
+    thread.AT_EXIT_TIMEOUT_S = 120.0
     ws = Path(os.environ["WS"]); (ws / "data").mkdir(parents=True, exist_ok=True)
     if os.environ["HOW"] == "command":
         app(["command", "files", "--workspace", str(ws)])
