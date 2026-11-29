@@ -169,6 +169,9 @@ def _start(tmp_path, how, connect_s=0.0, **extra):
         HTTPS_PROXY="http://127.0.0.1:9",
         HTTP_PROXY="http://127.0.0.1:9",
         NO_PROXY="127.0.0.1,localhost",
+        # Wide enough that a warning is not wrapped around the log's source column
+        # (CI has no terminal: 80 columns).
+        COLUMNS="200",
         **extra,
     )
     if how == "chat-go":
