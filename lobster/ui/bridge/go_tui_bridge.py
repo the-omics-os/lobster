@@ -13,7 +13,11 @@ import threading
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
-from lobster.cli_internal.process_group import new_group_popen_kwargs, signal_group
+from lobster.cli_internal.process_group import (
+    new_group_popen_kwargs,
+    protocol_pipe_args,
+    signal_group,
+)
 from lobster.ui.bridge.protocol import (
     PROTOCOL_VERSION,
     MessageType,
@@ -63,13 +67,14 @@ class GoTUIBridge:
         p2g_r, p2g_w = os.pipe()
         g2p_r, g2p_w = os.pipe()
 
+        (proto_in, proto_out), pipe_kwargs = protocol_pipe_args((p2g_r, g2p_w))
         cmd = [
             self.binary_path,
             self.mode,
             "--proto-fd-in",
-            str(p2g_r),
+            proto_in,
             "--proto-fd-out",
-            str(g2p_w),
+            proto_out,
         ]
         if self.theme:
             cmd.extend(["--theme", self.theme])
@@ -78,10 +83,10 @@ class GoTUIBridge:
         try:
             self._process = subprocess.Popen(  # nosec B603 # argv list for the bundled TUI binary; no shell
                 cmd,
-                pass_fds=(p2g_r, g2p_w),
                 stdout=subprocess.DEVNULL,
                 stderr=stderr_pipe,
                 text=False,
+                **pipe_kwargs,
                 **new_group_popen_kwargs(),
             )
         except OSError as e:
