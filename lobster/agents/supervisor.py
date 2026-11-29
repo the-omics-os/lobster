@@ -553,10 +553,9 @@ _SESSION_CONTEXT_NOTE = (
     "export; a named save goes through data_expert's save_modality. A file "
     "written by shell or custom code is not recorded, whatever it contains: "
     "never tell the user the catalog keeps a version of it. "
-    '"Save it as X" means a file: ask data_expert to save the modality to the '
-    "file X.h5ad with save_modality, in those words. Naming a modality, or "
-    "loading a file under a name, saves no file. Pass on the save's catalog "
-    "line as data_expert gives it."
+    '"Save it as X" means a file: hand the request to data_expert with '
+    'save_as="X". Naming a modality, or loading a file under a name, saves no '
+    "file. Pass on the save's catalog line as data_expert gives it."
 )
 
 # Bounds a user-set instance name in the session context.

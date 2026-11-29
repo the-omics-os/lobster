@@ -222,6 +222,13 @@ class ModalityManagementService:
             logger.error(f"Error removing modality '{modality_name}': {e}")
             raise
 
+    def save_target(self, filename: str) -> Tuple[Path, str]:
+        """Where ``save_modality(name, filename)`` writes: the path, and the path as
+        the user sees it (``data/x.h5ad``). Raises ValueError like the save."""
+        relative = _data_folder_name(filename)
+        shown = (Path(self.data_manager.data_dir.name) / relative).as_posix()
+        return self.data_manager.data_dir / relative, shown
+
     def save_modality(
         self, modality_name: str, filename: str
     ) -> Tuple[str, Dict[str, Any], AnalysisStep]:
@@ -781,6 +788,42 @@ else:
             input_entities=[file_path],
             output_entities=[modality_name],
         )
+
+
+def catalog_line(catalog: dict) -> str:
+    """The reply's catalog line: what the catalog did with this save, no more."""
+    state = catalog["state"]
+    key, version = catalog.get("key"), catalog.get("version")
+    if state == "recorded":
+        return f"**Catalog**: recorded as `{key}`" + (
+            f", version {version}." if version else "."
+        )
+    if state == "unchanged":
+        since = f"its recorded version {version}" if version else "it was recorded"
+        return (
+            f"**Catalog**: `{key}` is unchanged since {since}, so no new version "
+            "was made."
+        )
+    if state == "same_bytes":
+        return (
+            f"**Catalog**: these bytes are already recorded as "
+            f"`{catalog['recorded_as']}`. The catalog keeps one record for the same "
+            f"bytes, so `{key}` has no record of its own."
+        )
+    if state == "unconfirmed":
+        return (
+            "**Catalog**: the catalog did not confirm this save in time; "
+            f"`lobster lamin ls` shows whether `{key}` is recorded."
+        )
+    if state == "not_recorded":
+        return (
+            "**Catalog**: on, but this save is not recorded. "
+            "`lobster lamin status` shows the catalog's state."
+        )
+    return (
+        "**Catalog**: the LaminDB catalog is off here, so this save is not recorded "
+        "and no earlier version is kept."
+    )
 
 
 def _catalog_outcome(catalog_on: bool, last_save: Any) -> Dict[str, Any]:

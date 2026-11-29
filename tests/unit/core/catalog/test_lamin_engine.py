@@ -3560,3 +3560,92 @@ def test_a_named_save_into_a_named_instance_says_what_the_catalog_did(tmp_path):
     assert "recorded as `data/pbmc_clustered.h5ad`, version" in r["second"], r
     assert "is unchanged since its recorded version" in r["again"], r
     assert "these bytes are already recorded as `data/pbmc_clustered.h5ad`" in r["copy"]
+
+
+HANDOFF_SAVE = """
+    import asyncio
+    from pathlib import Path
+    from unittest.mock import MagicMock, patch
+    import anndata as ad, numpy as np
+    from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+    from langchain_core.messages import AIMessage
+    from langgraph.prebuilt import create_react_agent
+    from lobster.agents.graph import PLAN_LOADER, _create_agent_tool
+    from lobster.core.catalog import factory
+    from lobster.core.runtime.data_manager import DataManagerV2
+
+    class Fake(FakeMessagesListChatModel):
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+    ws = Path(os.environ["WS"])
+    dm = DataManagerV2(workspace_path=ws)
+    dm.data_dir.mkdir(parents=True, exist_ok=True)
+    ad.AnnData(np.arange(12, dtype=np.float32).reshape(4, 3)).write_h5ad(
+        dm.data_dir / "pbmc_raw.h5ad"
+    )
+    catalog = factory.begin_session_run(dm, ws, "session_20260101_210000")
+    captured = {}
+    settings = MagicMock()
+    settings.get_agent_llm_params.return_value = {}
+    llm = MagicMock()
+    llm.with_config.return_value = llm
+    module = "lobster.agents.data_expert.data_expert"
+    with patch(module + ".get_settings", return_value=settings), patch(
+        module + ".create_llm", return_value=llm
+    ), patch(
+        module + ".create_react_agent",
+        side_effect=lambda **kw: captured.update(kw) or MagicMock(),
+    ):
+        from lobster.agents.data_expert.data_expert import data_expert
+        data_expert(data_manager=dm, workspace_path=ws)
+    load = {t.name: t for t in captured["tools"]}["load_modality"]
+    expert = create_react_agent(
+        Fake(responses=[
+            AIMessage(content="", tool_calls=[{"name": "load_modality", "id": "l1", "args": {
+                "modality_name": "pbmc_qc", "file_path": "data/pbmc_raw.h5ad",
+                "adapter": "transcriptomics_single_cell"}}]),
+            AIMessage(content="Loaded the file as modality pbmc_qc."),
+        ]),
+        [load],
+    )
+    handoff = _create_agent_tool(
+        PLAN_LOADER, expert, "handoff_to_data_expert_agent", "d",
+        data_manager=dm, save_as=True,
+    )
+    reply = asyncio.run(handoff.ainvoke({
+        "task_description": "Load the file and save it as a modality named pbmc_qc.",
+        "save_as": "pbmc_qc",
+    }))
+    catalog.close("completed")
+
+    os.environ["LAMIN_SETTINGS_DIR"] = str(ws / ".lamindb" / "settings")
+    import lamindb_setup as lns
+    slug = json.loads((ws / ".lamindb" / "lobster.json").read_text())["slug"]
+    lns.connect(slug, _write_settings=False)
+    import lamindb as ln
+    keys = sorted(a.key for a in ln.Artifact.filter(key__startswith="data/"))
+    emit(reply=reply, keys=keys, mode=type(catalog).__name__)
+"""
+
+
+def test_a_load_and_save_handoff_is_recorded(tmp_path):
+    """Round 4 of the LaminDB journey: "load X and save it as pbmc_qc" ended with
+    only a load. With the handoff's save_as the file is written and recorded."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    env = {"WS": str(ws)}
+    _run(
+        "from typer.testing import CliRunner\n"
+        "from lobster.cli_internal.commands.light.lamin_commands import lamin_app\n"
+        "assert CliRunner().invoke(lamin_app, ['init', '-w', os.environ['WS']])"
+        ".exit_code == 0\nemit(done=True)",
+        tmp_path,
+        env_extra=env,
+        drop_enable=True,
+    )
+    r = _run(HANDOFF_SAVE, tmp_path, env_extra=env, drop_enable=True)
+    assert r["mode"] != "NullCatalog", r
+    assert "data/pbmc_qc.h5ad" in r["keys"], r
+    assert "Saved modality 'pbmc_qc' to data/pbmc_qc.h5ad, as asked." in r["reply"]
+    assert "recorded as `data/pbmc_qc.h5ad`" in r["reply"], r["reply"]

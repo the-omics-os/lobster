@@ -94,7 +94,7 @@ def _handoff(dm, expert_steps, *, save_as, data_manager=True):
 
     from lobster.agents.graph import PLAN_LOADER, _create_agent_tool
 
-    tools = _expert_tools(dm, dm.workspace_path.parent)
+    tools = _expert_tools(dm, dm.workspace_path)
     names = sorted({step["name"] for step in expert_steps})
     steps = [_call(s["name"], s["args"], f"e{i}") for i, s in enumerate(expert_steps)]
     expert = create_react_agent(
@@ -135,7 +135,7 @@ def test_a_load_only_expert_still_leaves_the_file_asked_for(dm):
     assert ad.read_h5ad(target).shape == (4, 3)
     assert "Saved modality 'pbmc_qc' to data/pbmc_qc.h5ad, as asked." in reply
     assert "**Catalog**:" in reply
-    tools_logged = [a.get("tool_name") for a in dm.provenance.activities]
+    tools_logged = [a.get("type") for a in dm.provenance.activities]
     assert "save_modality" in tools_logged
 
 
@@ -151,7 +151,7 @@ def test_an_expert_that_saved_is_not_saved_over(dm):
     assert (dm.data_dir / "pbmc_qc.h5ad").is_file()
     assert "as asked" not in reply
     saves = [
-        a for a in dm.provenance.activities if a.get("tool_name") == "save_modality"
+        a for a in dm.provenance.activities if a.get("type") == "save_modality"
     ]
     assert len(saves) == 1
 

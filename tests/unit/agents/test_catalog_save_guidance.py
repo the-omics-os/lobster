@@ -50,10 +50,9 @@ def test_the_supervisor_hands_on_a_named_save_as_a_file_save():
     dm.workspace_path = "/tmp/does-not-exist"  # nosec B108 # never created
     prompt = create_supervisor_prompt(dm, active_agents=["data_expert_agent"])
     assert (
-        '"Save it as X" means a file: ask data_expert to save the modality to the '
-        "file X.h5ad with save_modality, in those words. Naming a modality, or "
-        "loading a file under a name, saves no file. Pass on the save's catalog "
-        "line as data_expert gives it."
+        '"Save it as X" means a file: hand the request to data_expert with '
+        'save_as="X". Naming a modality, or loading a file under a name, saves no '
+        "file. Pass on the save's catalog line as data_expert gives it."
     ) in prompt
 
 

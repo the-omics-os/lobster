@@ -89,6 +89,11 @@ ALLOWED = {
     (f"{TX}/de_analysis_expert.py", "run_de_with_formula", "pseudobulk_modality"): (
         "saves an existing modality to a new PATH built with unloaded_name()"
     ),
+    ("lobster/agents/graph.py", "save", "name"): (
+        "the data expert handoff's save_as: a named save of the modality the "
+        "handoff loaded, through the service's save_modality, which refuses a "
+        "loaded file before the write; nothing is stored first"
+    ),
 }
 
 

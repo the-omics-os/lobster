@@ -59,6 +59,9 @@ from lobster.config.llm_factory import create_llm
 from lobster.config.settings import get_settings
 from lobster.core.exceptions import HdfReadRefusal, reraise_inference_refusal
 from lobster.core.runtime.data_manager import DataManagerV2, RecordedInputError
+from lobster.services.data_management.modality_management_service import (
+    catalog_line as _catalog_line,
+)
 from lobster.core.runtime.workspace import WORKSPACE_FOLDER_NAME
 from lobster.core.schemas.download_queue import DownloadStatus, ValidationStatus
 
@@ -127,42 +130,6 @@ def _display_names(keys, *, layers: bool = False) -> List[str]:
     is skipped for layers only.
     """
     return [str(key) for key in keys if not (layers and key is None)]
-
-
-def _catalog_line(catalog: dict) -> str:
-    """The reply's catalog line: what the catalog did with this save, no more."""
-    state = catalog["state"]
-    key, version = catalog.get("key"), catalog.get("version")
-    if state == "recorded":
-        return f"**Catalog**: recorded as `{key}`" + (
-            f", version {version}." if version else "."
-        )
-    if state == "unchanged":
-        since = f"its recorded version {version}" if version else "it was recorded"
-        return (
-            f"**Catalog**: `{key}` is unchanged since {since}, so no new version "
-            "was made."
-        )
-    if state == "same_bytes":
-        return (
-            f"**Catalog**: these bytes are already recorded as "
-            f"`{catalog['recorded_as']}`. The catalog keeps one record for the same "
-            f"bytes, so `{key}` has no record of its own."
-        )
-    if state == "unconfirmed":
-        return (
-            "**Catalog**: the catalog did not confirm this save in time; "
-            f"`lobster lamin ls` shows whether `{key}` is recorded."
-        )
-    if state == "not_recorded":
-        return (
-            "**Catalog**: on, but this save is not recorded. "
-            "`lobster lamin status` shows the catalog's state."
-        )
-    return (
-        "**Catalog**: the LaminDB catalog is off here, so this save is not recorded "
-        "and no earlier version is kept."
-    )
 
 
 def _resolve_relative_file_argument(file_root: Optional[Path], file_path: str) -> str:
