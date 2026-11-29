@@ -50,7 +50,7 @@ rebuilding them, verifies them against TestPyPI, publishes them, and verifies th
 production registry hashes and exact installed versions.
 
 Only the package suite creates the GitHub Release, after successful production
-verification. Its core archives and four raw TUI binaries are checked against the
+verification. Its core archives and five raw TUI binaries are checked against the
 published wheels. TUI no longer independently creates a GitHub Release.
 
 ## Failure and retry discipline

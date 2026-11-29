@@ -183,10 +183,17 @@ def check_binary(data, mode, platform):
         )
         header = struct.unpack_from("<I", data, 0x3C)[0]
         require(
-            len(data) >= header + 6 and data[header : header + 4] == b"PE\0\0",
+            len(data) >= header + 26 and data[header : header + 4] == b"PE\0\0",
             "Expected PE32+ TUI",
         )
         machine = struct.unpack_from("<H", data, header + 4)[0]
+        flags = struct.unpack_from("<H", data, header + 22)[0]
+        magic = struct.unpack_from("<H", data, header + 24)[0]
+        # An executable image (0x0002) that is not a DLL (0x2000), PE32+ (0x20B).
+        require(
+            flags & 0x0002 and not flags & 0x2000 and magic == 0x20B,
+            "Expected PE32+ TUI",
+        )
         require(machine == {"amd64": 0x8664}[config["goarch"]], "PE target mismatch")
     elif config["goos"] == "linux":
         require(
