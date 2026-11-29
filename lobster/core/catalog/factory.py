@@ -183,6 +183,8 @@ def _load_engine() -> Optional[EngineClass]:
 
 _process_lock = threading.Lock()
 _process_catalog: Optional[Tuple[Path, Catalog]] = None
+# Releases of engines opened outside a run (``lobster lamin``), due as the CLI ends.
+_releases: list = []
 _hinted = False
 # Settings already resolved to "off" in this process, keyed by workspace and the
 # environment values that could change the answer: no file is read twice.
@@ -436,11 +438,28 @@ def end_run_before_shutdown() -> None:
     ``concurrent.futures``, which aiobotocore's uploads need, so the run's
     environment, its step log and the cloud SQLite push would fail. ``atexit``
     stays the fallback for a run this never reaches; an ended run ends nothing.
+    The releases passed to ``release_before_shutdown`` run next, for the same reason.
     """
     try:
         _end_run_now()
     except Exception:  # an exit must not fail because its run could not end
         logger.debug("Catalog: run not ended before shutdown", exc_info=True)
+    while _releases:
+        release = _releases.pop()
+        try:
+            release()
+        except Exception:
+            logger.debug("Catalog: release before shutdown failed", exc_info=True)
+
+
+def release_before_shutdown(release: Callable[[], None]) -> None:
+    """Call ``release`` as the CLI ends (see ``end_run_before_shutdown``).
+
+    For an engine opened outside a run: a cloud SQLite instance's unlock is an S3
+    request, which fails from ``atexit``. ``release`` must do nothing when called
+    again, since atexit remains its fallback.
+    """
+    _releases.append(release)
 
 
 def _end_run_now() -> None:

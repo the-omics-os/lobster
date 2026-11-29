@@ -66,11 +66,14 @@ def _problem(exc: Exception) -> str:
 
 def _open(workspace: Path, *, create: bool = False, instance: Optional[str] = None):
     """The catalog engine (the workspace's, or ``instance``); LaminDB talks to stderr."""
+    from lobster.core.catalog.factory import release_before_shutdown
     from lobster.core.catalog.lamin import LaminCatalog
 
     with contextlib.redirect_stdout(sys.stderr):
         engine = LaminCatalog(workspace, instance, create=create)
-    # A cloud SQLite instance stays locked to this user until it is released.
+    # A cloud SQLite instance stays locked to this user until it is released: as
+    # the command ends, and from atexit outside the CLI. Released once.
+    release_before_shutdown(engine.release)
     atexit.register(engine.release)
     return engine
 
