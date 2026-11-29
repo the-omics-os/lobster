@@ -1993,14 +1993,19 @@ def launch_go_tui_chat(
 
     try:
         # -----------------------------------------------------------------
-        # 2. Wait for handshake from Go (5-second timeout)
+        # 2. Wait for handshake from Go (Windows scans a new .exe on its
+        #    first start, so it gets longer)
         # -----------------------------------------------------------------
-        handshake = bridge.recv_event(timeout=5.0)
+        handshake_s = 15.0 if os.name == "nt" else 5.0
+        handshake = bridge.recv_event(timeout=handshake_s)
         if handshake is None or handshake.get("type") != "handshake":
-            raise RuntimeError(
-                "Go TUI handshake failed -- "
-                "did not receive handshake within 5 seconds"
+            code = proc.poll()
+            reason = (
+                f"lobster-tui exited with code {code}"
+                if code is not None
+                else f"did not receive handshake within {handshake_s:.0f} seconds"
             )
+            raise RuntimeError(f"Go TUI handshake failed -- {reason}")
 
         # Validate protocol compatibility
         hs_payload = handshake.get("payload", {})
