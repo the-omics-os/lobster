@@ -291,6 +291,9 @@ def _python_keeps_ctrl_c():
     Agent modules import libraries that install a SIGINT handler of their own in
     C (polars, through statsmodels, with SA_RESTART); a prompt blocked on input
     then never sees Ctrl-C. Only the main thread can set a handler.
+
+    shortcut: covers libraries first imported while components load; one first
+    imported elsewhere sets its handler again (wrap that import too if it shows).
     """
     handler = None
     if threading.current_thread() is threading.main_thread():
