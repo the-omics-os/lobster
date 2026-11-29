@@ -1,10 +1,10 @@
-"""`lobster init --global` keeps the Azure endpoint and credential it was given.
+"""`lobster init --global` in the classic wizard, from a real terminal walk.
 
-A real terminal walk of the classic wizard (step 8.5) ended in "Global
-configuration saved!" with no credentials file: the global save kept only
-names with API_KEY, ACCESS_KEY, SECRET_KEY or CLOUD_KEY in them, and Azure's
-are AZURE_AI_ENDPOINT and AZURE_AI_CREDENTIAL. The non-interactive path
-dropped them the same way; the Go wizard's path kept them.
+The walk ended in "Global configuration saved!" with no credentials file for
+Azure: the global save kept only names with API_KEY, ACCESS_KEY, SECRET_KEY or
+CLOUD_KEY in them, and Azure's are AZURE_AI_ENDPOINT and AZURE_AI_CREDENTIAL.
+The non-interactive path dropped them the same way; the Go wizard's path kept
+them. The Omics-OS key prompt showed an empty default, "()".
 """
 
 import pytest
@@ -114,3 +114,41 @@ def test_classic_global_init_keeps_the_azure_pair(home, monkeypatch):
     except typer.Exit as done:
         assert done.exit_code == 0
     assert _saved(home) == (ENDPOINT, CREDENTIAL)
+
+
+def test_the_omics_os_key_prompt_shows_no_empty_default(home, monkeypatch):
+    from rich.prompt import Prompt
+
+    shown = []
+
+    def ask(prompt, *args, default=None, show_default=True, password=False, **kw):
+        text = str(prompt)
+        if "Choose provider" in text:
+            return "1"
+        if "Omics-OS API key" in text:
+            rendered = Prompt(prompt, password=password, show_default=show_default)
+            shown.append(rendered.make_prompt(default).plain)
+            return "omk_synthetic_classic_key"
+        return default if default is not None else ""
+
+    monkeypatch.setattr("sys.stdin", type("TTY", (), {"isatty": lambda self: True})())
+    monkeypatch.setattr(init_commands.Prompt, "ask", ask)
+    monkeypatch.setattr(
+        init_commands.Confirm, "ask", lambda *a, default=False, **k: default
+    )
+    monkeypatch.setattr(init_commands, "_ask_language", lambda **kwargs: None)
+    try:
+        init_commands.init_impl(
+            global_config=True,
+            force=False,
+            non_interactive=False,
+            skip_extras=True,
+            skip_ssl_test=True,
+            agents=None,
+            preset=None,
+            lamin=False,
+            ui_mode="classic",
+        )
+    except typer.Exit as done:
+        assert done.exit_code == 0
+    assert shown and "()" not in shown[0], shown
