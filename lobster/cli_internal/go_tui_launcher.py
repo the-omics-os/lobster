@@ -128,6 +128,8 @@ class _PythonTerminalQuarantine:
             if python_stdio is not None:
                 sys.stdout = sys.stderr = python_stdio[2]
         except Exception:
+            if python_stdio is not None:
+                python_stdio[2].close()
             for fd in (stdout_dup_fd, stderr_dup_fd, devnull_fd):
                 try:
                     os.close(fd)
@@ -160,8 +162,8 @@ class _PythonTerminalQuarantine:
                     pass
             logging.disable(self.logging_disable_level)
             if self.python_stdio is not None:
-                sys.stdout, sys.stderr, sink = self.python_stdio
-                sink.close()
+                # The sink stays open: handlers made during the session hold it.
+                sys.stdout, sys.stderr, _sink = self.python_stdio
 
 
 # ---------------------------------------------------------------------------
@@ -1951,31 +1953,12 @@ def launch_go_tui_chat(
     # -----------------------------------------------------------------
     # 1. Create pipes and spawn the Go binary (stdlib only)
     # -----------------------------------------------------------------
-    p2g_r, p2g_w = os.pipe()  # Python-to-Go
-    g2p_r, g2p_w = os.pipe()  # Go-to-Python
-
     theme_name = os.environ.get("LOBSTER_TUI_THEME", "").strip()
     inline_env = os.environ.get("LOBSTER_TUI_INLINE", "1").strip().lower()
     fullscreen_env = os.environ.get("LOBSTER_TUI_FULLSCREEN", "").strip().lower()
     inline_mode = inline_env not in {"0", "false", "no"}
     if fullscreen_env in {"1", "true", "yes"}:
         inline_mode = False
-
-    (proto_in, proto_out), pipe_kwargs = protocol_pipe_args((p2g_r, g2p_w))
-    # Windows: put the console back even if the TUI is killed before it can.
-    console_modes = save_console_modes()
-    cmd = [
-        binary,
-        "chat",
-        "--proto-fd-in",
-        proto_in,
-        "--proto-fd-out",
-        proto_out,
-    ]
-    if theme_name:
-        cmd.extend(["--theme", theme_name])
-    if inline_mode:
-        cmd.append("--inline")
 
     child_env = _prepare_go_tui_chat_env(
         os.environ,
@@ -1984,8 +1967,27 @@ def launch_go_tui_chat(
         model=model,
         no_intro=no_intro,
     )
+    # Windows: put the console back even if the TUI is killed before it can.
+    console_modes = save_console_modes()
 
+    # Nothing that can fail runs between the pipes and the spawn: Windows
+    # makes the child ends inheritable.
+    p2g_r, p2g_w = os.pipe()  # Python-to-Go
+    g2p_r, g2p_w = os.pipe()  # Go-to-Python
     try:
+        (proto_in, proto_out), pipe_kwargs = protocol_pipe_args((p2g_r, g2p_w))
+        cmd = [
+            binary,
+            "chat",
+            "--proto-fd-in",
+            proto_in,
+            "--proto-fd-out",
+            proto_out,
+        ]
+        if theme_name:
+            cmd.extend(["--theme", theme_name])
+        if inline_mode:
+            cmd.append("--inline")
         # argv list without a shell; the binary comes from find_tui_binary_fast().
         proc = subprocess.Popen(  # nosec B603
             cmd,
@@ -1997,6 +1999,10 @@ def launch_go_tui_chat(
             **new_group_popen_kwargs(),
             env=child_env,
         )
+    except BaseException:
+        os.close(p2g_w)
+        os.close(g2p_r)
+        raise
     finally:
         # The child owns its ends now; also close them when the spawn fails.
         os.close(p2g_r)
@@ -2017,7 +2023,11 @@ def launch_go_tui_chat(
         handshake_s = 15.0 if os.name == "nt" else 5.0
         handshake = bridge.recv_event(timeout=handshake_s)
         if handshake is None or handshake.get("type") != "handshake":
-            code = proc.poll()
+            try:
+                # poll() can miss a child that is still exiting.
+                code = proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                code = None
             reason = (
                 f"lobster-tui exited with code {code}"
                 if code is not None
@@ -2127,9 +2137,11 @@ def launch_go_tui_chat(
             except Exception as swallowed:
                 _note_suppressed("console restore", swallowed)
 
-        if terminal_quarantine is not None:
-            terminal_quarantine.restore()
-        restore_console_modes(console_modes)
+        try:
+            if terminal_quarantine is not None:
+                terminal_quarantine.restore()
+        finally:
+            restore_console_modes(console_modes)
 
         if should_emit_exit_footer and client is not None:
             _emit_go_tui_exit_footer(client)
