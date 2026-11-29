@@ -920,7 +920,10 @@ def init(
     typed_questions: Optional[bool] = typer.Option(
         None,
         "--typed-questions/--no-typed-questions",
-        help=h("Ask decisions with forms in the terminal (default: ask; Yes)"),
+        help=h(
+            "Ask decisions with forms in the terminal (default: ask; Yes); "
+            "lobster mcp always keeps them"
+        ),
     ),
 ):
     """
@@ -1716,7 +1719,8 @@ def config_models(
 @config_app.command(
     name="typed-questions",
     help=h(
-        "Show or set whether Lobster asks for decisions with forms in the terminal."
+        "Show or set whether Lobster asks for decisions with forms in the "
+        "terminal; lobster mcp always keeps them."
     ),
 )
 def config_typed_questions(

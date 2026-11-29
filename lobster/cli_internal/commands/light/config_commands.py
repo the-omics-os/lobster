@@ -2224,6 +2224,7 @@ def _typed_questions_row(workspace: Path) -> list:
 
     on, source = typed_questions_setting(workspace)
     where = h(source) + (f" {ENV_VAR}" if source == FROM_ENV else "")
+    where += "; " + h("lobster mcp: always on")
     return [h("Typed questions"), f"[bold]{h('on') if on else h('off')}[/bold]", where]
 
 

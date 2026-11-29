@@ -312,7 +312,8 @@ const typedQuestionsText = "When Lobster needs a decision from you (which sample
 	"in its reply. The form's instructions are sent with every request, about " +
 	"1,700 tokens each time. Turn typed questions off to save those tokens; " +
 	"Lobster then asks in plain text and you answer in your next message. " +
-	"Change it later with `lobster config typed-questions on` or `off`."
+	"Change it later with `lobster config typed-questions on` or `off`; " +
+	"`lobster mcp` always keeps them."
 
 // initLanguages are shown in their own language and never translated.
 var initLanguages = []singleSelectItem{

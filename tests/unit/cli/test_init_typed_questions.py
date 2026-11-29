@@ -322,9 +322,16 @@ def test_config_show_has_a_typed_questions_row(project):
 
     ws = project / ".lobster_workspace"
     ws.mkdir()
-    assert _typed_questions_row(ws) == ["Typed questions", "[bold]on[/bold]", "default"]
+    assert _typed_questions_row(ws) == [
+        "Typed questions",
+        "[bold]on[/bold]",
+        "default; lobster mcp: always on",
+    ]
     WorkspaceProviderConfig(typed_questions=False).save(ws)
-    assert _typed_questions_row(ws)[1:] == ["[bold]off[/bold]", "workspace config"]
+    assert _typed_questions_row(ws)[1:] == [
+        "[bold]off[/bold]",
+        "workspace config; lobster mcp: always on",
+    ]
 
 
 def test_the_go_wizard_asks_the_same_question():
