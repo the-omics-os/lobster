@@ -62,7 +62,8 @@ def create_supervisor_prompt(
     if active_agents is None:
         active_agents = list(get_worker_agents().keys())
 
-    docs_tool = DOCS_TOOL in set(tool_names or ())
+    names = None if tool_names is None else set(tool_names)
+    docs_tool = DOCS_TOOL in (names or ())
     sections = [
         _build_security_policy(),
         _build_identity_section(config, docs_tool),
@@ -70,7 +71,11 @@ def create_supervisor_prompt(
         _build_task_routing_guide(active_agents),
         _build_agent_directory(active_agents, config),
         _build_orchestration_principles(config.response_style),
-        _build_response_behavior(config, interactive=interactive),
+        _build_response_behavior(
+            config,
+            interactive=interactive,
+            asks_in_text=names is not None and "ask_user" not in names,
+        ),
         _build_agent_result_memory(),
     ]
     if not active_agents:
@@ -407,8 +412,13 @@ RESPONSE QUALITY:
 </Orchestration Principles>"""
 
 
-def _build_response_behavior(config: SupervisorConfig, interactive: bool = True) -> str:
-    """Build config-driven response rules, one line per rule."""
+def _build_response_behavior(
+    config: SupervisorConfig, interactive: bool = True, asks_in_text: bool = False
+) -> str:
+    """Build config-driven response rules, one line per rule.
+
+    ``asks_in_text``: a chat without the ask_user tool (typed questions off).
+    """
     rules = ["<Response Behavior>"]
 
     if not interactive:
@@ -430,6 +440,13 @@ def _build_response_behavior(config: SupervisorConfig, interactive: bool = True)
         else:
             rules.append(
                 "- Proceed with best interpretation without clarification questions unless absolutely necessary."
+            )
+
+        if asks_in_text and config.response_style != "run":
+            # The "run" style (MCP) has its own rule: pick a default and state it.
+            rules.append(
+                "- When you need the user's decision, ask in plain text at the end of "
+                "your reply, then stop and wait for their answer."
             )
 
         if config.require_download_confirmation and not config.admin_mode:

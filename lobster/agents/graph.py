@@ -890,7 +890,9 @@ def _build_supervisor_tools(
     # Only include ask_user (and its dashboard and reference instructions) in interactive
     # mode (chat). In non-interactive mode (query), the supervisor must use
     # best-judgment.
-    if interactive:
+    from lobster.config.typed_questions import typed_questions_on
+
+    if interactive and typed_questions_on(data_manager.workspace_path):
         from lobster.tools.user_interaction import (
             create_ask_user_tool,
             create_dashboard_schema_tool,
