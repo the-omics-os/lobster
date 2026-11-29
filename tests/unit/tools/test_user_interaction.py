@@ -1022,10 +1022,13 @@ def test_replay_reuses_the_cached_fingerprints(tmp_path):
 def test_docstring_lists_every_check_from_the_registry():
     from lobster.services.interaction.component_schemas import CHECKS
 
+    from lobster.tools.user_interaction import create_question_reference_tool
+
     description = create_ask_user_tool().description
+    reference = create_question_reference_tool().invoke({"topic": "checks"})
     for name, entry in CHECKS.items():
         assert f'"{name}"' in description
-        assert entry["use_when"] in description
+        assert entry["use_when"] in reference
     for phrase in ('"unavailable"', "data_files", "nothing was decided", "same shape"):
         assert phrase in description
 
@@ -1231,9 +1234,15 @@ def test_items_from_with_a_missing_column_is_invalid_context(tmp_path):
 
 
 def test_the_supervisor_is_told_when_to_use_the_plate():
-    from lobster.tools.user_interaction import create_dashboard_schema_tool
+    from lobster.tools.user_interaction import (
+        create_dashboard_schema_tool,
+        create_question_reference_tool,
+    )
 
-    text = create_ask_user_tool().description
+    text = create_question_reference_tool().invoke({"topic": "plate_map"})
+    assert "call get_question_reference(topic)" in " ".join(
+        create_ask_user_tool().description.split()
+    )
     for said in (
         'Use view "plate_map" to put samples into groups, one group',
         "Ask over ALL the samples, not",

@@ -547,6 +547,7 @@ SUPERVISOR_UTILITY = [
     "execute_custom_code",
     "ask_user",
     "get_dashboard_schema",
+    "get_question_reference",
 ]
 
 
