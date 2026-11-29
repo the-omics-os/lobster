@@ -43,7 +43,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from lobster.cli_internal.process_group import new_group_popen_kwargs, signal_group
+from lobster.cli_internal.process_group import (
+    new_group_popen_kwargs,
+    protocol_pipe_args,
+    signal_group,
+)
 from lobster.cli_internal.startup_diagnostics import (
     StartupDiagnostic,
     StartupDiagnosticError,
@@ -1946,13 +1950,14 @@ def launch_go_tui_chat(
     if fullscreen_env in {"1", "true", "yes"}:
         inline_mode = False
 
+    (proto_in, proto_out), pipe_kwargs = protocol_pipe_args((p2g_r, g2p_w))
     cmd = [
         binary,
         "chat",
         "--proto-fd-in",
-        str(p2g_r),
+        proto_in,
         "--proto-fd-out",
-        str(g2p_w),
+        proto_out,
     ]
     if theme_name:
         cmd.extend(["--theme", theme_name])
@@ -1967,21 +1972,22 @@ def launch_go_tui_chat(
         no_intro=no_intro,
     )
 
-    # argv list without a shell; the binary comes from find_tui_binary_fast().
-    proc = subprocess.Popen(  # nosec B603
-        cmd,
-        pass_fds=(p2g_r, g2p_w),
-        # stdout inherited — BubbleTea needs the real terminal to render.
-        # Protocol communication uses separate FDs (the pipes), not stdout.
-        stderr=subprocess.PIPE if debug else subprocess.DEVNULL,
-        text=False,
-        **new_group_popen_kwargs(),
-        env=child_env,
-    )
-
-    # Close the child-side FDs in the parent process.
-    os.close(p2g_r)
-    os.close(g2p_w)
+    try:
+        # argv list without a shell; the binary comes from find_tui_binary_fast().
+        proc = subprocess.Popen(  # nosec B603
+            cmd,
+            # stdout inherited — BubbleTea needs the real terminal to render.
+            # Protocol communication uses separate FDs (the pipes), not stdout.
+            stderr=subprocess.PIPE if debug else subprocess.DEVNULL,
+            text=False,
+            **pipe_kwargs,
+            **new_group_popen_kwargs(),
+            env=child_env,
+        )
+    finally:
+        # The child owns its ends now; also close them when the spawn fails.
+        os.close(p2g_r)
+        os.close(g2p_w)
 
     bridge = _LightBridge(proc, p2g_w, g2p_r)
     terminal_quarantine: Optional[_PythonTerminalQuarantine] = None
