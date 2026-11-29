@@ -262,3 +262,33 @@ func TestListsWrapInChinese(t *testing.T) {
 	m.step = stepAgentPackages
 	assertWraps(t, "agent packages (zh)", m.View().Content, 80, strings.TrimSpace(i18n.P(" [experimental]")))
 }
+
+// With no width set, an input showed only the first character of its
+// placeholder ("> P" for "Paste your API key from app.omics-os.com/account").
+func TestPlaceholdersShowWhole(t *testing.T) {
+	providers := []string{
+		providerAnthropic, providerBedrock, providerGemini, providerAzure, providerOpenAI,
+		providerOpenRouter, providerOllamaCloud, providerNebius, providerOmicsOS,
+	}
+	for _, provider := range providers {
+		m := sized(atProvider(t, provider), 80)
+		for i, input := range m.apiKeyInputs {
+			if i > 0 {
+				m = keys(m, "tab")
+			}
+			if !strings.Contains(flat(render(m)), input.Placeholder) {
+				t.Errorf("%s: placeholder %q is cut: %q", provider, input.Placeholder, flat(render(m)))
+			}
+		}
+	}
+	m := keys(typeText(sized(atProvider(t, providerAnthropic), 80), "sk-ant"), "enter")
+	m.modelIsCustom = true
+	if want := m.modelCustom.Placeholder; !strings.Contains(flat(render(m)), want) {
+		t.Errorf("custom model placeholder %q is cut", want)
+	}
+	m = sized(typedModel(t, "", ""), 80)
+	m.optionalSub = subStepNCBIKey
+	if !strings.Contains(flat(render(m)), "your-ncbi-api-key") {
+		t.Errorf("NCBI placeholder is cut: %q", flat(render(m)))
+	}
+}
