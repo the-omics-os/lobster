@@ -3356,11 +3356,19 @@ def test_ls_and_status_follow_lamin_use_and_clear(tmp_path):
         env_extra={**env, "SESSION": "session_workspace"},
         drop_enable=True,
     )
-    _run(  # a session in the instance, after `lamin use`
+    # `lamin use` in its own process, as on the command line: its check loads
+    # LaminDB, whose log handler would keep CliRunner's closed stream.
+    _run(
         "from typer.testing import CliRunner\n"
         "from lobster.cli_internal.commands.light.lamin_commands import lamin_app\n"
         "assert CliRunner().invoke(lamin_app, ['use', os.environ['SLUG'], '-w', "
-        "os.environ['WS']]).exit_code == 0\n" + textwrap.dedent(record),
+        "os.environ['WS']]).exit_code == 0\nemit(done=True)",
+        tmp_path,
+        env_extra=env,
+        drop_enable=True,
+    )
+    _run(  # a session in the instance, after `lamin use`
+        record,
         tmp_path,
         env_extra={**env, "SESSION": "session_instance"},
         drop_enable=True,
