@@ -748,7 +748,11 @@ class ThreadedCatalog:
         try:
             drained.result(timeout=max(0.0, deadline - time.monotonic()))
         except FutureTimeout:
-            logger.info("Catalog: the engine did not finish starting before exit")
+            # The run's begin and end die with the process: never a silent loss.
+            logger.warning(
+                "Catalog: the catalog had not connected when the command ended; "
+                "this run is not recorded."
+            )
 
     # -- internals --------------------------------------------------------------
 
