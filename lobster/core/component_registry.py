@@ -57,7 +57,10 @@ Note on factory contract:
 
 import importlib.metadata
 import logging
+import signal
 import sys
+import threading
+from contextlib import contextmanager
 from typing import Any, Callable, Dict, Optional, Tuple, Type, Union
 
 logger = logging.getLogger(__name__)
@@ -281,6 +284,27 @@ class ComponentConflictError(Exception):
     pass
 
 
+@contextmanager
+def _python_keeps_ctrl_c():
+    """Put Python's Ctrl-C handler back after loading components.
+
+    Agent modules import libraries that install a SIGINT handler of their own in
+    C (polars, through statsmodels, with SA_RESTART); a prompt blocked on input
+    then never sees Ctrl-C. Only the main thread can set a handler.
+    """
+    handler = None
+    if threading.current_thread() is threading.main_thread():
+        handler = signal.getsignal(signal.SIGINT)
+    try:
+        yield
+    finally:
+        if handler is not None:  # None: not set from Python; leave it
+            try:
+                signal.signal(signal.SIGINT, handler)
+            except (ValueError, OSError):
+                logger.debug("Ctrl-C handler not restored", exc_info=True)
+
+
 class ComponentRegistry:
     """
     Unified registry for dynamically loaded services and agents.
@@ -349,7 +373,8 @@ class ComponentRegistry:
         if group in self._loaded_groups:
             return
 
-        self._load_entry_point_group(group, self._target_dict_for_group(group))
+        with _python_keeps_ctrl_c():
+            self._load_entry_point_group(group, self._target_dict_for_group(group))
         self._loaded_groups.add(group)
         self._loaded = True
 
