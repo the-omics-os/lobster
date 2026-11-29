@@ -322,3 +322,17 @@ def test_config_show_has_a_typed_questions_row(project):
     assert _typed_questions_row(ws) == ["Typed questions", "[bold]on[/bold]", "default"]
     WorkspaceProviderConfig(typed_questions=False).save(ws)
     assert _typed_questions_row(ws)[1:] == ["[bold]off[/bold]", "workspace config"]
+
+
+def test_the_go_wizard_asks_the_same_question():
+    import re
+
+    root = Path(init_commands.__file__).resolve().parents[4]
+    go = (root / "lobster-tui" / "internal" / "initwizard" / "wizard.go").read_text(
+        encoding="utf-8"
+    )
+    body = go[go.index("const typedQuestionsText = ") :]
+    body = body[: body.index("\n\n")]
+    title, text = init_question()
+    assert "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', body)) == text
+    assert f'const typedQuestionsTitle = "{title}"' in go
