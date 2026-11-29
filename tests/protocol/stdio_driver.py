@@ -75,6 +75,9 @@ def run_scenario(
     spec = json.loads((REPLAY / f"{scenario}.json").read_text(encoding="utf-8"))
     answers = list(spec.get("answers", []))
     env = replay_env(scenario, workspace)
+    workspace.parent.mkdir(parents=True, exist_ok=True)
+    stderr_path = workspace.parent / "agent-stderr.txt"
+    stderr_file = stderr_path.open("w", encoding="utf-8")
     proc = subprocess.Popen(  # nosec B603
         [
             sys.executable,
@@ -87,11 +90,12 @@ def run_scenario(
         ],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
+        stderr=stderr_file,
         text=True,
         env=env,
         cwd=str(workspace.parent),
     )
+    stderr_file.close()  # the child keeps its own handle
     lines: "queue.Queue[str | None]" = queue.Queue()
 
     def pump():
@@ -149,6 +153,14 @@ def run_scenario(
     finally:
         if proc.poll() is None:
             proc.kill()
+            proc.wait(timeout=30)
+        if proc.returncode != 0:
+            # pytest shows this under "Captured stderr" when the test fails.
+            tail = stderr_path.read_text(encoding="utf-8", errors="replace")[-4000:]
+            print(f"agent exit {proc.returncode}; last messages:", file=sys.stderr)
+            for message in messages[-3:]:
+                print(json.dumps(message)[:500], file=sys.stderr)
+            print(f"agent stderr (tail):\n{tail}", file=sys.stderr)
     messages.append({"type": "__exit__", "payload": {"code": proc.returncode}})
     return messages
 

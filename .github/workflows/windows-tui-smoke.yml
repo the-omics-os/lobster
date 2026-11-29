@@ -62,21 +62,27 @@ jobs:
         "$bin" --smoke | tee smoke.out
         grep -q '^smoke ok ' smoke.out
 
-    - name: lobster agent --stdio (query fixture)
+    - name: lobster agent --stdio (replay scenarios)
+      if: ${{ !cancelled() }}
       env:
         LOBSTER_TEST_REPLAY_FIXTURE: tests/fixtures/protocol-v1/replay/query.json
         LOBSTER_LLM_PROVIDER: ollama-cloud
         OLLAMA_API_KEY: replay-dummy
       run: |
-        python -m pytest "tests/protocol/test_agent_stdio.py::test_agent_stdio_scenario[query]" \
+        python -m pytest tests/protocol/test_agent_stdio.py \
           -v -p no:cacheprovider -o addopts=""
 
     # The unit tests fake Windows on POSIX; this one runs the real spawn.
+    # The steps below run even when an earlier one fails: each paid run
+    # reports every check.
     - name: Protocol pipes reach the real binary (handshake)
+      if: ${{ !cancelled() }}
       run: |
         python -m pytest tests/integration/test_tui_protocol_pipes.py \
+          tests/unit/cli/test_process_group.py::test_console_modes_on_real_windows \
           -v -p no:cacheprovider -o addopts=""
 
     - name: Go tests on Windows
+      if: ${{ !cancelled() }}
       working-directory: lobster-tui
       run: go test ./...
