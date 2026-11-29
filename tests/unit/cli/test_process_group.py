@@ -67,3 +67,45 @@ def test_windows_breaks_then_kills(windows):
     pg.signal_group(proc)
     pg.signal_group(proc, force=True)
     assert proc.calls == [("send_signal", 1), ("kill",)]
+
+
+# --- protocol pipes: pass_fds on POSIX, inherited HANDLEs on Windows -------
+
+
+def test_posix_protocol_pipes_pass_the_fds(posix):
+    assert pg.protocol_pipe_args((5, 6)) == (["5", "6"], {"pass_fds": (5, 6)})
+
+
+class FakeStartupInfo:
+    def __init__(self, lpAttributeList=None):
+        self.lpAttributeList = lpAttributeList
+
+
+@pytest.fixture
+def windows_handles(windows, monkeypatch):
+    import sys
+    import types
+
+    inheritable = []
+    msvcrt = types.SimpleNamespace(get_osfhandle=lambda fd: fd + 1000)
+    monkeypatch.setitem(sys.modules, "msvcrt", msvcrt)
+    monkeypatch.setattr(
+        pg.os,
+        "set_handle_inheritable",
+        lambda h, flag: inheritable.append((h, flag)),
+        raising=False,
+    )
+    monkeypatch.setattr(subprocess, "STARTUPINFO", FakeStartupInfo, raising=False)
+    return inheritable
+
+
+def test_windows_protocol_pipes_inherit_the_handles(windows_handles):
+    values, kwargs = pg.protocol_pipe_args((5, 6))
+
+    # Go's os.NewFile takes the HANDLE on Windows; a CRT fd number means
+    # nothing to the child.
+    assert values == ["1005", "1006"]
+    assert windows_handles == [(1005, True), (1006, True)]
+    assert "pass_fds" not in kwargs
+    assert kwargs["close_fds"] is True
+    assert kwargs["startupinfo"].lpAttributeList == {"handle_list": [1005, 1006]}
