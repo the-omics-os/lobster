@@ -8,6 +8,7 @@ the same Lamin server contact applies.
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import json
 import os
@@ -68,7 +69,10 @@ def _open(workspace: Path, *, create: bool = False, instance: Optional[str] = No
     from lobster.core.catalog.lamin import LaminCatalog
 
     with contextlib.redirect_stdout(sys.stderr):
-        return LaminCatalog(workspace, instance, create=create)
+        engine = LaminCatalog(workspace, instance, create=create)
+    # A cloud SQLite instance stays locked to this user until it is released.
+    atexit.register(engine.release)
+    return engine
 
 
 def _set_env(workspace: Path, key: str, value: Optional[str]) -> Path:

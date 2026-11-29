@@ -716,6 +716,13 @@ class ThreadedCatalog:
                 " was" if saving == 1 else "s were",
                 "is" if saving == 1 else "are",
             )
+        # A cloud SQLite instance's upload that did not finish (or never began, the run
+        # left open) leaves this session's records on this machine only.
+        engine = self._engine
+        if engine is not None and getattr(engine, "_unsent", False):
+            from lobster.core.catalog.lamin import UNSENT
+
+            engine._warn_once(UNSENT, engine.slug)
         self._worker.stop()
 
     def _track_saving(self, future: Future) -> None:

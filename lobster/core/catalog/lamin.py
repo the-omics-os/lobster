@@ -235,6 +235,12 @@ class LaminCatalog:
         # LaminDB's UPath, and the file operations below take their remote branch.
         self._remote = self.mode == "instance" and storage.type != "local"
         self._storage_root = storage.root if self._remote else Path(str(storage.root))
+        # A database kept in the cloud is worked on as a downloaded copy whose cloud
+        # file this process has locked: see release().
+        self._cloud_db = self.mode == "instance" and _works_on_downloaded_copy(
+            self._setup.settings.instance
+        )
+        self._unsent = False  # records written here that the cloud file lacks
 
     # -- connection --------------------------------------------------------------
 
@@ -335,6 +341,7 @@ class LaminCatalog:
     def begin_run(self, session: SessionInfo) -> None:
         # A run not ended first stays open: how it ended is not known here.
         self._run = self._new_run(session).save()
+        self._unsent = self._cloud_db
 
     def _new_run(self, session: SessionInfo):
         """The Run a session or command is recorded as, not yet saved.
@@ -649,6 +656,7 @@ class LaminCatalog:
     ) -> None:
         run, self._run = self._run, None
         if run is None:
+            self.release()
             return
         run.finished_at = datetime.now(timezone.utc)
         if reason:
@@ -668,6 +676,36 @@ class LaminCatalog:
             run.report = report
         if environment is not None or report is not None:
             run.save()
+        self.release()
+
+    def release(self) -> None:
+        """Send the records written here to a cloud SQLite instance, and unlock it.
+
+        LaminDB keeps such an instance's database as a file in its storage: a connect
+        downloads it and locks the cloud file, and what is written reaches the instance
+        only when the copy is uploaded again. This is the upload ``lamin disconnect``
+        makes, without its clearing the user's default instance. After only reading,
+        the lock is released and nothing is sent. Once per engine; nothing for any
+        other instance.
+        """
+        if not self._cloud_db:
+            return
+        self._cloud_db = False
+        isettings = self._setup.settings.instance
+        try:
+            if not self._unsent:
+                isettings._cloud_sqlite_locker.unlock()
+                return
+            push = getattr(isettings, "_update_cloud_sqlite_file", None)
+            if push is None:
+                raise AttributeError("this LaminDB has no _update_cloud_sqlite_file")
+            push(unlock_cloud_sqlite=True)
+        except Exception as exc:
+            logger.debug("Catalog: release of %s failed: %r", self.slug, exc)
+            if self._unsent:
+                self._warn_once(UNSENT, self.slug)
+            return
+        self._unsent = False
 
     # -- replays (``lobster replay``; not part of the port) -----------------------
 
@@ -717,6 +755,7 @@ class LaminCatalog:
         }
         self._run = run.save()
         self._replay_session = session
+        self._unsent = self._cloud_db
         return ReplayRun(
             uid=run.uid, session_uid=None if session is None else session.uid
         )
@@ -832,6 +871,7 @@ class LaminCatalog:
             if report is not None:
                 run.report = report
                 run.save()
+            self.release()
 
     def _record_replay_output(self, path: Path) -> None:
         run = self._run
@@ -1591,6 +1631,30 @@ def _remote_root_problem(slug: str, root: str) -> Optional[str]:
     if importlib.util.find_spec(package) is None:
         return f"install {package} next to lobster-ai[lamin] to record into {slug}"
     return None
+
+
+# Said once when records written to a cloud SQLite instance did not reach it.
+UNSENT = (
+    "the records written here are not in %s yet: run `lamin disconnect` to send them"
+)
+
+
+def _works_on_downloaded_copy(isettings: Any) -> bool:
+    """Whether the connection uses the downloaded copy of a database kept in the cloud.
+
+    LaminDB also counts a local instance whose default storage moved to the cloud as
+    cloud SQLite, but that database stays where it was; the file the connection opened
+    tells the two apart.
+    """
+    try:
+        if not isettings._is_cloud_sqlite:
+            return False
+        from django.db import connections
+
+        used = Path(connections["default"].settings_dict["NAME"]).resolve()
+        return used == Path(isettings._sqlite_file_local).resolve()
+    except Exception:  # an older LaminDB, or no database open: nothing to send
+        return False
 
 
 def _stored_storage_root(owner: str, name: str) -> Optional[str]:
