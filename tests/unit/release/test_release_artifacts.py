@@ -135,11 +135,15 @@ def metadata(name, version):
 def binary(platform):
     config = POLICY[platform]
     if config["goos"] == "windows":
-        data = bytearray(0x84)
+        # MZ stub, then at 0x80: "PE\0\0", the COFF header (machine at +4,
+        # characteristics at +22: executable image) and the PE32+ magic at +24.
+        data = bytearray(0x80 + 26)
         data[:2] = b"MZ"
         struct.pack_into("<I", data, 0x3C, 0x80)
         data[0x80:0x84] = b"PE\0\0"
-        data += struct.pack("<H", {"amd64": 0x8664}[config["goarch"]])
+        struct.pack_into("<H", data, 0x84, {"amd64": 0x8664}[config["goarch"]])
+        struct.pack_into("<H", data, 0x96, 0x0022)
+        struct.pack_into("<H", data, 0x98, 0x020B)
     elif config["goos"] == "linux":
         data = bytearray(64)
         data[:7] = b"\x7fELF\x02\x01\x01"
@@ -836,7 +840,7 @@ def test_installed_missing(suite, monkeypatch):
         v.installed(VERSION)
 
 
-def test_windows_wheel_carries_the_exe(suite, tmp_path):
+def test_windows_wheel_carries_the_exe():
     assert v.binary_member("windows-amd64") == "lobster_ai_tui/bin/lobster-tui.exe"
     assert v.binary_member("linux-amd64") == "lobster_ai_tui/bin/lobster-tui"
 
@@ -846,4 +850,17 @@ def test_windows_wheel_rejects_a_non_pe_binary(suite, tmp_path):
         tmp_path, v.TUI, "windows-amd64", binary_data=binary("linux-amd64")
     )
     with pytest.raises(v.VerificationError, match="Expected PE32\\+ TUI"):
+        v.check_wheel(path, v.TUI, VERSION, "windows-amd64")
+
+
+@pytest.mark.parametrize(
+    ("offset", "value"),
+    [(0x96, 0x2022), (0x96, 0x0020), (0x98, 0x010B)],
+    ids=["dll", "not-executable", "pe32"],
+)
+def test_windows_wheel_needs_a_pe32_plus_program(suite, tmp_path, offset, value):
+    data = bytearray(binary("windows-amd64"))
+    struct.pack_into("<H", data, offset, value)
+    path = make_wheel(tmp_path, v.TUI, "windows-amd64", binary_data=bytes(data))
+    with pytest.raises(v.VerificationError):
         v.check_wheel(path, v.TUI, VERSION, "windows-amd64")
