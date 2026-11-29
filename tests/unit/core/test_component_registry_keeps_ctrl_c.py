@@ -22,6 +22,8 @@ CODE = textwrap.dedent("""
     from unittest.mock import patch
     from lobster.core.component_registry import ComponentRegistry
 
+    # As in a terminal: a test runner's worker may have started this with Ctrl-C ignored.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     libc = ctypes.CDLL(ctypes.util.find_library("c"))
     libc.signal.argtypes = [ctypes.c_int, ctypes.c_void_p]
     libc.signal.restype = ctypes.c_void_p
