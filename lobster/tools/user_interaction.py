@@ -267,128 +267,7 @@ def create_ask_user_tool(
         tool_call_id: Annotated[str, InjectedToolCallId],
         context: Optional[Union[Dict[str, Any], str]] = None,
     ) -> str:
-        """Pause and ask the user. Use ONLY when user input is genuinely required
-        (ambiguous intent, an approval gate, or a scientific choice only they can make).
-        The question might come from a sub-agent that needs user input.
-        Ask ONE question per turn. Before your first ask_user, list the
-        decisions the task needs from the user: when they are linked (one
-        changes another), ask them together on one dashboard, whatever the
-        user's wording; call get_dashboard_schema first.
-
-        question: one short line. Explanations, evidence and recommendations
-        go in "details". Don't restate counts or totals (group sizes, how
-        many are unresolved) in question or details: the screen counts them.
-
-        context = {"fields": [field, ...], "checks": [check, ...],
-                   "data_files": [path, ...]}. Fields are asked one after
-        another. Every field:
-          key       name the answer comes back under, e.g. "source"
-          type      "choice" | "number" | "text" | "record"
-          question  what to ask (may be left out when there is only one field)
-          details   evidence or your recommendation; shown, never applied
-          default   a pre-filled answer, shaped exactly like the answer; a
-                    choice only the user can make (an unresolved item, an
-                    exclusion, a choice the data doesn't settle) gets no default.
-                    When you ask again yourself, put the user's earlier
-                    answers in default, so they see what they already
-                    decided (an item they dropped shows as dropped)
-          count     {"min", "max"}: how many values; the answer becomes a list
-          for_each  [item, ...]: ask the same field once per item; answer keyed by id
-          items_from  (choice) read for_each and default from a workspace CSV or
-                    TSV instead of writing them out: {"file", "id", "default",
-                    "label", "details": [col, ...], "position", "warning",
-                    "where": {col: value}, "unavailable": {"column", "values":
-                    {value: reason}}, "match": "exact" |
-                    "ignore_case_and_spaces"};
-                    you name the columns; a "default" value that isn't an
-                    option (blank, "?", "unknown") proposes nothing; the file
-                    is added to data_files
-          options_from, sequence_from  (choice) ontology terms or sequence
-                    regions filled in by Python: see the views
-                    "ontology_browser" and "sequence"
-          view      how to draw it (see Views); never changes the answer
-        choice:  options: [item, ...]. An option may carry "fields", shown only
-                 when it is picked. An option that takes the item out (remove,
-                 exclude, drop, omit) is marked "removes": true and carries a
-                 required reason field: "fields": [{"key": "reason", "type":
-                 "text"}]. Mark "removes": false on an option that only sounds
-                 like one (e.g. "dropout_cells").
-        number:  min, max (value bounds), integer (true/false), unit
-        text:    only when the answer can't be listed or counted
-        record:  fields: [field, ...] answered together
-        item:    {"id", "label", "details", "warning", "unavailable",
-                 "position"} or a plain string. position: a sample's plate
-                 well, e.g. "D1", given for every item or none. warning: a
-                 caution about the item, e.g. "condition box unreadable";
-                 on a plate it is offered as the reason, never filled in.
-                 id is a stable identity (sample ID, accession), never a row
-                 number; label is display only. An option or item that exists
-                 but can't be used (ruled out by a rule or by the data) stays
-                 in the list with "unavailable": "<reason>", so the user sees
-                 why; never drop it or mention it only in "details".
-        data_files: workspace-relative paths of the files the decision is
-                 about (the originals, also when you built a copy from them);
-                 if one changes before the user answers, they are
-                 asked again. data_files limits which files are watched;
-                 without it, every file in data/ is.
-        To put items into groups, ask ONE choice field with for_each over
-        every item; never one field per item: checks only see groups asked as
-        one field. Use view "plate_map" to put samples into groups, one group
-        each, up to 96 samples and 9 options. Ask over ALL the samples, not
-        just the uncertain few (the others give context): known groups as
-        the default, none for an uncertain sample. Give each sample its well
-        in "position" when known. An option there may ask one reason
-        ("fields": [{"key": "reason", "type": "text"}]); a sample's "warning"
-        is offered there as the reason.
-        Use the per-item list (leave the view out) instead for more than 96
-        items or 9 options, items that aren't samples (clusters, features,
-        ASVs), more than one pick per item, options needing more than one
-        reason, or items with their own option lists. When the samples are
-        rows of a file, prefer items_from to copying ids by hand; QC pools
-        and blanks stay on the plate, greyed, through items_from.unavailable.
-        Also ask, as its own choice field, which group is compared with which
-        ("B relative to A" or "A relative to B").
-
-        Example: put the samples of a plate into groups (the usual case):
-          {"fields": [{"key": "groups", "type": "choice", "view": "plate_map",
-             "question": "Which group is each sample in?",
-             "items_from": {"file": "data/plate1_layout.csv", "id": "sample",
-               "default": "condition", "position": "well",
-               "details": ["batch"], "warning": "note",
-               "unavailable": {"column": "sample_type", "values":
-                 {"pooled_qc": "pooled QC, never grouped", "blank": "blank"}},
-               "match": "ignore_case_and_spaces"},
-             "options": ["vehicle", "treated",
-               {"id": "leave_out", "fields": [{"key": "reason", "type": "text"}]}]}]}
-
-        Example: keep or exclude each flagged sample, with a reason to exclude:
-          {"fields": [{"key": "qc", "type": "choice",
-             "for_each": [{"id": "S02", "details": "fails a QC threshold"}, "S06"],
-             "options": ["retain",
-                         {"id": "exclude", "fields": [{"key": "reason", "type": "text"}]}]}]}
-
-        Args:
-            question: One short line; put explanations in "details".
-            context: The fields to ask (see above). Give it whenever the answer
-                is a choice or a number; without it the question is shaped for
-                you, usually as free text.
-
-        Returns:
-            JSON {"decision_id", "action", "answer", "attempts"}. An answer that
-            breaks the question or its checks is asked again automatically.
-              "submit": "answer" mirrors the fields:
-                {"qc": {"S02": {"id": "exclude", "fields": {"reason": "..."}},
-                        "S06": {"id": "retain"}}}
-                "changed_from_default" lists per-item picks the user changed
-                from your default: report them as the user's overrides.
-              "defer" / "cancel": nothing was decided; don't continue with a
-                default or a guess. If the comment says the terminal can't show
-                a shape, don't ask with the same shape again.
-              "free_text": "text" is the user's own words, not checked; follow "note".
-              "invalid_context": nothing was shown; fix context using "problems"
-                and ask again.
-              "rejected": the answers kept being refused (failed checks or
-                changed data); see "problems"."""
+        """Pause and ask the user (the description the model reads is _ASK_USER_DESCRIPTION)."""
         if isinstance(context, str):
             # Some models send the object as JSON text: read it if it is one.
             context, why = _context_from_text(context)
@@ -440,7 +319,7 @@ def create_ask_user_tool(
             return {"reask": outcome.to_wire()}
         return {"result": outcome}
 
-    ask_user.description += _views_section() + _checks_section()
+    ask_user.description = _ASK_USER_DESCRIPTION + _view_names() + _check_names()
     ask_user.metadata = {"categories": ["UTILITY"], "provenance": True}
     ask_user.tags = ["UTILITY"]
 
@@ -821,6 +700,219 @@ The answer has one entry per section key:
           "P3": {"id": "retain"}}}"""
 
 
+# What every chat request carries. The parts a question needs only sometimes are in
+# _QUESTION_REFERENCE, moved there word for word from the earlier description
+# (tests/unit/tools/fixtures/ask_user_description_a84a8009.txt).
+_ASK_USER_DESCRIPTION = """\
+Pause and ask the user. Use ONLY when user input is genuinely required
+(ambiguous intent, an approval gate, or a scientific choice only they can make).
+The question might come from a sub-agent that needs user input.
+Ask ONE question per turn. Before your first ask_user, list the
+decisions the task needs from the user: when they are linked (one
+changes another), ask them together on one dashboard, whatever the
+user's wording; call get_dashboard_schema first.
+
+question: one short line. Explanations, evidence and recommendations
+go in "details". Don't restate counts or totals (group sizes, how
+many are unresolved) in question or details: the screen counts them.
+
+context = {"fields": [field, ...], "checks": [check, ...],
+           "data_files": [path, ...]}. Fields are asked one after
+another. Give context whenever the answer is a choice or a number;
+without it the question is shaped for you, usually as free text.
+Every field:
+  key       name the answer comes back under, e.g. "source"
+  type      "choice" | "number" | "text" | "record"
+  question  what to ask (may be left out when there is only one field)
+  details   evidence or your recommendation; shown, never applied
+  default   a pre-filled answer, shaped exactly like the answer; a
+            choice only the user can make (an unresolved item, an
+            exclusion, a choice the data doesn't settle) gets no default.
+            When you ask again yourself, put the user's earlier
+            answers in default, so they see what they already
+            decided (an item they dropped shows as dropped)
+  count     {"min", "max"}: how many values; the answer becomes a list
+  for_each  [item, ...]: ask the same field once per item; answer keyed by id
+  items_from  (choice) read for_each and default from a workspace CSV or
+            TSV instead of writing them out
+  options_from, sequence_from  (choice) ontology terms or sequence
+            regions filled in by Python: see the views
+            "ontology_browser" and "sequence"
+  view      how to draw it (see Views); never changes the answer
+choice:  options: [item, ...]. An option may carry "fields", shown only
+         when it is picked. An option that takes the item out (remove,
+         exclude, drop, omit) is marked "removes": true and carries a
+         required reason field: "fields": [{"key": "reason", "type":
+         "text"}]. Mark "removes": false on an option that only sounds
+         like one (e.g. "dropout_cells").
+number:  min, max (value bounds), integer (true/false), unit
+text:    only when the answer can't be listed or counted
+record:  fields: [field, ...] answered together
+item:    {"id", "label", "details", "warning", "unavailable",
+         "position"} or a plain string. id is a stable identity (sample
+         ID, accession), never a row number; label is display only. An
+         option or item that exists but can't be used (ruled out by a rule
+         or by the data) stays in the list with "unavailable": "<reason>",
+         so the user sees why; never drop it or mention it only in "details".
+data_files: workspace paths of the files the decision is about (the
+         originals, not a copy you built); if one changes before the user
+         answers, they are asked again. Without it, every file in data/ is
+         watched.
+To put items into groups, ask ONE choice field with for_each over
+every item; never one field per item: checks only see groups asked as
+one field. Also ask, as its own choice field, which group is compared with which
+("B relative to A" or "A relative to B").
+
+Before you use items_from, a view or a check, call
+get_question_reference(topic) for its exact shape and an example. Topics:
+items_from, plate_map, ontology_browser, sequence, slider, checks,
+answers, examples.
+
+Returns JSON {"decision_id", "action", "answer", "attempts"}; an answer
+that breaks the question or its checks is asked again automatically.
+  "submit": "answer" mirrors the fields; report "changed_from_default"
+    (per-item picks the user changed from your default) as their overrides.
+  "defer" / "cancel": nothing was decided; don't continue with a default
+    or a guess. If the comment says the terminal can't show a shape, don't
+    ask with the same shape again.
+  "free_text": the user's own words, not checked; follow "note".
+  "invalid_context": nothing was shown; fix context using "problems".
+  "rejected": the answers kept being refused; see "problems"."""
+
+_ITEMS_FROM = """\
+items_from  (choice) read for_each and default from a workspace CSV or
+          TSV instead of writing them out: {"file", "id", "default",
+          "label", "details": [col, ...], "position", "warning",
+          "where": {col: value}, "unavailable": {"column", "values":
+          {value: reason}}, "match": "exact" |
+          "ignore_case_and_spaces"};
+          you name the columns; a "default" value that isn't an
+          option (blank, "?", "unknown") proposes nothing; the file
+          is added to data_files"""
+
+_PLATE_ITEMS = """\
+position: a sample's plate
+       well, e.g. "D1", given for every item or none. warning: a
+       caution about the item, e.g. "condition box unreadable";
+       on a plate it is offered as the reason, never filled in."""
+
+_PLATE_RULES = """\
+Use view "plate_map" to put samples into groups, one group
+each, up to 96 samples and 9 options. Ask over ALL the samples, not
+just the uncertain few (the others give context): known groups as
+the default, none for an uncertain sample. Give each sample its well
+in "position" when known. An option there may ask one reason
+("fields": [{"key": "reason", "type": "text"}]); a sample's "warning"
+is offered there as the reason.
+Use the per-item list (leave the view out) instead for more than 96
+items or 9 options, items that aren't samples (clusters, features,
+ASVs), more than one pick per item, options needing more than one
+reason, or items with their own option lists. When the samples are
+rows of a file, prefer items_from to copying ids by hand; QC pools
+and blanks stay on the plate, greyed, through items_from.unavailable."""
+
+_PLATE_EXAMPLE = """\
+Example: put the samples of a plate into groups (the usual case):
+  {"fields": [{"key": "groups", "type": "choice", "view": "plate_map",
+     "question": "Which group is each sample in?",
+     "items_from": {"file": "data/plate1_layout.csv", "id": "sample",
+       "default": "condition", "position": "well",
+       "details": ["batch"], "warning": "note",
+       "unavailable": {"column": "sample_type", "values":
+         {"pooled_qc": "pooled QC, never grouped", "blank": "blank"}},
+       "match": "ignore_case_and_spaces"},
+     "options": ["vehicle", "treated",
+       {"id": "leave_out", "fields": [{"key": "reason", "type": "text"}]}]}]}"""
+
+_QC_EXAMPLE = """\
+Example: keep or exclude each flagged sample, with a reason to exclude:
+  {"fields": [{"key": "qc", "type": "choice",
+     "for_each": [{"id": "S02", "details": "fails a QC threshold"}, "S06"],
+     "options": ["retain",
+                 {"id": "exclude", "fields": [{"key": "reason", "type": "text"}]}]}]}"""
+
+_ANSWERS = """\
+JSON {"decision_id", "action", "answer", "attempts"}. An answer that
+breaks the question or its checks is asked again automatically.
+  "submit": "answer" mirrors the fields:
+    {"qc": {"S02": {"id": "exclude", "fields": {"reason": "..."}},
+            "S06": {"id": "retain"}}}
+    "changed_from_default" lists per-item picks the user changed
+    from your default: report them as the user's overrides.
+  "defer" / "cancel": nothing was decided; don't continue with a
+    default or a guess. If the comment says the terminal can't show
+    a shape, don't ask with the same shape again.
+  "free_text": "text" is the user's own words, not checked; follow "note".
+  "invalid_context": nothing was shown; fix context using "problems"
+    and ask again.
+  "rejected": the answers kept being refused (failed checks or
+    changed data); see "problems"."""
+
+
+def _view_entry(name: str) -> str:
+    """One view's full entry, as the description listed it before the cut."""
+    entry = VIEWS[name]
+    needs = f" with {', '.join(entry['needs'])}" if entry["needs"] else ""
+    line = f'  - "{name}" ({entry["applies_to"]}{needs}): {entry["use_when"]}'
+    if entry.get("example"):
+        line += f"\n      e.g. {json.dumps(entry['example'])}"
+    return line
+
+
+def _question_reference(topic: str) -> str:
+    """The text of one topic; every paragraph is from the earlier description."""
+    if topic == "items_from":
+        return _ITEMS_FROM
+    if topic == "plate_map":
+        return "\n\n".join(
+            [_view_entry("plate_map"), _PLATE_RULES, _PLATE_ITEMS, _PLATE_EXAMPLE]
+        )
+    if topic in ("ontology_browser", "sequence", "slider"):
+        return _view_entry(topic)
+    if topic == "checks":
+        return _checks_section().strip()
+    if topic == "answers":
+        return _ANSWERS
+    return "\n\n".join([_PLATE_EXAMPLE, _QC_EXAMPLE])
+
+
+QUESTION_TOPICS = (
+    "items_from",
+    "plate_map",
+    "ontology_browser",
+    "sequence",
+    "slider",
+    "checks",
+    "answers",
+    "examples",
+)
+
+
+def create_question_reference_tool():
+    """Create the get_question_reference tool.
+
+    Returns:
+        A LangChain tool with AQUADIF UTILITY metadata.
+    """
+
+    @tool
+    def get_question_reference(topic: str) -> str:
+        """The exact shape of one part of ask_user's context, with an example.
+        Call it before you use that part. topic: "items_from", "plate_map",
+        "ontology_browser", "sequence", "slider", "checks", "answers"
+        (what ask_user returns) or "examples"."""
+        if topic not in QUESTION_TOPICS:
+            return f"No topic {topic!r}. Topics: {', '.join(QUESTION_TOPICS)}."
+        return _question_reference(topic)
+
+    get_question_reference.metadata = {
+        "categories": ["UTILITY"],
+        "provenance": False,
+    }
+    get_question_reference.tags = ["UTILITY"]
+    return get_question_reference
+
+
 def create_dashboard_schema_tool():
     """Create the get_dashboard_schema tool.
 
@@ -844,21 +936,28 @@ def create_dashboard_schema_tool():
     return get_dashboard_schema
 
 
-def _views_section() -> str:
-    """The docstring's list of views, generated from the VIEWS registry."""
-    lines = []
+def _view_names() -> str:
+    """The description's list of views (names only), from the VIEWS registry."""
+    names = []
     for name, entry in VIEWS.items():
         needs = f" with {', '.join(entry['needs'])}" if entry["needs"] else ""
-        lines.append(
-            f'  - "{name}" ({entry["applies_to"]}{needs}): {entry["use_when"]}'
-        )
-        if entry.get("example"):
-            lines.append(f"      e.g. {json.dumps(entry['example'])}")
-    return '\n\nViews (leave "view" out for the plain control):\n' + "\n".join(lines)
+        names.append(f'"{name}" ({entry["applies_to"]}{needs})')
+    return (
+        '\n\nViews (leave "view" out for the plain control): ' + ", ".join(names) + "."
+    )
+
+
+def _check_names() -> str:
+    """The description's list of checks (names only), from the CHECKS registry."""
+    names = ", ".join(f'"{name}"' for name in CHECKS)
+    return (
+        '\nChecks (context "checks": [{"check": name, ...params}]; an answer '
+        "that breaks one is asked again): " + names + "."
+    )
 
 
 def _checks_section() -> str:
-    """The docstring's list of checks, generated from the CHECKS registry."""
+    """The full list of checks (the "checks" reference), from the CHECKS registry."""
     lines = [f'  - "{name}": {entry["use_when"]}' for name, entry in CHECKS.items()]
     return (
         '\n\nChecks (context "checks": [{"check": name, ...params}]; fields are '
