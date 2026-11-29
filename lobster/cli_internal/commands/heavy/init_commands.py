@@ -365,9 +365,15 @@ def _prompt_manual_agent_selection(
         header_style="bold",
     )
     table.add_column("#", style="cyan", width=3)
-    table.add_column(h("Package"), style="white")
-    table.add_column(h("Description"), style="dim")
-    table.add_column(h("Agents"), style="yellow")
+    # The user chooses by these names: never cut one. Long words fold.
+    table.add_column(
+        h("Package"),
+        style="white",
+        no_wrap=True,
+        min_width=max(len(name) for name, *_ in AVAILABLE_AGENT_PACKAGES),
+    )
+    table.add_column(h("Description"), style="dim", overflow="fold")
+    table.add_column(h("Agents"), style="yellow", overflow="fold")
     table.add_column(h("Status"), style="green", width=12)
 
     for i, (pkg_name, desc, agents, published, experimental) in enumerate(
@@ -629,7 +635,7 @@ def _check_and_prompt_install_packages(
                 console.print(h("[dim]Installing {pkg}...[/dim]").format(pkg=pkg))
                 success, msg = _uv_pip_install(pkg)
                 if success:
-                    console.print(h("[green]v[/green] {pkg} installed").format(pkg=pkg))
+                    console.print(h("[green]✓[/green] {pkg} installed").format(pkg=pkg))
                     confirmed_names.update(packages_to_install[pkg])
                 else:
                     console.print(
@@ -707,7 +713,7 @@ def _perform_agent_selection_non_interactive(
         expanded = expand_preset(preset_flag)
         expanded = _filter_unpublished_preset_agents(expanded, console, preset_flag)
         console.print(
-            h("[green]v[/green] Using preset: {preset_flag} ({len} agents)").format(
+            h("[green]✓[/green] Using preset: {preset_flag} ({len} agents)").format(
                 preset_flag=preset_flag, len=len(expanded)
             )
         )
@@ -720,7 +726,7 @@ def _perform_agent_selection_non_interactive(
             raise typer.Exit(1)
 
         console.print(
-            h("[green]v[/green] Enabling {len} agent(s): {join}").format(
+            h("[green]✓[/green] Enabling {len} agent(s): {join}").format(
                 len=len(agents), join=", ".join(agents)
             )
         )
@@ -762,7 +768,7 @@ def _perform_agent_selection_non_interactive(
             raise typer.Exit(1)
 
         console.print(
-            h("[green]v[/green] Auto-selected {len} agents: {join}").format(
+            h("[green]✓[/green] Auto-selected {len} agents: {join}").format(
                 len=len(suggested), join=", ".join(suggested)
             )
         )
@@ -932,7 +938,7 @@ def _perform_agent_selection_interactive(
         else:
             selected = _check_and_prompt_install_packages(selected, workspace_path)
         console.print(
-            h("\n[green]v[/green] {len} agent(s) configured").format(len=len(selected))
+            h("\n[green]✓[/green] {len} agent(s) configured").format(len=len(selected))
         )
 
     return _kept_choice(preset, flag_agents, selected)
