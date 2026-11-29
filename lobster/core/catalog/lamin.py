@@ -1635,7 +1635,7 @@ def _remote_root_problem(slug: str, root: str) -> Optional[str]:
 
 # Said once when records written to a cloud SQLite instance did not reach it.
 UNSENT = (
-    "the records written here are not in %s yet: run `lamin disconnect` to send them"
+    "the records written here did not reach %s: run `lamin disconnect` to send them"
 )
 
 
