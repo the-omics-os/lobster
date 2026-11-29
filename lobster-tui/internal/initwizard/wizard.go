@@ -415,7 +415,7 @@ func (m multiSelectModel) View(th *lobsterTheme.Theme, width int) string {
 		sb.WriteString(cursor + checkbox + hang(style, item.label, 6, width) + "\n")
 	}
 
-	sb.WriteString("\n" + descStyle.Render(i18n.P("space: toggle  enter: confirm  esc: cancel")))
+	sb.WriteString("\n" + descStyle.Render(i18n.P("space: toggle  enter: confirm  esc: back")))
 	return sb.String()
 }
 
