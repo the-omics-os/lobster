@@ -675,8 +675,7 @@ def _save_agent_config(
         console.print(
             h(
                 "[dim]Installed packages, also ones left unticked, serve every folder that has no experts of its own. To choose the experts of one project, run `lobster init` in its folder.[/dim]"
-            ),
-            soft_wrap=True,
+            )
         )
         return
 
