@@ -70,7 +70,7 @@ from lobster.core.interfaces.backend import IDataBackend
 from lobster.core.interfaces.validator import ValidationResult
 from lobster.core.provenance.provenance import ProvenanceTracker
 from lobster.core.queues.queue_storage import atomic_write_json, queue_file_lock
-from lobster.core.runtime.workspace import resolve_workspace
+from lobster.core.runtime.workspace import file_root, resolve_workspace
 from lobster.core.session_identity import (
     display_client_session_id as _display_client_session_id,
 )
@@ -3164,6 +3164,20 @@ class DataManagerV2:
             assert_inside_workspace(self.workspace_path, target)
         # Not checked against the session's inputs: a save writes where it is told.
         assert_export_allowed(self.workspace_path, target, inputs=False)
+
+    def shown_path(self, path: Union[str, Path]) -> str:
+        """A file Lobster wrote, as the user finds it: a relative path is in
+        ``data_dir`` (as ``save_modality`` reads it), shown relative to the folder
+        the user works in (``file_root``), else absolute. Tools report saved files
+        with it: a bare name reads as the project's data/ folder."""
+        written = Path(path)
+        if not written.is_absolute():
+            written = self.data_dir / written
+        written = written.resolve()
+        try:
+            return written.relative_to(file_root(self.workspace_path)).as_posix()
+        except ValueError:
+            return str(written)
 
     def _backend_path(self, resolved_path: Path) -> Union[str, Path]:
         """The path handed to a backend: relative to data_dir, else to the

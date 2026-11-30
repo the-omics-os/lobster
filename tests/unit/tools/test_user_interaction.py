@@ -990,6 +990,56 @@ def test_data_files_without_a_workspace_is_invalid_context():
     assert _tool_results(graph)["call_1"]["action"] == "invalid_context"
 
 
+# A project's workspace is its .lobster_workspace folder, but the user (and the
+# model, from the user's words) names files from the project folder: data/ is
+# the user's data, and a file Lobster saved is under .lobster_workspace/data/.
+# In a live session, data_files ["data/<the user's file>"] was looked for
+# inside .lobster_workspace and refused.
+
+
+def _project(tmp_path):
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "counts.csv").write_text("gene,S01\nG1,5\n")
+    saved = tmp_path / ".lobster_workspace" / "data"
+    saved.mkdir(parents=True)
+    (saved / "cells_marked.csv").write_text("cell,label\nc1,B\n")
+    return tmp_path, create_ask_user_tool(
+        workspace_path=tmp_path / ".lobster_workspace"
+    )
+
+
+def test_data_files_are_named_from_the_project_folder(tmp_path):
+    project, tool = _project(tmp_path)
+    graph, first = _ask(
+        {
+            **SOURCE,
+            "data_files": [
+                "data/counts.csv",
+                ".lobster_workspace/data/cells_marked.csv",
+            ],
+        },
+        tool=tool,
+    )
+    assert [entry["path"] for entry in first.value["snapshot"]["files"]] == [
+        "data/counts.csv",
+        ".lobster_workspace/data/cells_marked.csv",
+    ]
+
+    (project / "data" / "counts.csv").write_text("gene,S01\nG1,6\n")
+    again = _answer_pending(graph, first, {"source": {"id": "SRC-A"}})
+    assert [p["message"] for p in again.value["problems"]] == [
+        "the data changed while you were reviewing it: data/counts.csv"
+    ]
+
+
+def test_without_data_files_the_users_data_folder_is_watched(tmp_path):
+    project, tool = _project(tmp_path)
+    graph, pending = _ask(SOURCE, tool=tool)
+    assert [entry["path"] for entry in pending.value["snapshot"]["files"]] == [
+        "data/counts.csv"
+    ]
+
+
 def test_replay_reuses_the_cached_fingerprints(tmp_path):
     """Hashing happens at ask time and once per new answer, never on replay."""
     from lobster.tools import user_interaction
@@ -1022,10 +1072,13 @@ def test_replay_reuses_the_cached_fingerprints(tmp_path):
 def test_docstring_lists_every_check_from_the_registry():
     from lobster.services.interaction.component_schemas import CHECKS
 
+    from lobster.tools.user_interaction import create_question_reference_tool
+
     description = create_ask_user_tool().description
+    reference = create_question_reference_tool().invoke({"topic": "checks"})
     for name, entry in CHECKS.items():
         assert f'"{name}"' in description
-        assert entry["use_when"] in description
+        assert entry["use_when"] in reference
     for phrase in ('"unavailable"', "data_files", "nothing was decided", "same shape"):
         assert phrase in description
 
@@ -1231,9 +1284,15 @@ def test_items_from_with_a_missing_column_is_invalid_context(tmp_path):
 
 
 def test_the_supervisor_is_told_when_to_use_the_plate():
-    from lobster.tools.user_interaction import create_dashboard_schema_tool
+    from lobster.tools.user_interaction import (
+        create_dashboard_schema_tool,
+        create_question_reference_tool,
+    )
 
-    text = create_ask_user_tool().description
+    text = create_question_reference_tool().invoke({"topic": "plate_map"})
+    assert "call get_question_reference(topic)" in " ".join(
+        create_ask_user_tool().description.split()
+    )
     for said in (
         'Use view "plate_map" to put samples into groups, one group',
         "Ask over ALL the samples, not",

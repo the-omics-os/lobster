@@ -7,8 +7,8 @@
 //  2. API key entry (Input, provider-specific)
 //  3. Model selection — cloud providers only (Select + custom input)
 //  4. Agent package selection (MultiSelect)
-//  5. Optional keys — NCBI, Smart Standardization and, when asked, the
-//     LaminDB catalog (Confirm + Input)
+//  5. Optional keys — NCBI, Smart Standardization and, when asked, typed
+//     questions and the LaminDB catalog (Confirm + Input)
 //
 // There is no profile step: a profile chooses no model, so asking for one
 // after the model step only offered other models by name.
@@ -50,7 +50,8 @@ type WizardResult struct {
 	SmartStandardizationEnabled   bool     `json:"smart_standardization_enabled"`
 	SmartStandardizationOpenAIKey string   `json:"smart_standardization_openai_key"`
 	OAuthAuthenticated            bool     `json:"oauth_authenticated"`
-	LaminEnabled                  *bool    `json:"lamin_enabled,omitempty"` // nil: not asked
+	LaminEnabled                  *bool    `json:"lamin_enabled,omitempty"`   // nil: not asked
+	TypedQuestions                *bool    `json:"typed_questions,omitempty"` // nil: not asked
 	Cancelled                     bool     `json:"cancelled"`
 	Lang                          string   `json:"lang,omitempty"`
 }
@@ -275,6 +276,10 @@ const askLangEnv = "LOBSTER_INIT_ASK_LANG"
 // starts at. Unset: not asked, and the result carries no answer.
 const laminEnv = "LOBSTER_INIT_LAMIN"
 
+// typedQuestionsEnv asks the typed-questions question before the LaminDB one, in
+// the same way: "1" or "0" is the answer it starts at; unset, not asked.
+const typedQuestionsEnv = "LOBSTER_INIT_TYPED_QUESTIONS"
+
 // packagesEnv names the agent packages ticked at the start, comma-separated
 // (the workspace's saved experts). Unset or empty: each package's Default.
 const packagesEnv = "LOBSTER_INIT_PACKAGES"
@@ -298,6 +303,18 @@ const laminText = "Record what Lobster does in a LaminDB catalog? Datasets saved
 	"(lamin.ai) only if the instance is registered there, as every instance " +
 	"with S3 storage is."
 
+// typedQuestionsPrompt is the same English text as typed_questions.init_prompt.
+const typedQuestionsPrompt = "Use typed questions?"
+
+// typedQuestionsText is the same English text as typed_questions.init_question.
+const typedQuestionsText = "When Lobster needs a decision from you (which samples go in which group, " +
+	"a threshold), it can ask with a form in the terminal instead of a question " +
+	"in its reply. The form's instructions are sent with every request, about " +
+	"1,700 tokens each time. Turn typed questions off to save those tokens; " +
+	"Lobster then asks in plain text and you answer in your next message. " +
+	"Change it later with `lobster config typed-questions on` or `off`; " +
+	"`lobster mcp` always keeps them."
+
 // initLanguages are shown in their own language and never translated.
 var initLanguages = []singleSelectItem{
 	{label: "English", value: "en"},
@@ -312,6 +329,7 @@ const (
 	subStepNCBIKey
 	subStepSmartStdConfirm
 	subStepSmartStdKey
+	subStepTypedQuestionsConfirm
 	subStepLaminConfirm
 	subStepOptionalDone
 )
@@ -615,6 +633,8 @@ type WizardModel struct {
 	ncbiInput       textinput.Model
 	smartStdConfirm confirmModel
 	smartStdInput   textinput.Model
+	askTyped        bool
+	typedConfirm    confirmModel
 	askLamin        bool
 	laminConfirm    confirmModel
 }
@@ -1418,14 +1438,27 @@ func (m *WizardModel) initOptionalKeys() {
 	ti3.EchoMode = textinput.EchoPassword
 	m.smartStdInput = ti3
 
+	if v := os.Getenv(typedQuestionsEnv); v == "0" || v == "1" {
+		m.askTyped = true
+		m.typedConfirm = confirmModel{title: typedQuestionsPrompt, description: typedQuestionsText, value: v == "1"}
+	}
 	if v := os.Getenv(laminEnv); v == "0" || v == "1" {
 		m.askLamin = true
 		m.laminConfirm = confirmModel{title: laminTitle, description: laminText, value: v == "1"}
 	}
 }
 
-// afterSmartStd asks the LaminDB question when Python asked for it, else finishes.
+// afterSmartStd asks the typed-questions and LaminDB questions Python asked for,
+// in that order, else finishes.
 func (m WizardModel) afterSmartStd() (tea.Model, tea.Cmd) {
+	if m.askTyped {
+		m.optionalSub = subStepTypedQuestionsConfirm
+		return m, nil
+	}
+	return m.afterTypedQuestions()
+}
+
+func (m WizardModel) afterTypedQuestions() (tea.Model, tea.Cmd) {
 	if m.askLamin {
 		m.optionalSub = subStepLaminConfirm
 		return m, nil
@@ -1518,11 +1551,29 @@ func (m WizardModel) updateOptionalKeys(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.smartStdInput, cmd = m.smartStdInput.Update(msg)
 		return m, cmd
 
+	case subStepTypedQuestionsConfirm:
+		var done, cancelled bool
+		m.typedConfirm, done, cancelled = m.typedConfirm.Update(msg)
+		if cancelled {
+			m.optionalSub = subStepSmartStdConfirm
+			return m, nil
+		}
+		if done {
+			use := m.typedConfirm.value
+			m.result.TypedQuestions = &use
+			return m.afterTypedQuestions()
+		}
+		return m, nil
+
 	case subStepLaminConfirm:
 		var done, cancelled bool
 		m.laminConfirm, done, cancelled = m.laminConfirm.Update(msg)
 		if cancelled {
-			m.optionalSub = subStepSmartStdConfirm
+			if m.askTyped {
+				m.optionalSub = subStepTypedQuestionsConfirm
+			} else {
+				m.optionalSub = subStepSmartStdConfirm
+			}
 			return m, nil
 		}
 		if done {
@@ -1546,6 +1597,8 @@ func (m WizardModel) viewOptionalKeys() string {
 		return m.smartStdConfirm.View(m.theme, m.wrapWidth())
 	case subStepSmartStdKey:
 		return m.viewTextInput("OpenAI API Key for Embeddings", "Required for Smart Standardization / vector search.", m.smartStdInput)
+	case subStepTypedQuestionsConfirm:
+		return m.typedConfirm.View(m.theme, m.wrapWidth())
 	case subStepLaminConfirm:
 		return m.laminConfirm.View(m.theme, m.wrapWidth())
 	}

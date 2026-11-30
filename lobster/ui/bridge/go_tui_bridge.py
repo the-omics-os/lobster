@@ -273,6 +273,7 @@ def run_init_wizard(
     theme: str = "",
     timeout: Optional[int] = None,
     lamin_default: Optional[bool] = None,
+    typed_questions_default: Optional[bool] = None,
     agent_packages: Optional[Sequence[str]] = None,
     model_catalog: Optional[Callable[[], dict]] = None,
 ) -> dict:
@@ -325,6 +326,12 @@ def run_init_wizard(
     child_env.pop("LOBSTER_INIT_LAMIN", None)
     if lamin_default is not None:
         child_env["LOBSTER_INIT_LAMIN"] = "1" if lamin_default else "0"
+    # The same for typed questions.
+    child_env.pop("LOBSTER_INIT_TYPED_QUESTIONS", None)
+    if typed_questions_default is not None:
+        child_env["LOBSTER_INIT_TYPED_QUESTIONS"] = (
+            "1" if typed_questions_default else "0"
+        )
     # The agent packages ticked at the start (default: the wizard's own). Older
     # binaries ignore it.
     child_env.pop("LOBSTER_INIT_PACKAGES", None)

@@ -8,7 +8,8 @@ Canonical question order (matches Go TUI wizard):
   4. Agent packages      (from manifest.agent_packages)
   5. Optional keys       (NCBI, Cloud key — skip Cloud if Omics-OS)
   6. Smart Standardization (if selected agents benefit)
-  7. LaminDB catalog     (when ``lamin_default`` is given; default No)
+  7. Typed questions     (when ``typed_questions_default`` is given; default Yes)
+  8. LaminDB catalog     (when ``lamin_default`` is given; default No)
 
 Returns the exact same JSON dict as the Go TUI wizard so that
 ``apply_tui_init_result()`` handles both paths without branching.
@@ -46,6 +47,7 @@ _EMPTY_RESULT: dict = {
     "smart_standardization_enabled": False,
     "smart_standardization_openai_key": "",
     "lamin_enabled": None,
+    "typed_questions": None,
     "cancelled": False,
 }
 
@@ -90,12 +92,14 @@ def run_questionary_init(
     manifest: WizardManifest,
     *,
     lamin_default: Optional[bool] = None,
+    typed_questions_default: Optional[bool] = None,
     agent_packages: Optional[Sequence[str]] = None,
 ) -> dict:
     """Run questionary-based init wizard using WizardManifest data.
 
     Returns the same dict structure as the Go TUI wizard. The LaminDB question is
-    asked only when ``lamin_default`` is given (the answer it starts at).
+    asked only when ``lamin_default`` is given (the answer it starts at), the
+    typed-questions question only when ``typed_questions_default`` is.
     ``agent_packages`` are the packages ticked at the start (default: the
     DEFAULT_AGENT_PACKAGES).
 
@@ -348,8 +352,19 @@ def run_questionary_init(
                 result["smart_standardization_openai_key"] = embedding_key.strip()
 
         # ================================================================== #
-        # Step 8 — LaminDB catalog                                           #
+        # Step 8 — Typed questions, then the LaminDB catalog                 #
         # ================================================================== #
+        if typed_questions_default is not None:
+            from lobster.config import typed_questions
+
+            title, text = typed_questions.init_question()
+            print(f"\n{title}\n{text}")
+            use = questionary.confirm(
+                typed_questions.init_prompt(), default=typed_questions_default
+            ).ask()
+            if use is None:
+                return _cancelled(result)
+            result["typed_questions"] = bool(use)
         if lamin_default is not None:
             from lobster.cli_internal.commands.light.lamin_commands import (
                 init_question,

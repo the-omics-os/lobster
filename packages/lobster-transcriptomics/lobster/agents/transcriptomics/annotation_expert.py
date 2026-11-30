@@ -284,7 +284,7 @@ def annotation_expert(
             response += f"\n\n**New modality created**: '{annotated_modality_name}'"
 
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             response += "\n**Cell type annotations added to**: adata.obs['cell_type']"
             response += "\n\nProceed with cell type-specific downstream analysis or comparative studies."
@@ -427,7 +427,7 @@ def annotation_expert(
             response += f"\n\n**New modality created**: '{annotated_modality_name}'"
 
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             return response
 
@@ -531,7 +531,7 @@ def annotation_expert(
 **New modality created**: '{collapsed_modality_name}'"""
 
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             response += f"\n\nClusters {', '.join(str(c) for c in cluster_list)} are now annotated as '{cell_type_name}'."
 
@@ -649,7 +649,7 @@ def annotation_expert(
 **New modality created**: '{debris_modality_name}'"""
 
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             if remove_debris:
                 remaining_cells = adata_copy.n_obs
@@ -993,7 +993,7 @@ def annotation_expert(
             response += "\n**Template suggestions in**: adata.obs['cell_type_template']"
 
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             response += "\n\n**Next steps:** Review suggestions and refine with manual annotation if needed."
 
@@ -1294,7 +1294,7 @@ Use this mapping to apply consistent annotations to similar datasets."""
             response += "\n**Imported annotations in**: adata.obs['cell_type_imported']"
 
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             return response
 

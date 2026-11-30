@@ -150,6 +150,12 @@ class WorkspaceProviderConfig(ProviderConfigBase):
         description="Local UI language (en, zh). Empty means English. Does not change agent selection.",
     )
 
+    typed_questions: Optional[bool] = Field(
+        None,
+        description="Typed questions (the ask_user tool) in chat; None: the global "
+        "setting, else on. See lobster.config.typed_questions.",
+    )
+
     def save(self, workspace_path: Path) -> None:
         """
         Save configuration to workspace with atomic write.

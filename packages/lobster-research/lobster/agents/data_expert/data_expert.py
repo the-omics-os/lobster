@@ -948,7 +948,7 @@ You can now analyze this dataset using the appropriate analysis tools.
 
 Combined modalities: {", ".join(modality_names)}
 Global shape: {mdata.n_obs} obs across {len(mdata.mod)} modalities
-Saved to: {mudata_path}
+Saved to: {data_manager.shown_path(mudata_path)}
 Ready for integrated multi-omics analysis
 
 The MuData object contains all selected modalities and is ready for cross-modal analysis."""

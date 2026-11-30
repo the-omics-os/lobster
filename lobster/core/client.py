@@ -179,6 +179,7 @@ class AgentClient(BaseClient):
         interactive: bool = True,
         inference_context: Optional[InferenceContext] = None,
         model_factory: Optional[BoundModelFactory] = None,
+        typed_questions: Optional[bool] = None,
     ):
         """
         Initialize the agent client with DataManagerV2.
@@ -217,6 +218,11 @@ class AgentClient(BaseClient):
         self.workspace_path = resolve_workspace(
             explicit_path=workspace_path, create=True
         )
+        # Read once: a rebuild in this session keeps the tools it started with.
+        if typed_questions is None:
+            from lobster.config.typed_questions import typed_questions_on
+
+            typed_questions = typed_questions_on(self.workspace_path)
 
         # Compute session directory for provenance persistence
         self._session_dir = (
@@ -391,6 +397,7 @@ class AgentClient(BaseClient):
             config=agent_config,
             aquadif_monitor=self.aquadif_monitor,
             interactive=self.interactive,
+            typed_questions=typed_questions,
         )
         self.graph, self.graph_metadata = create_bioinformatics_graph(
             **self._graph_options,

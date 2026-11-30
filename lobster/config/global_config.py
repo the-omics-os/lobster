@@ -322,6 +322,12 @@ class GlobalProviderConfig(ProviderConfigBase):
         "(None: off).",
     )
 
+    typed_questions: Optional[bool] = Field(
+        None,
+        description="Typed questions (the ask_user tool) for workspaces without "
+        "their own setting (None: on).",
+    )
+
     @field_validator("lamin_enabled", mode="before")
     @classmethod
     def _lamin_flag(cls, value):
@@ -447,6 +453,7 @@ class GlobalProviderConfig(ProviderConfigBase):
         self.ollama_cloud_default_model = None
         self.ollama_default_host = "http://localhost:11434"
         self.lamin_enabled = None
+        self.typed_questions = None
         self.model_context_windows = {}
         logger.info("Reset global config to defaults")
 

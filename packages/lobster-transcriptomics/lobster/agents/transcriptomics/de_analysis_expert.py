@@ -1303,7 +1303,7 @@ def de_analysis_expert(
 **New modality created**: '{pseudobulk_modality_name}'"""
 
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             response += "\n\nNext step: Use 'prepare_de_design' to set up statistical design for DE analysis."
 
@@ -1797,7 +1797,7 @@ def de_analysis_expert(
 
                 if save_result:
                     response += (
-                        f"\n**Saved to**: {results_path} & {save_path}"
+                        f"\n**Saved to**: {data_manager.shown_path(results_path)} & {data_manager.shown_path(save_path)}"
                         f"\n**New modality created**: '{de_modality_name}'"
                     )
 
@@ -1894,7 +1894,7 @@ def de_analysis_expert(
 **New modality created**: '{de_modality_name}'"""
 
                 if save_result:
-                    response += f"\n**Saved to**: {save_path}"
+                    response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
                 response += f"\n**Access detailed results**: adata.uns['{de_stats['de_results_key']}']\n"
 

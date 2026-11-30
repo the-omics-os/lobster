@@ -338,7 +338,7 @@ for i, j, _ in cross_reactive_pairs:
 
             response += f"\n**New modality created**: '{validated_name}'"
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             return response
 
@@ -505,7 +505,7 @@ for i, j, _ in cross_reactive_pairs:
 
             response += f"\n**New modality created**: '{corrected_name}'"
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             response += "\n\n**Affinity Platform Notes:**"
             response += "\n- Plate correction essential for multi-plate studies"
