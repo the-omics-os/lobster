@@ -1,6 +1,6 @@
 """The uv tool command init shows stays one line a user can paste.
 
-A real terminal walk (step 8.5) at 100 columns: the "Package installation
+A real terminal walk at 100 columns: the "Package installation
 needed" command broke onto a second line between "--with" and its package,
 so pasting it ran two commands. It also showed the absolute path of uv.
 """

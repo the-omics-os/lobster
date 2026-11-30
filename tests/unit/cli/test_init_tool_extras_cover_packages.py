@@ -1,6 +1,6 @@
 """Packages a tool extra already installs are not asked for again.
 
-A real terminal walk (step 8.5) of `lobster init --global --skip-extras` in a
+A real terminal walk of `lobster init --global --skip-extras` in a
 `uv tool install 'lobster-ai[anthropic,full]'` environment ended with
 "Install later: uv tool install --reinstall ... --with 'lobster-research>=1.3.0'
 --with 'lobster-transcriptomics>=1.3.0'", though `full` already installs both.

@@ -1,6 +1,6 @@
 """The classic wizard under uv tool offers Smart Standardization in its one command.
 
-A real terminal walk (step 8.5) of a classic project init in a
+A real terminal walk of a classic project init in a
 `uv tool install 'lobster-ai[anthropic]'` environment: without lobster-vector
 it printed "⚠ Smart Standardization backend ... not installed" and a separate
 `uv tool install 'lobster-ai[anthropic,vector-search]'` (wrapped mid-command),

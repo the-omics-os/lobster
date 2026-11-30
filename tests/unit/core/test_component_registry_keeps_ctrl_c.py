@@ -1,6 +1,6 @@
 """Loading agent packages leaves Ctrl-C to Python.
 
-A real terminal walk of the classic init wizard (step 8.5): after the package
+A real terminal walk of the classic init wizard: after the package
 table, Ctrl-C at every prompt did nothing. Listing the agents imports their
 modules; genomics imports statsmodels, which imports polars, and polars installs
 a SIGINT handler of its own in C, with SA_RESTART. A prompt blocked on input then

@@ -1,6 +1,6 @@
 """Translated list rows keep the column their English row lines up on.
 
-A real terminal walk (step 8.5) of the Chinese provider list showed the
+A real terminal walk of the Chinese provider list showed the
 Ollama row's "--" one column right of the others: "（本地）" is four wide
 characters, eight columns, and the padding after it was not shortened.
 """
