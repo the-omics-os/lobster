@@ -1827,11 +1827,12 @@ def _prompt_smart_standardization(
         )
         env_lines.append(f"OPENAI_API_KEY={existing_key}")
     else:
-        openai_key = Prompt.ask(
-            h("  [bold white]Enter your OpenAI API key[/bold white]"),
-            password=True,
+        openai_key = _key_answer(
+            Prompt.ask(
+                h("  [bold white]Enter your OpenAI API key[/bold white]"),
+                password=True,
+            )
         )
-        openai_key = openai_key.strip()
         if openai_key:
             env_lines.append(f"OPENAI_API_KEY={openai_key}")
             console.print(h("  [green]✓[/green] OpenAI API key configured"))
@@ -2670,16 +2671,29 @@ def _has_omics_os_account() -> bool:
     return False
 
 
+def _key_answer(answer: str) -> Optional[str]:
+    """The answer stripped; None when it holds esc or an arrow key.
+
+    A prompt takes such keys as characters: esc then enter answers "\x1b".
+    """
+    answer = answer.strip()
+    return answer if answer.isprintable() else None
+
+
 def _ask_required(prompt: str, empty: str, password: bool = True, **kwargs) -> str:
-    """Ask until the answer is not blank, saying ``empty`` after each blank one.
+    """Ask until the answer is a key, saying ``empty`` after each blank one.
 
     Ctrl-C still cancels the wizard.
     """
     while True:
-        answer = Prompt.ask(prompt, password=password, **kwargs)
-        if answer.strip():
+        answer = _key_answer(Prompt.ask(prompt, password=password, **kwargs))
+        if answer:
             return answer
-        console.print(empty)
+        console.print(
+            empty
+            if answer == ""
+            else h("[red]❌ The answer holds esc or an arrow key; type it again.[/red]")
+        )
 
 
 def _creates_project(func):
@@ -4599,12 +4613,15 @@ def init_impl(
         )
 
         if add_ncbi:
-            ncbi_key_val = Prompt.ask(
-                h("[bold white]Enter your NCBI API key[/bold white]"), password=True
+            ncbi_key_val = _key_answer(
+                Prompt.ask(
+                    h("[bold white]Enter your NCBI API key[/bold white]"),
+                    password=True,
+                )
             )
-            if ncbi_key_val.strip():
+            if ncbi_key_val:
                 env_lines.append("\n# NCBI API key for literature search")
-                env_lines.append(f"NCBI_API_KEY={ncbi_key_val.strip()}")
+                env_lines.append(f"NCBI_API_KEY={ncbi_key_val}")
                 console.print(h("[green]✓ NCBI API key configured[/green]"))
 
         # ================================================================== #

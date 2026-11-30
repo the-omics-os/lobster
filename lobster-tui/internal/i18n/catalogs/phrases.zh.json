@@ -2316,5 +2316,6 @@
   "Suggested terms:": "推荐的术语：",
   "open/close": "展开/收起",
   "Fill in this field to continue, or press esc to choose another provider.": "请填写此项后继续，或按 esc 选择其他模型服务。",
-  "Fill in this field to continue.": "请填写此项后继续。"
+  "Fill in this field to continue.": "请填写此项后继续。",
+  "[red]❌ The answer holds esc or an arrow key; type it again.[/red]": "[red]❌ 输入中含有 esc 或方向键；请重新输入。[/red]"
 }
