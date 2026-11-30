@@ -2410,8 +2410,10 @@ adata.var['lod_pass'] = below_lod_pct <= {{ max_below_lod_pct }}""",
         """Normalize affinity proteomics data across plates using bridge/reference samples.
 
         Bridge samples are run on every plate and used to compute plate-specific
-        normalization factors. For each plate, the correction factor per protein
-        is: global_bridge_median - plate_bridge_median (in log or linear space).
+        normalization factors. For each plate, the correction per protein is
+        global_bridge_median - plate_bridge_median, added, in log space (Olink
+        NPX, log2 intensities), and global_bridge_median / plate_bridge_median,
+        multiplied, in linear space.
 
         Args:
             modality_name: Name of the affinity proteomics modality
@@ -2485,24 +2487,27 @@ adata.var['lod_pass'] = below_lod_pct <= {{ max_below_lod_pct }}""",
 
                 if plate_bridge_mask.sum() == 0:
                     logger.warning(f"No bridge samples on plate '{plate}', skipping")
-                    plate_factors[str(plate)] = np.zeros(X.shape[1])
+                    plate_factors[str(plate)] = np.full(
+                        X.shape[1], 0.0 if is_log_space else 1.0
+                    )
                     continue
 
                 plate_bridge_medians = np.nanmedian(X[plate_bridge_mask, :], axis=0)
 
                 if is_log_space:
-                    # In log space: additive correction
+                    # In log space a plate effect is a shift: add the difference
                     factors = global_bridge_medians - plate_bridge_medians
-                else:
-                    # In linear space: multiplicative correction (as ratio)
-                    with np.errstate(divide="ignore", invalid="ignore"):
-                        factors = global_bridge_medians - plate_bridge_medians
                     factors = np.nan_to_num(factors, nan=0.0)
+                    X[plate_mask, :] = X[plate_mask, :] + factors
+                else:
+                    # In linear space a plate effect is a factor: multiply by the
+                    # ratio (1, no change, where a median is missing or zero)
+                    with np.errstate(divide="ignore", invalid="ignore"):
+                        factors = global_bridge_medians / plate_bridge_medians
+                    factors = np.where(np.isfinite(factors), factors, 1.0)
+                    X[plate_mask, :] = X[plate_mask, :] * factors
 
                 plate_factors[str(plate)] = factors
-
-                # Apply correction to all samples on this plate
-                X[plate_mask, :] = X[plate_mask, :] + factors
 
             # Remove bridge samples if requested
             if remove_bridges:
@@ -2548,7 +2553,7 @@ import numpy as np
 
 bridge_mask = adata.obs[{{ bridge_column | string | repr }}].astype(bool).values
 plates = adata.obs[{{ plate_column | string | repr }}].unique()
-X = adata.X.copy()
+X = adata.X.toarray() if hasattr(adata.X, "toarray") else adata.X.copy()
 
 global_bridge_medians = np.nanmedian(X[bridge_mask, :], axis=0)
 for plate in plates:
@@ -2556,15 +2561,28 @@ for plate in plates:
     plate_bridge = plate_mask & bridge_mask
     if plate_bridge.sum() > 0:
         plate_medians = np.nanmedian(X[plate_bridge, :], axis=0)
-        factors = global_bridge_medians - plate_medians
-        X[plate_mask, :] += factors
+{% if is_log_space %}
+        # Log space: a plate effect is a shift, so add the difference
+        factors = np.nan_to_num(global_bridge_medians - plate_medians, nan=0.0)
+        X[plate_mask, :] = X[plate_mask, :] + factors
+{% else %}
+        # Linear space: a plate effect is a factor, so multiply by the ratio
+        with np.errstate(divide="ignore", invalid="ignore"):
+            factors = global_bridge_medians / plate_medians
+        X[plate_mask, :] = X[plate_mask, :] * np.where(np.isfinite(factors), factors, 1.0)
+{% endif %}
+{% if remove_bridges %}
 
-adata.X = X""",
+adata = adata[~bridge_mask, :].copy()
+X = X[~bridge_mask, :]
+{% endif %}
+adata.X = X.astype(np.float32)""",
                 imports=["import numpy as np"],
                 parameters={
                     "bridge_column": bridge_column,
                     "plate_column": plate_column,
                     "remove_bridges": remove_bridges,
+                    "is_log_space": is_log_space,
                 },
                 parameter_schema={},
             )
@@ -2582,13 +2600,15 @@ adata.X = X""",
                 agent=agent_name,
             )
 
-            # Compute correction magnitude summary
-            all_factors = np.concatenate(list(plate_factors.values()))
-            median_correction = (
-                float(np.median(np.abs(all_factors[~np.isnan(all_factors)])))
-                if len(all_factors) > 0
-                else 0
-            )
+            # Correction size as a shift: the difference in log space, the log2
+            # of the ratio in linear space
+            def magnitude(factors):
+                shift = factors if is_log_space else np.log2(factors)
+                shift = shift[np.isfinite(shift)]
+                return float(np.median(np.abs(shift))) if shift.size else 0.0
+
+            unit = "log units" if is_log_space else "log2 fold change"
+            median_correction = magnitude(np.concatenate(list(plate_factors.values())))
 
             response = (
                 f"Successfully normalized '{modality_name}' using bridge samples!\n\n"
@@ -2597,20 +2617,19 @@ adata.X = X""",
             response += f"- Plates: {len(plates)}\n"
             response += f"- Bridge samples: {n_bridges}\n"
             response += f"- Correction space: {'log' if is_log_space else 'linear'}\n"
-            response += f"- Median correction magnitude: {median_correction:.3f}\n"
+            response += (
+                f"- Median correction magnitude: {median_correction:.3f} ({unit})\n"
+            )
             response += f"- Bridges removed from output: {remove_bridges}\n"
 
             if remove_bridges:
                 response += f"- Final samples: {adata_result.n_obs} (after removing {n_bridges} bridges)\n"
 
-            response += "\n**Per-Plate Factors (median absolute correction):**\n"
+            response += (
+                f"\n**Per-Plate Factors (median absolute correction, {unit}):**\n"
+            )
             for plate, factors in plate_factors.items():
-                plate_median = (
-                    float(np.median(np.abs(factors[~np.isnan(factors)])))
-                    if len(factors) > 0
-                    else 0
-                )
-                response += f"- Plate {plate}: {plate_median:.3f}\n"
+                response += f"- Plate {plate}: {magnitude(factors):.3f}\n"
 
             response += f"\n**New modality created:** '{result_name}'"
             if save_result:
