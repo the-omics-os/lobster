@@ -34,6 +34,11 @@
             "Profile",
             "production",
             "workspace config"
+          ],
+          [
+            "Typed questions",
+            "on",
+            "default; lobster mcp: always on"
           ]
         ]
       },
