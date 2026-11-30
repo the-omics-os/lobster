@@ -450,8 +450,10 @@ class TranscriptomicsAdapter(BaseAdapter):
             return adata
         except (HdfReadRefusal, InferenceRefused, ManagedPathError):
             raise
-        except Exception:
-            pass
+        except Exception as native:
+            # Every native failure becomes the fixed refusal below; keep only
+            # the type, since the message may carry file content or paths.
+            logger.debug("h5ad read failed (%s); refusing", type(native).__name__)
 
         # The alternative is excluded, not a verdict about the native failure.
         # Clear both native and caller-ambient chains on this new fixed refusal.
