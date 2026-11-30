@@ -1,6 +1,6 @@
 """Marking a cluster as debris keeps the label the user gave it.
 
-30 Nov 2026, live session: the user labelled cluster 7 "Doublets/Multiplets";
+In a live session, the user labelled cluster 7 "Doublets/Multiplets";
 the model then flagged it as debris and the saved file said "Debris" instead.
 What the user chose must be what is saved: the debris flag goes in is_debris,
 and only a cell without a label is labelled "Debris".

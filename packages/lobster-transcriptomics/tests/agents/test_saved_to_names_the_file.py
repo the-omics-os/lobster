@@ -1,6 +1,6 @@
 """The "Saved to" a tool reports is a path the user can open.
 
-30 Nov 2026, live session: mark_clusters_as_debris said "Saved to:
+In a live session, mark_clusters_as_debris said "Saved to:
 <name>.h5ad", the reply told the user "data/<name>.h5ad", and the file was in
 .lobster_workspace/data/. A real data manager in a project folder: the path the
 tool reports, read from the project folder, is the file it wrote.

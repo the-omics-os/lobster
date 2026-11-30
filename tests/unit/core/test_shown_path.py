@@ -1,6 +1,6 @@
 """The path shown for a saved file is where the user finds it.
 
-30 Nov 2026, live session: a tool said "Saved to: <name>.h5ad", the reply said
+In a live session, a tool said "Saved to: <name>.h5ad", the reply said
 "data/<name>.h5ad", and the file was in .lobster_workspace/data/. A path shown
 for a file Lobster wrote is relative to the folder the user works in (a
 project's folder for its .lobster_workspace), else absolute.

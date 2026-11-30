@@ -993,8 +993,8 @@ def test_data_files_without_a_workspace_is_invalid_context():
 # A project's workspace is its .lobster_workspace folder, but the user (and the
 # model, from the user's words) names files from the project folder: data/ is
 # the user's data, and a file Lobster saved is under .lobster_workspace/data/.
-# 30 Nov 2026, live session: data_files ["data/<the user's file>"] was looked
-# for inside .lobster_workspace and refused.
+# In a live session, data_files ["data/<the user's file>"] was looked for
+# inside .lobster_workspace and refused.
 
 
 def _project(tmp_path):
