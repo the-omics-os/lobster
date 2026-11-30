@@ -42,7 +42,7 @@ def test_the_supervisor_knows_what_the_catalog_records():
 
 
 def test_the_supervisor_hands_on_a_named_save_as_a_file_save():
-    # Round 3 (R3-1): the supervisor handed "load it and save it as pbmc_cp" on as
+    # The supervisor once handed "load it and save it as pbmc_cp" on as
     # "save it as a new modality with the name pbmc_cp"; only a load ran, and the
     # reply said the data was saved.
     dm = MagicMock()
@@ -57,7 +57,7 @@ def test_the_supervisor_hands_on_a_named_save_as_a_file_save():
 
 
 def test_a_refused_save_over_a_loaded_file_offers_no_way_around(tmp_path):
-    # Round 3 (R3-2): the reply offered to remove the modality and save over the
+    # A reply once offered to remove the modality and save over the
     # file after all; that is refused too.
     import anndata as ad
     import numpy as np

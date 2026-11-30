@@ -3495,7 +3495,7 @@ def test_a_named_save_by_data_expert_is_recorded_and_versioned(tmp_path):
     assert r["net"] == []
     for reply in (r["first"], r["second"], r["again"], r["copy"]):
         assert reply.startswith("## Saved Modality"), reply
-    # The reply says what the catalog did with this save (round 2, R2-2: it said
+    # The reply says what the catalog did with this save (a reply once said
     # "recorded" for a save the catalog had not recorded).
     assert (
         "**Catalog**: recorded as `data/pbmc_clustered.h5ad`, version 0000."
@@ -3523,7 +3523,7 @@ def test_a_named_save_by_data_expert_is_recorded_and_versioned(tmp_path):
 
 def test_a_named_save_into_a_named_instance_says_what_the_catalog_did(tmp_path):
     """The same replies when the workspace records into a LaminDB instance (S3 for
-    the users of round 2; a local instance here): its copies are found by bytes."""
+    a cloud user; a local instance here): its copies are found by bytes."""
     store = tmp_path / "store"
     store.mkdir()
     created = _run(
@@ -3630,8 +3630,8 @@ HANDOFF_SAVE = """
 
 
 def test_a_load_and_save_handoff_is_recorded(tmp_path):
-    """Round 4 of the LaminDB journey: "load X and save it as pbmc_qc" ended with
-    only a load. With the handoff's save_as the file is written and recorded."""
+    """A user's "load X and save it as pbmc_qc" ended with only a load. With the
+    handoff's save_as the file is written and recorded."""
     ws = tmp_path / "ws"
     ws.mkdir()
     env = {"WS": str(ws)}

@@ -106,7 +106,7 @@ def test_save_modality_is_a_utility_tool(save):
 
 
 def test_a_name_given_with_the_data_folder_is_not_put_in_a_second_one(dm, save):
-    # Round 2 (R2-2): "data/x.h5ad" was written to data/data/x.h5ad.
+    # "data/x.h5ad" was once written to data/data/x.h5ad.
     for filename in ("data/kept.h5ad", ".lobster_workspace/data/kept2"):
         reply = save.invoke({"modality_name": "pbmc_clustered", "filename": filename})
         assert reply.startswith("## Saved Modality"), reply
@@ -147,7 +147,7 @@ def test_the_file_a_modality_was_loaded_from_is_not_saved_over(
 
 
 def test_a_load_says_that_no_file_was_saved(dm, tmp_path):
-    # Round 2 (R2-1): "load it and save it as pbmc_sv" ran only load_modality,
+    # "load it and save it as pbmc_sv" once ran only load_modality,
     # and the reply said the data was saved.
     from lobster.services.data_management.modality_management_service import (
         ModalityManagementService,

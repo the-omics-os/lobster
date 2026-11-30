@@ -50,7 +50,7 @@ def test_a_named_save_goes_through_save_modality():
         "  → save_modality(modality_name, filename), never shell_execute or "
         "execute_custom_code: only this save is recorded in the LaminDB catalog"
     ) in prompt
-    # Round 2 (R2-1): a load under the asked name was reported as the save.
+    # A load under the asked name was once reported as the save.
     assert (
         '  → "load X and save it as Y": load_modality, then save_modality; loading '
         "under a name saves no file"
