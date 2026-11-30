@@ -124,6 +124,25 @@ def test_native_failure_has_no_raw_or_ambient_chain(monkeypatch, tmp_path, ambie
     assert caught.value.__cause__ is None
 
 
+def test_native_failure_leaves_a_debug_trace_without_its_message(
+    monkeypatch, tmp_path, caplog
+):
+    module = importlib.import_module("lobster.core.adapters.transcriptomics_adapter")
+
+    def fail(*args, **kwargs):
+        raise ValueError("synthetic_native_marker")
+
+    monkeypatch.setattr(module.anndata, "read_h5ad", fail)
+    caplog.set_level("DEBUG", logger=module.__name__)
+    with pytest.raises(refusal_type()):
+        TranscriptomicsAdapter("bulk")._load_h5_transcriptomics_data(
+            tmp_path / "absent.h5"
+        )
+    traces = [r.getMessage() for r in caplog.records if r.name == module.__name__]
+    assert any("ValueError" in line for line in traces), traces
+    assert not any("synthetic_native_marker" in line for line in traces), traces
+
+
 def test_real_repair_failure_does_not_enter_pandas(monkeypatch, tmp_path):
     path = tmp_path / "invalid_base.h5"
     data = ad.AnnData(np.array([[1, 2], [3, 4]], dtype=np.float32))
