@@ -220,3 +220,51 @@ def test_an_exit_inside_the_wizard_is_not_reported_as_a_failure(
             ui_mode="classic",
         )
     assert "Configuration failed" not in capsys.readouterr().out
+
+
+def test_esc_at_a_key_prompt_is_not_saved_as_the_key(home, monkeypatch, capsys):
+    """A real terminal walk: esc then enter at the hidden key prompt saved the
+    key "\\x1b" and went on. Esc there is now asked again; at the optional NCBI
+    key it adds no key."""
+    answers = iter(["\x1b", "\x1b[D", "sk-ant-synthetic-classic"])
+    asked = []
+
+    def ask(prompt, *args, default=None, **kwargs):
+        text = str(prompt)
+        if "Choose provider" in text:
+            return "2"
+        if "Claude API key" in text:
+            asked.append(text)
+            return next(answers)
+        if "NCBI API key" in text:
+            return "\x1b"
+        return default if default is not None else ""
+
+    monkeypatch.setattr("sys.stdin", type("TTY", (), {"isatty": lambda self: True})())
+    monkeypatch.setattr(init_commands.Prompt, "ask", ask)
+    monkeypatch.setattr(
+        init_commands.Confirm,
+        "ask",
+        lambda prompt, *a, default=False, **k: "NCBI" in str(prompt) or default,
+    )
+    monkeypatch.setattr(init_commands, "_ask_language", lambda **kwargs: None)
+    try:
+        init_commands.init_impl(
+            global_config=True,
+            force=False,
+            non_interactive=False,
+            skip_extras=True,
+            skip_ssl_test=True,
+            agents=None,
+            preset=None,
+            lamin=False,
+            ui_mode="classic",
+        )
+    except typer.Exit as done:
+        assert done.exit_code == 0, capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert len(asked) == 3, out
+    saved = (home / "credentials.env").read_text()
+    assert "ANTHROPIC_API_KEY=sk-ant-synthetic-classic" in saved
+    assert "\x1b" not in saved
+    assert "NCBI_API_KEY" not in saved
