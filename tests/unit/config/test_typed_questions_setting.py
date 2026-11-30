@@ -1,7 +1,7 @@
 """The typed-questions setting: whether the supervisor asks with ask_user.
 
-Kevin, 29 Nov: ask the user in the wizard whether they want the tool at all,
-since it costs tokens on every request. On (the default, also when unset) is
+The wizard asks the user whether they want the tool at all, since it costs
+tokens on every request. On (the default, also when unset) is
 today's behaviour. Off: no ask_user, get_dashboard_schema or
 get_question_reference, and the supervisor asks in plain text in its reply.
 """

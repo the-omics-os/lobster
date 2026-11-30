@@ -1,4 +1,4 @@
-"""`lobster init` asks whether to use typed questions (Kevin, 29 Nov: a.1).
+"""`lobster init` asks whether to use typed questions.
 
 Every init path writes the answer where the supervisor reads it:
 ``typed_questions`` in the workspace's provider_config.json or, with --global, in
