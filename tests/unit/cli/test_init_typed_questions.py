@@ -1,4 +1,4 @@
-"""`lobster init` asks whether to use typed questions (Kevin, 29 Nov: a.1).
+"""`lobster init` asks whether to use typed questions.
 
 Every init path writes the answer where the supervisor reads it:
 ``typed_questions`` in the workspace's provider_config.json or, with --global, in
@@ -7,6 +7,7 @@ providers.json. A run that did not ask leaves the setting as it was.
 
 import inspect
 import io
+import re
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -396,5 +397,7 @@ def test_every_place_that_offers_the_setting_says_mcp_keeps_them(project):
         CliRunner().invoke(app, ["init", "--help"]).stdout,
     ]
     for shown in helps:
-        flat = " ".join(shown.replace("│", " ").split())  # help wraps in a box
+        # Typer colours help when GITHUB_ACTIONS is set (CI): read the text only.
+        plain = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", shown)
+        flat = " ".join(plain.replace("│", " ").split())  # help wraps in a box
         assert "lobster mcp always keeps them" in flat, flat[-400:]
