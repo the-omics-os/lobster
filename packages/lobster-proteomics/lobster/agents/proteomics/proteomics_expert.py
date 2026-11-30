@@ -52,6 +52,7 @@ from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.services.analysis.proteomics_analysis_service import (
     ProteomicsAnalysisService,
 )
+from lobster.services.quality.intensity_space import space_line
 from lobster.services.quality.proteomics_preprocessing_service import (
     ProteomicsPreprocessingService,
 )
@@ -358,6 +359,7 @@ for i, j, _ in cross_reactive_pairs:
         plate_column: str = "plate_id",
         method: str = "combat",
         save_result: bool = True,
+        space: str = "auto",
     ) -> str:
         """
         Correct batch effects from plate layout in affinity proteomics data.
@@ -370,6 +372,8 @@ for i, j, _ in cross_reactive_pairs:
             plate_column: Column in obs containing plate identifiers
             method: Correction method ("combat", "median_centering")
             save_result: Whether to save the corrected modality
+            space: "auto" detects whether the values are log or linear; "log" or
+                "linear" states it when the detection reads them wrong
 
         Returns:
             str: Plate correction results
@@ -388,6 +392,7 @@ for i, j, _ in cross_reactive_pairs:
                     adata,
                     batch_key=plate_column,
                     method=method,
+                    space=space,
                 )
             )
 
@@ -485,6 +490,7 @@ for i, j, _ in cross_reactive_pairs:
                     "modality_name": modality_name,
                     "plate_column": plate_column,
                     "method": method,
+                    "space": space,
                 },
                 description="Corrected plate effects for affinity data",
                 ir=batch_ir,
@@ -495,6 +501,7 @@ for i, j, _ in cross_reactive_pairs:
             response += "**Plate Correction Results:**\n"
             response += f"- Method: {method}\n"
             response += f"- Plate column: {plate_column}\n"
+            response += "- " + space_line(batch_stats)
 
             if "n_batches_corrected" in batch_stats:
                 response += (

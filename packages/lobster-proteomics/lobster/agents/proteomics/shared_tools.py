@@ -25,6 +25,11 @@ from lobster.core.utils.dtype_guards import boolean_flag_mask
 from lobster.services.analysis.proteomics_analysis_service import (
     ProteomicsAnalysisService,
 )
+from lobster.services.quality.intensity_space import (
+    intensity_space,
+    space_line,
+    space_stats,
+)
 from lobster.services.quality.proteomics_preprocessing_service import (
     ProteomicsPreprocessingService,
 )
@@ -881,6 +886,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
         log_transform: bool = None,
         handle_missing: str = None,
         save_result: bool = True,
+        space: str = "auto",
     ) -> str:
         """
         Normalize proteomics data using platform-appropriate methods.
@@ -892,6 +898,8 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
             log_transform: Override log transformation setting
             handle_missing: Override imputation method (keep, impute_knn, impute_min)
             save_result: Whether to save the normalized modality
+            space: "auto" detects whether the values are log or linear; "log" or
+                "linear" states it when the detection reads them wrong
 
         Returns:
             str: Normalization report with processing details
@@ -942,6 +950,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
                     processed_adata,
                     method=norm_method,
                     log_transform=do_log,
+                    space=space,
                 )
             )
 
@@ -969,6 +978,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
                     "normalization_method": norm_method,
                     "log_transform": do_log,
                     "handle_missing": impute_method,
+                    "space": space,
                 },
                 description=f"Normalized {platform_config.display_name} data",
                 ir=norm_ir,
@@ -983,7 +993,8 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
             response += "**Normalization Settings:**\n"
             response += f"- Method: {norm_method}\n"
             response += f"- Log transformation: {do_log}\n"
-            response += f"- Missing value handling: {impute_method}\n\n"
+            response += f"- Missing value handling: {impute_method}\n"
+            response += space_line(norm_stats) + "\n"
 
             response += "**Processing Details:**\n"
             if combined_stats.get("imputation_applied", False):
@@ -1649,6 +1660,7 @@ adata = parser.parse({{ file_path | tojson }})""",
         method: str = "combat",
         reference_batch: str = "",
         save_result: bool = True,
+        space: str = "auto",
     ) -> str:
         """Correct batch effects in MS proteomics data using ComBat or median centering.
 
@@ -1661,6 +1673,8 @@ adata = parser.parse({{ file_path | tojson }})""",
             method: Correction method ("combat", "median_centering", "reference_based")
             reference_batch: Reference batch for reference_based method (empty for auto)
             save_result: Whether to save corrected modality
+            space: "auto" detects whether the values are log or linear; "log" or
+                "linear" states it when the detection reads them wrong
 
         Returns:
             str: Batch correction report with before/after metrics
@@ -1683,6 +1697,7 @@ adata = parser.parse({{ file_path | tojson }})""",
                     batch_key=batch_column,
                     method=method,
                     reference_batch=reference_batch or None,
+                    space=space,
                 )
             )
 
@@ -1707,6 +1722,7 @@ adata = parser.parse({{ file_path | tojson }})""",
                     "batch_column": batch_column,
                     "method": method,
                     "reference_batch": reference_batch,
+                    "space": space,
                 },
                 description=f"Corrected batch effects using {method}",
                 ir=batch_ir,
@@ -1716,6 +1732,7 @@ adata = parser.parse({{ file_path | tojson }})""",
             response = f"Successfully corrected batch effects in '{modality_name}'!\n\n"
             response += f"**Method:** {method}\n"
             response += f"**Batch column:** {batch_column}\n"
+            response += space_line(batch_stats)
 
             if "n_batches_corrected" in batch_stats:
                 response += (
@@ -1835,6 +1852,7 @@ adata = parser.parse({{ file_path | tojson }})""",
         protein_modality_name: str,
         method: str = "ratio",
         save_result: bool = True,
+        space: str = "auto",
     ) -> str:
         """Normalize PTM site abundances against total protein levels.
 
@@ -1845,8 +1863,11 @@ adata = parser.parse({{ file_path | tojson }})""",
         Args:
             ptm_modality_name: Name of the PTM site-level modality
             protein_modality_name: Name of the protein-level modality
-            method: "ratio" (log subtraction) or "regression" (residuals)
+            method: "ratio" (a subtraction on log values, a division on linear
+                values) or "regression" (residuals)
             save_result: Whether to save normalized modality
+            space: "auto" detects whether each input is log or linear; "log" or
+                "linear" states it for both when the detection reads them wrong
 
         Returns:
             str: Normalization report with matching statistics
@@ -1867,6 +1888,7 @@ adata = parser.parse({{ file_path | tojson }})""",
                     ptm_adata=ptm_adata,
                     protein_adata=protein_adata,
                     method=method,
+                    space=space,
                 )
             )
 
@@ -1890,6 +1912,7 @@ adata = parser.parse({{ file_path | tojson }})""",
                     "ptm_modality_name": ptm_modality_name,
                     "protein_modality_name": protein_modality_name,
                     "method": method,
+                    "space": space,
                 },
                 description=f"Normalized PTM sites against protein levels ({method})",
                 ir=norm_ir,
@@ -1900,6 +1923,7 @@ adata = parser.parse({{ file_path | tojson }})""",
             response += f"**PTM modality:** {ptm_modality_name}\n"
             response += f"**Protein modality:** {protein_modality_name}\n"
             response += f"**Method:** {method}\n"
+            response += space_line(norm_stats)
 
             if "n_matched_sites" in norm_stats:
                 response += f"**Matched sites:** {norm_stats['n_matched_sites']}\n"
@@ -2406,6 +2430,7 @@ adata.var['lod_pass'] = below_lod_pct <= {{ max_below_lod_pct }}""",
         plate_column: str = "plate_id",
         remove_bridges: bool = True,
         save_result: bool = True,
+        space: str = "auto",
     ) -> str:
         """Normalize affinity proteomics data across plates using bridge/reference samples.
 
@@ -2421,6 +2446,8 @@ adata.var['lod_pass'] = below_lod_pct <= {{ max_below_lod_pct }}""",
             plate_column: Column in obs containing plate identifiers
             remove_bridges: Remove bridge samples from final output (default True)
             save_result: Whether to save the normalized modality
+            space: "auto" detects whether the values are log or linear; "log" or
+                "linear" states it when the detection reads them wrong
 
         Returns:
             str: Normalization report with plate factors and correction statistics
@@ -2468,14 +2495,14 @@ adata.var['lod_pass'] = below_lod_pct <= {{ max_below_lod_pct }}""",
                     "Bridge normalization requires at least 2 plates."
                 )
 
-            # Detect if data is log-transformed (Olink NPX is log2, others may be linear)
-            platform = adata.uns.get("platform", "")
-            is_log_space = platform == "olink"  # Olink NPX is already log2
-            if not is_log_space:
-                # Check if data looks log-transformed (values in typical log range)
-                valid_vals = X[~np.isnan(X)]
-                if len(valid_vals) > 0 and np.median(valid_vals) < 30:
-                    is_log_space = True
+            # An unknown space is taken as log, the space of Olink NPX
+            verdict = intensity_space(adata, space)
+            is_log_space = verdict.space != "linear"
+            bridge_space = space_stats(
+                verdict,
+                "log" if is_log_space else "linear",
+                "difference" if is_log_space else "ratio",
+            )
 
             # Compute per-plate bridge medians for each protein
             plate_factors = {}
@@ -2594,6 +2621,7 @@ adata.X = X.astype(np.float32)""",
                     "bridge_column": bridge_column,
                     "plate_column": plate_column,
                     "remove_bridges": remove_bridges,
+                    "space": space,
                 },
                 description=f"Bridge normalization: {len(plates)} plates, {n_bridges} bridges",
                 ir=ir,
@@ -2617,6 +2645,7 @@ adata.X = X.astype(np.float32)""",
             response += f"- Plates: {len(plates)}\n"
             response += f"- Bridge samples: {n_bridges}\n"
             response += f"- Correction space: {'log' if is_log_space else 'linear'}\n"
+            response += "- " + space_line(bridge_space)
             response += (
                 f"- Median correction magnitude: {median_correction:.3f} ({unit})\n"
             )
