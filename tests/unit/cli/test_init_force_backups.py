@@ -35,7 +35,7 @@ def _backups(folder):
 def test_a_cancelled_go_wizard_leaves_no_backup(study, monkeypatch):
     _wizard(monkeypatch, {"cancelled": True})
 
-    assert _init_impl(study) == 0
+    assert _init_impl(study) == 1
 
     assert _backups(study) == []
     assert (study / ".env").read_bytes() == ENV
@@ -53,7 +53,7 @@ def test_a_cancelled_questionary_wizard_leaves_no_backup(study, monkeypatch):
         lambda *a, **k: asked.append(1) or {"cancelled": True},
     )
 
-    assert _init_impl(study, ui_mode="auto") == 0
+    assert _init_impl(study, ui_mode="auto") == 130  # questionary: only Ctrl-C
     assert asked == [1]
 
     assert _backups(study) == []
@@ -140,7 +140,7 @@ def test_a_backup_whose_file_is_gone_at_the_end_remains(study, monkeypatch):
         "lobster.ui.bridge.go_tui_bridge.run_init_wizard", cancelled_after_removing
     )
 
-    assert _init_impl(study) == 0
+    assert _init_impl(study) == 1
 
     [env_backup] = [n for n in _backups(study) if n.startswith(".env.")]
     assert (study / env_backup).read_bytes() == ENV
@@ -156,7 +156,7 @@ def test_a_ctrl_c_at_the_language_question_leaves_no_backup(study, monkeypatch):
     monkeypatch.setattr("lobster.ui.bridge.binary_finder.find_tui_binary", lambda: None)
     monkeypatch.setattr(init_commands, "_ask_language", interrupted)
 
-    assert _init_impl(study, ui_mode="auto") == 0
+    assert _init_impl(study, ui_mode="auto") == 130
 
     assert _backups(study) == []
 
