@@ -1419,8 +1419,6 @@ def _uv_tool_env_handoff(
     return; separate commands for the packages and extras would each drop what
     the other adds.
     """
-    import shlex
-
     from rich.prompt import Confirm
 
     from lobster.core.uv_tool_env import (
@@ -1442,7 +1440,8 @@ def _uv_tool_env_handoff(
         include_lamin=include_lamin,
     )
     cmd.insert(3, "--reinstall")
-    cmd_str = shlex.join(cmd)
+    # Plain "uv", as the "Install later" line below shows it.
+    cmd_str = command_line(["uv", *cmd[1:]])
 
     # Skip if the computed command wouldn't add anything new.
     existing_cmd = _build_uv_tool_init_command(None, None)
@@ -1481,7 +1480,7 @@ def _uv_tool_env_handoff(
             "[bold white]Package installation needed[/bold white]\n  Your Lobster is installed via [cyan]uv tool[/cyan], so packages must\n  be added through [cyan]uv tool install[/cyan] rather than pip.\n"
         )
     )
-    console.print(f"  {cmd_str}\n", markup=False)
+    console.print(f"  {cmd_str}\n", markup=False, soft_wrap=True)  # pastes whole
 
     if not confirm or Confirm.ask(h("  Run this now?"), default=True):
         console.print(h("[dim]  Running uv tool install...[/dim]"))
