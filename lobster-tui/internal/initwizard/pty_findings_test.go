@@ -3,6 +3,7 @@ package initwizard
 // Findings of the wizard walked in a real terminal (80x24 and 120x45).
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -305,5 +306,23 @@ func TestThePackagesHintSaysWhatEscDoes(t *testing.T) {
 	back := keys(m, "esc")
 	if back.done || back.step != stepModelSelect {
 		t.Errorf("esc on the package list: done %v, step %d", back.done, back.step)
+	}
+}
+
+// Ctrl-C and esc both cancel, but only Ctrl-C is an interrupt: lobster init
+// exits 130 for it and 1 for esc, as the CLI exit-code table says.
+func TestCtrlCIsAnInterruptAndEscIsNot(t *testing.T) {
+	m := NewWizardModel("lobster-dark", filepath.Join(t.TempDir(), "result.json"))
+	model, _ := m.Update(ctrlC)
+	if got := model.(WizardModel).result; !got.Cancelled || !got.Interrupted {
+		t.Errorf("Ctrl-C: cancelled %v, interrupted %v", got.Cancelled, got.Interrupted)
+	}
+	if out, _ := json.Marshal(model.(WizardModel).result); !strings.Contains(string(out), `"interrupted":true`) {
+		t.Errorf("Ctrl-C result JSON has no interrupted flag: %s", out)
+	}
+
+	esc := keys(NewWizardModel("lobster-dark", filepath.Join(t.TempDir(), "result.json")), "esc")
+	if !esc.result.Cancelled || esc.result.Interrupted {
+		t.Errorf("esc: cancelled %v, interrupted %v", esc.result.Cancelled, esc.result.Interrupted)
 	}
 }

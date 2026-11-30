@@ -268,3 +268,30 @@ def test_esc_at_a_key_prompt_is_not_saved_as_the_key(home, monkeypatch, capsys):
     assert "ANTHROPIC_API_KEY=sk-ant-synthetic-classic" in saved
     assert "\x1b" not in saved
     assert "NCBI_API_KEY" not in saved
+
+
+@pytest.mark.parametrize("stop,code", [(KeyboardInterrupt, 130), (EOFError, 1)])
+def test_ctrl_c_exits_130_and_ctrl_d_exits_1(home, monkeypatch, capsys, stop, code):
+    """Ctrl-C is an interrupt (130); Ctrl-D ends the input (1). Neither is 0, so
+    `lobster init && lobster chat` stops."""
+
+    def ask(prompt, *args, **kwargs):
+        raise stop
+
+    monkeypatch.setattr("sys.stdin", type("TTY", (), {"isatty": lambda self: True})())
+    monkeypatch.setattr(init_commands.Prompt, "ask", ask)
+    monkeypatch.setattr(init_commands, "_ask_language", lambda **kwargs: None)
+    with pytest.raises(typer.Exit) as done:
+        init_commands.init_impl(
+            global_config=True,
+            force=False,
+            non_interactive=False,
+            skip_extras=True,
+            skip_ssl_test=True,
+            agents=None,
+            preset=None,
+            lamin=False,
+            ui_mode="classic",
+        )
+    assert done.value.exit_code == code
+    assert "Configuration cancelled" in capsys.readouterr().out
