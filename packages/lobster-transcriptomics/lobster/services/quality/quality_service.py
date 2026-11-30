@@ -19,7 +19,13 @@ import plotly.graph_objects as go
 
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.core.utils.dtype_guards import boolean_flag_mask
-from lobster.utils.gene_annotation import ANNOTATE_QC_GENES_HELPER
+from lobster.utils.gene_annotation import (
+    ANNOTATE_QC_GENES_HELPER,
+    _detect_mt,
+    _detect_ribo,
+    count_matrix,
+    qc_gene_names,
+)
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -56,31 +62,14 @@ QC_COUNT_METRICS = ("total_counts", "mt_pct", "ribo_pct", "housekeeping_score")
 def _qc_count_metrics(adata, mt_mask_of, ribo_mask_of):
     """Count-based QC metrics from raw counts, never from normalized values.
 
-    The counts are the first that holds whole numbers of: X (only without
-    `uns["log1p"]`), `layers["counts"]`, `adata.raw` with its own genes (scanpy's
-    recipe often sets raw after log1p); else the totals an earlier step left in obs
+    The counts come from `count_matrix` (X without `uns["log1p"]`, `layers["counts"]`,
+    `adata.raw` with its own genes); else the totals an earlier step left in obs
     (`total_counts`, `pct_counts_mt`, `pct_counts_ribo`). A metric without a source is
-    NaN. `mt_mask_of` / `ribo_mask_of` map gene names to a boolean mask. Returns
-    (metrics, source); source is None when there are no counts at all.
+    NaN. `mt_mask_of` / `ribo_mask_of` map gene names and their var to a boolean mask.
+    Returns (metrics, source); source is None when there are no counts at all.
     """
-
-    def holds_counts(matrix):
-        # shortcut: checks the first 1e6 values; a matrix whose tail alone is non-integer passes
-        values = matrix.data if hasattr(matrix, "toarray") else np.asarray(matrix)
-        values = values.ravel()[:1_000_000]
-        return bool(np.all(np.mod(values, 1) == 0))
-
-    candidates = []
-    if "log1p" not in adata.uns:
-        candidates.append(("X", adata.X, adata.var_names))
-    if "counts" in adata.layers:
-        candidates.append(("layers['counts']", adata.layers["counts"], adata.var_names))
-    if adata.raw is not None:
-        candidates.append(("raw", adata.raw.X, adata.raw.var_names))
-    for source, matrix, names in candidates:
-        if holds_counts(matrix):
-            break
-    else:
+    source, matrix, var = count_matrix(adata)
+    if source is None:
         unknown = np.full(adata.n_obs, np.nan)
         obs = adata.obs
 
@@ -97,6 +86,7 @@ def _qc_count_metrics(adata, mt_mask_of, ribo_mask_of):
             "hb_counts": unknown,
         }
         return metrics, "obs" if "total_counts" in obs.columns else None
+    names = var.index
 
     def row_sum(mask):
         if not mask.any():
@@ -104,10 +94,13 @@ def _qc_count_metrics(adata, mt_mask_of, ribo_mask_of):
         return np.asarray(matrix[:, mask].sum(axis=1)).ravel()
 
     total_counts = np.asarray(matrix.sum(axis=1)).ravel()
-    mt_mask = np.asarray(mt_mask_of(names), dtype=bool)
-    ribo_mask = np.asarray(ribo_mask_of(names), dtype=bool)
-    hk_mask = np.isin(names, ["ACTB", "GAPDH", "MALAT1"])
-    hb_mask = np.asarray(names.str.startswith(("HBA", "HBB", "hba", "hbb")), dtype=bool)
+    mt_mask = np.asarray(mt_mask_of(names, var), dtype=bool)
+    ribo_mask = np.asarray(ribo_mask_of(names, var), dtype=bool)
+    symbols = np.array(qc_gene_names(names, var), dtype=str)
+    hk_mask = np.isin(symbols, ["ACTB", "GAPDH", "MALAT1"])
+    hb_mask = np.array(
+        [s.startswith(("HBA", "HBB", "hba", "hbb")) for s in symbols], dtype=bool
+    )
     metrics = {
         "total_counts": total_counts,
         # Add small epsilon to avoid division by zero
@@ -575,168 +568,15 @@ class QualityService:
             raise QualityError(f"Adaptive threshold calculation failed: {str(e)}")
 
     def _detect_mitochondrial_genes(self, adata: anndata.AnnData) -> np.ndarray:
-        """
-        Detect mitochondrial genes using multiple nomenclature patterns.
-
-        Tries patterns in order of specificity:
-        1. Human HGNC: MT-* (dash)
-        2. Mouse MGI: mt-* (lowercase)
-        3. Alternative: MT.* (dot delimiter)
-        4. Ensembl: ENSG00000198*, ENSG00000210* (known MT gene ID ranges)
-        5. Generic: contains "mito" or "mitochondr"
-
-        Scientific Note:
-        ----------------
-        Mitochondrial percentage is a critical QC metric for single-cell RNA-seq.
-        Dying cells leak cytoplasmic RNA, increasing relative MT content.
-        Standard thresholds: 15-20% MT for healthy cells, >50% indicates dying cells.
-
-        Args:
-            adata: AnnData object
-
-        Returns:
-            Boolean array indicating mitochondrial genes
-        """
-        var_names = adata.var_names.str
-
-        # Pattern 1: HGNC (MT-)
-        mt_mask = var_names.startswith("MT-")
-        n_found = mt_mask.sum()
-        if n_found > 0:
-            logger.debug(
-                f"Detected {n_found} mitochondrial genes using HGNC pattern (MT-)"
-            )
-            return mt_mask
-
-        # Pattern 2: Mouse (mt- lowercase)
-        mt_mask = var_names.lower().str.startswith("mt-")
-        n_found = mt_mask.sum()
-        if n_found > 0:
-            logger.debug(
-                f"Detected {n_found} mitochondrial genes using mouse pattern (mt-)"
-            )
-            return mt_mask
-
-        # Pattern 3: Alternative delimiter (MT.)
-        mt_mask = var_names.startswith("MT.")
-        n_found = mt_mask.sum()
-        if n_found > 0:
-            logger.debug(
-                f"Detected {n_found} mitochondrial genes using alternative pattern (MT.)"
-            )
-            return mt_mask
-
-        # Pattern 4: Ensembl IDs (known MT genome ranges)
-        # Human: ENSG00000198* (ENSG00000198888-ENSG00000198938)
-        # Also check ENSG00000210* range
-        ensembl_mt_prefixes = ["ENSG00000198", "ENSG00000210"]
-        mt_mask = var_names.startswith(tuple(ensembl_mt_prefixes))
-        n_found = mt_mask.sum()
-        if n_found > 0:
-            logger.debug(
-                f"Detected {n_found} mitochondrial genes using Ensembl ID pattern"
-            )
-            return mt_mask
-
-        # Pattern 5: Generic fallback (contains "mito")
-        mt_mask = var_names.lower().str.contains(
-            "mito|mitochondr", regex=True, na=False
-        )
-        n_found = mt_mask.sum()
-        if n_found > 0:
-            logger.warning(
-                f"Detected {n_found} mitochondrial genes using generic fallback pattern "
-                "(may include false positives)"
-            )
-            return mt_mask
-
-        # No MT genes found
-        logger.warning(
-            "No mitochondrial genes detected using any pattern. "
-            "Mitochondrial QC metrics will be 0.0% (may be inaccurate)."
-        )
-        return np.zeros(len(adata.var_names), dtype=bool)
+        """Mitochondrial genes by the shared 5-pattern cascade (lobster.utils.gene_annotation),
+        on the symbols when the index holds Ensembl ids."""
+        names = qc_gene_names(adata.var_names, getattr(adata, "var", None))
+        return _detect_mt(names)
 
     def _detect_ribosomal_genes(self, adata: anndata.AnnData) -> np.ndarray:
-        """
-        Detect ribosomal genes using multiple nomenclature patterns.
-
-        Tries patterns in order of specificity:
-        1. Human HGNC: RPS*, RPL* (uppercase)
-        2. Mouse MGI: Rps*, Rpl* (capitalized)
-        3. Generic: rps*, rpl* (lowercase)
-        4. Alternative: RP[SL]* (compact notation)
-        5. Fallback: contains "ribosom"
-
-        Scientific Note:
-        ----------------
-        High ribosomal content (>50%) may indicate:
-        - Metabolic stress
-        - Low-quality libraries
-        - Actively proliferating cells (context-dependent)
-
-        Args:
-            adata: AnnData object
-
-        Returns:
-            Boolean array indicating ribosomal genes
-        """
-        var_names = adata.var_names.str
-
-        # Pattern 1: HGNC (RPS*, RPL*)
-        ribo_mask = var_names.startswith("RPS") | var_names.startswith("RPL")
-        n_found = ribo_mask.sum()
-        if n_found > 0:
-            logger.debug(
-                f"Detected {n_found} ribosomal genes using HGNC pattern (RPS/RPL)"
-            )
-            return ribo_mask
-
-        # Pattern 2: Mouse (Rps*, Rpl* - capitalized)
-        ribo_mask = var_names.startswith("Rps") | var_names.startswith("Rpl")
-        n_found = ribo_mask.sum()
-        if n_found > 0:
-            logger.debug(
-                f"Detected {n_found} ribosomal genes using mouse pattern (Rps/Rpl)"
-            )
-            return ribo_mask
-
-        # Pattern 3: Generic lowercase (rps*, rpl*)
-        ribo_mask = var_names.lower().str.startswith(
-            "rps"
-        ) | var_names.lower().str.startswith("rpl")
-        n_found = ribo_mask.sum()
-        if n_found > 0:
-            logger.debug(
-                f"Detected {n_found} ribosomal genes using lowercase pattern (rps/rpl)"
-            )
-            return ribo_mask
-
-        # Pattern 4: Compact notation (RP[SL]*)
-        ribo_mask = var_names.match(r"^RP[SL]\d+", na=False)
-        n_found = ribo_mask.sum()
-        if n_found > 0:
-            logger.debug(
-                f"Detected {n_found} ribosomal genes using compact pattern (RP[SL])"
-            )
-            return ribo_mask
-
-        # Pattern 5: Generic fallback (contains "ribosom")
-        ribo_mask = var_names.lower().str.contains("ribosom", regex=False, na=False)
-        n_found = ribo_mask.sum()
-        if n_found > 0:
-            logger.warning(
-                f"Detected {n_found} ribosomal genes using generic fallback pattern "
-                "(may include false positives)"
-            )
-            return ribo_mask
-
-        # No ribosomal genes found
-        logger.warning(
-            "No ribosomal genes detected using any pattern. "
-            "Ribosomal QC metrics will be 0.0% (may be inaccurate)."
-        )
-        return np.zeros(len(adata.var_names), dtype=bool)
+        """Ribosomal genes by the shared 5-pattern cascade, as for mitochondrial genes."""
+        names = qc_gene_names(adata.var_names, getattr(adata, "var", None))
+        return _detect_ribo(names)
 
     def _calculate_qc_metrics_from_adata(self, adata: anndata.AnnData) -> pd.DataFrame:
         """
@@ -754,16 +594,20 @@ class QualityService:
 
         # Identify mitochondrial / ribosomal genes using the multi-pattern cascades,
         # on the genes of whichever matrix holds the counts
-        def mt_mask_of(names):
-            mask = self._detect_mitochondrial_genes(SimpleNamespace(var_names=names))
+        def mt_mask_of(names, var):
+            mask = self._detect_mitochondrial_genes(
+                SimpleNamespace(var_names=names, var=var)
+            )
             if not mask.any():
                 logger.warning(
                     "No mitochondrial genes found. Setting mitochondrial percentage to 0."
                 )
             return mask
 
-        def ribo_mask_of(names):
-            mask = self._detect_ribosomal_genes(SimpleNamespace(var_names=names))
+        def ribo_mask_of(names, var):
+            mask = self._detect_ribosomal_genes(
+                SimpleNamespace(var_names=names, var=var)
+            )
             if not mask.any():
                 logger.warning(
                     "No ribosomal genes found. Setting ribosomal percentage to 0."
@@ -776,9 +620,14 @@ class QualityService:
                 "Count-based QC metrics need raw counts; this modality is normalized "
                 f"(count source: {source})."
             )
-        elif not any(
-            gene in (adata.raw.var_names if source == "raw" else adata.var_names)
-            for gene in ("ACTB", "GAPDH", "MALAT1")
+        elif not set(("ACTB", "GAPDH", "MALAT1")) & set(
+            qc_gene_names(
+                *(
+                    (adata.raw.var_names, adata.raw.var)
+                    if source == "raw"
+                    else (adata.var_names, adata.var)
+                )
+            )
         ):
             logger.warning(
                 "No housekeeping genes found. Setting housekeeping score to 0."
@@ -1391,8 +1240,8 @@ class QualityService:
 # normalized values; without raw counts they are NaN.
 _qc, _qc_count_source = _qc_count_metrics(
     adata,
-    lambda names: _detect_mt(names.tolist()),
-    lambda names: _detect_ribo(names.tolist()),
+    lambda names, var: _detect_mt(qc_gene_names(names, var)),
+    lambda names, var: _detect_ribo(qc_gene_names(names, var)),
 )
 _total_counts = _qc['total_counts']
 _n_genes = np.asarray((adata.X > 0).sum(axis=1)).ravel()

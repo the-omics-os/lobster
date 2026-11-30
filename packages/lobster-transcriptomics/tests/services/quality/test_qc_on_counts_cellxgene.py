@@ -139,3 +139,23 @@ def test_the_qc_notebook_reads_the_same_genes():
         replay.obs["mt_pct"].to_numpy(), live.obs["mt_pct"].to_numpy(), rtol=1e-5
     )
     np.testing.assert_allclose(live.obs["mt_pct"].to_numpy(), _mito_pct(), rtol=1e-5)
+
+
+def test_log_normalized_values_without_a_mark_are_refused():
+    # log2(CPM + 1), as a CELLxGENE file stores X, with no uns["log1p"] and no .raw
+    adata = _cellxgene(with_counts=False)
+    counts = _counts()
+    adata.X = np.log2(counts / counts.sum(axis=1, keepdims=True) * 1e6 + 1)
+    del adata.uns["log1p"]
+    with pytest.raises(PreprocessingError, match="raw counts"):
+        PreprocessingService().filter_and_normalize_cells(adata, **FILTER)
+
+
+def test_non_integer_counts_are_filtered_as_they_are():
+    # Counts after ambient-RNA correction are not whole numbers; cell totals differ
+    adata = _cellxgene(with_counts=False)
+    scale = 1 + 0.5 * np.arange(adata.n_obs)[:, None]
+    adata.X = _counts() * scale + 0.3
+    del adata.uns["log1p"]
+    out, _, _ = PreprocessingService().filter_and_normalize_cells(adata, **FILTER)
+    assert list(out.obs_names) == [f"cell{i}" for i in range(HIGH_MITO, 8)]

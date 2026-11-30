@@ -109,12 +109,20 @@ def _diffs(out):
 
 
 def _tamper_step_a(notebook, tmp_path):
-    """A copy of the notebook whose first normalization uses another target sum."""
+    """A copy of the notebook whose first filter keeps half the cells.
+
+    The second filter works from the first one's raw counts, so the change that
+    reaches it is which cells the first one kept.
+    """
     cells = json.loads(notebook.read_text())
     for cell in cells["cells"]:
         source = "".join(cell["source"])
         if cell["cell_type"] == "code" and "normalize_total" in source:
-            cell["source"] = re.sub(r"target_sum=[0-9.e+]+", "target_sum=7", source)
+            cell["source"] = re.sub(
+                r"\['n_genes_by_counts'\] <= [0-9]+",
+                "['n_genes_by_counts'] <= 113",
+                source,
+            )
             break
     tampered = tmp_path / "tampered.ipynb"
     tampered.write_text(json.dumps(cells))

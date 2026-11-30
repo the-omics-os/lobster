@@ -95,3 +95,33 @@ def test_the_adapter_flags_the_same_genes_on_load():
     adata = TranscriptomicsAdapter("single_cell")._flag_special_genes(adata)
     assert {GENES[i] for i in _flagged(adata, "mt")} == MT
     assert {GENES[i] for i in _flagged(adata, "ribo")} == RIBO
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning")
+def test_a_stored_column_that_flags_no_gene_is_detected_again(annotate):
+    # A file saved before this fix carries var["mt"] with no gene flagged
+    ids = list(GENES)
+    adata = _adata(
+        ids, {"feature_name": [GENES[i] for i in ids], "mt": [False] * len(ids)}
+    )
+    annotate(adata)
+    assert {GENES[i] for i in _flagged(adata, "mt")} == MT
+
+
+def test_the_adapter_redoes_the_share_when_it_redoes_the_flags():
+    ids = list(GENES)
+    adata = _adata(
+        ids, {"feature_name": [GENES[i] for i in ids], "mt": [False] * len(ids)}
+    )
+    adata.obs["pct_counts_mt"] = 0.0
+    adata = TranscriptomicsAdapter("single_cell")._flag_special_genes(adata)
+    # X holds one count per gene and 5 of the 10 genes are mitochondrial
+    np.testing.assert_allclose(adata.obs["pct_counts_mt"].to_numpy(), 50.0)
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning")
+def test_rat_symbols_are_matched(annotate):
+    adata = _adata(["Mt-co1", "Mt-nd1", "Rpl3", "Actb"])
+    annotate(adata)
+    assert _flagged(adata, "mt") == {"Mt-co1", "Mt-nd1"}
+    assert _flagged(adata, "ribo") == {"Rpl3"}
