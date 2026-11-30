@@ -2455,7 +2455,7 @@ Please check:
                 else:
                     checks.append(
                         (
-                            f"Design factors",
+                            "Design factors",
                             f"FAIL - missing: {', '.join(missing_factors)}",
                         )
                     )

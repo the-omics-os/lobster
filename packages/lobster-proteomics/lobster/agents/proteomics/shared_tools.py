@@ -264,7 +264,7 @@ adata = ad.AnnData(df.select_dtypes(include='number').values.astype('float32'),
             missing_pct = np.isnan(X).sum() / X.size * 100 if X.size > 0 else 0
 
             response = f"Successfully imported generic expression matrix from '{Path(file_path).name}'!\n\n"
-            response += f"**Format:** Generic CSV/TSV matrix\n"
+            response += "**Format:** Generic CSV/TSV matrix\n"
             response += (
                 f"**Orientation:** {classification.orientation} (auto-detected)\n"
             )
@@ -1464,7 +1464,6 @@ adata, stats = parser.parse({{ file_path | tojson }})""",
             else:
                 # Single AnnData return
                 adata = result
-                stats = {}
                 ir = AnalysisStep(
                     operation="proteomics.import.parse_file",
                     tool_name="import_proteomics_data",
@@ -1897,7 +1896,7 @@ adata = parser.parse({{ file_path | tojson }})""",
                 agent=agent_name,
             )
 
-            response = f"Successfully normalized PTM sites against protein levels!\n\n"
+            response = "Successfully normalized PTM sites against protein levels!\n\n"
             response += f"**PTM modality:** {ptm_modality_name}\n"
             response += f"**Protein modality:** {protein_modality_name}\n"
             response += f"**Method:** {method}\n"
@@ -1961,7 +1960,6 @@ adata = parser.parse({{ file_path | tojson }})""",
 
             from lobster.services.data_access.proteomics_parsers import (
                 FileClassifier,
-                get_parser_for_file,
             )
 
             file_p = Path(file_path)
@@ -2068,7 +2066,6 @@ adata = parser.parse({{ file_path | tojson }})""",
                 adata, stats, _ = result
             else:
                 adata = result
-                stats = {}
 
             # Merge external sample metadata if provided
             metadata_merged = False
@@ -2432,7 +2429,6 @@ adata.var['lod_pass'] = below_lod_pct <= {{ max_below_lod_pct }}""",
             return f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
 
         try:
-            import pandas as pd
 
             # Validate required columns
             if bridge_column not in adata.obs.columns:
@@ -2506,11 +2502,6 @@ adata.var['lod_pass'] = below_lod_pct <= {{ max_below_lod_pct }}""",
                 plate_factors[str(plate)] = factors
 
                 # Apply correction to all samples on this plate
-                sample_mask = plate_mask & (
-                    ~bridge_mask
-                    if remove_bridges
-                    else np.ones_like(plate_mask, dtype=bool)
-                )
                 X[plate_mask, :] = X[plate_mask, :] + factors
 
             # Remove bridge samples if requested
