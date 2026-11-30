@@ -887,11 +887,8 @@ def _build_uv_tool_init_command(
                     "openai" if provider_name == "ollama-cloud" else provider_name
                 )
 
-    if include_vector_search:
-        try:
-            importlib.import_module("chromadb")
-        except ImportError:
-            extras.append("vector-search")
+    if include_vector_search and not _vector_search_ready():
+        extras.append("vector-search")
 
     if include_lamin and importlib.util.find_spec("lamindb_setup") is None:
         extras.append("lamin")
@@ -1011,6 +1008,17 @@ def _is_vector_search_backend_available() -> bool:
     return True
 
 
+def _vector_search_ready() -> bool:
+    """lobster-vector and chromadb are both importable."""
+    if not _is_vector_search_backend_available():
+        return False
+    try:
+        import chromadb  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
 def _print_vector_backend_unavailable() -> None:
     """Explain that Smart Standardization backend is unavailable in this install."""
     console.print(
@@ -1021,7 +1029,8 @@ def _print_vector_backend_unavailable() -> None:
     console.print(
         h(
             "  [dim]Install vector dependencies: {_vector_search_install_command}[/dim]"
-        ).format(_vector_search_install_command=_vector_search_install_command())
+        ).format(_vector_search_install_command=_vector_search_install_command()),
+        soft_wrap=True,  # a wrapped command breaks when pasted
     )
 
 
@@ -4718,20 +4727,16 @@ def init_impl(
         # (with --skip-extras: print it)
         if _in_uv_tool:
             _want_vector_search = False
-            if not skip_extras and _is_vector_search_backend_available():
-                try:
-                    import chromadb  # noqa: F401
-                except ImportError:
-                    _vs_choice = Prompt.ask(
-                        h(
-                            "\n  Include Smart Standardization (ontology matching, OpenAI embeddings)?"
-                        ),
-                        choices=["y", "n"],
-                        default="n",
-                    )
-                    _want_vector_search = _vs_choice == "y"
-            elif not skip_extras:
-                _print_vector_backend_unavailable()
+            # The vector-search extra joins the one reinstall below.
+            if not skip_extras and not _vector_search_ready():
+                _vs_choice = Prompt.ask(
+                    h(
+                        "\n  Include Smart Standardization (ontology matching, OpenAI embeddings)?"
+                    ),
+                    choices=["y", "n"],
+                    default="n",
+                )
+                _want_vector_search = _vs_choice == "y"
 
             _uv_tool_env_handoff(
                 provider_name=provider_name,
