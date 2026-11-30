@@ -113,7 +113,7 @@ class TestAnnotateQcGenesHelper:
     def test_exec_creates_callable(self):
         """exec'd string creates a callable annotate_qc_genes function."""
         ns = {}
-        exec(ANNOTATE_QC_GENES_HELPER, ns)
+        exec(ANNOTATE_QC_GENES_HELPER, ns)  # nosec B102 # runs the notebook helper
         assert callable(ns["annotate_qc_genes"])
 
     def test_exec_produces_same_results(self):
@@ -125,7 +125,7 @@ class TestAnnotateQcGenesHelper:
         # Run exec'd version
         adata_exec = _make_adata(["MT-CO1", "MT-ND1", "RPS2", "RPL10", "ACTB"])
         ns = {}
-        exec(ANNOTATE_QC_GENES_HELPER, ns)
+        exec(ANNOTATE_QC_GENES_HELPER, ns)  # nosec B102 # runs the notebook helper
         ns["annotate_qc_genes"](adata_exec)
 
         # Compare results
@@ -140,7 +140,7 @@ class TestAnnotateQcGenesHelper:
         """exec'd function handles mouse genes correctly."""
         adata = _make_adata(["mt-Co1", "Rps2", "Actb"])
         ns = {}
-        exec(ANNOTATE_QC_GENES_HELPER, ns)
+        exec(ANNOTATE_QC_GENES_HELPER, ns)  # nosec B102 # runs the notebook helper
         ns["annotate_qc_genes"](adata)
         assert adata.var["mt"].sum() == 1
         assert adata.var["ribo"].sum() == 1
@@ -149,6 +149,6 @@ class TestAnnotateQcGenesHelper:
         """exec'd function handles Ensembl IDs correctly."""
         adata = _make_adata(["ENSG00000198888", "ENSG00000000003"])
         ns = {}
-        exec(ANNOTATE_QC_GENES_HELPER, ns)
+        exec(ANNOTATE_QC_GENES_HELPER, ns)  # nosec B102 # runs the notebook helper
         ns["annotate_qc_genes"](adata)
         assert adata.var["mt"].sum() == 1

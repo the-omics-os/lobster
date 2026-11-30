@@ -2,7 +2,7 @@
 
 import hashlib
 import importlib
-import pickle
+import pickle  # nosec B403 # imported only to forbid pickle.loads in these tests
 from pathlib import Path
 from unittest.mock import Mock
 
