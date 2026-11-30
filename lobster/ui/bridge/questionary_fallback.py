@@ -60,6 +60,11 @@ _CUSTOM_OLLAMA_MODEL = "__custom_ollama_model__"
 # ---------------------------------------------------------------------------
 
 
+def _filled(answer: str):
+    """questionary ``validate``: a blank answer keeps the question open."""
+    return True if answer.strip() else h("Fill in this field to continue.")
+
+
 def _cancelled(result: dict) -> dict:
     result["cancelled"] = True
     return result
@@ -152,13 +157,10 @@ def run_questionary_init(
             from lobster.config.cloud_setup import OMICS_OS_AUTH_GUIDANCE
 
             print(OMICS_OS_AUTH_GUIDANCE)
-            key = questionary.password(h("Enter your Omics-OS API key:")).ask()
+            key = questionary.password(
+                h("Enter your Omics-OS API key:"), validate=_filled
+            ).ask()
             if key is None:
-                return _cancelled(result)
-            if not key.strip():
-                print(
-                    h("Omics-OS Cloud API key is required. ") + OMICS_OS_AUTH_GUIDANCE
-                )
                 return _cancelled(result)
             result["api_key"] = key.strip()
 
@@ -173,9 +175,9 @@ def run_questionary_init(
                     continue
                 prompt = h("Enter your {label}:").format(label=cred.label)
                 if cred.secret:
-                    value = questionary.password(prompt).ask()
+                    value = questionary.password(prompt, validate=_filled).ask()
                 else:
-                    value = questionary.text(prompt).ask()
+                    value = questionary.text(prompt, validate=_filled).ask()
                 if value is None:
                     return _cancelled(result)
                 # Map to result dict keys
