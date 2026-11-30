@@ -88,8 +88,11 @@ def test_the_save_is_logged_with_its_step(dm, save):
     assert ir["input_entities"] == ["pbmc_clustered"]
 
 
-@pytest.mark.parametrize("filename", ["/tmp/x.h5ad", "../x.h5ad", "a/../../x.h5ad", ""])
-def test_a_name_outside_the_data_folder_is_refused(dm, save, filename):
+@pytest.mark.parametrize(
+    "filename", ["{tmp}/x.h5ad", "../x.h5ad", "a/../../x.h5ad", ""]
+)
+def test_a_name_outside_the_data_folder_is_refused(dm, save, tmp_path, filename):
+    filename = filename.format(tmp=tmp_path)
     reply = save.invoke({"modality_name": "pbmc_clustered", "filename": filename})
     assert reply.startswith("Error"), reply
     assert not list(dm.data_dir.parent.parent.glob("**/x.h5ad"))
