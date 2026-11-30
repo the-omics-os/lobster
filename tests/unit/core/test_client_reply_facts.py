@@ -33,6 +33,11 @@ def _run_tools(client, root):
     handoff, save = uuid4(), uuid4()
     tracker.on_tool_start({"name": "handoff_to_data_expert_agent"}, "", run_id=handoff)
     tracker.on_tool_start({"name": "save_modality"}, "", run_id=save)
+    # the save reports itself through the data manager, as the service does
+    client.data_manager.reply_facts.add_save(
+        ".lobster_workspace/data/pbmc_hv.h5ad",
+        "**Catalog**: recorded as `.lobster_workspace/data/pbmc_hv.h5ad`, version 1.",
+    )
     tracker.on_tool_end(SAVE_REPLY.format(root=root), run_id=save)
     tracker.on_tool_end("Done: saved to data/pbmc_hv.h5ad.", run_id=handoff)
 

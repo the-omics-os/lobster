@@ -224,10 +224,12 @@ class ModalityManagementService:
 
     def save_target(self, filename: str) -> Tuple[Path, str]:
         """Where ``save_modality(name, filename)`` writes: the path, and the path as
-        the user sees it (``data/x.h5ad``). Raises ValueError like the save."""
+        the user finds it from the folder they work in (``data/x.h5ad``, or in a
+        project ``.lobster_workspace/data/x.h5ad``). Raises ValueError like the save."""
         relative = _data_folder_name(filename)
-        shown = (Path(self.data_manager.data_dir.name) / relative).as_posix()
-        return self.data_manager.data_dir / relative, shown
+        return self.data_manager.data_dir / relative, self.data_manager.shown_path(
+            relative
+        )
 
     def save_modality(
         self, modality_name: str, filename: str
@@ -262,7 +264,7 @@ class ModalityManagementService:
         relative = _data_folder_name(filename)
         loaded_as = self.data_manager.recorded_input(relative)
         if loaded_as is not None:
-            shown = (Path(self.data_manager.data_dir.name) / relative).as_posix()
+            shown = self.data_manager.shown_path(relative)
             raise RecordedInputError(
                 f"{shown} is the file this session loaded as modality "
                 f"'{loaded_as}'. Lobster never saves over a file this session loaded, "
@@ -281,6 +283,12 @@ class ModalityManagementService:
                 getattr(self.data_manager, "last_catalog_save", None),
             ),
         }
+        facts = getattr(self.data_manager, "reply_facts", None)
+        if facts is not None:
+            # The save reports itself, so a reply can be checked against it
+            facts.add_save(
+                self.data_manager.shown_path(path), catalog_line(stats["catalog"])
+            )
         ir = self._create_save_ir(modality_name=modality_name, filename=filename)
         return str(path), stats, ir
 

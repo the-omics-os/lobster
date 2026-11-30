@@ -28,11 +28,17 @@ INVENTED = (
 )
 
 
+CATALOG = "**Catalog**: recorded as `.lobster_workspace/data/pbmc_hv.h5ad`, version 1."
+
+
 def _facts(tmp_path, *outputs, user="Load data/pbmc.h5ad and save it as pbmc_hv."):
     facts = ReplyFacts(tmp_path)
     facts.start_turn(user)
     for name, text in outputs:
         facts.add_tool_output(name, text.format(root=tmp_path))
+        if name == "save_modality":
+            # the save behind the tool's reply reports itself, as the service does
+            facts.add_save(".lobster_workspace/data/pbmc_hv.h5ad", CATALOG)
     return facts
 
 
@@ -76,13 +82,15 @@ def test_the_reported_path_absolute_or_relative_is_not_corrected(tmp_path):
     assert facts.correction(f"Saved to {absolute}.") == ""
 
 
-def test_a_handoff_counts_only_what_lobster_added(tmp_path):
-    # The expert's own words in a handoff reply are not a tool's report.
+def test_a_handoff_reply_is_not_a_report_but_the_save_is(tmp_path):
+    # A handoff reply is the expert's own words; the save reports itself.
     facts = _facts(tmp_path, ("handoff_to_data_expert_agent", HANDOFF))
+    assert facts.correction("Saved to .lobster_workspace/data/pbmc_hv.h5ad.") != ""
+    facts.add_save(".lobster_workspace/data/pbmc_hv.h5ad", CATALOG)
+    assert facts.correction("Saved to .lobster_workspace/data/pbmc_hv.h5ad.") == ""
     assert "`.lobster_workspace/data/pbmc_hv.h5ad`" in facts.correction(
         "Saved to data/pbmc_hv.h5ad."
     )
-    assert facts.correction("Saved to .lobster_workspace/data/pbmc_hv.h5ad.") == ""
     assert "**Catalog**: recorded as" in facts.correction(INVENTED)
 
 

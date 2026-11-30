@@ -839,6 +839,10 @@ class DataManagerV2:
     multi-modal biological data with complete provenance tracking.
     """
 
+    # The session's reply check (lobster.core.governance.reply_facts), set by the
+    # client; saves report themselves to it.
+    reply_facts = None
+
     def __init__(
         self,
         default_backend: str = "h5ad",

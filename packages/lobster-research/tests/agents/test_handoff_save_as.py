@@ -235,3 +235,20 @@ def test_in_a_project_the_save_target_is_named_from_the_project_folder(project_d
     target, shown = ModalityManagementService(project_dm).save_target("pbmc_qc")
     assert target == project_dm.data_dir / "pbmc_qc.h5ad"
     assert shown == ".lobster_workspace/data/pbmc_qc.h5ad"
+
+
+def test_the_save_reports_itself_to_the_reply_check(project_dm):
+    from lobster.core.governance.reply_facts import ReplyFacts
+    from lobster.core.runtime.workspace import file_root
+
+    project_dm.reply_facts = ReplyFacts(file_root(project_dm.workspace_path))
+    _handoff(
+        project_dm,
+        [{"name": "load_modality", "args": LOAD}],
+        save_as="data/pbmc_qc.h5ad",
+    )
+    facts = project_dm.reply_facts
+    assert facts.correction("Saved to `.lobster_workspace/data/pbmc_qc.h5ad`.") == ""
+    note = facts.correction("Saved to `data/pbmc_qc.h5ad`.")
+    assert "The file is at `.lobster_workspace/data/pbmc_qc.h5ad`" in note
+    assert "**Catalog**:" in note
