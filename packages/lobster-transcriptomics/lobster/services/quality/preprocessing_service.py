@@ -15,12 +15,12 @@ import scipy.sparse as spr
 from plotly.subplots import make_subplots
 
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
-from lobster.utils.deviance import calculate_deviance
-from lobster.utils.gene_annotation import (
+from lobster.core.utils.gene_annotation import (
     ANNOTATE_QC_GENES_HELPER,
     annotate_qc_genes,
     qc_counts,
 )
+from lobster.utils.deviance import calculate_deviance
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)

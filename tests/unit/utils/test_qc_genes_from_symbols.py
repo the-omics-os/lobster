@@ -13,7 +13,10 @@ import pandas as pd
 import pytest
 
 from lobster.core.adapters.transcriptomics_adapter import TranscriptomicsAdapter
-from lobster.utils.gene_annotation import ANNOTATE_QC_GENES_HELPER, annotate_qc_genes
+from lobster.core.utils.gene_annotation import (
+    ANNOTATE_QC_GENES_HELPER,
+    annotate_qc_genes,
+)
 
 # Ensembl id -> symbol, as a public CELLxGENE file lists them
 GENES = {

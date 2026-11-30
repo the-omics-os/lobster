@@ -19,7 +19,7 @@ import plotly.graph_objects as go
 
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.core.utils.dtype_guards import boolean_flag_mask
-from lobster.utils.gene_annotation import (
+from lobster.core.utils.gene_annotation import (
     ANNOTATE_QC_GENES_HELPER,
     _detect_mt,
     _detect_ribo,
@@ -568,7 +568,7 @@ class QualityService:
             raise QualityError(f"Adaptive threshold calculation failed: {str(e)}")
 
     def _detect_mitochondrial_genes(self, adata: anndata.AnnData) -> np.ndarray:
-        """Mitochondrial genes by the shared 5-pattern cascade (lobster.utils.gene_annotation),
+        """Mitochondrial genes by the shared 5-pattern cascade (lobster.core.utils.gene_annotation),
         on the symbols when the index holds Ensembl ids."""
         names = qc_gene_names(adata.var_names, getattr(adata, "var", None))
         return _detect_mt(names)

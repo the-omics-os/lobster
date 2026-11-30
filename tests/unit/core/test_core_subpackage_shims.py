@@ -71,6 +71,11 @@ SHIM_PAIRS = [
         "lobster.core.runtime.data_manager",
         "DataManagerV2",
     ),
+    (
+        "lobster.utils.gene_annotation",
+        "lobster.core.utils.gene_annotation",
+        "ANNOTATE_QC_GENES_HELPER",
+    ),
 ]
 
 

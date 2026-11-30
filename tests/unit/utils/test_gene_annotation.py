@@ -10,9 +10,8 @@ import warnings
 import anndata
 import numpy as np
 import pandas as pd
-import pytest
 
-from lobster.utils.gene_annotation import (
+from lobster.core.utils.gene_annotation import (
     ANNOTATE_QC_GENES_HELPER,
     annotate_qc_genes,
 )
@@ -36,7 +35,7 @@ class TestAnnotateQcGenesRuntime:
         adata = _make_adata(["MT-CO1", "MT-ND1", "ACTB", "GAPDH"])
         annotate_qc_genes(adata)
         assert adata.var["mt"].sum() == 2
-        assert adata.var["mt"]["MT-CO1"] is True or adata.var["mt"]["MT-CO1"] == True
+        assert bool(adata.var["mt"]["MT-CO1"])
 
     def test_mouse_mt_genes(self):
         """Mouse mt- genes detected."""
@@ -94,7 +93,7 @@ class TestAnnotateQcGenesRuntime:
         adata.var.loc["ACTB", "mt"] = True
         annotate_qc_genes(adata)
         # Should still have the manually set value
-        assert adata.var.loc["ACTB", "mt"] == True
+        assert bool(adata.var.loc["ACTB", "mt"])
 
     def test_both_mt_and_ribo_annotated(self):
         """Both mt and ribo columns created in single call."""

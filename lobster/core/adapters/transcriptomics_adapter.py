@@ -20,13 +20,13 @@ from lobster.core.figures.errors import ManagedPathError
 from lobster.core.interfaces.validator import ValidationResult
 from lobster.core.schemas.transcriptomics import TranscriptomicsSchema
 from lobster.core.utils.dtype_guards import boolean_flag_mask
-from lobster.core.utils.h5ad_utils import repair_log1p_base, sanitize_value
-from lobster.utils.gene_annotation import (
+from lobster.core.utils.gene_annotation import (
     _detect_mt,
     _detect_ribo,
     count_matrix,
     qc_gene_names,
 )
+from lobster.core.utils.h5ad_utils import repair_log1p_base, sanitize_value
 
 logger = logging.getLogger(__name__)
 
