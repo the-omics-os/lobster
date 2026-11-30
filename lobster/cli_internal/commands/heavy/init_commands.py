@@ -2214,6 +2214,11 @@ class _Cancelled(typer.Exit):
     """The user cancelled the setup screens."""
 
 
+def _cancel_code(result: dict) -> int:
+    """130 for a Ctrl-C, 1 for any other cancel: never 0, so `init && chat` stops."""
+    return 130 if result.get("interrupted") else 1
+
+
 _KEY_FLAG_NAMES = (
     "anthropic_key",
     "bedrock_access_key",
@@ -4002,10 +4007,10 @@ def init_impl(
                                 model_catalog=model_catalog,
                             )
                         except KeyboardInterrupt:
-                            _tui_result = {"cancelled": True}
+                            _tui_result = {"cancelled": True, "interrupted": True}
                         if _tui_result.get("cancelled", False):
                             console.print(f"[yellow]{_cancelled_text()}[/yellow]")
-                            raise _Cancelled(0)
+                            raise _Cancelled(_cancel_code(_tui_result))
                         # An older lobster-tui ignores the question.
                         lamin_skipped = (
                             lamin is None and "lamin_enabled" not in _tui_result
@@ -4083,7 +4088,7 @@ def init_impl(
                         raise
                     except KeyboardInterrupt:  # files may already be written
                         console.print(_interrupted_text())
-                        raise typer.Exit(1)
+                        raise typer.Exit(130)
                     except Exception as _go_exc:
                         if ui_mode == "go":
                             console.print(
@@ -4122,7 +4127,7 @@ def init_impl(
                     _q_lang = _ask_language(use_questionary=True)
                 except KeyboardInterrupt:
                     console.print(f"[yellow]{_cancelled_text()}[/yellow]")
-                    raise _Cancelled(0)
+                    raise _Cancelled(130)
                 _q_result = run_questionary_init(
                     build_init_manifest(),
                     lamin_default=_lamin_default(lamin, global_config),
@@ -4140,8 +4145,9 @@ def init_impl(
                 if _q_lang:
                     _q_result["lang"] = _q_lang
                 if _q_result.get("cancelled", False):
+                    # questionary answers nothing only for Ctrl-C
                     console.print(f"[yellow]{_cancelled_text()}[/yellow]")
-                    raise _Cancelled(0)
+                    raise _Cancelled(130)
 
                 _ws_path = _resolve_workspace_or_exit(
                     create=not global_config, workspace=init_ws
@@ -4178,7 +4184,7 @@ def init_impl(
                 raise
             except KeyboardInterrupt:  # files may already be written
                 console.print(_interrupted_text())
-                raise typer.Exit(1)
+                raise typer.Exit(130)
             except ImportError:
                 # questionary not installed — fall through to classic Rich prompts silently
                 pass
@@ -4763,9 +4769,9 @@ def init_impl(
                 include_lamin=bool(lamin),
             )
 
-    except (KeyboardInterrupt, EOFError):  # Ctrl-C or Ctrl-D at a prompt
+    except (KeyboardInterrupt, EOFError) as stop:  # Ctrl-C or Ctrl-D at a prompt
         console.print(h("\n[yellow]⚠️  Configuration cancelled[/yellow]"))
-        raise typer.Exit(1)
+        raise typer.Exit(130 if isinstance(stop, KeyboardInterrupt) else 1)
     except typer.Exit:  # a step already said why it stopped
         raise
     except Exception as e:

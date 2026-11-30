@@ -416,13 +416,13 @@ def test_init_refuses_names_with_control_or_invisible_characters(dirs, bad):
 
 def test_a_cancelled_wizard_removes_what_this_call_made(dirs, monkeypatch):
     _wizard(monkeypatch, {"cancelled": True})
-    assert _init_impl(dirs / "new" / "study") == 0
+    assert _init_impl(dirs / "new" / "study") == 1
     assert not (dirs / "new" / "study").exists()
     assert (dirs / "new").is_dir() or not (dirs / "new").exists()
     existing = dirs / "kept"
     existing.mkdir()
     (existing / "mine.txt").write_text("x")
-    assert _init_impl(existing) == 0
+    assert _init_impl(existing) == 1
     assert (existing / "mine.txt").read_text() == "x"
     assert not (existing / ".lobster_workspace").exists()
 
@@ -432,7 +432,7 @@ def test_a_cancelled_wizard_leaves_an_existing_workspace_alone(dirs, monkeypatch
     (legacy / ".lobster_workspace" / "data").mkdir(parents=True)
     (legacy / ".lobster_workspace" / "data" / "a.csv").write_text("1")
     _wizard(monkeypatch, {"cancelled": True})
-    assert _init_impl(legacy) == 0
+    assert _init_impl(legacy) == 1
     assert (legacy / ".lobster_workspace" / "data" / "a.csv").read_text() == "1"
 
 

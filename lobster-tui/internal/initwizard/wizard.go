@@ -53,6 +53,7 @@ type WizardResult struct {
 	LaminEnabled                  *bool    `json:"lamin_enabled,omitempty"`   // nil: not asked
 	TypedQuestions                *bool    `json:"typed_questions,omitempty"` // nil: not asked
 	Cancelled                     bool     `json:"cancelled"`
+	Interrupted                   bool     `json:"interrupted,omitempty"` // cancelled by Ctrl-C
 	Lang                          string   `json:"lang,omitempty"`
 }
 
@@ -748,7 +749,10 @@ func (m WizardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			close(m.oauthCancel)
 			m.oauthWaiting = false
 		}
-		return m.cancel()
+		model, cmd := m.cancel()
+		stopped := model.(WizardModel)
+		stopped.result.Interrupted = true // lobster init exits 130, not 1
+		return stopped, cmd
 	}
 	switch m.step {
 	case stepLanguage:

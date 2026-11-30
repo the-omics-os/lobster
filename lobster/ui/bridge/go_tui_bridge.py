@@ -416,7 +416,7 @@ def run_init_wizard(
         from signal import SIGINT  # local: this path must not rely on a module import
 
         if proc.returncode in (130, -SIGINT):  # Ctrl+C, no result written
-            return {"cancelled": True}
+            return {"cancelled": True, "interrupted": True}
         if proc.returncode != 0:
             raise BridgeError(f"lobster-tui init failed (exit code {proc.returncode})")
         raise BridgeError("lobster-tui init returned empty output")
