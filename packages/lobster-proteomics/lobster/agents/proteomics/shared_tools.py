@@ -284,7 +284,7 @@ adata = ad.AnnData(df.select_dtypes(include='number').values.astype('float32'),
             )
 
             if save_result:
-                response += f"\n**Saved to:** {name}.h5ad"
+                response += f"\n**Saved to:** {data_manager.shown_path(name + '.h5ad')}"
 
             return response
 
@@ -858,7 +858,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
 
             response += f"\n**New modality created**: '{filtered_name}'"
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             analysis_results["details"]["filtering"] = response
             return response
@@ -1003,7 +1003,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
 
             response += f"\n**New modality created**: '{normalized_name}'"
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             analysis_results["details"]["normalization"] = response
             return response
@@ -1133,7 +1133,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
 
             response += f"\n**New modality created**: '{analyzed_name}'"
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             analysis_results["details"]["pattern_analysis"] = response
             return response
@@ -1229,7 +1229,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
 
             response += f"\n**New modality created**: '{imputed_name}'"
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             analysis_results["details"]["imputation"] = response
             return response
@@ -1322,7 +1322,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
 
             response += f"\n**New modality created**: '{result_name}'"
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             response += (
                 "\n\n**Next steps**: analyze_proteomics_patterns() for PCA/clustering"
@@ -1534,7 +1534,7 @@ adata = parser.parse({{ file_path | tojson }})""",
 
             response += f"\n**Modality created:** '{name}'"
             if save_result:
-                response += f"\n**Saved to:** {name}.h5ad"
+                response += f"\n**Saved to:** {data_manager.shown_path(save_path)}"
 
             return response
 
@@ -1629,7 +1629,7 @@ adata = parser.parse({{ file_path | tojson }})""",
 
             response += f"\n**Modality created:** '{name}'"
             if save_result:
-                response += f"\n**Saved to:** {name}.h5ad"
+                response += f"\n**Saved to:** {data_manager.shown_path(save_path)}"
 
             return response
 
@@ -1727,7 +1727,7 @@ adata = parser.parse({{ file_path | tojson }})""",
 
             response += f"\n**New modality created:** '{corrected_name}'"
             if save_result:
-                response += f"\n**Saved to:** {corrected_name}.h5ad"
+                response += f"\n**Saved to:** {data_manager.shown_path(save_path)}"
 
             return response
 
@@ -1813,7 +1813,7 @@ adata = parser.parse({{ file_path | tojson }})""",
 
             response += f"\n**New modality created:** '{rollup_name}'"
             if save_result:
-                response += f"\n**Saved to:** {rollup_name}.h5ad"
+                response += f"\n**Saved to:** {data_manager.shown_path(save_path)}"
 
             return response
 
@@ -1911,7 +1911,7 @@ adata = parser.parse({{ file_path | tojson }})""",
 
             response += f"\n**New modality created:** '{normalized_name}'"
             if save_result:
-                response += f"\n**Saved to:** {normalized_name}.h5ad"
+                response += f"\n**Saved to:** {data_manager.shown_path(save_path)}"
 
             return response
 
@@ -2169,7 +2169,7 @@ adata, stats = parser.parse({{{{ file_path | tojson }}}})""",
 
             response += f"\n**Modality created:** '{name}'"
             if save_result:
-                response += f"\n**Saved to:** {name}.h5ad"
+                response += f"\n**Saved to:** {data_manager.shown_path(save_path)}"
 
             return response
 
@@ -2623,7 +2623,7 @@ adata.X = X""",
 
             response += f"\n**New modality created:** '{result_name}'"
             if save_result:
-                response += f"\n**Saved to:** {result_name}.h5ad"
+                response += f"\n**Saved to:** {data_manager.shown_path(save_path)}"
 
             analysis_results["details"]["bridge_normalization"] = response
             return response

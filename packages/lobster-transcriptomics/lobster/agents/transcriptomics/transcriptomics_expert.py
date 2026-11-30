@@ -519,7 +519,7 @@ def transcriptomics_expert(
             response += f"\n\n**New modality created**: '{clustered_modality_name}'"
 
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             # Add multi-resolution guidance if applicable
             if clustering_stats.get("n_resolutions", 1) > 1:
@@ -1079,7 +1079,9 @@ Please check:
             )
 
             if save_result:
-                response_parts.append(f"**Saved to**: {save_path}")
+                response_parts.append(
+                    f"**Saved to**: {data_manager.shown_path(save_path)}"
+                )
 
             warnings = marker_stats["statistic_warnings"]
             response_parts.append(
