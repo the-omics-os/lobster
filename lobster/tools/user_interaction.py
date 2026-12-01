@@ -38,6 +38,7 @@ from typing import (
 from langchain_core.tools import InjectedToolCallId, tool
 from pydantic import ValidationError
 
+from lobster.core.runtime.workspace import file_root
 from lobster.services.interaction.component_schemas import (
     CHECKS,
     MAX_ATTEMPTS,
@@ -253,13 +254,18 @@ def create_ask_user_tool(
         data_manager: Records each question settled through the run API in
              the provenance (question, answer, comment verbatim, source as
              told, and the channel when the answer came through one).
-        workspace_path: The session workspace. ``context.data_files`` are
-             resolved inside it; without it, a question naming data files is
+        workspace_path: The session workspace. ``context.data_files`` and
+             the other files a question names are read from the folder the
+             user works in (``file_root``: a project's folder for its
+             .lobster_workspace); without it, a question naming data files is
              refused.
 
     Returns:
         A LangChain tool with AQUADIF UTILITY metadata.
     """
+    # The user, and the model from the user's words, name files from the
+    # project folder (data/ is theirs): read every named file from there.
+    files_root = None if workspace_path is None else file_root(workspace_path)
 
     @tool
     async def ask_user(
@@ -305,16 +311,14 @@ def create_ask_user_tool(
         # The id is minted here, inside the task, so a replay keeps it.
         decision_id = _decision_id(tool_call_id)
         notes: List[str] = []
-        built = _build_request(
-            question, context, decision_id, llm, workspace_path, notes
-        )
+        built = _build_request(question, context, decision_id, llm, files_root, notes)
         if isinstance(built, DecisionRequest):
             return {"request": built.to_wire(), "notes": notes}
         return {"problems": [problem.model_dump() for problem in built]}
 
     def judge_answer(request: Dict[str, Any], raw: Any) -> Dict[str, Any]:
         asked = DecisionRequest.model_validate(request)
-        outcome = _judge(asked, _from_envelope(asked, raw), workspace_path)
+        outcome = _judge(asked, _from_envelope(asked, raw), files_root)
         if isinstance(outcome, DecisionRequest):
             return {"reask": outcome.to_wire()}
         return {"result": outcome}
@@ -656,7 +660,7 @@ Rules:
   For a QC review whose exclusions must not empty a group, use each_option_kept
   with "minus" listing every QC option that takes an item out of its group:
   exclude and defer (a deferred item does not count toward its group).
-- data_files: the workspace files the decision is about, e.g. the data table.
+- data_files: the files the decision is about, e.g. the data table.
 - items_from: when a section's items are rows of a workspace CSV or TSV (a
   sample sheet, plate layout, channel map), name the columns instead of
   copying ids: "items_from": {"file", "id", "default", "details", "position",
@@ -754,7 +758,7 @@ item:    {"id", "label", "details", "warning", "unavailable",
          option or item that exists but can't be used (ruled out by a rule
          or by the data) stays in the list with "unavailable": "<reason>",
          so the user sees why; never drop it or mention it only in "details".
-data_files: workspace-relative paths of the files the decision is about
+data_files: project-relative paths of the files the decision is about
          (the originals, not a copy you built); if one changes before the
          user answers, they are asked again. Without it, every file in data/
          is watched.

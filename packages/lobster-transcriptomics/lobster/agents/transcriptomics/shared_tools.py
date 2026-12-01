@@ -641,7 +641,7 @@ Proceed with filtering and normalization for downstream analysis."""
             response += "\nThe min_cells_per_gene criterion counts genes; other criteria count observations. Counts overlap: do not sum them. Combined totals reflect the actual ordered filters. Null ribosomal failures mean the filter was disabled."
 
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             response += "\n\nNext recommended steps: " + (
                 "doublet detection, then clustering and cell type annotation."

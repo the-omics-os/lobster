@@ -575,7 +575,7 @@ class SampleConcatenator:
 
 Modality: '{modality_name}' ({adata.n_obs} cells x {adata.n_vars} genes)
 Adapter: {adapter_name}
-Saved to: {save_path}
+Saved to: {self.service.data_manager.shown_path(save_path)}
 Ready for single-cell analysis!"""
 
         except InferenceRefused:

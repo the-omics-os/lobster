@@ -991,12 +991,18 @@ The colors in this terminal [bold]exactly match[/bold] your UMAP plot colors for
 
         # Calculate coverage statistics
         total_cells = len(annotations)
-        unassigned_cells = len(annotations[annotations == "Unassigned"])
-        debris_cells = len(annotations[annotations == "Debris"])
+        # A debris cell may keep its label (mark_debris_clusters): is_debris counts.
+        if "is_debris" in adata.obs.columns:
+            debris = adata.obs["is_debris"].astype(bool)
+        else:
+            debris = annotations == "Debris"
+        unassigned = (annotations == "Unassigned") & ~debris
+        unassigned_cells = int(unassigned.sum())
+        debris_cells = int(debris.sum())
         annotated_cells = total_cells - unassigned_cells - debris_cells
 
         # Get unique cell types
-        unique_types = annotations[~annotations.isin(["Unassigned", "Debris"])].unique()
+        unique_types = annotations[~debris & ~unassigned].unique()
 
         validation_results = {
             "valid": True,
@@ -1148,7 +1154,11 @@ The colors in this terminal [bold]exactly match[/bold] your UMAP plot colors for
         if target_column not in adata_copy.obs:
             adata_copy.obs[target_column] = "Unassigned"
         debris_mask = adata_copy.obs[cluster_key].astype(str).isin(clusters)
-        adata_copy.obs.loc[debris_mask, target_column] = "Debris"
+        # A label already given (by the user or an earlier step) stays: the flag
+        # is is_debris. Only a cell without a label is labelled "Debris".
+        labels = adata_copy.obs[target_column]
+        unlabelled = labels.isna() | labels.astype(str).eq("Unassigned")
+        adata_copy.obs.loc[debris_mask & unlabelled, target_column] = "Debris"
         adata_copy.obs["is_debris"] = debris_mask.to_numpy()
         n_debris = int(debris_mask.sum())
         if remove_debris:
@@ -1172,7 +1182,10 @@ The colors in this terminal [bold]exactly match[/bold] your UMAP plot colors for
                 "    adata.obs[{{ target_column | repr }}] = 'Unassigned'\n"
                 "debris_mask = adata.obs[{{ cluster_key | repr }}].astype(str).isin("
                 "{{ debris_clusters | repr }})\n"
-                "adata.obs.loc[debris_mask, {{ target_column | repr }}] = 'Debris'\n"
+                "_labels = adata.obs[{{ target_column | repr }}]\n"
+                "_unlabelled = _labels.isna() | _labels.astype(str).eq('Unassigned')\n"
+                "adata.obs.loc[debris_mask & _unlabelled, {{ target_column | repr }}] = "
+                "'Debris'\n"
                 "adata.obs['is_debris'] = debris_mask.to_numpy()\n"
                 "{% if remove_debris %}"
                 "adata = adata[~debris_mask.to_numpy()].copy()\n"
