@@ -300,10 +300,9 @@ func (c *Component) HandleMsg(msg tea.Msg) (*biocomp.ComponentResult, tea.Cmd) {
 		return nil, cmd // still answering (a child's own cancel is ignored)
 	}
 	c.record(c.active, result.Data)
+	// once every section is answered, Hint says what to do next
 	if next := c.nextOpen(); next >= 0 {
 		c.active = next
-	} else {
-		c.message = "Every section is answered. Press ctrl+s to review and submit."
 	}
 	return nil, cmd
 }
