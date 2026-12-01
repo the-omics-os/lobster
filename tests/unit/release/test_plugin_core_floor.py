@@ -207,6 +207,26 @@ def test_a_module_taken_by_name_counts_and_the_plugins_own_do_not(tmp_path):
     ], missing
 
 
+def test_a_name_its_floor_module_lacks_counts(tmp_path):
+    code = tmp_path / "lobster" / "plugin_x"
+    code.mkdir(parents=True)
+    (code / "uses.py").write_text(
+        "from lobster.config.settings import get_settings, Settings\n"
+        "try:\n"
+        "    from lobster.config.settings import newer_name\n"
+        "except ImportError:\n"
+        "    newer_name = None\n"
+    )
+    floor = {module: None for module in _core_now()}
+    floor["lobster.config.settings"] = {"Settings"}
+
+    missing = _missing(tmp_path, floor)
+
+    assert [m.rsplit(" ", 1)[1] for m in missing] == [
+        "lobster.config.settings.get_settings"
+    ], missing
+
+
 def test_each_core_file_list_is_unchanged_and_matches_its_release():
     for name, digest in CORE_FILES_SHA256.items():
         lines = _listed(name)
