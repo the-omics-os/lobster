@@ -161,6 +161,22 @@ func TestAnsweringMovesToTheNextSectionAndSubmitsEverything(t *testing.T) {
 	}
 }
 
+// Once every section is answered, the instruction is the hint under the
+// screen; the dashboard does not print a second, differently worded one.
+func TestEveryAnsweredLeavesTheInstructionToTheHint(t *testing.T) {
+	c := newDashboard(t)
+	answerAll(t, c)
+	if statuses(c) != "done,done,done,done" {
+		t.Fatalf("not every section is answered: %s", statuses(c))
+	}
+	if got := c.Hint(); got != biocomp.HintDashboardDone {
+		t.Fatalf("hint = %q, want %q", got, biocomp.HintDashboardDone)
+	}
+	if view := plainView(c, 100, 40); strings.Contains(view, "Every section is answered") {
+		t.Fatalf("the dashboard repeats the hint:\n%s", view)
+	}
+}
+
 func TestChangingUpstreamMakesEveryDependentStale(t *testing.T) {
 	c := newDashboard(t)
 	answerAll(t, c)
