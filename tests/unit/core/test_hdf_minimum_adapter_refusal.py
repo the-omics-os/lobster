@@ -2,7 +2,7 @@
 
 import hashlib
 import importlib
-import pickle
+import pickle  # nosec B403 # imported only to forbid pickle.loads in these tests
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -122,6 +122,25 @@ def test_native_failure_has_no_raw_or_ambient_chain(monkeypatch, tmp_path, ambie
     assert type(caught.value) is refusal_type()
     assert caught.value.__context__ is None
     assert caught.value.__cause__ is None
+
+
+def test_native_failure_leaves_a_debug_trace_without_its_message(
+    monkeypatch, tmp_path, caplog
+):
+    module = importlib.import_module("lobster.core.adapters.transcriptomics_adapter")
+
+    def fail(*args, **kwargs):
+        raise ValueError("synthetic_native_marker")
+
+    monkeypatch.setattr(module.anndata, "read_h5ad", fail)
+    caplog.set_level("DEBUG", logger=module.__name__)
+    with pytest.raises(refusal_type()):
+        TranscriptomicsAdapter("bulk")._load_h5_transcriptomics_data(
+            tmp_path / "absent.h5"
+        )
+    traces = [r.getMessage() for r in caplog.records if r.name == module.__name__]
+    assert any("ValueError" in line for line in traces), traces
+    assert not any("synthetic_native_marker" in line for line in traces), traces
 
 
 def test_real_repair_failure_does_not_enter_pandas(monkeypatch, tmp_path):

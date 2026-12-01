@@ -19,6 +19,13 @@ from lobster.core.exceptions import HdfReadRefusal, InferenceRefused
 from lobster.core.figures.errors import ManagedPathError
 from lobster.core.interfaces.validator import ValidationResult
 from lobster.core.schemas.transcriptomics import TranscriptomicsSchema
+from lobster.core.utils.dtype_guards import boolean_flag_mask
+from lobster.core.utils.gene_annotation import (
+    _detect_mt,
+    _detect_ribo,
+    count_matrix,
+    qc_gene_names,
+)
 from lobster.core.utils.h5ad_utils import repair_log1p_base, sanitize_value
 
 logger = logging.getLogger(__name__)
@@ -443,8 +450,10 @@ class TranscriptomicsAdapter(BaseAdapter):
             return adata
         except (HdfReadRefusal, InferenceRefused, ManagedPathError):
             raise
-        except Exception:
-            pass
+        except Exception as native:
+            # Every native failure becomes the fixed refusal below; keep only
+            # the type, since the message may carry file content or paths.
+            logger.debug("h5ad read failed (%s); refusing", type(native).__name__)
 
         # The alternative is excluded, not a verdict about the native failure.
         # Clear both native and caller-ambient chains on this new fixed refusal.
@@ -646,8 +655,10 @@ class TranscriptomicsAdapter(BaseAdapter):
                     (adata.X > 0).sum(axis=1)
                 ).flatten()
 
-            if "total_counts" not in adata.obs.columns:
-                adata.obs["total_counts"] = np.array(adata.X.sum(axis=1)).flatten()
+            # Per-cell totals are sums of raw counts, never of normalized values
+            source, counts, _ = count_matrix(adata)
+            if "total_counts" not in adata.obs.columns and source is not None:
+                adata.obs["total_counts"] = np.asarray(counts.sum(axis=1)).ravel()
 
         # Calculate per-gene metrics
         if "n_cells_by_counts" not in adata.var.columns:
@@ -664,66 +675,36 @@ class TranscriptomicsAdapter(BaseAdapter):
         return adata
 
     def _flag_special_genes(self, adata: anndata.AnnData) -> anndata.AnnData:
-        """Flag mitochondrial and ribosomal genes."""
+        """Flag mitochondrial and ribosomal genes and, for single-cell data, their
+        share of each cell's raw counts (left out when there are no raw counts; done
+        again when the flags were)."""
+        names = qc_gene_names(adata.var_names, adata.var)
+        detected = set()
+        for kind, detect in (("mt", _detect_mt), ("ribo", _detect_ribo)):
+            # a stored column that flags no gene is detected again
+            if kind not in adata.var.columns or not adata.var[kind].isin([True]).any():
+                adata.var[kind] = detect(names)
+                detected.add(kind)
 
-        # Get gene symbols for pattern matching
-        gene_symbols = None
-        if "gene_symbol" in adata.var.columns:
-            gene_symbols = adata.var["gene_symbol"]
-        elif adata.var_names is not None:
-            gene_symbols = adata.var_names
-
-        if gene_symbols is not None:
-            # Flag mitochondrial genes
-            if "mt" not in adata.var.columns:
-                mt_genes = gene_symbols.str.startswith(("MT-", "mt-", "Mt-"), na=False)
-                adata.var["mt"] = mt_genes
-
-            # Flag ribosomal genes
-            if "ribo" not in adata.var.columns:
-                ribo_genes = gene_symbols.str.startswith(
-                    ("RPL", "RPS", "rpl", "rps"), na=False
-                )
-                adata.var["ribo"] = ribo_genes
-
-            # Calculate mitochondrial and ribosomal percentages for single-cell
-            if self.data_type == "single_cell":
-                if (
-                    "mt" in adata.var.columns
-                    and "pct_counts_mt" not in adata.obs.columns
-                ):
-                    adata.obs["pct_counts_mt"] = (
-                        (
-                            adata[:, adata.var["mt"]].X.sum(axis=1)
-                            / adata.X.sum(axis=1)
-                            * 100
-                        ).A1
-                        if hasattr(adata.X, "A1")
-                        else (
-                            adata[:, adata.var["mt"]].X.sum(axis=1)
-                            / adata.X.sum(axis=1)
-                            * 100
-                        )
-                    )
-
-                if (
-                    "ribo" in adata.var.columns
-                    and "pct_counts_ribo" not in adata.obs.columns
-                ):
-                    adata.obs["pct_counts_ribo"] = (
-                        (
-                            adata[:, adata.var["ribo"]].X.sum(axis=1)
-                            / adata.X.sum(axis=1)
-                            * 100
-                        ).A1
-                        if hasattr(adata.X, "A1")
-                        else (
-                            adata[:, adata.var["ribo"]].X.sum(axis=1)
-                            / adata.X.sum(axis=1)
-                            * 100
-                        )
-                    )
-
+        if self.data_type != "single_cell":
+            return adata
+        source, counts, var = count_matrix(adata)
+        if source is None:
+            return adata
+        totals = np.asarray(counts.sum(axis=1)).ravel()
+        for kind, detect in (("mt", _detect_mt), ("ribo", _detect_ribo)):
+            column = f"pct_counts_{kind}"
+            if column in adata.obs.columns and kind not in detected:
+                continue
+            # raw keeps its own genes, so its flags come from its own names
+            if source == "raw":
+                mask = detect(qc_gene_names(var.index, var))
+            else:
+                mask = boolean_flag_mask(adata.var[kind]).to_numpy()
+            part = np.asarray(counts[:, mask].sum(axis=1)).ravel()
+            adata.obs[column] = np.divide(
+                part * 100, totals, out=np.zeros(adata.n_obs), where=totals != 0
+            )
         return adata
 
     def get_quality_metrics(self, adata: anndata.AnnData) -> Dict[str, Any]:

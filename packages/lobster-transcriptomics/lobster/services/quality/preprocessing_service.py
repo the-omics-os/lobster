@@ -15,8 +15,12 @@ import scipy.sparse as spr
 from plotly.subplots import make_subplots
 
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
+from lobster.core.utils.gene_annotation import (
+    ANNOTATE_QC_GENES_HELPER,
+    annotate_qc_genes,
+    qc_counts,
+)
 from lobster.utils.deviance import calculate_deviance
-from lobster.utils.gene_annotation import ANNOTATE_QC_GENES_HELPER, annotate_qc_genes
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -255,6 +259,9 @@ class PreprocessingService:
 # - Mitochondrial content: maximum {{ max_mito_percent }}%
 # - Ribosomal content: {% if max_ribo_percent is none %}disabled{% else %}maximum {{ max_ribo_percent }}%{% endif %}
 
+# Raw counts in X (from layers['counts'] or .raw when X is normalized)
+adata = qc_counts(adata)
+
 # QC metrics — same three calls, in the same order, as
 # PreprocessingService._calculate_qc_metrics
 sc.pp.calculate_qc_metrics(adata, percent_top=None, log1p=False, inplace=True)
@@ -365,8 +372,9 @@ print(f"Normalization complete (target_sum={ {{ target_sum | repr }} }, log1p tr
             logger.debug("Starting cell filtering and normalization")
             _validate_normalization_method(normalization_method)
 
-            # Create working copy
-            adata_processed = adata.copy()
+            # Working copy with raw counts in X: QC percentages and the normalization
+            # below need counts, never normalized values
+            adata_processed = qc_counts(adata)
             original_shape = adata_processed.shape
             logger.debug(
                 f"Input data shape: {original_shape[0]} cells × {original_shape[1]} genes"
