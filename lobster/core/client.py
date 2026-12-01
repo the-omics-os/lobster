@@ -38,7 +38,13 @@ _SPECIALIST_SUFFIXES = ("_expert", "_agent", "_assistant")
 
 def _with_truncation_note(content: Any) -> Any:
     """End a reply cut off at the output limit with the plain note."""
-    note = truncation_note()
+    return _with_note(content, truncation_note())
+
+
+def _with_note(content: Any, note: str) -> Any:
+    """End a reply, plain or with reasoning, with a note."""
+    if not note:
+        return content
     if isinstance(content, dict):
         return {
             **content,
@@ -138,7 +144,9 @@ def _get_extraction_cache_manager():
     return _ExtractionCacheManager
 
 
+from lobster.core.governance.reply_facts import ReplyFacts
 from lobster.core.interfaces.base_client import BaseClient
+from lobster.core.runtime.workspace import file_root
 from lobster.core.workspace import resolve_workspace
 from lobster.utils.callbacks import TerminalCallbackHandler, TokenTrackingCallback
 
@@ -307,6 +315,12 @@ class AgentClient(BaseClient):
             provider_for_pricing=_active_provider,
         )
         self.callbacks.append(self.token_tracker)
+
+        # Catalog records and saved paths a reply names are checked against what
+        # tools reported; a save reports itself through the data manager.
+        self.reply_facts = ReplyFacts(file_root(self.workspace_path))
+        self.token_tracker.reply_facts = self.reply_facts
+        self.data_manager.reply_facts = self.reply_facts
 
         # AQUADIF runtime monitoring (opt-in, fail-open)
         # Constructed with empty tool_metadata_map; graph.py populates it after tool creation.
@@ -556,6 +570,7 @@ class AgentClient(BaseClient):
             self.token_tracker.handoff_returns is not None
         ):
             self.token_tracker.handoff_returns.clear()
+        self.reply_facts.start_turn(user_input)
 
         if stream:
             return self._stream_query(
@@ -1085,6 +1100,16 @@ class AgentClient(BaseClient):
                     "timestamp": datetime.now().isoformat(),
                 }
 
+            correction = self.reply_facts.correction(accumulated_text)
+            if correction:
+                accumulated_text += correction
+                yield {
+                    "type": "content_delta",
+                    "delta": correction,
+                    "source": "supervisor",
+                    "timestamp": datetime.now().isoformat(),
+                }
+
             # Persist assistant response for multi-turn context (parity with _run_query).
             # Without this, streaming chat mode loses conversation history.
             if accumulated_text:
@@ -1262,7 +1287,12 @@ class AgentClient(BaseClient):
                     if content:
                         if stopped_at_length(getattr(msg, "response_metadata", None)):
                             content = _with_truncation_note(content)
-                        return content
+                        text = (
+                            content.get("text", "")
+                            if isinstance(content, dict)
+                            else content
+                        )
+                        return _with_note(content, self.reply_facts.correction(text))
 
         return "No response generated."
 

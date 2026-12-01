@@ -935,6 +935,11 @@ class TokenTrackingCallback(BaseCallbackHandler):
         # Bound the buffer so a long session cannot grow it without limit.
         self.max_handoff_returns: int = 50
 
+        # Every tool's output goes to the reply check (AgentClient sets it). Tools
+        # nest (a handoff runs an expert's tools), so names are kept per run.
+        self.reply_facts = None
+        self._tool_names: Dict[Any, str] = {}
+
     # =================================================================
     # AGENT NAME DETECTION (Core Logic)
     # =================================================================
@@ -1159,6 +1164,8 @@ class TokenTrackingCallback(BaseCallbackHandler):
             serialized = {}
         tool_name = serialized.get("name", "unknown_tool")
         self.current_tool = tool_name
+        if self.reply_facts is not None:
+            self._tool_names[kwargs.get("run_id")] = tool_name
 
         # Detect agent handoffs (same pattern as TerminalCallbackHandler)
         if tool_name.startswith("handoff_to_"):
@@ -1215,6 +1222,16 @@ class TokenTrackingCallback(BaseCallbackHandler):
         finished_tool = self.current_tool
         self.current_tool = None
 
+        if self.reply_facts is not None:
+            try:
+                name = self._tool_names.pop(kwargs.get("run_id"), None)
+                text = getattr(output, "content", output)
+                self.reply_facts.add_tool_output(name or finished_tool or "", text)
+            except (
+                Exception
+            ):  # nosec B110 # The reply check must not interrupt tool completion.
+                pass
+
         if self.handoff_returns is not None and finished_tool:
             try:
                 if finished_tool.startswith("handoff_to_"):
@@ -1226,6 +1243,10 @@ class TokenTrackingCallback(BaseCallbackHandler):
                 Exception
             ):  # nosec B110 # Optional manifest capture must not interrupt tool completion.
                 pass  # Fail-open: capture never crashes a tool completion
+
+    def on_tool_error(self, error: BaseException, **kwargs) -> None:
+        """A tool that failed reported nothing."""
+        self._tool_names.pop(kwargs.get("run_id"), None)
 
     def on_llm_end(self, response: LLMResult, **kwargs) -> None:
         """

@@ -150,9 +150,7 @@ def test_an_expert_that_saved_is_not_saved_over(dm):
     reply = _handoff(dm, steps, save_as="data/pbmc_qc.h5ad")
     assert (dm.data_dir / "pbmc_qc.h5ad").is_file()
     assert "as asked" not in reply
-    saves = [
-        a for a in dm.provenance.activities if a.get("type") == "save_modality"
-    ]
+    saves = [a for a in dm.provenance.activities if a.get("type") == "save_modality"]
     assert len(saves) == 1
 
 
@@ -195,3 +193,62 @@ def test_without_save_as_nothing_extra_happens(dm):
     reply = _handoff(dm, [{"name": "load_modality", "args": LOAD}], save_as=None)
     assert not (dm.data_dir / "pbmc_qc.h5ad").exists()
     assert "Saved modality" not in reply and "Not saved" not in reply
+
+
+@pytest.fixture
+def project_dm(tmp_path):
+    """A project: the user works in my-study/, Lobster writes under
+    my-study/.lobster_workspace/."""
+    from lobster.core.runtime.data_manager import DataManagerV2
+
+    project = tmp_path / "my-study"
+    (project / "data").mkdir(parents=True)
+    raw = ad.AnnData(np.arange(12, dtype=np.float32).reshape(4, 3))
+    raw.write_h5ad(project / "data" / "pbmc_raw.h5ad")
+    manager = DataManagerV2(
+        workspace_path=project / ".lobster_workspace", auto_scan=False
+    )
+    manager.data_dir.mkdir(parents=True, exist_ok=True)
+    return manager
+
+
+def test_in_a_project_the_saved_path_is_named_from_the_project_folder(project_dm):
+    # data/pbmc_qc.h5ad would name the project's own data/ folder, where no
+    # file was written
+    reply = _handoff(
+        project_dm,
+        [{"name": "load_modality", "args": LOAD}],
+        save_as="data/pbmc_qc.h5ad",
+    )
+    assert (project_dm.data_dir / "pbmc_qc.h5ad").is_file(), reply
+    assert (
+        "Saved modality 'pbmc_qc' to .lobster_workspace/data/pbmc_qc.h5ad, as asked."
+        in reply
+    )
+
+
+def test_in_a_project_the_save_target_is_named_from_the_project_folder(project_dm):
+    from lobster.services.data_management.modality_management_service import (
+        ModalityManagementService,
+    )
+
+    target, shown = ModalityManagementService(project_dm).save_target("pbmc_qc")
+    assert target == project_dm.data_dir / "pbmc_qc.h5ad"
+    assert shown == ".lobster_workspace/data/pbmc_qc.h5ad"
+
+
+def test_the_save_reports_itself_to_the_reply_check(project_dm):
+    from lobster.core.governance.reply_facts import ReplyFacts
+    from lobster.core.runtime.workspace import file_root
+
+    project_dm.reply_facts = ReplyFacts(file_root(project_dm.workspace_path))
+    _handoff(
+        project_dm,
+        [{"name": "load_modality", "args": LOAD}],
+        save_as="data/pbmc_qc.h5ad",
+    )
+    facts = project_dm.reply_facts
+    assert facts.correction("Saved to `.lobster_workspace/data/pbmc_qc.h5ad`.") == ""
+    note = facts.correction("Saved to `data/pbmc_qc.h5ad`.")
+    assert "The file is at `.lobster_workspace/data/pbmc_qc.h5ad`" in note
+    assert "**Catalog**:" in note
