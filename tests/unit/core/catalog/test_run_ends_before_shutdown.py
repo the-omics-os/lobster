@@ -250,9 +250,7 @@ def test_a_run_lost_to_a_connect_slower_than_the_exit_budget_says_so(tmp_path):
     assert returncode == 0, output[-3000:]
     assert end is None
     text = " ".join(output.split())
-    assert "the catalog had not connected when Lobster exited" in text, output[
-        -3000:
-    ]
+    assert "the catalog had not connected when Lobster exited" in text, output[-3000:]
     assert "this run is not recorded" in text
 
 

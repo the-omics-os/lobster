@@ -59,9 +59,6 @@ from lobster.config.llm_factory import create_llm
 from lobster.config.settings import get_settings
 from lobster.core.exceptions import HdfReadRefusal, reraise_inference_refusal
 from lobster.core.runtime.data_manager import DataManagerV2, RecordedInputError
-from lobster.services.data_management.modality_management_service import (
-    catalog_line as _catalog_line,
-)
 from lobster.core.runtime.workspace import WORKSPACE_FOLDER_NAME
 from lobster.core.schemas.download_queue import DownloadStatus, ValidationStatus
 
@@ -69,6 +66,9 @@ from lobster.core.schemas.download_queue import DownloadStatus, ValidationStatus
 from lobster.services.data_access.geo.import_requirements import (
     ImportRequirement,
     ImportRequirementNotMet,
+)
+from lobster.services.data_management.modality_management_service import (
+    catalog_line as _catalog_line,
 )
 from lobster.services.execution.registry import (
     SDKDelegationError,
