@@ -305,8 +305,14 @@ def _init_impl(folder, **overrides):
     return exc.value.exit_code
 
 
-def test_cancelled_wizard_prints_setup_cancelled_exits_0_and_makes_no_project(
-    dirs, monkeypatch, capsys
+# A cancel exits non-zero, so `lobster init && lobster chat` stops there: 1 for
+# esc, 130 for Ctrl-C (an interrupt), as the CLI exit-code table says.
+@pytest.mark.parametrize(
+    "result,code",
+    [({"cancelled": True}, 1), ({"cancelled": True, "interrupted": True}, 130)],
+)
+def test_cancelled_wizard_prints_setup_cancelled_exits_non_zero_and_makes_no_project(
+    dirs, monkeypatch, capsys, result, code
 ):
     from rich.console import Console
 
@@ -314,8 +320,8 @@ def test_cancelled_wizard_prints_setup_cancelled_exits_0_and_makes_no_project(
 
     console = Console(width=200, record=True)
     monkeypatch.setattr(init_commands, "console", console)
-    _wizard(monkeypatch, {"cancelled": True})
-    assert _init_impl(dirs / "study") == 0
+    _wizard(monkeypatch, result)
+    assert _init_impl(dirs / "study") == code
     assert "Setup cancelled." in console.export_text()
     assert not (dirs / "study" / ".lobster_workspace" / "project.json").exists()
     assert not (dirs / "study" / ".env").exists()
@@ -410,13 +416,13 @@ def test_init_refuses_names_with_control_or_invisible_characters(dirs, bad):
 
 def test_a_cancelled_wizard_removes_what_this_call_made(dirs, monkeypatch):
     _wizard(monkeypatch, {"cancelled": True})
-    assert _init_impl(dirs / "new" / "study") == 0
+    assert _init_impl(dirs / "new" / "study") == 1
     assert not (dirs / "new" / "study").exists()
     assert (dirs / "new").is_dir() or not (dirs / "new").exists()
     existing = dirs / "kept"
     existing.mkdir()
     (existing / "mine.txt").write_text("x")
-    assert _init_impl(existing) == 0
+    assert _init_impl(existing) == 1
     assert (existing / "mine.txt").read_text() == "x"
     assert not (existing / ".lobster_workspace").exists()
 
@@ -426,7 +432,7 @@ def test_a_cancelled_wizard_leaves_an_existing_workspace_alone(dirs, monkeypatch
     (legacy / ".lobster_workspace" / "data").mkdir(parents=True)
     (legacy / ".lobster_workspace" / "data" / "a.csv").write_text("1")
     _wizard(monkeypatch, {"cancelled": True})
-    assert _init_impl(legacy) == 0
+    assert _init_impl(legacy) == 1
     assert (legacy / ".lobster_workspace" / "data" / "a.csv").read_text() == "1"
 
 
@@ -1381,3 +1387,20 @@ def test_a_preset_whose_experts_are_all_installed_is_kept_as_the_preset(
     assert f"{len(names)} of {len(names)} experts set" in " ".join(
         result.output.split()
     )
+
+
+def test_a_cancelled_questionary_wizard_exits_130(dirs, monkeypatch):
+    """questionary returns no answer only for Ctrl-C, so its cancel is an interrupt."""
+    from lobster.cli_internal.commands.heavy import init_commands
+
+    monkeypatch.setattr(
+        "sys.stdin", type("FakeTTY", (), {"isatty": lambda self: True})()
+    )
+    monkeypatch.setattr("lobster.ui.bridge.binary_finder.find_tui_binary", lambda: None)
+    monkeypatch.setattr(init_commands, "_ask_language", lambda **k: None)
+    monkeypatch.setattr(
+        "lobster.ui.bridge.questionary_fallback.run_questionary_init",
+        lambda *a, **k: {"cancelled": True},
+    )
+    assert _init_impl(dirs / "study", ui_mode="auto") == 130
+    assert not (dirs / "study" / ".lobster_workspace" / "project.json").exists()

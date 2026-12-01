@@ -24,7 +24,7 @@ func typedModel(t *testing.T, typed, lamin string) WizardModel {
 }
 
 func TestTypedQuestionsNotAskedWithoutEnv(t *testing.T) {
-	m := press(t, typedModel(t, "", ""), "n") // decline Smart Standardization
+	m := answer(t, typedModel(t, "", ""), "n") // decline Smart Standardization
 	if !m.done || m.result.TypedQuestions != nil {
 		t.Fatal("without LOBSTER_INIT_TYPED_QUESTIONS the wizard must finish with no answer")
 	}
@@ -35,7 +35,7 @@ func TestTypedQuestionsNotAskedWithoutEnv(t *testing.T) {
 }
 
 func TestTypedQuestionsFollowSmartStandardizationAndStartAtTheSavedAnswer(t *testing.T) {
-	m := press(t, typedModel(t, "1", ""), "n")
+	m := answer(t, typedModel(t, "1", ""), "n")
 	if m.done || m.optionalSub != subStepTypedQuestionsConfirm {
 		t.Fatal("the typed-questions question did not follow Smart Standardization")
 	}
@@ -53,15 +53,15 @@ func TestTypedQuestionsFollowSmartStandardizationAndStartAtTheSavedAnswer(t *tes
 }
 
 func TestTypedQuestionsSavedNoIsKept(t *testing.T) {
-	m := press(t, press(t, typedModel(t, "0", ""), "n"), "enter")
+	m := press(t, answer(t, typedModel(t, "0", ""), "n"), "enter")
 	if !m.done || m.result.TypedQuestions == nil || *m.result.TypedQuestions {
 		t.Fatal("Enter must keep the saved No")
 	}
 }
 
 func TestTypedQuestionsComeBeforeLaminAndEscGoesBack(t *testing.T) {
-	m := press(t, typedModel(t, "1", "0"), "n")
-	m = press(t, m, "n") // typed questions: No
+	m := answer(t, typedModel(t, "1", "0"), "n")
+	m = answer(t, m, "n") // typed questions: No
 	if m.done || m.optionalSub != subStepLaminConfirm {
 		t.Fatal("the LaminDB question must follow the typed-questions question")
 	}
@@ -73,14 +73,14 @@ func TestTypedQuestionsComeBeforeLaminAndEscGoesBack(t *testing.T) {
 	if m.optionalSub != subStepSmartStdConfirm || m.done {
 		t.Fatal("esc on typed questions must go back to Smart Standardization")
 	}
-	m = press(t, press(t, press(t, m, "n"), "y"), "enter")
+	m = press(t, answer(t, answer(t, m, "n"), "y"), "enter")
 	if !m.done || !*m.result.TypedQuestions || *m.result.LaminEnabled {
 		t.Fatalf("want typed questions Yes and LaminDB No, got %+v", m.result)
 	}
 }
 
 func TestLaminEscGoesBackToSmartStandardizationWhenTypedIsNotAsked(t *testing.T) {
-	m := press(t, press(t, typedModel(t, "", "0"), "n"), "esc")
+	m := press(t, answer(t, typedModel(t, "", "0"), "n"), "esc")
 	if m.optionalSub != subStepSmartStdConfirm || m.done {
 		t.Fatal("esc on the LaminDB question must go back to Smart Standardization")
 	}

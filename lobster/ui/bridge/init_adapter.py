@@ -269,33 +269,15 @@ def _write_provider_config(config_dict: Dict[str, Any], workspace_path: Path) ->
 
 def _write_global(config_dict: Dict[str, Any], env_lines: list[str]) -> None:
     """Write global provider config + credentials file."""
-    from lobster.cli_internal.commands.heavy.init_commands import _create_global_config
+    from lobster.cli_internal.commands.heavy.init_commands import (
+        _create_global_config,
+        _global_credentials,
+    )
 
     _create_global_config(config_dict)
     logger.info("Wrote global provider config")
 
-    # Extract credentials from env_lines and save securely
-    credentials: Dict[str, str] = {}
-    for line in env_lines:
-        if "=" in line and not line.startswith("#"):
-            key, _, value = line.partition("=")
-            key = key.strip()
-            if (
-                any(
-                    tok in key
-                    for tok in [
-                        "API_KEY",
-                        "ACCESS_KEY",
-                        "SECRET_KEY",
-                        "CLOUD_KEY",
-                        "CREDENTIAL",
-                    ]
-                )
-                # The Azure endpoint is half of the Azure credential pair.
-                or key == "AZURE_AI_ENDPOINT"
-                or key == "LOBSTER_EMBEDDING_PROVIDER"
-            ):
-                credentials[key] = value.strip()
+    credentials = _global_credentials(env_lines)
 
     if credentials:
         try:

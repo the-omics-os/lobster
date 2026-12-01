@@ -900,9 +900,11 @@ def test_classic_cancel_on_the_question_returns_to_the_providers(
     assert saved_provider(tmp_path) == "anthropic"
 
 
-@pytest.mark.parametrize("abort", [EOFError(), KeyboardInterrupt()])
-def test_classic_end_of_input_at_the_providers_cancels(monkeypatch, capsys, abort):
-    _, out = run_classic(monkeypatch, capsys, ["1", abort], exit_code=1)
+@pytest.mark.parametrize("abort,code", [(EOFError(), 1), (KeyboardInterrupt(), 130)])
+def test_classic_end_of_input_at_the_providers_cancels(
+    monkeypatch, capsys, abort, code
+):
+    _, out = run_classic(monkeypatch, capsys, ["1", abort], exit_code=code)
 
     assert "Configuration cancelled" in out
     assert "Configuration failed" not in out

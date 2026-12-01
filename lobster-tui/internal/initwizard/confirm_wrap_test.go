@@ -24,7 +24,7 @@ func assertFits(t *testing.T, view string, width int) {
 }
 
 func TestLaminQuestionWrapsToTheWindowWidth(t *testing.T) {
-	m := press(t, laminModel(t, "0"), "n")
+	m := answer(t, laminModel(t, "0"), "n")
 	model, _ := m.Update(tea.WindowSizeMsg{Width: 50, Height: 40})
 	m = model.(WizardModel)
 	if m.optionalSub != subStepLaminConfirm || m.done {
@@ -34,6 +34,6 @@ func TestLaminQuestionWrapsToTheWindowWidth(t *testing.T) {
 }
 
 func TestLaminQuestionWrapsBeforeAnyWindowSize(t *testing.T) {
-	m := press(t, laminModel(t, "0"), "n")
+	m := answer(t, laminModel(t, "0"), "n")
 	assertFits(t, m.View().Content, accessNoticeWidth)
 }

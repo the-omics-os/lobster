@@ -147,3 +147,19 @@ def test_global_questionary_wizard_writes_nothing_into_the_folder(
         )
     assert done.value.exit_code == 0
     assert sorted(p.name for p in run_folder.iterdir()) == []
+
+
+def test_the_global_note_wraps_at_words(monkeypatch, tmp_path):
+    """In an 80-column terminal the note broke inside a word ("expe" / "rts")."""
+    import io
+
+    from rich.console import Console
+
+    out = io.StringIO()
+    monkeypatch.setattr(init_commands, "console", Console(file=out, width=80))
+    init_commands._save_agent_config(
+        ["data_expert_agent"], tmp_path, global_config=True
+    )
+    lines = out.getvalue().splitlines()
+    assert lines and all(len(line) <= 80 for line in lines), lines
+    assert "no experts of its own" in " ".join(" ".join(lines).split())

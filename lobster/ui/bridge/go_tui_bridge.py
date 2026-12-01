@@ -257,13 +257,38 @@ class GoTUIBridge:
                 logger.debug("lobster-tui: %s", decoded)
 
 
+class _NotFromThread(logging.Filter):
+    """Drops the records one thread logs."""
+
+    def __init__(self, ident: int) -> None:
+        super().__init__()
+        self.ident = ident
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.thread != self.ident
+
+
 def _write_model_catalog(path: Path, model_catalog: Callable[[], dict]) -> None:
-    """Write model_catalog() to path in one step; on any failure write nothing."""
+    """Write model_catalog() to path in one step; on any failure write nothing.
+
+    It runs while the wizard owns the terminal, so what it logs is dropped: a
+    provider's warning (Ollama Cloud offline) printed over the wizard.
+    """
+    quiet = _NotFromThread(threading.get_ident())
+    handlers = [*logging.getLogger().handlers, *logging.getLogger("lobster").handlers]
+    for handler in handlers:
+        handler.addFilter(quiet)
     try:
         staged = path.with_suffix(".tmp")
         staged.write_text(json.dumps(model_catalog()), encoding="utf-8")
         os.replace(staged, path)  # the wizard never reads half a file
-    except Exception as error:  # the wizard keeps its own lists
+        error = None
+    except Exception as caught:  # the wizard keeps its own lists
+        error = caught
+    finally:
+        for handler in handlers:
+            handler.removeFilter(quiet)
+    if error is not None:
         logger.debug("init model catalog not written: %s", error)
 
 
@@ -391,7 +416,7 @@ def run_init_wizard(
         from signal import SIGINT  # local: this path must not rely on a module import
 
         if proc.returncode in (130, -SIGINT):  # Ctrl+C, no result written
-            return {"cancelled": True}
+            return {"cancelled": True, "interrupted": True}
         if proc.returncode != 0:
             raise BridgeError(f"lobster-tui init failed (exit code {proc.returncode})")
         raise BridgeError("lobster-tui init returned empty output")
