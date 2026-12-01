@@ -3356,11 +3356,19 @@ def test_ls_and_status_follow_lamin_use_and_clear(tmp_path):
         env_extra={**env, "SESSION": "session_workspace"},
         drop_enable=True,
     )
-    _run(  # a session in the instance, after `lamin use`
+    # `lamin use` in its own process, as on the command line: its check loads
+    # LaminDB, whose log handler would keep CliRunner's closed stream.
+    _run(
         "from typer.testing import CliRunner\n"
         "from lobster.cli_internal.commands.light.lamin_commands import lamin_app\n"
         "assert CliRunner().invoke(lamin_app, ['use', os.environ['SLUG'], '-w', "
-        "os.environ['WS']]).exit_code == 0\n" + textwrap.dedent(record),
+        "os.environ['WS']]).exit_code == 0\nemit(done=True)",
+        tmp_path,
+        env_extra=env,
+        drop_enable=True,
+    )
+    _run(  # a session in the instance, after `lamin use`
+        record,
         tmp_path,
         env_extra={**env, "SESSION": "session_instance"},
         drop_enable=True,
@@ -3426,3 +3434,218 @@ def test_an_instance_not_set_up_here_is_refused_by_ls_status_and_prune(tmp_path)
     for name, (exit_code, text) in r["out"].items():
         assert exit_code == 1, (name, text)
         assert "not set up on this machine" in text, (name, text)
+
+
+NAMED_SAVE = """
+    from pathlib import Path
+    from unittest.mock import MagicMock, patch
+    import anndata as ad, numpy as np
+    from lobster.core.catalog import factory
+    from lobster.core.runtime.data_manager import DataManagerV2
+
+    ws = Path(os.environ["WS"])
+    def adata(seed):
+        rng = np.random.default_rng(seed)
+        return ad.AnnData(rng.poisson(1.0, size=(30, 8)).astype(np.float32))
+
+    dm = DataManagerV2(workspace_path=ws)
+    catalog = factory.begin_session_run(dm, ws, "session_20260101_100000")
+    captured = {}
+    settings = MagicMock()
+    settings.get_agent_llm_params.return_value = {}
+    llm = MagicMock()
+    llm.with_config.return_value = llm
+    module = "lobster.agents.data_expert.data_expert"
+    with patch(module + ".get_settings", return_value=settings), patch(
+        module + ".create_llm", return_value=llm
+    ), patch(
+        module + ".create_react_agent",
+        side_effect=lambda **kw: captured.update(kw) or MagicMock(),
+    ):
+        from lobster.agents.data_expert.data_expert import data_expert
+        data_expert(data_manager=dm, workspace_path=ws)
+    save = {t.name: t for t in captured["tools"]}["save_modality"]
+    # "Save it as pbmc_clustered", then the same again after more work.
+    dm.store_modality("pbmc_clustered", adata(1), step_summary="first version")
+    first = save.invoke({"modality_name": "pbmc_clustered", "filename": "pbmc_clustered"})
+    dm.store_modality("pbmc_clustered", adata(2), step_summary="second version")
+    second = save.invoke({"modality_name": "pbmc_clustered", "filename": "pbmc_clustered.h5ad"})
+    # Nothing changed since: no new version. The same bytes under another name.
+    again = save.invoke({"modality_name": "pbmc_clustered", "filename": "data/pbmc_clustered.h5ad"})
+    copy = save.invoke({"modality_name": "pbmc_clustered", "filename": "copy.h5ad"})
+    catalog.close("completed")
+
+    os.environ["LAMIN_SETTINGS_DIR"] = str(ws / ".lamindb" / "settings")
+    import lamindb_setup as lns
+    slug = json.loads((ws / ".lamindb" / "lobster.json").read_text())["slug"]
+    lns.connect(slug, _write_settings=False)
+    import lamindb as ln
+    fam = list(ln.Artifact.filter(key="data/pbmc_clustered.h5ad").order_by("created_at"))
+    run = ln.Run.get(name="session_20260101_100000")
+    emit(first=first, second=second, again=again, copy=copy,
+         versions=[[a.version, a.is_latest, a._real_key] for a in fam],
+         outputs=sorted({a.key for a in run.output_artifacts.all()}))
+"""
+
+
+def test_a_named_save_by_data_expert_is_recorded_and_versioned(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    r = _run(NAMED_SAVE, tmp_path, env_extra={"WS": str(ws)})
+    assert r["net"] == []
+    for reply in (r["first"], r["second"], r["again"], r["copy"]):
+        assert reply.startswith("## Saved Modality"), reply
+    # The reply says what the catalog did with this save (a reply once said
+    # "recorded" for a save the catalog had not recorded).
+    assert (
+        "**Catalog**: recorded as `data/pbmc_clustered.h5ad`, version 0000."
+        in r["first"]
+    )
+    assert (
+        "**Catalog**: recorded as `data/pbmc_clustered.h5ad`, version 0001."
+        in r["second"]
+    )
+    assert (
+        "**Catalog**: `data/pbmc_clustered.h5ad` is unchanged since its recorded "
+        "version 0001, so no new version was made." in r["again"]
+    )
+    assert (
+        "**Catalog**: these bytes are already recorded as "
+        "`data/pbmc_clustered.h5ad`. The catalog keeps one record for the same "
+        "bytes, so `data/copy.h5ad` has no record of its own." in r["copy"]
+    )
+    assert r["versions"] == [
+        ["0000", False, ".lamindb/versions/data/pbmc_clustered.h5ad/v0000.h5ad"],
+        ["0001", True, None],
+    ]
+    assert r["outputs"] == ["data/pbmc_clustered.h5ad"]
+
+
+def test_a_named_save_into_a_named_instance_says_what_the_catalog_did(tmp_path):
+    """The same replies when the workspace records into a LaminDB instance (S3 for
+    a cloud user; a local instance here): its copies are found by bytes."""
+    store = tmp_path / "store"
+    store.mkdir()
+    created = _run(
+        """
+        import lamindb_setup as lns
+        lns.init(storage=os.environ["STORE"], name="shared")
+        emit(slug=lns.settings.instance.slug)
+        """,
+        tmp_path,
+        env_extra={"STORE": str(store)},
+    )
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    env = {"WS": str(ws), "SLUG": created["slug"]}
+    _run(
+        "from typer.testing import CliRunner\n"
+        "from lobster.cli_internal.commands.light.lamin_commands import lamin_app\n"
+        "cli = CliRunner()\n"
+        "assert cli.invoke(lamin_app, ['init', '-w', os.environ['WS']]).exit_code == 0\n"
+        "assert cli.invoke(lamin_app, ['use', os.environ['SLUG'], '-w', "
+        "os.environ['WS']]).exit_code == 0\nemit(done=True)",
+        tmp_path,
+        env_extra=env,
+        drop_enable=True,
+    )
+    script = NAMED_SAVE.split("    catalog.close(")[0] + (
+        "    catalog.close('completed')\n"
+        "    emit(mode=type(catalog).__name__, first=first, second=second, "
+        "again=again, copy=copy)\n"
+    )
+    r = _run(script, tmp_path, env_extra=env, drop_enable=True)
+    assert r["mode"] != "NullCatalog", r
+    assert "recorded as `data/pbmc_clustered.h5ad`, version" in r["first"], r
+    assert "recorded as `data/pbmc_clustered.h5ad`, version" in r["second"], r
+    assert "is unchanged since its recorded version" in r["again"], r
+    assert "these bytes are already recorded as `data/pbmc_clustered.h5ad`" in r["copy"]
+
+
+HANDOFF_SAVE = """
+    import asyncio
+    from pathlib import Path
+    from unittest.mock import MagicMock, patch
+    import anndata as ad, numpy as np
+    from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+    from langchain_core.messages import AIMessage
+    from langgraph.prebuilt import create_react_agent
+    from lobster.agents.graph import PLAN_LOADER, _create_agent_tool
+    from lobster.core.catalog import factory
+    from lobster.core.runtime.data_manager import DataManagerV2
+
+    class Fake(FakeMessagesListChatModel):
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+    ws = Path(os.environ["WS"])
+    dm = DataManagerV2(workspace_path=ws)
+    dm.data_dir.mkdir(parents=True, exist_ok=True)
+    ad.AnnData(np.arange(12, dtype=np.float32).reshape(4, 3)).write_h5ad(
+        dm.data_dir / "pbmc_raw.h5ad"
+    )
+    catalog = factory.begin_session_run(dm, ws, "session_20260101_210000")
+    captured = {}
+    settings = MagicMock()
+    settings.get_agent_llm_params.return_value = {}
+    llm = MagicMock()
+    llm.with_config.return_value = llm
+    module = "lobster.agents.data_expert.data_expert"
+    with patch(module + ".get_settings", return_value=settings), patch(
+        module + ".create_llm", return_value=llm
+    ), patch(
+        module + ".create_react_agent",
+        side_effect=lambda **kw: captured.update(kw) or MagicMock(),
+    ):
+        from lobster.agents.data_expert.data_expert import data_expert
+        data_expert(data_manager=dm, workspace_path=ws)
+    load = {t.name: t for t in captured["tools"]}["load_modality"]
+    expert = create_react_agent(
+        Fake(responses=[
+            AIMessage(content="", tool_calls=[{"name": "load_modality", "id": "l1", "args": {
+                "modality_name": "pbmc_qc", "file_path": "data/pbmc_raw.h5ad",
+                "adapter": "transcriptomics_single_cell"}}]),
+            AIMessage(content="Loaded the file as modality pbmc_qc."),
+        ]),
+        [load],
+    )
+    handoff = _create_agent_tool(
+        PLAN_LOADER, expert, "handoff_to_data_expert_agent", "d",
+        data_manager=dm, save_as=True,
+    )
+    reply = asyncio.run(handoff.ainvoke({
+        "task_description": "Load the file and save it as a modality named pbmc_qc.",
+        "save_as": "pbmc_qc",
+    }))
+    catalog.close("completed")
+
+    os.environ["LAMIN_SETTINGS_DIR"] = str(ws / ".lamindb" / "settings")
+    import lamindb_setup as lns
+    slug = json.loads((ws / ".lamindb" / "lobster.json").read_text())["slug"]
+    lns.connect(slug, _write_settings=False)
+    import lamindb as ln
+    keys = sorted(a.key for a in ln.Artifact.filter(key__startswith="data/"))
+    emit(reply=reply, keys=keys, mode=type(catalog).__name__)
+"""
+
+
+def test_a_load_and_save_handoff_is_recorded(tmp_path):
+    """A user's "load X and save it as pbmc_qc" ended with only a load. With the
+    handoff's save_as the file is written and recorded."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    env = {"WS": str(ws)}
+    _run(
+        "from typer.testing import CliRunner\n"
+        "from lobster.cli_internal.commands.light.lamin_commands import lamin_app\n"
+        "assert CliRunner().invoke(lamin_app, ['init', '-w', os.environ['WS']])"
+        ".exit_code == 0\nemit(done=True)",
+        tmp_path,
+        env_extra=env,
+        drop_enable=True,
+    )
+    r = _run(HANDOFF_SAVE, tmp_path, env_extra=env, drop_enable=True)
+    assert r["mode"] != "NullCatalog", r
+    assert "data/pbmc_qc.h5ad" in r["keys"], r
+    assert "Saved modality 'pbmc_qc' to data/pbmc_qc.h5ad, as asked." in r["reply"]
+    assert "recorded as `data/pbmc_qc.h5ad`" in r["reply"], r["reply"]

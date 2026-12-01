@@ -80,6 +80,7 @@ from lobster.core.catalog.layout import (  # noqa: F401 - the names callers use 
     catalog_layout,
     instance_name,
 )
+from lobster.core.catalog.notices import warn
 from lobster.core.catalog.port import (
     ArtifactRef,
     CatalogStatus,
@@ -304,16 +305,12 @@ class LaminCatalog:
 
         _log_to_stderr(lamindb_setup)
         self._setup = lamindb_setup
-        from lamindb_setup.core._settings_store import instance_settings_file
-
         owner, _, name = instance.rpartition("/")
         if owner and name:
-            if not instance_settings_file(name, owner).is_file():
+            problem = instance_problem(instance)
+            if problem is not None:
                 # Connecting would ask Lamin's servers where the instance is.
-                raise CatalogUnavailable(
-                    f"the LaminDB instance {instance} is not set up on this machine; "
-                    f"run `lamin connect {instance}` first"
-                )
+                raise CatalogUnavailable(problem)
             root = _stored_storage_root(owner, name)
             # Checked before connect, which reaches the storage first.
             problem = None if root is None else _remote_root_problem(instance, root)
@@ -1147,9 +1144,13 @@ class LaminCatalog:
                     run=False,
                 ).save()
             return record
-        except Exception:
+        except Exception as exc:
             logger.debug("Catalog: could not record the environment", exc_info=True)
-            self._warn_once("The environment of the run could not be recorded.")
+            # The type only: a message may carry a path or a key.
+            self._warn_once(
+                "The environment of the run could not be recorded (%s).",
+                type(exc).__name__,
+            )
             return None
 
     def _report(self, run: Any, report_path: Optional[Path]):
@@ -1199,9 +1200,11 @@ class LaminCatalog:
             except Exception:
                 snapshot.unlink(missing_ok=True)  # no copy without a record
                 raise
-        except Exception:
+        except Exception as exc:
             logger.debug("Catalog: could not record the step log", exc_info=True)
-            self._warn_once("The step log of a run could not be recorded.")
+            self._warn_once(
+                "The step log of a run could not be recorded (%s).", type(exc).__name__
+            )
             return None
 
     def _scan_for_secret(self, data: bytes, what: str) -> Optional[str]:
@@ -1584,7 +1587,7 @@ class LaminCatalog:
         if message in self._warned:
             return
         self._warned.add(message)
-        logger.warning("Catalog: " + message, *args)
+        warn(logger, "Catalog: " + message, *args)
 
 
 def _iso(value: Any) -> Optional[str]:
@@ -1614,6 +1617,23 @@ def _run_row(run: Any) -> Dict[str, Any]:
 # The fsspec package each remote storage protocol needs. Not a lobster-ai extra:
 # installing s3fs moves boto3, which Bedrock users rely on.
 _REMOTE_PACKAGES = {"s3": "s3fs", "gs": "gcsfs"}
+
+
+def instance_problem(instance: str) -> Optional[str]:
+    """Why the instance ``owner/name`` cannot be opened on this machine, or None.
+
+    Offline: an instance is set up here when LaminDB keeps its settings file. A name
+    without its owner cannot be told without asking Lamin's servers: None.
+    """
+    from lamindb_setup.core._settings_store import instance_settings_file
+
+    owner, _, name = instance.rpartition("/")
+    if owner and name and not instance_settings_file(name, owner).is_file():
+        return (
+            f"the LaminDB instance {instance} is not set up on this machine; "
+            f"run `lamin connect {instance}` first"
+        )
+    return None
 
 
 def _remote_root_problem(slug: str, root: str) -> Optional[str]:

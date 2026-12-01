@@ -328,6 +328,14 @@ app.command(
 app.add_typer(init_protocol_app)
 
 
+def _end_catalog_run() -> None:
+    """End the command's catalog run before Python's exit begins (see
+    ``end_run_before_shutdown``); only a command that used the catalog loaded it."""
+    factory = sys.modules.get("lobster.core.catalog.factory")
+    if factory is not None:
+        factory.end_run_before_shutdown()
+
+
 # App callback to show help when no subcommand is provided
 @app.callback(invoke_without_command=True)
 def default_callback(
@@ -347,6 +355,7 @@ def default_callback(
     Show friendly help guide when lobster is invoked without subcommands.
     Also checks for updates on every invocation.
     """
+    ctx.call_on_close(_end_catalog_run)
     # Handle --version flag (fast path - no heavy imports)
     if version:
         console.print(f"lobster version {__version__}")

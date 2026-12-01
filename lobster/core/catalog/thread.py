@@ -52,6 +52,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, Optional
 
+from lobster.core.catalog.notices import warn
 from lobster.core.catalog.port import (
     ArtifactRef,
     Catalog,
@@ -709,7 +710,8 @@ class ThreadedCatalog:
             saving = sum(not future.done() for future in self._saving)
             self._saving.clear()
         if saving:
-            logger.warning(
+            warn(
+                logger,
                 "Catalog: %d saved file%s still being recorded at exit and %s not in "
                 "the catalog.",
                 saving,
@@ -748,7 +750,12 @@ class ThreadedCatalog:
         try:
             drained.result(timeout=max(0.0, deadline - time.monotonic()))
         except FutureTimeout:
-            logger.info("Catalog: the engine did not finish starting before exit")
+            # The run's begin and end die with the process: never a silent loss.
+            warn(
+                logger,
+                "Catalog: the catalog had not connected when Lobster exited; "
+                "this run is not recorded.",
+            )
 
     # -- internals --------------------------------------------------------------
 
@@ -879,7 +886,8 @@ class ThreadedCatalog:
             if key in self._reported:
                 return
             self._reported.add(key)
-        logger.warning(
+        warn(
+            logger,
             "Catalog: %s failed and was skipped; the analysis is not affected (%s)",
             op,
             detail[:300],
@@ -899,7 +907,8 @@ class ThreadedCatalog:
         return True
 
     def _warn_degraded(self, reason: str) -> None:
-        logger.warning(
+        warn(
+            logger,
             "Catalog: %s. Nothing more is recorded in this session; the analysis is not affected.",
             reason,
         )

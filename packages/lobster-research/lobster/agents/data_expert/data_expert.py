@@ -58,7 +58,10 @@ from lobster.config.inference_runtime import capture_inference_binding
 from lobster.config.llm_factory import create_llm
 from lobster.config.settings import get_settings
 from lobster.core.exceptions import HdfReadRefusal, reraise_inference_refusal
-from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.runtime.data_manager import DataManagerV2, RecordedInputError
+from lobster.services.data_management.modality_management_service import (
+    catalog_line as _catalog_line,
+)
 from lobster.core.runtime.workspace import WORKSPACE_FOLDER_NAME
 from lobster.core.schemas.download_queue import DownloadStatus, ValidationStatus
 
@@ -715,6 +718,50 @@ You can now analyze this dataset using the appropriate analysis tools.
     remove_modality.tags = ["UTILITY"]
 
     @tool
+    def save_modality(modality_name: str, filename: str) -> str:
+        """
+        Save a loaded modality as an .h5ad file under the name the user asks for.
+
+        Use this for every named save ("save it as X", "keep a copy as Y"), never
+        shell or custom code: only this save is recorded in the workspace's LaminDB
+        catalog when it is on, and saving again under the same name adds a version
+        there and keeps the earlier one.
+
+        Args:
+            modality_name: Name of the loaded modality to save
+            filename: File name in the workspace's data folder, e.g.
+                "pbmc_clustered.h5ad" (".h5ad" is added when missing)
+
+        Returns:
+            str: Where the file was written and whether the catalog recorded it
+        """
+        try:
+            path, stats, ir = modality_service.save_modality(modality_name, filename)
+
+            data_manager.log_tool_usage(
+                tool_name="save_modality",
+                parameters={"modality_name": modality_name, "filename": filename},
+                agent=agent_name,
+                description=f"Saved modality {modality_name} as {filename}: {stats['shape']['n_obs']} obs x {stats['shape']['n_vars']} vars",
+                ir=ir,
+            )
+
+            response = f"## Saved Modality: {modality_name}\n\n"
+            response += f"**File**: {path}\n"
+            response += f"**Shape**: {stats['shape']['n_obs']} obs × {stats['shape']['n_vars']} vars\n"
+            response += _catalog_line(stats["catalog"]) + "\n"
+            return response
+
+        except RecordedInputError as e:
+            return f"Not saved: {e}"
+        except Exception as e:
+            logger.error(f"Error saving modality {modality_name}: {e}")
+            return f"Error saving modality: {str(e)}"
+
+    save_modality.metadata = {"categories": ["UTILITY"], "provenance": False}
+    save_modality.tags = ["UTILITY"]
+
+    @tool
     def validate_modality_compatibility(modality_names: List[str]) -> str:
         """
         Validate compatibility between multiple modalities for integration.
@@ -832,7 +879,8 @@ You can now analyze this dataset using the appropriate analysis tools.
             response += f"**Validation**: {stats['validation_status']}\n"
             response += f"**Quality Metrics**: {stats['quality_metrics_count']} metrics calculated\n"
             response += (
-                f"\nThe modality '{modality_name}' is now available for analysis.\n"
+                f"\nThe modality '{modality_name}' is now available for analysis. "
+                "No file was saved: a named save is save_modality.\n"
             )
 
             return response
@@ -1321,6 +1369,7 @@ To save, run again with save_to_file=True"""
         get_modality_details,
         load_modality,
         remove_modality,
+        save_modality,
         validate_modality_compatibility,
         # HELPER
         get_adapter_info,

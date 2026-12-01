@@ -585,7 +585,9 @@ def create_filesystem_tools(workspace_path: Path) -> List:
 
         Runs the command with the workspace as working directory. Use for
         file operations not covered by other tools: tar, gunzip, head, wc,
-        file type detection, h5ls, samtools, etc.
+        file type detection, h5ls, samtools, etc. A file a command writes is
+        not recorded in the workspace's LaminDB catalog: save a modality under
+        a name with save_modality.
 
         Args:
             command: Shell command to execute

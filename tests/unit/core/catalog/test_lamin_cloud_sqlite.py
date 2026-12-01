@@ -63,11 +63,22 @@ CLOUD_SQLITE = textwrap.dedent("""
     def _log(**kw):
         with CALLS.open("a") as f:
             f.write(json.dumps(kw) + "\\n")
+    def _executor_call():  # what aiobotocore does for each S3 request
+        import asyncio
+        async def request():
+            return await asyncio.get_running_loop().run_in_executor(None, lambda: "ok")
+        try:
+            return asyncio.run(request())
+        except RuntimeError as exc:
+            return str(exc)
     class _Locker:
         def lock(self):
             _log(call="lock")
         def unlock(self):
-            _log(call="unlock")
+            if os.environ.get("UNLOCK_ON_S3"):
+                _log(call="unlock", s3=_executor_call())
+            else:
+                _log(call="unlock")
     def _push(self, unlock_cloud_sqlite=True):
         import lamindb as ln
         run = ln.Run.filter(name="s1").first()
@@ -225,6 +236,60 @@ def test_reading_only_releases_the_lock_at_exit_and_uploads_nothing(instance):
     )
     assert r["during"] == []
     assert r["calls_after_exit"] == [{"call": "unlock"}]
+
+
+@pytest.mark.parametrize("command", [["status"], ["ls"], ["ls", "--runs"]])
+def test_a_lamin_command_unlocks_before_the_exit(instance, command):
+    """On S3 the unlock is a request like any other: from atexit it failed, and the
+    instance stayed locked to this user with no message."""
+    env, cwd = instance
+    r = _run(
+        f"""
+        import atexit
+        atexit.register(lambda: emit())  # registered first: runs after every other hook
+        ws = Path(os.environ["WS"]); ws.mkdir(parents=True, exist_ok=True)
+        from lobster.cli import app
+        app(["lamin", *{command!r}, "--workspace", str(ws)])
+        """,
+        {**env, "LOBSTER_LAMIN_INSTANCE": "anonymous/csq", "UNLOCK_ON_S3": "1"},
+        cwd,
+    )
+    assert r["net"] == []
+    assert r["calls_after_exit"] == [{"call": "unlock", "s3": "ok"}], r["stderr"][
+        -2000:
+    ]
+
+
+def test_use_warns_when_the_instance_is_not_set_up_here(instance):
+    """A typo in `lobster lamin use` was accepted in silence: nothing was recorded."""
+    env, cwd = instance
+    r = _run(
+        """
+        import contextlib, io
+        from typer.testing import CliRunner
+        from lobster.cli_internal.commands.light.lamin_commands import lamin_app
+        ws = Path(os.environ["WS"]); ws.mkdir(parents=True, exist_ok=True)
+        out = {}
+        for slug in ("anonymous/csq-typo", "anonymous/csq"):
+            result = CliRunner().invoke(lamin_app, ["use", slug, "-w", str(ws)])
+            out[slug] = [result.exit_code, result.output]
+        emit(out=out)
+        """,
+        env,
+        cwd,
+        cloud=False,
+    )
+    assert r["net"] == []
+    code, said = r["out"]["anonymous/csq-typo"]
+    said = " ".join(said.split())
+    assert code == 0
+    assert (
+        "the LaminDB instance anonymous/csq-typo is not set up on this machine" in said
+    )
+    assert "run `lamin connect anonymous/csq-typo` first" in said
+    assert "nothing is recorded" in said
+    code, said = r["out"]["anonymous/csq"]
+    assert code == 0 and "not set up" not in said
 
 
 def test_a_session_whose_upload_outlasts_the_exit_says_its_records_stay_here(instance):

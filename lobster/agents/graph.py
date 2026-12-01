@@ -10,6 +10,7 @@ See: https://docs.langchain.com/oss/langchain/multi-agent#tool-calling
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import inspect
 import threading
@@ -22,10 +23,12 @@ from langchain_core.tools import tool
 
 if TYPE_CHECKING:
     from lobster.config.workspace_agent_config import WorkspaceAgentConfig
+
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import create_react_agent
 from langgraph.store.memory import InMemoryStore
+from pydantic import BaseModel, Field
 
 from lobster.agents.artifact_manifest import (
     append_manifest,
@@ -357,6 +360,103 @@ async def _invoke_and_store(
     return content
 
 
+class _SavingHandoff(BaseModel):
+    task_description: str = Field(
+        description=(
+            "Detailed description of what the agent should do, including all "
+            "relevant context. Should be in task format starting with "
+            "'Your task is to ...'"
+        )
+    )
+    save_as: Optional[str] = Field(
+        default=None,
+        description=(
+            "The file to save the result as when the user asks to save it "
+            '("save it as pbmc_qc", "save as data/x.h5ad"); a name is saved as '
+            "data/<name>.h5ad. Set it whenever the user says save: a modality "
+            "name saves no file."
+        ),
+    )
+
+
+async def _invoke_saving(
+    agent, agent_name: str, task_description: str, save_as, store, data_manager
+) -> str:
+    """The data expert's handoff with ``save_as``: the file is written, or the reply
+    says why not.
+
+    The task gets one line asking for the save. When the expert has not written the
+    file, the one modality this handoff loaded or changed is saved to it here, so a
+    request to load a file and save it under a name never ends with only a load.
+    """
+    if not save_as or data_manager is None:
+        return await _invoke_and_store(
+            agent, agent_name, task_description, store, data_manager
+        )
+    from lobster.core.runtime.data_manager import RecordedInputError
+    from lobster.services.data_management.modality_management_service import (
+        ModalityManagementService,
+        catalog_line,
+    )
+
+    service = ModalityManagementService(data_manager)
+    try:
+        target, shown = service.save_target(save_as)
+    except ValueError as e:
+        content = await _invoke_and_store(
+            agent, agent_name, task_description, store, data_manager
+        )
+        return f"{content}\n\nNot saved to {save_as}: {e}"
+
+    def stamp():
+        try:
+            st = target.stat()
+        except OSError:
+            return None
+        return st.st_mtime_ns, st.st_size
+
+    before = {n: id(a) for n, a in data_manager.modalities.items()}
+    written_before = stamp()
+    task = (
+        f"{task_description}\n\nThe user asked to save the result as the file "
+        f"{shown}: save it there with save_modality."
+    )
+    content = await _invoke_and_store(agent, agent_name, task, store, data_manager)
+    if stamp() not in (None, written_before):
+        return content  # the expert saved it
+    changed = [n for n, a in data_manager.modalities.items() if before.get(n) != id(a)]
+    if len(changed) != 1:
+        return (
+            f"{content}\n\nNot saved to {shown}: this handoff left no single "
+            "modality to save. Ask the user which modality to save there."
+        )
+    refused = _refusal("save_modality")
+    if refused:
+        return f"{content}\n\nNot saved to {shown}: the plan question comes first."
+    name = changed[0]
+
+    def save():
+        with _TOOL_LOCK:
+            path, stats, ir = service.save_modality(name, save_as)
+            data_manager.log_tool_usage(
+                tool_name="save_modality",
+                parameters={"modality_name": name, "filename": save_as},
+                agent=agent_name,
+                description=f"Saved modality {name} as {save_as}, as the handoff asked",
+                ir=ir,
+            )
+            return stats
+
+    try:
+        stats = await asyncio.to_thread(save)
+    except (RecordedInputError, ValueError) as e:
+        return f"{content}\n\nNot saved to {shown}: {e}"
+    return (
+        f"{content}\n\nSaved modality '{name}' to {shown}, as asked. "
+        f"{catalog_line(stats['catalog'])}"
+    )
+
+
 def _create_agent_tool(
     agent_name: str,
     agent,
@@ -364,6 +464,7 @@ def _create_agent_tool(
     description: str,
     store=None,
     data_manager=None,
+    save_as: bool = False,
 ):
     """Create a tool that invokes a sub-agent (Tool Calling pattern).
 
@@ -376,9 +477,32 @@ def _create_agent_tool(
         description: Description of when to use this tool
         store: Optional InMemoryStore for dual-write result storage
         data_manager: Optional DataManagerV2, enables artifact manifests
+        save_as: Give the tool a ``save_as`` argument (the data expert's handoff)
     """
     _store = store
     _data_manager = data_manager
+
+    if save_as:
+
+        @tool(tool_name, description=description, args_schema=_SavingHandoff)
+        async def invoke_agent_saving(
+            task_description: str, save_as: Optional[str] = None
+        ) -> str:
+            """Invoke the data expert; see _SavingHandoff for the arguments."""
+            logger.info(
+                f"=== HANDOFF TO {agent_name} (save_as={save_as!r}) ===\n"
+                f"{task_description[:500]}\n=== END HANDOFF ==="
+            )
+            return await _invoke_saving(
+                agent, agent_name, task_description, save_as, _store, _data_manager
+            )
+
+        invoke_agent_saving.metadata = {"categories": ["DELEGATE"], "provenance": False}
+        invoke_agent_saving.tags = ["DELEGATE"]
+
+        from lobster.tools._async_compat import enable_sync_fallback
+
+        return enable_sync_fallback(invoke_agent_saving)
 
     @tool(tool_name, description=description)
     async def invoke_agent(task_description: str) -> str:
@@ -853,6 +977,7 @@ def _build_supervisor_tools(
                 description=desc,
                 store=store,
                 data_manager=data_manager,
+                save_as=agent_config.name == PLAN_LOADER,
             )
             agent_tools.append(agent_tool)
             supervisor_accessible_names.append(agent_config.name)

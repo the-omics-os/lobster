@@ -475,6 +475,7 @@ jobs:
             tests/unit/core/catalog/test_replay_reference_project.py \
             tests/unit/mcp/test_lamin_runs.py \
             tests/unit/core/catalog/test_lamin_remote_storage.py \
+            tests/unit/core/catalog/test_lamin_cloud_sqlite.py \
             --import-mode=importlib --no-cov -v --tb=short \
             --junit-xml=results-lamin.xml
           python scripts/check_test_results.py --require-no-skips results-lamin.xml

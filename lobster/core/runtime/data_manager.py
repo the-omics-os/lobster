@@ -31,7 +31,7 @@ from lobster.core import session_inputs
 from lobster.core.adapters.base import BaseAdapter
 from lobster.core.adapters.factory import create_default_adapters
 from lobster.core.catalog.null import NullCatalog
-from lobster.core.catalog.port import Catalog, plain_save_section
+from lobster.core.catalog.port import ArtifactRef, Catalog, plain_save_section
 from lobster.core.exceptions import HdfReadRefusal
 from lobster.core.export_scope import (
     assert_inside_workspace,
@@ -981,6 +981,10 @@ class DataManagerV2:
         # Optional workspace catalog (off by default): records explicit saves, loaded
         # files, data packages and exported notebooks. The owning client attaches it.
         self._catalog: Catalog = NullCatalog()
+        # What the catalog did with the last save_modality, for the tool that asked
+        # for it to report: (key, the record or None when the catalog gave no
+        # answer), or None when that save was not recorded at all.
+        self.last_catalog_save: Optional[Tuple[str, Optional[ArtifactRef]]] = None
 
         # Optional callback for modality loaded events: fn(name, adata)
         self.on_modality_loaded = None
@@ -1282,7 +1286,10 @@ class DataManagerV2:
                 try:
                     fields = self._catalog_fields(name, adata, path)
                     if fields is not None:
-                        save.register(**fields)
+                        self.last_catalog_save = (
+                            fields["key"],
+                            save.register(**fields),
+                        )
                 except Exception:
                     logger.debug("Catalog: register_artifact failed", exc_info=True)
 
@@ -2378,6 +2385,7 @@ class DataManagerV2:
         # auto_save_state: a modality's own *_autosave.h5ad snapshot (the session's
         # working state) is the one loaded file it may update.
         own_snapshot = kwargs.pop("own_snapshot", False)
+        self.last_catalog_save = None
         with self._measure_step("dm:save_modality"):
             if name not in self.modalities:
                 raise ValueError(f"Modality '{name}' not loaded")
