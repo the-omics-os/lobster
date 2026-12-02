@@ -2020,6 +2020,30 @@ def test_b6_a_late_parallel_refusal_notes_the_earlier_updates(lane_b, monkeypatc
     assert s.rev.unchanged() and OUTPUT_KEY not in s.dm.metadata_store
 
 
+@pytest.mark.parametrize("which", ["download_queue", "publication_queue"])
+def test_queue_lock_swapped_after_the_check_is_not_opened(lane_b, monkeypatch, which):
+    """The lock becomes an alias into the revision after the queue's check passed:
+    the lock is not opened through the alias, and the write is refused with the
+    fixed reason."""
+    from lobster.core.figures.errors import ManagedPathError
+
+    s = lane_b
+    queue = getattr(s.dm, which)
+    check, placed = queue._assert_writable, []
+
+    def check_then_swap():
+        check()
+        if not placed:
+            placed.append(_dangling_lock_alias(s, queue))
+
+    monkeypatch.setattr(queue, "_assert_writable", check_then_swap)
+    with pytest.raises(ManagedPathError):
+        with queue._locked():
+            pass
+    assert len(placed) == 1 and not os.path.lexists(placed[0])
+    assert s.rev.unchanged()
+
+
 @needs_meta
 def test_b6_a_late_sequential_refusal_records_no_failure(lane_b, monkeypatch, caplog):
     """The second entry's queue update is refused: no failure status is attempted."""
