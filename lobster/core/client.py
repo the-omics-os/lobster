@@ -3620,6 +3620,8 @@ class AgentClient(BaseClient):
             bind_client_session(self.data_manager, self.session_id, replace=True)
             self._begin_catalog_run()
 
+        self.reply_facts.restore(session_data.get("reply_facts"))
+
         # The model reads the conversation from the thread, and a command logged
         # there before the next question would otherwise hide this history. A
         # file saved with the tool history gives the thread exactly what the
@@ -3721,6 +3723,9 @@ class AgentClient(BaseClient):
                     ),
                 },
                 "schema_version": "1.1",
+                # What tools reported, so a later process can check a reply
+                # that restates it (lobster.core.governance.reply_facts).
+                "reply_facts": self.reply_facts.to_dict(),
             }
             # Opt-in: tool calls and results can hold data values, and the
             # conversation alone has none.

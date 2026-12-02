@@ -7,6 +7,9 @@ outputs (a handoff's reply is an expert's own words, so it does not count) and e
 save, as the save reports it. After the reply, ``correction`` gives a fixed-text note
 that names what no tool reported and quotes the catalog's own lines for this turn's
 saves. A streamed reply has already been shown, so the note follows it.
+
+The facts go into the saved session (``to_dict``) and come back when a later
+process continues it (``restore``), so a reply there can restate them.
 """
 
 import os
@@ -102,6 +105,22 @@ class ReplyFacts:
             "\n\n**Correction** (checked against this session's tool results):\n"
             + "\n".join(lines)
         )
+
+    def to_dict(self) -> Dict[str, List[str]]:
+        """What tools reported, for the saved session."""
+        return {"uids": sorted(self._uids), "paths": list(self._paths.values())}
+
+    def restore(self, saved: Any) -> None:
+        """Adds the facts of a saved session; anything but strings is skipped."""
+        if not isinstance(saved, dict):
+            return
+        uids, paths = saved.get("uids"), saved.get("paths")
+        for uid in uids if isinstance(uids, list) else []:
+            if isinstance(uid, str):
+                self._add_uids(uid)
+        for path in paths if isinstance(paths, list) else []:
+            if isinstance(path, str) and path:
+                self._add_path(path)
 
     def _add_uids(self, text: str) -> None:
         for uid in _uids(text):
