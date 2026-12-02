@@ -4,6 +4,7 @@ Provides clean, informative display of agent reasoning and execution flow.
 """
 
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -28,6 +29,11 @@ from lobster.i18n import h
 from lobster.utils.error_handlers import ErrorGuidance, get_error_registry
 
 logger = logging.getLogger(__name__)
+
+# A Bedrock model id: an optional inference-profile region, then a vendor and a dot.
+_BEDROCK_ID = re.compile(
+    r"(?:(?:us|eu|apac|global)\.)?(?:anthropic|amazon|meta|mistral|cohere|ai21|deepseek|qwen|openai)\."
+)
 
 
 class EventType(Enum):
@@ -1676,10 +1682,16 @@ class TokenTrackingCallback(BaseCallbackHandler):
                     "No pricing entry for model %r - recording cost as UNKNOWN (None), "
                     "not $0.00. Session cost totals will be reported as incomplete. "
                     "Add this model to the provider's ModelInfo catalog to enable cost "
-                    "accounting. Note that Bedrock requires 'us.'/'global.'-prefixed "
-                    "cross-region inference profile IDs for on-demand invocation, so a "
-                    "config keyed only on bare model IDs will miss real production calls.",
+                    "accounting.%s",
                     model,
+                    (
+                        " Note that Bedrock requires 'us.'/'global.'-prefixed "
+                        "cross-region inference profile IDs for on-demand invocation, "
+                        "so a config keyed only on bare model IDs will miss real "
+                        "production calls."
+                        if _BEDROCK_ID.match(model)
+                        else ""
+                    ),
                 )
             return None
 
