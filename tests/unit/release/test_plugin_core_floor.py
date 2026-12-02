@@ -33,9 +33,18 @@ PLUGINS = sorted(
     for p in (ROOT / "packages").glob("*/pyproject.toml")
     if p.parent.name not in NO_LOBSTER_CODE
 )
-# Plugins that import a core module or name newer than the core they allow;
-# strict, so each row fails as soon as its pin moves and must leave this set
-PINNED_TOO_LOW: Set[str] = {"lobster-research", "lobster-transcriptomics"}
+# The core modules and names a plugin imports that its floor core lacks, until
+# its lobster-ai floor moves to the release being built (a release decision).
+# Exact, so a row fails as soon as its pin moves or its imports change, and
+# the plugin must then leave this map. The release contract run allows no
+# skipped or expected-failure rows, so a known gap is asserted, not xfailed.
+PINNED_TOO_LOW: Dict[str, Set[str]] = {
+    "lobster-research": {
+        "lobster.core.runtime.data_manager.RecordedInputError",
+        "lobster.services.data_management.modality_management_service.catalog_line",
+    },
+    "lobster-transcriptomics": {"lobster.core.utils.gene_annotation"},
+}
 # The core's modules and names at each floor a plugin names: a checked-in list
 # taken from git at that release (its header has the commit and the command),
 # or None for the release being built, which this tree stands for. Replace None
@@ -252,30 +261,19 @@ def _missing(plugin: Path, floor: Dict[str, Names]) -> List[str]:
     return missing
 
 
-@pytest.mark.parametrize(
-    "plugin",
-    [
-        pytest.param(
-            p,
-            marks=pytest.mark.xfail(
-                p.name in PINNED_TOO_LOW,
-                reason="plugin pin below the core it imports: a release decision",
-                strict=True,
-            ),
-        )
-        for p in PLUGINS
-    ],
-    ids=[p.name for p in PLUGINS],
-)
+@pytest.mark.parametrize("plugin", PLUGINS, ids=[p.name for p in PLUGINS])
 def test_a_plugin_imports_only_modules_and_names_its_floor_core_has(plugin):
     floor = _floor(plugin)
     assert floor, f"{plugin.name} names no lowest lobster-ai version"
 
     missing = _missing(plugin, _core_at(floor))
 
-    assert (
-        not missing
-    ), f"{plugin.name} allows lobster-ai {floor}, which lacks:\n" + "\n".join(missing)
+    known = PINNED_TOO_LOW.get(plugin.name, set())
+    assert {m.rsplit(" ", 1)[1] for m in missing} == known, (
+        f"{plugin.name} allows lobster-ai {floor}, which lacks:\n"
+        + ("\n".join(missing) or "nothing")
+        + f"\nPINNED_TOO_LOW lists: {sorted(known)}"
+    )
 
 
 @pytest.mark.parametrize(
