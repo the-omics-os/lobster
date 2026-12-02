@@ -203,9 +203,11 @@ azure = [
 # What `lobster init` typically installs for a researcher
 recommended = ["lobster-ai[anthropic,transcriptomics,classic-tui,extended-data]"]
 # Everything available via public lobster-ai extras and the metadata assistant.
+# Not hdf5: PyTables unpickles HDF5 attributes on read (GHSA-3r7g-mq96-7hhc) and
+# no Lobster code reads through it; the tests that write pandas HDF fixtures install it.
 full = [
     "lobster-ai[transcriptomics,genomics,proteomics]",
-    "lobster-ai[all-providers,classic-tui,extended-data,hdf5,docling]",
+    "lobster-ai[all-providers,classic-tui,extended-data,docling]",
     "lobster-metadata~=1.3",
 ]
 
