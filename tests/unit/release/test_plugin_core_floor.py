@@ -38,13 +38,7 @@ PLUGINS = sorted(
 # Exact, so a row fails as soon as its pin moves or its imports change, and
 # the plugin must then leave this map. The release contract run allows no
 # skipped or expected-failure rows, so a known gap is asserted, not xfailed.
-PINNED_TOO_LOW: Dict[str, Set[str]] = {
-    "lobster-research": {
-        "lobster.core.runtime.data_manager.RecordedInputError",
-        "lobster.services.data_management.modality_management_service.catalog_line",
-    },
-    "lobster-transcriptomics": {"lobster.core.utils.gene_annotation"},
-}
+PINNED_TOO_LOW: Dict[str, Set[str]] = {}
 # The core's modules and names at each floor a plugin names: a checked-in list
 # taken from git at that release (its header has the commit and the command),
 # or None for the release being built, which this tree stands for. Replace None
@@ -53,6 +47,7 @@ CORE_LISTS = {
     "1.3.0": "core_1_3_0.txt",
     "1.3.1": "core_1_3_1.txt",
     "1.3.2": "core_1_3_2.txt",
+    "1.3.5": None,
 }
 # sha256 of each list's lines, so a list is not edited by hand unnoticed
 CORE_LISTS_SHA256 = {
