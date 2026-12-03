@@ -21,6 +21,7 @@ import stat
 import struct
 import tarfile
 import tomllib
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -462,6 +463,40 @@ def requirements(version, index, output):
     Path(output).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def released_versions(name, index):
+    """Final X.Y.Z releases of a distribution that still have a file; none if never published."""
+    url = f"https://{INDEXES[index][0]}/pypi/{normalized_name(name)}/json"
+    opener = urllib.request.build_opener(NoRedirects())
+    try:
+        with opener.open(url, timeout=TIMEOUT) as response:
+            require(response.geturl() == url, "Unexpected registry response URL")
+            raw = response.read(MAX_JSON + 1)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return []
+        raise
+    require(len(raw) <= MAX_JSON, "Registry JSON is too large")
+    releases = json.loads(raw)["releases"]
+    return [
+        found
+        for found, files in releases.items()
+        if re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", found)
+        and any(entry["yanked"] is False for entry in files)
+    ]
+
+
+def ordering(version, index):
+    # The registry accepts a version below its newest, and pip then keeps users on the newest.
+    version_string(version)
+    key = tuple(map(int, version.split(".")))
+    for name in manifests():
+        for found in released_versions(name, index):
+            require(
+                tuple(map(int, found.split("."))) <= key,
+                f"{name} {found} on {index} sorts above {version}",
+            )
+
+
 def installed(version, tester_label=False):
     version_string(version, tester_label)
     actual = {name: importlib.metadata.version(name) for name in manifests()}
@@ -484,6 +519,7 @@ def main(argv=None):
         "tui-available",
         "requirements",
         "installed",
+        "ordering",
     ):
         sub = commands.add_parser(command)
         sub.add_argument("version")
@@ -494,7 +530,7 @@ def main(argv=None):
             sub.add_argument("directory", type=Path)
         if command == "artifacts":
             sub.add_argument("--platform", choices=list(platforms()))
-        if command in ("registry", "tui-available", "requirements"):
+        if command in ("registry", "tui-available", "requirements", "ordering"):
             sub.add_argument("--index", required=True, choices=list(INDEXES))
         if command == "requirements":
             sub.add_argument("--output", type=Path, required=True)
@@ -515,6 +551,8 @@ def main(argv=None):
         registry_files(args.version, TUI, args.index)
     elif args.command == "requirements":
         requirements(args.version, args.index, args.output)
+    elif args.command == "ordering":
+        ordering(args.version, args.index)
     else:
         installed(args.version, tester)
 

@@ -114,6 +114,11 @@ jobs:
             done
           fi
 
+      - name: Refuse a version below PyPI's newest
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: python scripts/verify_release_artifacts.py ordering "$VERSION" --index pypi
+
   # ===========================================================================
   # Step 2: Build All Packages (PyPI + TestPyPI)
   # ===========================================================================
