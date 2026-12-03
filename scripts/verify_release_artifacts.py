@@ -40,6 +40,7 @@ INDEXES = {
 }
 MCP_REGISTRY = "https://registry.modelcontextprotocol.io/v0/servers"
 MCP_OFFICIAL = "io.modelcontextprotocol.registry/official"
+PI_LOBSTER = "https://registry.npmjs.org/@omics-os%2fpi-lobster/latest"
 
 
 class VerificationError(ValueError):
@@ -530,18 +531,43 @@ def mcp_entry(version, index):
     return found is not None
 
 
-def mcp_latest(version):
-    server, _ = mcp_server(version)
+def mcp_latest_versions(server):
     # shortcut: reads the first page of versions; paginate once an entry has 100 or more.
     entries = read_json(mcp_versions_url(server))["servers"]
-    latest = [
+    return [
         entry["server"]["version"]
         for entry in entries
         if entry.get("_meta", {}).get(MCP_OFFICIAL, {}).get("isLatest")
     ]
+
+
+def mcp_latest(version):
+    server, _ = mcp_server(version)
+    latest = mcp_latest_versions(server)
     require(
         latest == [version], f"The MCP Registry's latest is {latest}, not {version}"
     )
+
+
+def drift(index):
+    """One line for each published entry that does not name the newest lobster-ai."""
+    found = released_versions("lobster-ai", index)
+    require(found, f"lobster-ai has no release on {index}")
+    newest = max(found, key=lambda release: tuple(map(int, release.split("."))))
+    server = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
+    plugin = ROOT / ".claude-plugin" / "plugin.json"
+    latest = mcp_latest_versions(server)
+    entries = {
+        "server.json": server["version"],
+        "server.json package": server["packages"][0]["version"],
+        "plugin.json": json.loads(plugin.read_text(encoding="utf-8"))["version"],
+        "MCP Registry latest": latest[0] if len(latest) == 1 else latest,
+    }
+    return [
+        f"{where} names {named}; the newest lobster-ai on {index} is {newest}"
+        for where, named in entries.items()
+        if named != newest
+    ]
 
 
 def installed(version, tester_label=False):
@@ -589,7 +615,17 @@ def main(argv=None):
             sub.add_argument("--index", required=True, choices=list(INDEXES))
         if command == "requirements":
             sub.add_argument("--output", type=Path, required=True)
+    commands.add_parser("drift").add_argument(
+        "--index", required=True, choices=list(INDEXES)
+    )
     args = parser.parse_args(argv)
+    if args.command == "drift":
+        problems = drift(args.index)
+        print(*problems, sep="\n", end="\n" if problems else "")
+        print(f"note: npm @omics-os/pi-lobster is {read_json(PI_LOBSTER)['version']}")
+        if problems:
+            raise SystemExit("Published versions drift from the newest release")
+        return
     tester = getattr(args, "tester_build", False)
     try:
         version_string(args.version, tester)
