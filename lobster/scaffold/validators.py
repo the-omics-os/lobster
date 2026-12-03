@@ -328,11 +328,43 @@ def _agent_python_files(plugin_dir: Path) -> List[Path]:
     )
 
 
-def _is_tool_decorator(decorator: ast.AST) -> bool:
+_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+
+
+def _tool_aliases(tree: ast.AST) -> set:
+    """Names the ``tool`` decorator is bound to in a module (``tool as lc_tool`` too)."""
+    names = {"tool"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            names.update(a.asname for a in node.names if a.name == "tool" and a.asname)
+    return names
+
+
+def _is_tool_decorator(decorator: ast.AST, aliases: set) -> bool:
     func = decorator.func if isinstance(decorator, ast.Call) else decorator
-    return (isinstance(func, ast.Name) and func.id == "tool") or (
+    return (isinstance(func, ast.Name) and func.id in aliases) or (
         isinstance(func, ast.Attribute) and func.attr == "tool"
     )
+
+
+def _is_tool_construction(call: ast.Call, aliases: set) -> bool:
+    """``tool(fn)``, ``tool("name")``, ``StructuredTool(...)``, ``Tool(...)`` or ``*.from_function(...)``."""
+    func = call.func
+    if isinstance(func, ast.Name) and func.id in aliases:
+        return True
+    name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+    return name in ("tool", "StructuredTool", "Tool", "from_function")
+
+
+def _scoped_nodes(tree: ast.AST):
+    """``(scope, node)`` for every node; the scope is the nearest enclosing function,
+    class or module, so a ``def`` belongs to the scope it binds its name in."""
+    stack = [(tree, tree)]
+    while stack:
+        scope, node = stack.pop()
+        for child in ast.iter_child_nodes(node):
+            yield scope, child
+            stack.append((child if isinstance(child, _SCOPES) else scope, child))
 
 
 def _is_aquadif_dict(node: ast.AST) -> bool:
@@ -342,13 +374,113 @@ def _is_aquadif_dict(node: ast.AST) -> bool:
     )
 
 
-def _tool_definitions(plugin_dir: Path, results: List[ValidationResult]):
-    """Pair each ``@tool`` function with its ``<name>.metadata = ...``, per module.
+def _module_tools(module: str, tree: ast.AST) -> List["_ToolDefinition"]:
+    """Pair each tool with its ``<name>.metadata = ...`` in the same scope.
 
-    A ``.metadata`` dict with AQUADIF keys on a name that has no ``@tool`` function
-    in the module is a tool built elsewhere (for example by a core factory): its
-    metadata is checked, its implementation is not. Unreadable modules go into
-    ``results`` as failures.
+    Tools are ``@tool`` functions (any alias of the decorator) and names bound to
+    a tool-building call. A ``.metadata`` dict with AQUADIF keys on a name that is
+    neither is a tool built elsewhere: its metadata is checked, its implementation
+    is not. Anything that cannot be paired carries a ``problem``.
+    """
+    aliases = _tool_aliases(tree)
+    functions, metadata, built, decorators = {}, {}, {}, set()
+    nodes = list(_scoped_nodes(tree))
+    for scope, node in nodes:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+            _is_tool_decorator(d, aliases) for d in node.decorator_list
+        ):
+            functions.setdefault((id(scope), node.name), []).append(node)
+            decorators.update(id(d) for d in node.decorator_list)
+    unnamed = []
+    for scope, node in nodes:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if (
+                    isinstance(target, ast.Attribute)
+                    and target.attr == "metadata"
+                    and isinstance(target.value, ast.Name)
+                ):
+                    key = (id(scope), target.value.id)
+                    metadata.setdefault(key, []).append(node.value)
+        if (
+            isinstance(node, ast.Call)
+            and id(node) not in decorators
+            and _is_tool_construction(node, aliases)
+        ):
+            unnamed.append((scope, node))
+    for scope, node in nodes:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ):
+            inner = {id(n) for n in ast.walk(node.value)}
+            calls = [c for s, c in unnamed if id(c) in inner]
+            if calls:
+                built[(id(scope), node.targets[0].id)] = calls[0]
+                unnamed = [(s, c) for s, c in unnamed if id(c) not in inner]
+
+    tools = []
+    names_with_function = {name for _, name in functions}
+    for (scope, name), defs in functions.items():
+        values = metadata.get((scope, name), [])
+        problem = ""
+        if len(defs) > 1 or len(values) > 1:
+            problem = (
+                f"{len(defs)} @tool functions and {len(values)} .metadata "
+                "assignments share this name in one scope, so they cannot be paired"
+            )
+        elif not values and any(n == name for _, n in metadata):
+            problem = (
+                "its .metadata is assigned in another function, so the static "
+                "reader cannot pair them"
+            )
+        tools.append(
+            _ToolDefinition(
+                name, module, defs[0], values[0] if values else None, problem
+            )
+        )
+    for (scope, name), call in built.items():
+        if (scope, name) in metadata:
+            continue  # paired below as a tool with metadata and no @tool function
+        tools.append(
+            _ToolDefinition(
+                name,
+                module,
+                None,
+                None,
+                f"built by {ast.unparse(call.func)}(...) at line {call.lineno}, "
+                "not as an @tool function, and given no .metadata in its scope",
+            )
+        )
+    for scope, call in unnamed:
+        tools.append(
+            _ToolDefinition(
+                f"line {call.lineno}",
+                module,
+                None,
+                None,
+                f"a tool built by {ast.unparse(call.func)}(...) and not bound to a name",
+            )
+        )
+    for (scope, name), values in metadata.items():
+        if (scope, name) in functions or not any(_is_aquadif_dict(v) for v in values):
+            continue
+        if name in names_with_function and (scope, name) not in built:
+            continue  # reported with the @tool function it could not be paired to
+        problem = (
+            f"{len(values)} .metadata assignments in one scope, so they cannot be paired"
+            if len(values) > 1
+            else ""
+        )
+        tools.append(_ToolDefinition(name, module, None, values[0], problem))
+    return tools
+
+
+def _tool_definitions(plugin_dir: Path, results: List[ValidationResult]):
+    """Every tool in every module under lobster/agents/ (see ``_module_tools``).
+
+    Unreadable modules go into ``results`` as failures.
     """
     agents = plugin_dir / "lobster" / "agents"
     tools = []
@@ -362,41 +494,7 @@ def _tool_definitions(plugin_dir: Path, results: List[ValidationResult]):
                     ValidationResult(check, False, f"{module}: syntax error: {e}")
                 )
             continue
-        functions, metadata = {}, {}
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
-                _is_tool_decorator(d) for d in node.decorator_list
-            ):
-                functions.setdefault(node.name, []).append(node)
-            elif isinstance(node, ast.Assign):
-                for target in node.targets:
-                    if (
-                        isinstance(target, ast.Attribute)
-                        and target.attr == "metadata"
-                        and isinstance(target.value, ast.Name)
-                    ):
-                        metadata.setdefault(target.value.id, []).append(node.value)
-        for name, nodes in functions.items():
-            values = metadata.get(name, [])
-            problem = ""
-            if len(nodes) > 1 or len(values) > 1:
-                problem = (
-                    f"{len(nodes)} @tool functions and {len(values)} .metadata "
-                    "assignments share this name, so they cannot be paired"
-                )
-            tools.append(
-                _ToolDefinition(
-                    name, module, nodes[0], values[0] if values else None, problem
-                )
-            )
-        for name, values in metadata.items():
-            if name not in functions and any(_is_aquadif_dict(v) for v in values):
-                problem = (
-                    f"{len(values)} .metadata assignments, so they cannot be paired"
-                    if len(values) > 1
-                    else ""
-                )
-                tools.append(_ToolDefinition(name, module, None, values[0], problem))
+        tools.extend(_module_tools(module, tree))
     return tools
 
 
@@ -432,18 +530,23 @@ def _metadata_findings(metadata: dict) -> List[str]:
 
 
 def _literal_metadata(tool: _ToolDefinition):
-    """``(dict, None)`` or ``(None, reason it was not read)``."""
+    """``(dict, None, None)``, ``(None, why it was not read, None)`` or
+    ``(None, None, why it is wrong)``; ``(None, None, None)`` when there is none."""
     if tool.problem:
-        return None, tool.problem
+        return None, tool.problem, None
     if tool.metadata is None:
-        return None, None
+        return None, None, None
     try:
         value = ast.literal_eval(tool.metadata)
     except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
-        return None, "its .metadata is not a literal the static reader can evaluate"
+        return (
+            None,
+            "its .metadata is not a literal the static reader can evaluate",
+            None,
+        )
     if not isinstance(value, dict):
-        return None, "its .metadata is not a dict"
-    return value, None
+        return None, None, f"its .metadata is {value!r}, not a dict"
+    return value, None, None
 
 
 def _check_aquadif_metadata(plugin_dir: Path) -> List[ValidationResult]:
@@ -468,7 +571,7 @@ def _check_aquadif_metadata(plugin_dir: Path) -> List[ValidationResult]:
         ]
     complete = {}
     for tool in tools:
-        metadata, unread = _literal_metadata(tool)
+        metadata, unread, wrong = _literal_metadata(tool)
         if unread:
             results.append(
                 ValidationResult(
@@ -478,6 +581,10 @@ def _check_aquadif_metadata(plugin_dir: Path) -> List[ValidationResult]:
                     "provenance call are checked only by the contract tests",
                     "warning",
                 )
+            )
+        elif wrong:
+            results.append(
+                ValidationResult(check, False, f"{tool.module}: {tool.name}: {wrong}")
             )
         elif metadata is None:
             results.append(
@@ -505,7 +612,11 @@ def _check_aquadif_metadata(plugin_dir: Path) -> List[ValidationResult]:
 
 
 def _has_only_hollow_provenance(tree: ast.AST) -> bool:
-    """True if log_tool_usage is called with ``ir=`` but only ever as literal None."""
+    """True if any log_tool_usage call passes ``ir=``.
+
+    Only meaningful after has_provenance_call() returned False: then every ``ir=``
+    left is a literal None, so the tool logs but records nothing reproducible.
+    """
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.Call)
@@ -530,8 +641,8 @@ def _check_provenance_calls(plugin_dir: Path) -> List[ValidationResult]:
     logged = {}
     tools = _tool_definitions(plugin_dir, [])
     for tool in tools:
-        metadata, unread = _literal_metadata(tool)
-        if unread or not metadata or not metadata.get("provenance"):
+        metadata, unread, wrong = _literal_metadata(tool)
+        if unread or wrong or not metadata or not metadata.get("provenance"):
             continue  # reported by check 5, or no provenance declared
         where = f"{tool.module}: {tool.name}"
         if tool.node is None:
@@ -539,9 +650,9 @@ def _check_provenance_calls(plugin_dir: Path) -> List[ValidationResult]:
                 ValidationResult(
                     check,
                     True,
-                    f"{where}: declares provenance=True but is built outside this "
-                    "module; its log_tool_usage call is checked only by the "
-                    "contract tests",
+                    f"{where}: declares provenance=True but is not an @tool "
+                    "function in this module; its log_tool_usage call is checked "
+                    "only by the contract tests",
                     "warning",
                 )
             )
