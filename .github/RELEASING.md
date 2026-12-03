@@ -16,8 +16,9 @@ After the release, testers run `uv tool install --reinstall "lobster-ai[full]==X
 ## Preparation
 
 1. Set the same `X.Y.Z` in `lobster/version.py`, root
-   `tool.bumpversion.current_version`, and all twelve package manifests. Do not
-   change dependency constraints as part of a version-only release.
+   `tool.bumpversion.current_version`, all twelve package manifests,
+   `server.json` (the entry and its package) and `.claude-plugin/plugin.json`. Do
+   not change dependency constraints as part of a version-only release.
 2. Verify source versions:
    `uv run --no-project --python 3.12 python scripts/verify_release_artifacts.py source X.Y.Z`.
 3. Check that the version is unused on both registries. Verify trusted publishers
@@ -53,6 +54,21 @@ Only the package suite creates the GitHub Release, after successful production
 verification. Its core archives and five raw TUI binaries are checked against the
 published wheels. TUI no longer independently creates a GitHub Release.
 
+## MCP Registry
+
+The production tag also publishes `server.json` to registry.modelcontextprotocol.io
+through the suite's `mcp-registry` job, after production verification. It signs in
+with GitHub OIDC and runs a pinned `mcp-publisher`, checked by sha256 and cosign.
+The registry accepts the entry only when the PyPI page of that version carries
+`mcp-name: io.github.the-omics-os/lobster` (from `README.md`); the job waits for it.
+Registry versions are immutable: a version the registry already holds is not
+published again, and nobody publishes one by hand. The job fails unless the
+registry's latest version is the tag. The GitHub Release does not wait for it, but
+the release is not complete until it is green.
+
+`version-drift.yml` compares `server.json`, the plugin and the registry's latest
+entry with PyPI's newest `lobster-ai` each day.
+
 ## Failure and retry discipline
 
 - The TUI uploader receives copies in `publisher-dist/`; pristine build artifacts
@@ -80,6 +96,8 @@ published wheels. TUI no longer independently creates a GitHub Release.
   never overwrite differing assets or delete immutable package versions to hide
   a partial release. A simple rerun intentionally does not clobber an existing
   GitHub Release.
+- If `mcp-registry` fails, rerun that job. It skips publishing when the registry
+  already holds the version and only checks the latest version again.
 - Manual workflow dispatch must select the corresponding **existing tag**, not
   `main`, and the target registry must match that tag. Production cannot bypass
   successful test-run and same-commit checks.
