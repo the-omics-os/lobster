@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 
 # Execute repository workflow fixtures with isolated tools and no host credentials.
@@ -599,6 +600,8 @@ def test_single_release_owner_and_scoped_permissions():
                     "testpypi-" in job["environment"]["name"]
                     and "'pypi-" in job["environment"]["name"]
                 )
+            elif key == "mcp-registry":
+                assert job["permissions"] == {"contents": "read", "id-token": "write"}
             elif key != "github-release":
                 assert not any(
                     value == "write" for value in job.get("permissions", {}).values()
@@ -655,6 +658,7 @@ def test_summary_reports_actual_outcomes(shell, is_test, result):
     outcomes = {name: {"result": "success"} for name in job["needs"]}
     if is_test:
         outcomes["github-release"]["result"] = "skipped"
+        outcomes["mcp-registry"]["result"] = "skipped"
     outcomes["verify-installation"]["result"] = result
     completed = shell.run(
         step(job, name="Generate truthful release summary")["run"],
@@ -681,6 +685,49 @@ def test_summary_rejects_any_skipped_production_dependency(shell, job_name):
     assert result.returncode != 0
     assert job_name in result.stderr
     assert f"| {job_name} | skipped |" in shell.summary.read_text()
+
+
+def test_mcp_registry_publication_follows_the_production_tag():
+    jobs = SUITE["jobs"]
+    job = jobs["mcp-registry"]
+    assert set(job["needs"]) == {"validate-version", "verify-installation"}
+    assert job["if"] == "needs.validate-version.outputs.is_test == 'false'"
+    assert job["permissions"] == {"contents": "read", "id-token": "write"}
+    assert job["env"]["VERSION"] == "${{ needs.validate-version.outputs.version }}"
+    assert re.fullmatch(r"v\d+\.\d+\.\d+", job["env"]["MCP_PUBLISHER_VERSION"])
+    assert re.fullmatch(r"[0-9a-f]{64}", job["env"]["MCP_PUBLISHER_SHA256"])
+    assert 'mcp-entry "$VERSION" --index pypi' in step(job, id="entry")["run"]
+    # Registry versions are immutable: only a version it does not hold is published.
+    absent = "steps.entry.outputs.state == 'absent'"
+    cosign = step(job, name="Install cosign")
+    assert re.fullmatch(r"sigstore/cosign-installer@[0-9a-f]{40}", cosign["uses"])
+    download = step(job, name="Download and verify mcp-publisher")
+    publish = step(job, name="Publish server.json")
+    assert cosign["if"] == download["if"] == publish["if"] == absent
+    script = download["run"]
+    assert "releases/latest" not in script
+    assert "sha256sum --check --strict" in script
+    assert "cosign verify-blob" in script
+    assert "release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" in script
+    assert "https://token.actions.githubusercontent.com" in script
+    assert publish["run"].split() == [
+        "./mcp-publisher",
+        "login",
+        "github-oidc",
+        "./mcp-publisher",
+        "publish",
+    ]
+    latest = step(job, name="Require the registry's latest version to be this release")
+    assert "if" not in latest and 'mcp-latest "$VERSION"' in latest["run"]
+    # A failed registry entry shows in the summary; it never holds back the release.
+    assert "mcp-registry" in jobs["summary"]["needs"]
+    assert "mcp-registry" not in jobs["github-release"]["needs"]
+    publishers = [
+        path.name
+        for path in WORKFLOWS.glob("*.yml")
+        if "mcp-publisher" in path.read_text(encoding="utf-8")
+    ]
+    assert publishers == ["publish-packages.yml"]
 
 
 def test_publish_workflows_never_allow_a_tester_label():

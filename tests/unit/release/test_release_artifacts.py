@@ -958,3 +958,149 @@ def test_ordering_command(suite, monkeypatch):
     mock_history(monkeypatch, payloads, "testpypi")
     with pytest.raises(v.VerificationError, match="sorts above"):
         v.main(["ordering", VERSION, "--index", "testpypi"])
+
+
+SERVER_NAME = "io.github.the-omics-os/lobster"
+MCP_VERSIONS = "https://registry.modelcontextprotocol.io/v0/servers/io.github.the-omics-os%2Flobster/versions"
+PYPI_PAGE = f"https://pypi.org/pypi/{CORE}/{VERSION}/json"
+README = f"# Lobster AI\n<!-- mcp-name: {SERVER_NAME} -->\n"
+
+
+def write_mcp_files(root, version=VERSION, package_version=None):
+    """server.json and the Claude Code plugin, as a release commit carries them."""
+    server = {
+        "name": SERVER_NAME,
+        "version": version,
+        "packages": [
+            {
+                "registryType": "pypi",
+                "identifier": CORE,
+                "version": package_version or version,
+            }
+        ],
+    }
+    (root / "server.json").write_text(json.dumps(server))
+    (root / ".claude-plugin").mkdir(exist_ok=True)
+    (root / ".claude-plugin/plugin.json").write_text(
+        json.dumps({"name": "lobster", "version": version})
+    )
+
+
+def mock_urls(monkeypatch, responses):
+    """Each URL answers its JSON payload, or that HTTP error for an int; others fail."""
+
+    def open_url(url, timeout):
+        assert timeout == v.TIMEOUT
+        assert url in responses, url
+        answer = responses[url]
+        if isinstance(answer, int):
+            raise urllib.error.HTTPError(url, answer, "error", {}, None)
+        response = io.BytesIO(json.dumps(answer).encode())
+        response.geturl = lambda: url
+        return response
+
+    opener = Mock()
+    opener.open.side_effect = open_url
+    build = Mock(return_value=opener)
+    monkeypatch.setattr(v.urllib.request, "build_opener", build)
+    return build, opener
+
+
+def pypi_page(description, version=VERSION):
+    return {"info": {"name": CORE, "version": version, "description": description}}
+
+
+def mcp_entry_json(version, latest):
+    official = {"status": "active", "isLatest": latest}
+    return {
+        "server": {"name": SERVER_NAME, "version": version},
+        "_meta": {"io.modelcontextprotocol.registry/official": official},
+    }
+
+
+def test_mcp_entry_is_absent_until_published(suite, monkeypatch):
+    write_mcp_files(suite)
+    build, opener = mock_urls(
+        monkeypatch, {PYPI_PAGE: pypi_page(README), f"{MCP_VERSIONS}/{VERSION}": 404}
+    )
+    assert v.mcp_entry(VERSION, "pypi") is False
+    assert opener.open.call_count == 2
+    assert all(isinstance(call.args[0], v.NoRedirects) for call in build.call_args_list)
+
+
+def test_mcp_entry_reports_a_published_version(suite, monkeypatch):
+    # Registry versions are immutable: publishing one twice is refused.
+    write_mcp_files(suite)
+    mock_urls(
+        monkeypatch,
+        {
+            PYPI_PAGE: pypi_page(README),
+            f"{MCP_VERSIONS}/{VERSION}": mcp_entry_json(VERSION, True),
+        },
+    )
+    assert v.mcp_entry(VERSION, "pypi") is True
+
+
+def test_mcp_entry_needs_mcp_name_on_the_pypi_page_of_that_version(suite, monkeypatch):
+    # The registry refuses an entry whose package page does not name the server.
+    write_mcp_files(suite)
+    _, opener = mock_urls(monkeypatch, {PYPI_PAGE: pypi_page("# Lobster AI\n")})
+    with pytest.raises(v.VerificationError, match="mcp-name"):
+        v.mcp_entry(VERSION, "pypi")
+    assert opener.open.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "server_version,package_version", [("1.2.2", None), (VERSION, "1.2.2")]
+)
+def test_mcp_entry_refuses_a_server_json_of_another_version(
+    suite, server_version, package_version
+):
+    # Checked before any request: the autouse fixture fails every network call.
+    write_mcp_files(suite, server_version, package_version)
+    with pytest.raises(v.VerificationError, match="server.json"):
+        v.mcp_entry(VERSION, "pypi")
+
+
+def test_mcp_entry_propagates_other_registry_failures(suite, monkeypatch):
+    write_mcp_files(suite)
+    mock_urls(
+        monkeypatch, {PYPI_PAGE: pypi_page(README), f"{MCP_VERSIONS}/{VERSION}": 503}
+    )
+    with pytest.raises(urllib.error.HTTPError):
+        v.mcp_entry(VERSION, "pypi")
+
+
+@pytest.mark.parametrize(
+    "entries,passes",
+    [
+        ([("1.2.2", False), (VERSION, True)], True),
+        ([("1.2.2", True), (VERSION, False)], False),
+        ([("1.2.2", True)], False),
+        ([("1.2.2", False)], False),
+    ],
+)
+def test_mcp_latest_requires_this_version(suite, monkeypatch, entries, passes):
+    write_mcp_files(suite)
+    servers = [mcp_entry_json(found, latest) for found, latest in entries]
+    mock_urls(monkeypatch, {MCP_VERSIONS: {"servers": servers}})
+    if passes:
+        v.mcp_latest(VERSION)
+    else:
+        with pytest.raises(v.VerificationError, match="latest"):
+            v.mcp_latest(VERSION)
+
+
+def test_mcp_commands(suite, monkeypatch, capsys):
+    write_mcp_files(suite)
+    mock_urls(
+        monkeypatch,
+        {
+            PYPI_PAGE: pypi_page(README),
+            f"{MCP_VERSIONS}/{VERSION}": 404,
+            MCP_VERSIONS: {"servers": [mcp_entry_json(VERSION, True)]},
+        },
+    )
+    v.main(["mcp-entry", VERSION, "--index", "pypi"])
+    assert capsys.readouterr().out == "absent\n"
+    v.main(["mcp-latest", VERSION])
