@@ -1,5 +1,10 @@
 """Tests for plugin validation checks."""
 
+import shutil
+from pathlib import Path
+
+import pytest
+
 from lobster.scaffold import scaffold_agent
 from lobster.scaffold.validators import validate_plugin
 
@@ -157,9 +162,7 @@ class TestHollowProvenanceTransition:
             tmp_path, lambda src: src.replace("ir=ir,", "ir=None,")
         )
         assert results and all(r.passed for r in results)
-        assert any(
-            r.severity == "warning" and "ir=None" in r.message for r in results
-        )
+        assert any(r.severity == "warning" and "ir=None" in r.message for r in results)
 
     def test_no_ir_keyword_still_fails(self, tmp_path):
         results = self._provenance_results(
@@ -170,3 +173,175 @@ class TestHollowProvenanceTransition:
     def test_real_ir_passes_without_warning(self, tmp_path):
         results = self._provenance_results(tmp_path, lambda src: src)
         assert results and all(r.passed and r.severity == "error" for r in results)
+
+
+class TestEachToolIsChecked:
+    """Metadata and provenance are checked tool by tool, in every agent module.
+
+    One correct tool must not cover for another, and a tool outside a file named
+    shared_tools.py, or in a flat lobster/agents/<module>.py layout, is checked too.
+    """
+
+    TOOLS = "lobster/agents/epigenomics/shared_tools.py"
+    ANALYZE_META = (
+        "    analyze_epigenomics.metadata = {\n"
+        '        "categories": ["ANALYZE"],\n'
+        '        "provenance": True,\n'
+        "    }"
+    )
+    UTILITY_META = (
+        "    list_epigenomics_modalities.metadata = {\n"
+        '        "categories": ["UTILITY"],\n'
+        '        "provenance": False,\n'
+        "    }\n"
+    )
+    ANALYZE_LOG = (
+        "        data_manager.log_tool_usage(\n"
+        '            tool_name="analyze_epigenomics",'
+    )
+
+    @pytest.fixture(scope="class")
+    def scaffolded(self, tmp_path_factory):
+        return scaffold_agent(
+            name="epigenomics_expert",
+            display_name="Epigenomics Expert",
+            description="DNA methylation analysis",
+            tier="free",
+            output_dir=tmp_path_factory.mktemp("scaffold"),
+        )
+
+    @pytest.fixture
+    def pkg(self, scaffolded, tmp_path):
+        return Path(shutil.copytree(scaffolded, tmp_path / scaffolded.name))
+
+    def _edit(self, pkg, old, new, path=None):
+        target = pkg / (path or self.TOOLS)
+        text = target.read_text()
+        assert old in text, old
+        target.write_text(text.replace(old, new, 1))
+
+    def _analyze_ir_none(self, pkg):
+        target = pkg / self.TOOLS
+        text = target.read_text()
+        start = text.index(self.ANALYZE_LOG)
+        at = text.index("ir=ir,", start)
+        target.write_text(text[:at] + "ir=None," + text[at + len("ir=ir,") :])
+
+    def _analyze_without_log(self, pkg):
+        target = pkg / self.TOOLS
+        text = target.read_text()
+        start = text.index(self.ANALYZE_LOG)
+        end = text.index("        )\n", start) + len("        )\n")
+        target.write_text(text[:start] + text[end:])
+
+    @staticmethod
+    def _about(results, check, tool):
+        return [r for r in results if r.check == check and tool in r.message]
+
+    def test_a_clean_scaffold_names_no_tool_in_a_finding(self, pkg):
+        results = validate_plugin(pkg)
+        assert all(r.passed and r.severity == "error" for r in results)
+
+    @pytest.mark.parametrize(
+        "old,new,tool",
+        [
+            (
+                UTILITY_META,
+                UTILITY_META.replace('"categories": ["UTILITY"],\n', ""),
+                "list_epigenomics_modalities",
+            ),
+            (
+                ANALYZE_META,
+                ANALYZE_META.replace('"ANALYZE"', '"ANALYSE"'),
+                "analyze_epigenomics",
+            ),
+            (
+                ANALYZE_META,
+                ANALYZE_META.replace('["ANALYZE"]', '["UTILITY", "ANALYZE"]'),
+                "analyze_epigenomics",
+            ),
+            (
+                ANALYZE_META,
+                ANALYZE_META.replace(
+                    '["ANALYZE"]', '["ANALYZE", "UTILITY", "ANNOTATE", "QUALITY"]'
+                ),
+                "analyze_epigenomics",
+            ),
+            (
+                ANALYZE_META,
+                ANALYZE_META.replace('"provenance": True', '"provenance": False'),
+                "analyze_epigenomics",
+            ),
+        ],
+        ids=[
+            "no-categories",
+            "invalid-category",
+            "buried-category",
+            "four-categories",
+            "flag-false",
+        ],
+    )
+    def test_a_metadata_defect_fails_and_names_the_tool(self, pkg, old, new, tool):
+        self._edit(pkg, old, new)
+        found = self._about(validate_plugin(pkg), "AQUADIF metadata", tool)
+        assert found and not any(r.passed for r in found)
+
+    def test_one_tool_without_a_log_call_fails_beside_tools_that_log(self, pkg):
+        self._analyze_without_log(pkg)
+        found = self._about(
+            validate_plugin(pkg), "Provenance calls", "analyze_epigenomics"
+        )
+        assert found and not any(r.passed for r in found)
+
+    def test_one_tool_passing_ir_none_is_named(self, pkg):
+        # A warning until ir=None becomes an error; never a silent pass.
+        self._analyze_ir_none(pkg)
+        results = validate_plugin(pkg)
+        found = self._about(results, "Provenance calls", "analyze_epigenomics")
+        assert found and all(r.severity == "warning" for r in found)
+        assert "ir=None" in found[0].message
+        warnings = [
+            r
+            for r in results
+            if r.check == "Provenance calls" and r.severity == "warning"
+        ]
+        assert len(warnings) == 1
+
+    def test_metadata_the_reader_cannot_evaluate_is_a_named_warning(self, pkg):
+        self._edit(
+            pkg,
+            self.ANALYZE_META,
+            '    analyze_epigenomics.metadata = make_metadata("ANALYZE")',
+        )
+        found = self._about(
+            validate_plugin(pkg), "AQUADIF metadata", "analyze_epigenomics"
+        )
+        assert found and all(r.severity == "warning" for r in found)
+
+    def test_a_tools_module_of_another_name_is_checked(self, pkg):
+        tools = pkg / self.TOOLS
+        tools.rename(tools.with_name("epigenomics_tools.py"))
+        self._edit(
+            pkg,
+            self.ANALYZE_META,
+            self.ANALYZE_META.replace('"ANALYZE"', '"ANALYSE"'),
+            "lobster/agents/epigenomics/epigenomics_tools.py",
+        )
+        found = self._about(
+            validate_plugin(pkg), "AQUADIF metadata", "analyze_epigenomics"
+        )
+        assert found and not any(r.passed for r in found)
+
+    def test_a_flat_agents_layout_is_checked(self, pkg):
+        tools = pkg / self.TOOLS
+        tools.rename(pkg / "lobster/agents/epigenomics_tools.py")
+        self._edit(
+            pkg,
+            self.ANALYZE_META,
+            self.ANALYZE_META.replace('"ANALYZE"', '"ANALYSE"'),
+            "lobster/agents/epigenomics_tools.py",
+        )
+        found = self._about(
+            validate_plugin(pkg), "AQUADIF metadata", "analyze_epigenomics"
+        )
+        assert found and not any(r.passed for r in found)
