@@ -905,65 +905,6 @@ You can now analyze this dataset using the appropriate analysis tools.
     load_modality.tags = ["IMPORT"]
 
     @tool
-    def create_mudata_from_modalities(
-        modality_names: List[str], output_name: str = "multimodal_analysis"
-    ) -> str:
-        """
-        Create a MuData object from multiple loaded modalities for integrated analysis.
-
-        Args:
-            modality_names: List of modality names to combine
-            output_name: Name for the output file
-
-        Returns:
-            str: Status of MuData creation
-        """
-        try:
-            # Check that all modalities exist
-            available_modalities = data_manager.list_modalities()
-            missing = [
-                name for name in modality_names if name not in available_modalities
-            ]
-            if missing:
-                return f"Modalities not found: {missing}. Available: {available_modalities}"
-
-            # Create MuData object
-            mdata = data_manager.to_mudata(modalities=modality_names)
-
-            # Save the MuData object
-            mudata_path = f"{output_name}.h5mu"
-            data_manager.save_mudata(mudata_path, modalities=modality_names)
-
-            data_manager.log_tool_usage(
-                tool_name="create_mudata_from_modalities",
-                parameters={
-                    "modality_names": modality_names,
-                    "output_name": output_name,
-                },
-                description=f"Created MuData from {len(modality_names)} modalities → {mudata_path}",
-                ir=None,
-                agent=agent_name,
-            )
-            return f"""Successfully created MuData from {len(modality_names)} modalities.
-
-Combined modalities: {", ".join(modality_names)}
-Global shape: {mdata.n_obs} obs across {len(mdata.mod)} modalities
-Saved to: {data_manager.shown_path(mudata_path)}
-Ready for integrated multi-omics analysis
-
-The MuData object contains all selected modalities and is ready for cross-modal analysis."""
-
-        except Exception as e:
-            logger.error(f"Error creating MuData: {e}")
-            return f"Error creating MuData: {str(e)}"
-
-    create_mudata_from_modalities.metadata = {
-        "categories": ["PREPROCESS"],
-        "provenance": True,
-    }
-    create_mudata_from_modalities.tags = ["PREPROCESS"]
-
-    @tool
     def get_adapter_info() -> str:
         """List all registered data adapters and their supported file formats.
 
@@ -1379,7 +1320,6 @@ To save, run again with save_to_file=True"""
         # FILESYSTEM (DeepAgent-inspired file-level tools)
         *filesystem_tools,
     ]
-    # create_mudata_from_modalities: Combine modalities into MuData for integrated analysis
 
     tools = base_tools
 
