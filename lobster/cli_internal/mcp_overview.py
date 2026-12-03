@@ -214,7 +214,7 @@ def overview(start: Path) -> Dict[str, Any]:
             model=model,
             model_source=model_source,
         )
-        seen["key"] = key_presence(provider, Path.cwd() / ".lobster_workspace")
+        seen["key"] = key_presence(provider, project.workspace, project.root)
         note = settings_note(project)
         if note:
             seen["project_settings_not_applied"] = note
@@ -549,11 +549,14 @@ def _missing_key(key: Optional[Dict[str, Any]], provider: Optional[str]) -> str:
     )
 
 
-def key_presence(provider: Optional[str], workspace: Path) -> Optional[Dict[str, Any]]:
+def key_presence(
+    provider: Optional[str], workspace: Path, root: Optional[Path] = None
+) -> Optional[Dict[str, Any]]:
     """Whether the provider's key variables are set, and where the value that
     a run would use comes from: the project's ``.env`` files (``<ws>/.env``,
     then ``<ws>/../.env``), then the server's environment, then the global
-    credentials file. Never any part of a value."""
+    credentials file. Never any part of a value. *root* is the project folder
+    the fix names."""
     if provider is None:
         return None
     names = key_names(provider)
@@ -600,31 +603,48 @@ def key_presence(provider: Optional[str], workspace: Path) -> Optional[Dict[str,
     if unreadable:
         presence["unreadable"] = unreadable
     if found_in is None:
-        presence["fix"] = key_fix(names)
+        presence["fix"] = key_fix(names, root)
     return presence
 
 
-def key_fix(names: Optional[List[str]] = None) -> str:
-    """What to do when no key is found; names only, never a value."""
+def _env_file(root: Optional[Path]) -> str:
+    """The project's own .env, which a run reads when it starts."""
+    if root is not None:
+        return str(root / ".env")
+    return "the project's .env (in the project folder, beside .lobster_workspace)"
+
+
+def key_fix(names: Optional[List[str]] = None, root: Optional[Path] = None) -> str:
+    """What to do when no key is found; names only, never a value.
+
+    The project's .env comes first: a run reads it when it starts, and the key
+    stays out of the host's config and out of the conversation.
+    """
     which = (
-        ", ".join(names)
+        " and ".join(f"{name}=<the key>" for name in names)
         if names
-        else "the provider's key variable (lobster_overview names it)"
+        else "the provider's key as NAME=<the key> (lobster_overview names it)"
     )
     return (
-        f"Set {which} in the env block of this server's entry in your host's "
-        "MCP config (a desktop host passes no shell exports), or ask the user "
-        f"to run {lobster_command('init', '--global')} in a terminal to save "
-        "the key for every project; then restart the server."
+        f"Ask the user to put {which} in {_env_file(root)}, one line each; a run "
+        "reads it when it starts, with no restart. You may create the file and "
+        "a line with only the name and =, but never write the key yourself or "
+        "ask for it in the conversation. Or ask the user to run "
+        f"{lobster_command('init', '--global')} in a terminal to save the key "
+        "for every project; then restart the server."
     )
 
 
-def provider_fix() -> str:
+def provider_fix(root: Optional[Path] = None) -> str:
+    folder = str(root) if root is not None else "<project folder>"
     return (
-        "Set LOBSTER_LLM_PROVIDER and the provider's key in the env block of "
-        "this server's entry in your host's MCP config, or ask the user to run "
-        f"{lobster_command('init', '--global')} in a terminal; then restart "
-        "the server."
+        f"Run {lobster_command('init', folder, '--provider', '<provider>')} in a "
+        "shell to set the project's provider (it needs no terminal), or put "
+        f"LOBSTER_LLM_PROVIDER=<provider> in {_env_file(root)}. Then ask the user "
+        "to put that provider's key in the same .env (lobster_overview names "
+        "the variable); never write the key yourself. Or ask the user to run "
+        f"{lobster_command('init', '--global')} in a terminal; then restart the "
+        "server."
     )
 
 
