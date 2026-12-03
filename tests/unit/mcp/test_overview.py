@@ -521,3 +521,35 @@ def test_key_presence_reads_the_project_env_beside_a_lamin_workspace_env(
 
     assert key["present"] is True
     assert key["found_in"] == str(tmp_path / "p" / ".env")
+
+
+# A first install (`uv tool install lobster-ai`) has no expert; a run with a file
+# is then refused with data_expert_needed. `next` says so before anything else.
+INSTALL_RESEARCH = f"{SHOWN} agents install lobster-research"
+
+
+def test_with_no_expert_installed_next_leads_with_the_install_line(
+    monkeypatch, project
+):
+    monkeypatch.setattr(mcp_overview, "installed_experts", lambda: set())
+    text = overview(project.root)["next"]
+    assert "No Lobster expert is installed" in text
+    assert INSTALL_RESEARCH in text
+    assert text.index(INSTALL_RESEARCH) < text.index("Ask lobster_run")
+
+
+def test_without_the_data_expert_next_names_it_and_its_package(monkeypatch, project):
+    monkeypatch.setattr(
+        mcp_overview, "installed_experts", lambda: {"transcriptomics_expert"}
+    )
+    text = overview(project.root)["next"]
+    assert "data_expert_agent" in text and "input_path" in text
+    assert INSTALL_RESEARCH in text
+    assert text.index(INSTALL_RESEARCH) < text.index("Ask lobster_run")
+
+
+def test_with_the_data_expert_installed_next_says_nothing_about_it(project):
+    text = overview(project.root)["next"]
+    assert "No Lobster expert is installed" not in text
+    assert "data_expert_agent" not in text
+    assert INSTALL_RESEARCH not in text
