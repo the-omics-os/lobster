@@ -1104,3 +1104,52 @@ def test_mcp_commands(suite, monkeypatch, capsys):
     v.main(["mcp-entry", VERSION, "--index", "pypi"])
     assert capsys.readouterr().out == "absent\n"
     v.main(["mcp-latest", VERSION])
+
+
+PYPI_HISTORY = f"https://pypi.org/pypi/{CORE}/json"
+PI_LOBSTER = "https://registry.npmjs.org/@omics-os%2fpi-lobster/latest"
+
+
+def published(monkeypatch, newest, latest, pi_lobster=VERSION):
+    """PyPI's releases up to ``newest``, the registry's latest entry and pi-lobster's."""
+    history = history_json(CORE, {"1.2.2": [False], newest: [False]})
+    servers = [mcp_entry_json("1.2.2", latest == "1.2.2")]
+    if latest != "1.2.2":
+        servers.append(mcp_entry_json(latest, True))
+    return mock_urls(
+        monkeypatch,
+        {
+            PYPI_HISTORY: history,
+            MCP_VERSIONS: {"servers": servers},
+            PI_LOBSTER: {"name": "@omics-os/pi-lobster", "version": pi_lobster},
+        },
+    )
+
+
+def test_drift_is_empty_when_every_entry_names_the_newest_release(suite, monkeypatch):
+    write_mcp_files(suite)
+    published(monkeypatch, VERSION, VERSION)
+    assert v.drift("pypi") == []
+
+
+def test_drift_names_each_entry_behind_the_newest_release(suite, monkeypatch):
+    # 1.2.10 is the newest although it is the smaller string.
+    write_mcp_files(suite)
+    published(monkeypatch, "1.2.10", "1.2.2")
+    problems = v.drift("pypi")
+    assert len(problems) == 4
+    for where in ("server.json", "server.json package", "plugin.json", "MCP Registry"):
+        assert any(line.startswith(where) for line in problems), where
+    assert all("1.2.10" in line for line in problems)
+
+
+def test_drift_command(suite, monkeypatch, capsys):
+    # pi-lobster is another repository's release: noted, never a failure here.
+    write_mcp_files(suite)
+    published(monkeypatch, VERSION, VERSION, pi_lobster="1.2.2")
+    v.main(["drift", "--index", "pypi"])
+    assert capsys.readouterr().out == "note: npm @omics-os/pi-lobster is 1.2.2\n"
+    published(monkeypatch, "1.2.10", "1.2.2")
+    with pytest.raises(SystemExit, match="drift"):
+        v.main(["drift", "--index", "pypi"])
+    assert "MCP Registry" in capsys.readouterr().out

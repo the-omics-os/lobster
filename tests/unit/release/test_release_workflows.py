@@ -730,6 +730,18 @@ def test_mcp_registry_publication_follows_the_production_tag():
     assert publishers == ["publish-packages.yml"]
 
 
+def test_published_versions_are_compared_daily_on_the_public_repository():
+    document = workflow("version-drift")
+    assert set(document["on"]) == {"schedule", "workflow_dispatch"}
+    assert document["permissions"] == {"contents": "read"}
+    (job,) = document["jobs"].values()
+    # The private workshop shares the files; only the public repository is checked.
+    assert job["if"] == "github.repository == 'the-omics-os/lobster'"
+    assert "permissions" not in job
+    runs = [s["run"] for s in job["steps"] if "run" in s]
+    assert runs == ["python scripts/verify_release_artifacts.py drift --index pypi"]
+
+
 def test_publish_workflows_never_allow_a_tester_label():
     # A labelled (1.2.3+c<sha8>) build is for testers only: the publisher workflows must call the
     # verifier without the tester flag and must not mention the label form.
