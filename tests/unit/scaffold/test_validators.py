@@ -1,12 +1,17 @@
 """Tests for plugin validation checks."""
 
 import shutil
+import textwrap
 from pathlib import Path
 
 import pytest
 
 from lobster.scaffold import scaffold_agent
-from lobster.scaffold.validators import validate_plugin
+from lobster.scaffold.validators import (
+    _check_aquadif_metadata,
+    _check_provenance_calls,
+    validate_plugin,
+)
 
 
 class TestValidatePlugin:
@@ -345,3 +350,117 @@ class TestEachToolIsChecked:
             validate_plugin(pkg), "AQUADIF metadata", "analyze_epigenomics"
         )
         assert found and not any(r.passed for r in found)
+
+
+class TestNoToolPassesSilently:
+    """Tool patterns the static reader cannot pair are findings, never silent passes."""
+
+    GOOD = (
+        "\n\ndef _good():\n"
+        "    @tool\n"
+        "    def ok_tool() -> str:\n"
+        '        """ok"""\n'
+        '        return "x"\n'
+        "\n"
+        '    ok_tool.metadata = {"categories": ["UTILITY"], "provenance": False}\n'
+    )
+
+    @classmethod
+    def _results(cls, tmp_path, source):
+        module = tmp_path / "lobster" / "agents" / "dom"
+        module.mkdir(parents=True)
+        (module / "agent.py").write_text(
+            "from langchain_core.tools import StructuredTool, tool\n"
+            + textwrap.dedent(source)
+            + cls.GOOD
+        )
+        return _check_aquadif_metadata(tmp_path) + _check_provenance_calls(tmp_path)
+
+    @staticmethod
+    def _about(results, tool):
+        return [r for r in results if tool in r.message]
+
+    def test_an_aliased_tool_decorator_is_checked(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            """
+            from langchain_core.tools import tool as lc_tool
+
+            def factory(data_manager):
+                @lc_tool
+                def hidden() -> str:
+                    \"\"\"h\"\"\"
+                    return "x"
+
+                return [hidden]
+            """,
+        )
+        found = self._about(results, "hidden")
+        assert found and not any(r.passed for r in found)
+
+    @pytest.mark.parametrize(
+        "build",
+        [
+            "tool(_impl)",
+            'tool("hidden")(_impl)',
+            'StructuredTool.from_function(func=_impl, name="hidden", description="d", '
+            'metadata={"categories": ["ANALYZE"], "provenance": True})',
+        ],
+        ids=["tool-call", "tool-name-call", "from-function"],
+    )
+    def test_a_tool_built_by_a_call_is_a_named_warning(self, tmp_path, build):
+        results = self._results(
+            tmp_path,
+            f"""
+            def _impl() -> str:
+                \"\"\"h\"\"\"
+                return "x"
+
+            def factory(data_manager):
+                hidden = {build}
+                return [hidden]
+            """,
+        )
+        found = self._about(results, "hidden")
+        assert found and all(r.severity == "warning" for r in found)
+
+    def test_metadata_that_is_not_a_dict_fails(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            """
+            def factory(data_manager):
+                @tool
+                def bad() -> str:
+                    \"\"\"b\"\"\"
+                    return "x"
+
+                bad.metadata = None
+                return [bad]
+            """,
+        )
+        found = self._about(results, "bad")
+        assert found and not any(r.passed for r in found)
+
+    def test_metadata_from_another_function_does_not_complete_a_tool(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            """
+            def factory(data_manager):
+                @tool
+                def analyze() -> str:
+                    \"\"\"a\"\"\"
+                    data_manager.log_tool_usage(tool_name="analyze", ir=None)
+                    return "x"
+
+                return [analyze]
+
+            def _tag(analyze):
+                analyze.metadata = {"categories": ["UTILITY"], "provenance": False}
+            """,
+        )
+        found = self._about(results, "analyze")
+        assert found and all(not r.passed or r.severity == "warning" for r in found)
+
+    def test_the_good_tool_beside_them_passes(self, tmp_path):
+        results = self._results(tmp_path, "")
+        assert results and all(r.passed and r.severity == "error" for r in results)
