@@ -313,6 +313,24 @@ def test_complete_suite_is_required_before_release():
         assert command in scripts
 
 
+def test_validation_refuses_a_version_below_pypi_newest(publisher):
+    # PyPI accepts a lower version than its newest, and pip then keeps users on the
+    # higher one (1.3.7 sorts below 1.3.601): stop before anything is built.
+    steps = validation(publisher)["steps"]
+    position = [s.get("id") for s in steps].index("version")
+    check = steps[position + 1]
+    assert check["env"] == {"VERSION": "${{ steps.version.outputs.version }}"}
+    assert check["run"].split() == [
+        "python",
+        "scripts/verify_release_artifacts.py",
+        "ordering",
+        '"$VERSION"',
+        "--index",
+        "pypi",
+    ]
+    assert "if" not in check and "continue-on-error" not in check
+
+
 def test_build_and_promotion_are_mutually_exclusive(publisher):
     document = workflow(publisher)
     key = "validate-version" if publisher == "publish-packages" else "validate"

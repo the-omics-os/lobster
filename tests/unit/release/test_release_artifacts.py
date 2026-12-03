@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import stat
 import struct
@@ -864,3 +865,96 @@ def test_windows_wheel_needs_a_pe32_plus_program(suite, tmp_path, offset, value)
     path = make_wheel(tmp_path, v.TUI, "windows-amd64", binary_data=bytes(data))
     with pytest.raises(v.VerificationError):
         v.check_wheel(path, v.TUI, VERSION, "windows-amd64")
+
+
+def history_json(name, releases):
+    """A project's registry JSON: each release with the yanked flag of each file."""
+    return {
+        "info": {"name": name},
+        "releases": {
+            version: [{"yanked": yanked} for yanked in flags]
+            for version, flags in releases.items()
+        },
+    }
+
+
+def mock_history(monkeypatch, payloads, index="pypi"):
+    def open_url(url, timeout):
+        assert timeout == v.TIMEOUT
+        prefix = f"https://{v.INDEXES[index][0]}/pypi/"
+        assert url.startswith(prefix) and url.endswith("/json"), url
+        name = url[len(prefix) : -len("/json")]
+        if name not in payloads:
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        response = io.BytesIO(json.dumps(payloads[name]).encode())
+        response.geturl = lambda: url
+        return response
+
+    opener = Mock()
+    opener.open.side_effect = open_url
+    build = Mock(return_value=opener)
+    monkeypatch.setattr(v.urllib.request, "build_opener", build)
+    return build, opener
+
+
+def test_ordering_accepts_a_version_at_or_above_every_release(suite, monkeypatch):
+    # Equal is a re-run of the same version; the registry refuses its files twice.
+    releases = {"0.9.0": [False], "1.2.2": [False], VERSION: [False]}
+    build, opener = mock_history(
+        monkeypatch, {name: history_json(name, releases) for name in NAMES}
+    )
+    v.ordering(VERSION, "pypi")
+    assert opener.open.call_count == len(NAMES)
+    assert isinstance(build.call_args.args[0], v.NoRedirects)
+
+
+@pytest.mark.parametrize("newer", ["1.2.4", "1.2.10", "1.3.0", "2.0.0"])
+def test_ordering_refuses_a_version_below_a_release(suite, monkeypatch, newer):
+    # 1.2.10 sorts above 1.2.3 although it is the smaller string.
+    payloads = {name: history_json(name, {"1.2.2": [False]}) for name in NAMES}
+    payloads[v.TUI] = history_json(v.TUI, {newer: [False]})
+    mock_history(monkeypatch, payloads)
+    with pytest.raises(v.VerificationError, match=f"{v.TUI} {re.escape(newer)}"):
+        v.ordering(VERSION, "pypi")
+
+
+def test_ordering_ignores_pre_releases_and_withdrawn_releases(suite, monkeypatch):
+    releases = {"1.2.4rc1": [False], "1.3.0": [True, True], "1.4.0": []}
+    mock_history(monkeypatch, {name: history_json(name, releases) for name in NAMES})
+    v.ordering(VERSION, "pypi")
+
+
+def test_ordering_counts_a_release_with_one_file_left(suite, monkeypatch):
+    payloads = {name: history_json(name, {"1.3.0": [True, False]}) for name in NAMES}
+    mock_history(monkeypatch, payloads)
+    with pytest.raises(v.VerificationError, match="1.3.0"):
+        v.ordering(VERSION, "pypi")
+
+
+def test_ordering_treats_a_never_published_distribution_as_empty(suite, monkeypatch):
+    payloads = {name: history_json(name, {"1.2.2": [False]}) for name in NAMES[1:]}
+    _, opener = mock_history(monkeypatch, payloads)
+    v.ordering(VERSION, "pypi")
+    assert opener.open.call_count == len(NAMES)
+
+
+def test_ordering_propagates_other_http_failures(suite, monkeypatch):
+    opener = Mock()
+    opener.open.side_effect = urllib.error.HTTPError(
+        "https://pypi.org/", 503, "unavailable", {}, None
+    )
+    monkeypatch.setattr(v.urllib.request, "build_opener", Mock(return_value=opener))
+    with pytest.raises(urllib.error.HTTPError):
+        v.ordering(VERSION, "pypi")
+
+
+def test_ordering_checks_the_version_before_any_request(suite):
+    with pytest.raises(v.VerificationError, match="strict X.Y.Z"):
+        v.ordering("1.2.3.4", "pypi")
+
+
+def test_ordering_command(suite, monkeypatch):
+    payloads = {name: history_json(name, {"1.2.10": [False]}) for name in NAMES}
+    mock_history(monkeypatch, payloads, "testpypi")
+    with pytest.raises(v.VerificationError, match="sorts above"):
+        v.main(["ordering", VERSION, "--index", "testpypi"])
