@@ -55,7 +55,9 @@ doublet-detection = [
     "scrublet>=0.2.3",
 ]
 batch-integration = [
-    "harmonypy>=0.0.6",
+    # No Windows wheel since 2.0, and its C++ does not build with MSVC: Harmony
+    # needs WSL 2 there.
+    "harmonypy>=0.0.6; sys_platform != 'win32'",
 ]
 
 [project.urls]

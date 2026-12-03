@@ -34,7 +34,8 @@ dependencies = [
     # here rather than at root because sgkit is only pulled by this package.
     "setuptools<82",
     "statsmodels>=0.14.0",
-    "cyvcf2>=0.30.0",
+    # No Windows wheel, and its build needs htslib: VCF reading needs WSL 2 there.
+    "cyvcf2>=0.30.0; sys_platform != 'win32'",
 ]
 
 [project.optional-dependencies]
