@@ -159,6 +159,25 @@ def expert_package(name: str) -> Optional[str]:
     return None
 
 
+def experts_missing(installed: Set[str], root: Path) -> str:
+    """The sentence ``next`` leads with when no installed expert can load data."""
+    data_expert = "data_expert_agent"
+    if installed and data_expert in installed:
+        return ""
+    package = expert_package(data_expert) or "lobster-research"
+    fact = (
+        "No Lobster expert is installed, so a run has no expert to load or "
+        "analyse data. "
+        if not installed
+        else f"{data_expert}, the expert that loads data, is not installed, so "
+        "a run with input_path is refused (data_expert_needed). "
+    )
+    return (
+        f"{fact}Run this line in a shell in {root}: {install_line(package)}, "
+        "then tell the user what you ran. "
+    )
+
+
 def restart_text(names: List[str]) -> str:
     return (
         f"{', '.join(names)} was installed after this server loaded its "
@@ -226,11 +245,15 @@ def overview(start: Path) -> Dict[str, Any]:
             runs=runs[-LISTED_MAX:],
             runs_total=len(runs),
         )
-        seen["next"] = refuse + (
-            "Ask lobster_run a question; its folder goes in "
-            f"{project.root / 'runs'} unless you pass output_dir. Experts the "
-            f"run needs and the project lacks: run this line in a shell in "
-            f"{project.root}: {install_line()}, then tell the user what you ran."
+        seen["next"] = (
+            refuse
+            + experts_missing(installed, project.root)
+            + (
+                "Ask lobster_run a question; its folder goes in "
+                f"{project.root / 'runs'} unless you pass output_dir. Experts the "
+                f"run needs and the project lacks: run this line in a shell in "
+                f"{project.root}: {install_line()}, then tell the user what you ran."
+            )
         )
     seen["experts"] = {
         "enabled": enabled,
