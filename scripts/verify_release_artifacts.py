@@ -38,6 +38,8 @@ INDEXES = {
     "pypi": ("pypi.org", "files.pythonhosted.org"),
     "testpypi": ("test.pypi.org", "test-files.pythonhosted.org"),
 }
+MCP_REGISTRY = "https://registry.modelcontextprotocol.io/v0/servers"
+MCP_OFFICIAL = "io.modelcontextprotocol.registry/official"
 
 
 class VerificationError(ValueError):
@@ -401,16 +403,25 @@ def safe_file_url(url, filename, index):
     return url
 
 
+def read_json(url, allow_missing=False):
+    """A JSON document, fetched without redirects; None for a 404 when allowed."""
+    opener = urllib.request.build_opener(NoRedirects())
+    try:
+        with opener.open(url, timeout=TIMEOUT) as response:
+            require(response.geturl() == url, "Unexpected registry response URL")
+            raw = response.read(MAX_JSON + 1)
+    except urllib.error.HTTPError as error:
+        if allow_missing and error.code == 404:
+            return None
+        raise
+    require(len(raw) <= MAX_JSON, "Registry JSON is too large")
+    return json.loads(raw)
+
+
 def registry_files(version, name, index):
     expected = expected_files(version, name)
     name = normalized_name(name)
-    url = f"https://{INDEXES[index][0]}/pypi/{name}/{version}/json"
-    opener = urllib.request.build_opener(NoRedirects())
-    with opener.open(url, timeout=TIMEOUT) as response:
-        require(response.geturl() == url, "Unexpected registry response URL")
-        raw = response.read(MAX_JSON + 1)
-    require(len(raw) <= MAX_JSON, "Registry JSON is too large")
-    data = json.loads(raw)
+    data = read_json(f"https://{INDEXES[index][0]}/pypi/{name}/{version}/json")
     require(normalized_name(data["info"]["name"]) == name, "Registry name mismatch")
     require(data["info"]["version"] == version, "Registry version mismatch")
     require(data["info"].get("yanked", False) is False, "Registry release is yanked")
@@ -466,17 +477,10 @@ def requirements(version, index, output):
 def released_versions(name, index):
     """Final X.Y.Z releases of a distribution that still have a file; none if never published."""
     url = f"https://{INDEXES[index][0]}/pypi/{normalized_name(name)}/json"
-    opener = urllib.request.build_opener(NoRedirects())
-    try:
-        with opener.open(url, timeout=TIMEOUT) as response:
-            require(response.geturl() == url, "Unexpected registry response URL")
-            raw = response.read(MAX_JSON + 1)
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
-            return []
-        raise
-    require(len(raw) <= MAX_JSON, "Registry JSON is too large")
-    releases = json.loads(raw)["releases"]
+    data = read_json(url, allow_missing=True)
+    if data is None:
+        return []
+    releases = data["releases"]
     return [
         found
         for found, files in releases.items()
@@ -495,6 +499,49 @@ def ordering(version, index):
                 tuple(map(int, found.split("."))) <= key,
                 f"{name} {found} on {index} sorts above {version}",
             )
+
+
+def mcp_server(version):
+    """The repository's server.json, which must name this version for itself and its package."""
+    server = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
+    (package,) = server["packages"]
+    require(
+        server["version"] == package["version"] == version,
+        f"server.json does not name {version}",
+    )
+    return server, package
+
+
+def mcp_versions_url(server):
+    return f"{MCP_REGISTRY}/{urllib.parse.quote(server['name'], safe='')}/versions"
+
+
+def mcp_entry(version, index):
+    """Whether the MCP Registry holds this version; refuses an entry it would reject."""
+    server, package = mcp_server(version)
+    name = normalized_name(package["identifier"])
+    page = read_json(f"https://{INDEXES[index][0]}/pypi/{name}/{version}/json")
+    require(page["info"]["version"] == version, "Registry version mismatch")
+    require(
+        f"mcp-name: {server['name']}" in (page["info"].get("description") or ""),
+        f"The {index} page of {name} {version} does not carry mcp-name: {server['name']}",
+    )
+    found = read_json(f"{mcp_versions_url(server)}/{version}", allow_missing=True)
+    return found is not None
+
+
+def mcp_latest(version):
+    server, _ = mcp_server(version)
+    # shortcut: reads the first page of versions; paginate once an entry has 100 or more.
+    entries = read_json(mcp_versions_url(server))["servers"]
+    latest = [
+        entry["server"]["version"]
+        for entry in entries
+        if entry.get("_meta", {}).get(MCP_OFFICIAL, {}).get("isLatest")
+    ]
+    require(
+        latest == [version], f"The MCP Registry's latest is {latest}, not {version}"
+    )
 
 
 def installed(version, tester_label=False):
@@ -520,6 +567,8 @@ def main(argv=None):
         "requirements",
         "installed",
         "ordering",
+        "mcp-entry",
+        "mcp-latest",
     ):
         sub = commands.add_parser(command)
         sub.add_argument("version")
@@ -530,7 +579,13 @@ def main(argv=None):
             sub.add_argument("directory", type=Path)
         if command == "artifacts":
             sub.add_argument("--platform", choices=list(platforms()))
-        if command in ("registry", "tui-available", "requirements", "ordering"):
+        if command in (
+            "registry",
+            "tui-available",
+            "requirements",
+            "ordering",
+            "mcp-entry",
+        ):
             sub.add_argument("--index", required=True, choices=list(INDEXES))
         if command == "requirements":
             sub.add_argument("--output", type=Path, required=True)
@@ -553,6 +608,10 @@ def main(argv=None):
         requirements(args.version, args.index, args.output)
     elif args.command == "ordering":
         ordering(args.version, args.index)
+    elif args.command == "mcp-entry":
+        print("published" if mcp_entry(args.version, args.index) else "absent")
+    elif args.command == "mcp-latest":
+        mcp_latest(args.version)
     else:
         installed(args.version, tester)
 
