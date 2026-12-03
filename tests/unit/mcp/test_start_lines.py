@@ -65,6 +65,14 @@ def test_without_a_key_the_bare_line_is_given(isolated):
     assert "tell the user what you ran" in seen["next"].lower()
 
 
+def test_without_any_setup_next_gives_the_line_that_needs_no_terminal(isolated):
+    seen = overview(isolated)
+    line = f"{EXE} init {isolated} --provider <provider>"
+    assert f"Without a terminal: {line}" in seen["start_lines"]
+    assert line in seen["next"] and str(isolated / ".env") in seen["next"]
+    assert "never write the key" in seen["next"]
+
+
 def test_the_run_refusal_without_a_project_gives_the_same_lines(
     monkeypatch, isolated, tmp_path
 ):
