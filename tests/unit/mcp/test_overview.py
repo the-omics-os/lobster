@@ -483,11 +483,46 @@ def test_a_missing_key_says_where_to_put_it(project):
     seen = overview(project.root)
     key = seen["key"]
     assert key["present"] is False
-    assert key["fix"] == mcp_overview.key_fix([KEY])
-    assert KEY in key["fix"] and "env block" in key["fix"]
-    assert "MCP config" in key["fix"]
-    assert mcp_overview.lobster_command("init", "--global") in key["fix"]
+    fix = key["fix"]
+    assert fix == mcp_overview.key_fix([KEY], project.root)
+    # the project's .env first, the terminal second; never the host's config
+    env = str(project.root / ".env")
+    terminal = mcp_overview.lobster_command("init", "--global")
+    assert f"{KEY}=" in fix and env in fix and terminal in fix
+    assert fix.index(env) < fix.index(terminal)
+    assert "env block" not in fix and "MCP config" not in fix
+    assert "never write" in fix
     assert SECRET not in json.dumps(seen)
+
+
+def test_the_key_is_read_from_the_project_env_when_started_in_a_subfolder(
+    monkeypatch, project
+):
+    (project.root / ".env").write_text(f"{KEY}={SECRET}\n")
+    sub = project.root / "data"
+    sub.mkdir()
+    monkeypatch.chdir(sub)
+    seen = overview(sub)
+    assert seen["key"]["present"] is True
+    assert seen["key"]["found_in"] == str(project.root / ".env")
+    assert SECRET not in json.dumps(seen)
+
+
+def test_the_fixes_without_a_project_name_the_project_env_not_the_host_config():
+    for fix in (mcp_overview.key_fix([KEY]), mcp_overview.provider_fix()):
+        assert ".env" in fix
+        assert "env block" not in fix and "MCP config" not in fix
+
+
+def test_the_provider_fix_gives_the_line_that_needs_no_terminal(project):
+    fix = mcp_overview.provider_fix(project.root)
+    no_terminal = mcp_overview.lobster_command(
+        "init", str(project.root), "--provider", "<provider>"
+    )
+    assert no_terminal in fix and str(project.root / ".env") in fix
+    assert fix.index(no_terminal) < fix.index(
+        mcp_overview.lobster_command("init", "--global")
+    )
 
 
 def test_a_present_key_needs_no_fix(monkeypatch, project):
