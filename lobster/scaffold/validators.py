@@ -9,8 +9,8 @@ Nine validation checks (ordered by severity):
 2. pyproject.toml entry points — lobster.agents group exists with correct format
 3. AGENT_CONFIG position — appears before heavy imports (AST check)
 4. Factory signature — has standard parameters
-5. AQUADIF metadata — tools have .metadata with categories and provenance
-6. Provenance calls — tools with provenance: True call log_tool_usage(ir=ir)
+5. AQUADIF metadata — each @tool in any module under lobster/agents/ has valid metadata
+6. Provenance calls — each tool with provenance: True calls log_tool_usage(ir=...) itself
 7. No core imports — plugin doesn't import from lobster.agents.* core agents
 8. No ImportError guards — domain __init__.py must not use try/except ImportError
 9. Figure contract — tests use FigureContractTestMixin and every tool whose primary
@@ -28,7 +28,7 @@ import ast
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 # Delta 1: Import has_provenance_call from aquadif.py, don't reimplement
 from lobster.config.aquadif import (
@@ -307,47 +307,200 @@ def _check_factory_signature(plugin_dir: Path) -> List[ValidationResult]:
     return results
 
 
-def _check_aquadif_metadata(plugin_dir: Path) -> List[ValidationResult]:
-    """Check 5: Tools have AQUADIF .metadata assignments."""
-    results = []
+@dataclass
+class _ToolDefinition:
+    """One tool as the static reader sees it in one module."""
 
-    for module_path in _find_agent_modules(plugin_dir):
-        if module_path.name != "shared_tools.py":
+    name: str
+    module: str
+    node: Optional[ast.AST]  # the decorated function; None if built elsewhere
+    metadata: Optional[ast.AST]  # the value assigned to <name>.metadata
+    problem: str = ""  # why its metadata cannot be paired or read
+
+
+def _agent_python_files(plugin_dir: Path) -> List[Path]:
+    """Every module under lobster/agents/, nested or flat."""
+    agents = plugin_dir / "lobster" / "agents"
+    return sorted(
+        p
+        for p in agents.rglob("*.py")
+        if "__pycache__" not in p.relative_to(agents).parts
+    )
+
+
+def _is_tool_decorator(decorator: ast.AST) -> bool:
+    func = decorator.func if isinstance(decorator, ast.Call) else decorator
+    return (isinstance(func, ast.Name) and func.id == "tool") or (
+        isinstance(func, ast.Attribute) and func.attr == "tool"
+    )
+
+
+def _is_aquadif_dict(node: ast.AST) -> bool:
+    return isinstance(node, ast.Dict) and any(
+        isinstance(key, ast.Constant) and key.value in ("categories", "provenance")
+        for key in node.keys
+    )
+
+
+def _tool_definitions(plugin_dir: Path, results: List[ValidationResult]):
+    """Pair each ``@tool`` function with its ``<name>.metadata = ...``, per module.
+
+    A ``.metadata`` dict with AQUADIF keys on a name that has no ``@tool`` function
+    in the module is a tool built elsewhere (for example by a core factory): its
+    metadata is checked, its implementation is not. Unreadable modules go into
+    ``results`` as failures.
+    """
+    agents = plugin_dir / "lobster" / "agents"
+    tools = []
+    for module_path in _agent_python_files(plugin_dir):
+        module = module_path.relative_to(agents).as_posix()
+        try:
+            tree = ast.parse(module_path.read_text())
+        except SyntaxError as e:
+            for check in ("AQUADIF metadata", "Provenance calls"):
+                results.append(
+                    ValidationResult(check, False, f"{module}: syntax error: {e}")
+                )
             continue
-
-        source = module_path.read_text()
-
-        # Count .metadata assignments
-        metadata_count = len(re.findall(r"\w+\.metadata\s*=\s*\{", source))
-        # Count @tool decorators
-        tool_count = source.count("@tool")
-
-        if tool_count == 0:
-            results.append(
-                ValidationResult(
-                    check="AQUADIF metadata",
-                    passed=True,
-                    message=f"{module_path.name}: no tools defined (skeleton)",
-                    severity="warning",
+        functions, metadata = {}, {}
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+                _is_tool_decorator(d) for d in node.decorator_list
+            ):
+                functions.setdefault(node.name, []).append(node)
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if (
+                        isinstance(target, ast.Attribute)
+                        and target.attr == "metadata"
+                        and isinstance(target.value, ast.Name)
+                    ):
+                        metadata.setdefault(target.value.id, []).append(node.value)
+        for name, nodes in functions.items():
+            values = metadata.get(name, [])
+            problem = ""
+            if len(nodes) > 1 or len(values) > 1:
+                problem = (
+                    f"{len(nodes)} @tool functions and {len(values)} .metadata "
+                    "assignments share this name, so they cannot be paired"
+                )
+            tools.append(
+                _ToolDefinition(
+                    name, module, nodes[0], values[0] if values else None, problem
                 )
             )
-        elif metadata_count >= tool_count:
+        for name, values in metadata.items():
+            if name not in functions and any(_is_aquadif_dict(v) for v in values):
+                problem = (
+                    f"{len(values)} .metadata assignments, so they cannot be paired"
+                    if len(values) > 1
+                    else ""
+                )
+                tools.append(_ToolDefinition(name, module, None, values[0], problem))
+    return tools
+
+
+def _metadata_findings(metadata: dict) -> List[str]:
+    """Contract rules of AgentContractTestMixin, applied to one literal metadata dict."""
+    categories = metadata.get("categories")
+    if not isinstance(categories, list) or not categories:
+        return ["'categories' is missing, empty or not a list"]
+    findings = []
+    if "provenance" not in metadata:
+        findings.append("'provenance' is missing")
+    parsed = []
+    for category in categories:
+        try:
+            parsed.append(AquadifCategory(category))
+        except (ValueError, TypeError):
+            findings.append(f"invalid category {category!r}")
+    if len(categories) > 3:
+        findings.append(f"{len(categories)} categories (max is 3)")
+    if len(parsed) == len(categories):
+        primary, rest = parsed[0], parsed[1:]
+        if primary not in PROVENANCE_REQUIRED and any(
+            c in PROVENANCE_REQUIRED for c in rest
+        ):
+            findings.append(
+                f"provenance category buried behind primary {primary.value!r}"
+            )
+        if primary in PROVENANCE_REQUIRED and not metadata.get("provenance"):
+            findings.append(
+                f"primary category {primary.value!r} requires provenance=True"
+            )
+    return findings
+
+
+def _literal_metadata(tool: _ToolDefinition):
+    """``(dict, None)`` or ``(None, reason it was not read)``."""
+    if tool.problem:
+        return None, tool.problem
+    if tool.metadata is None:
+        return None, None
+    try:
+        value = ast.literal_eval(tool.metadata)
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return None, "its .metadata is not a literal the static reader can evaluate"
+    if not isinstance(value, dict):
+        return None, "its .metadata is not a dict"
+    return value, None
+
+
+def _check_aquadif_metadata(plugin_dir: Path) -> List[ValidationResult]:
+    """Check 5: every tool has valid AQUADIF metadata (per tool, AST).
+
+    Mirrors AgentContractTestMixin: categories present and valid, at most 3, no
+    provenance category buried behind the primary, and provenance=True when the
+    primary category requires it. Metadata the reader cannot evaluate is a named
+    warning: it is checked only by the package's contract tests.
+    """
+    check = "AQUADIF metadata"
+    results: List[ValidationResult] = []
+    tools = _tool_definitions(plugin_dir, results)
+    if not tools and not results:
+        return [
+            ValidationResult(
+                check,
+                True,
+                "no tools defined under lobster/agents/ (skeleton)",
+                "warning",
+            )
+        ]
+    complete = {}
+    for tool in tools:
+        metadata, unread = _literal_metadata(tool)
+        if unread:
             results.append(
                 ValidationResult(
-                    check="AQUADIF metadata",
-                    passed=True,
-                    message=f"{module_path.name}: {metadata_count} metadata assignments for {tool_count} tools",
+                    check,
+                    True,
+                    f"{tool.module}: {tool.name}: {unread}; its metadata and "
+                    "provenance call are checked only by the contract tests",
+                    "warning",
+                )
+            )
+        elif metadata is None:
+            results.append(
+                ValidationResult(
+                    check,
+                    False,
+                    f"{tool.module}: {tool.name}: no {tool.name}.metadata assignment",
+                )
+            )
+        elif findings := _metadata_findings(metadata):
+            results.append(
+                ValidationResult(
+                    check, False, f"{tool.module}: {tool.name}: " + "; ".join(findings)
                 )
             )
         else:
-            results.append(
-                ValidationResult(
-                    check="AQUADIF metadata",
-                    passed=False,
-                    message=f"{module_path.name}: {metadata_count} metadata assignments but {tool_count} @tool definitions",
-                )
+            complete[tool.module] = complete.get(tool.module, 0) + 1
+    for module, count in complete.items():
+        results.append(
+            ValidationResult(
+                check, True, f"{module}: metadata complete for {count} tool(s)"
             )
-
+        )
     return results
 
 
@@ -365,76 +518,70 @@ def _has_only_hollow_provenance(tree: ast.AST) -> bool:
 
 
 def _check_provenance_calls(plugin_dir: Path) -> List[ValidationResult]:
-    """Check 6: Provenance tools call log_tool_usage(ir=ir) (AST check).
+    """Check 6: each tool declaring provenance=True calls log_tool_usage(ir=...) itself.
 
-    Uses has_provenance_call() from lobster.config.aquadif (Delta 1).
+    Per tool, on that tool's own function body, with has_provenance_call() from
+    lobster.config.aquadif, as AgentContractTestMixin does on the tool's source.
+    One tool that logs does not cover for another. A tool built outside the
+    package's modules cannot be read here and is a named warning.
     """
-    results = []
-
-    for module_path in _find_agent_modules(plugin_dir):
-        if module_path.name != "shared_tools.py":
-            continue
-
-        try:
-            source = module_path.read_text()
-            tree = ast.parse(source)
-        except SyntaxError as e:
+    check = "Provenance calls"
+    results: List[ValidationResult] = []
+    logged = {}
+    tools = _tool_definitions(plugin_dir, [])
+    for tool in tools:
+        metadata, unread = _literal_metadata(tool)
+        if unread or not metadata or not metadata.get("provenance"):
+            continue  # reported by check 5, or no provenance declared
+        where = f"{tool.module}: {tool.name}"
+        if tool.node is None:
             results.append(
                 ValidationResult(
-                    check="Provenance calls",
-                    passed=False,
-                    message=f"{module_path.name}: syntax error: {e}",
+                    check,
+                    True,
+                    f"{where}: declares provenance=True but is built outside this "
+                    "module; its log_tool_usage call is checked only by the "
+                    "contract tests",
+                    "warning",
                 )
             )
-            continue
-
-        # Check if there are any provenance: True declarations
-        has_prov_true = '"provenance": True' in source or "'provenance': True" in source
-
-        if has_prov_true:
-            # Use the shared has_provenance_call function (Delta 1)
-            if has_provenance_call(tree):
-                results.append(
-                    ValidationResult(
-                        check="Provenance calls",
-                        passed=True,
-                        message=f"{module_path.name}: log_tool_usage(ir=ir) calls found",
-                    )
+        elif has_provenance_call(tool.node):
+            logged[tool.module] = logged.get(tool.module, 0) + 1
+        elif _has_only_hollow_provenance(tool.node):
+            # Transition: `ir=None` was documented as an acceptable bridge, so
+            # existing plugins get one release of warning before it fails.
+            results.append(
+                ValidationResult(
+                    check,
+                    True,
+                    f"{where}: declares provenance=True but only calls "
+                    "log_tool_usage(ir=None), which records nothing reproducible. "
+                    "Pass a real AnalysisStep, or set provenance=False for a tool "
+                    "that changes no data. This will fail in a future release.",
+                    "warning",
                 )
-            elif _has_only_hollow_provenance(tree):
-                # Transition: `ir=None` was documented as an acceptable bridge, so
-                # existing plugins get one release of warning before it fails.
-                results.append(
-                    ValidationResult(
-                        check="Provenance calls",
-                        passed=True,
-                        message=(
-                            f"{module_path.name}: tools declare provenance=True but "
-                            "only call log_tool_usage(ir=None), which records nothing "
-                            "reproducible. Pass a real AnalysisStep, or set "
-                            "provenance=False for tools that change no data. This "
-                            "will fail in a future release."
-                        ),
-                        severity="warning",
-                    )
-                )
-            else:
-                results.append(
-                    ValidationResult(
-                        check="Provenance calls",
-                        passed=False,
-                        message=f"{module_path.name}: tools declare provenance=True but no log_tool_usage(ir=ir) found",
-                    )
-                )
+            )
         else:
             results.append(
                 ValidationResult(
-                    check="Provenance calls",
-                    passed=True,
-                    message=f"{module_path.name}: no provenance-requiring tools",
+                    check,
+                    False,
+                    f"{where}: declares provenance=True but does not call "
+                    "log_tool_usage(ir=...)",
                 )
             )
-
+    for module, count in logged.items():
+        results.append(
+            ValidationResult(
+                check,
+                True,
+                f"{module}: {count} provenance tool(s) call log_tool_usage(ir=...)",
+            )
+        )
+    if tools and not results:
+        results.append(
+            ValidationResult(check, True, "no tool declares provenance=True")
+        )
     return results
 
 
