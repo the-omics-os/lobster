@@ -12,10 +12,18 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, Mapping, Optional, Sequence
+from typing import Callable, List, Mapping, Optional, Sequence
 
 # The code a refusal starts with ("<code>: <text>"), for hosts and tests to match on.
 NO_SETUP_CODE = "no_provider_setup"
+
+# A call without a terminal names the provider; the user then puts its key in the
+# project's .env, which a run reads. Translated with h() where a person reads them.
+NO_TERMINAL_LINE = "Without a terminal: {line}"
+KEY_GOES_IN = (
+    "Then the user puts that provider's key in {env} as NAME=<the key>; a run in "
+    "the project reads it. Key names: {names}."
+)
 
 
 def key_variables(provider: str) -> List[str]:
@@ -82,15 +90,28 @@ def command_line(*args: str, command: Optional[str] = None) -> str:
     return " ".join([command or quote(lobster_path()), *(quote(a) for a in args)])
 
 
+def key_names_text() -> str:
+    """Each provider with its key variables, for a reader who writes the .env."""
+    from lobster.config.constants import VALID_PROVIDERS
+
+    return "; ".join(
+        f"{provider} {' and '.join(names)}"
+        for provider in VALID_PROVIDERS
+        if (names := key_variables(provider))
+    )
+
+
 def suggested_lines(
     folder: str,
     env: Optional[Mapping[str, str]] = None,
     command: Optional[str] = None,
     extra: Sequence[str] = (),
+    say: Callable[[str], str] = str,
 ) -> List[str]:
     """One complete command per provider whose key is in the environment, else the
-    terminal form. *extra* (the caller's own flags, e.g. ``["--model", "m"]``) is
-    repeated on each line. Names only: no value is read into the text."""
+    terminal form and the form without a terminal. *extra* (the caller's own flags,
+    e.g. ``["--model", "m"]``) is repeated on each line; *say* translates the new
+    sentence. Names only: no value is read into the text."""
     found = providers_with_keys(env)
     if found:
         return [
@@ -99,8 +120,12 @@ def suggested_lines(
             )
             for provider in found
         ]
+    no_terminal = command_line(
+        "init", folder, "--provider", Placeholder("<provider>"), *extra, command=command
+    )
     return [
         f"In a terminal: {command_line('init', folder, command=command)}",
+        say(NO_TERMINAL_LINE).format(line=no_terminal),
         f"Options: {command_line('init', '--help', command=command)}",
     ]
 
@@ -112,6 +137,8 @@ def no_setup_message(
     extra: Sequence[str] = (),
 ) -> str:
     """The refusal for a project made without a terminal when no provider is set."""
+    from lobster.i18n import h
+
     found = providers_with_keys(env)
     lines = [
         f"{NO_SETUP_CODE}: no provider is set up, so nothing was changed "
@@ -121,5 +148,13 @@ def no_setup_message(
         names = ", ".join(variables_found(provider, env))
         lines.append(f"{names} is set in the environment for {provider}.")
     lines.append("Run one of:" if found else "Run:")
-    lines.extend(f"  {line}" for line in suggested_lines(folder, env, command, extra))
+    lines.extend(
+        f"  {line}" for line in suggested_lines(folder, env, command, extra, say=h)
+    )
+    if not found:
+        lines.append(
+            h(KEY_GOES_IN).format(
+                env=os.path.join(folder, ".env"), names=key_names_text()
+            )
+        )
     return "\n".join(lines)

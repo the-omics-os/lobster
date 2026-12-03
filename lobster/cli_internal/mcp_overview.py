@@ -420,6 +420,7 @@ _CHOOSE = (
 def no_project_text(start: Path) -> str:
     from lobster.cli_internal.provider_hint import (
         NO_SETUP_CODE,
+        key_names_text,
         providers_with_keys,
         variables_found,
     )
@@ -429,7 +430,7 @@ def no_project_text(start: Path) -> str:
         lines = [
             line.removeprefix("In a terminal: ")
             for line in start_lines(start)
-            if not line.startswith("Options: ")
+            if not line.startswith(("Options: ", "Without a terminal: "))
         ]
         return (
             f"{lead} A project cannot be made there: it is the home folder or "
@@ -456,11 +457,15 @@ def no_project_text(start: Path) -> str:
             f"It uses the user's provider setup. {_CHOOSE}"
         )
     else:
+        no_terminal = lobster_command("init", str(start), "--provider", "<provider>")
         how = (
             f"To start one, run this line in a shell: {init_line(str(start))}. "
             f"No provider is set up, so it changes nothing and says "
             f"{NO_SETUP_CODE}; ask the user to run it in a terminal to set one "
-            f"up. {_CHOOSE}"
+            f"up. Without a terminal, run {no_terminal} instead, with the "
+            "provider the user chooses, then ask the user to put that "
+            f"provider's key in {start / '.env'} as NAME=<the key>; never write "
+            f"the key yourself. Key names: {key_names_text()}. {_CHOOSE}"
         )
     return (
         f"{lead} {how} Tell the user what you ran, then call lobster_overview "
