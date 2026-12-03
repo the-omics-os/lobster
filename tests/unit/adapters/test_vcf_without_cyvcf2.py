@@ -5,7 +5,7 @@ on Windows the package installs without it and the loader must say why.
 """
 
 import os
-import subprocess
+import subprocess  # nosec B404 # runs this interpreter on a fixed import check
 import sys
 
 import pytest
@@ -48,7 +48,7 @@ def test_modules_import_without_cyvcf2():
         "import lobster.agents.genomics.genomics_expert\n"
     )
     pytest.importorskip("lobster.agents.genomics.genomics_expert")
-    done = subprocess.run(
+    done = subprocess.run(  # nosec B603
         [sys.executable, "-c", code],
         env={**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)},
         capture_output=True,

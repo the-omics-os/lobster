@@ -5,7 +5,7 @@ Windows build), so on Windows the service runs without it and must say why.
 """
 
 import os
-import subprocess
+import subprocess  # nosec B404 # runs this interpreter on a fixed import check
 import sys
 
 import anndata as ad
@@ -63,7 +63,7 @@ def test_service_imports_without_harmonypy():
         "from lobster.services.analysis import enhanced_singlecell_service as m\n"
         "assert m.HARMONY_AVAILABLE is False\n"
     )
-    done = subprocess.run(
+    done = subprocess.run(  # nosec B603
         [sys.executable, "-c", code],
         env={**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)},
         capture_output=True,
