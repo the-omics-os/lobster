@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 import shlex
-import subprocess
+import subprocess  # nosec B404 # list2cmdline only, to quote an argument for display; runs nothing
 import sys
 from pathlib import Path
 from typing import Callable, List, Mapping, Optional, Sequence

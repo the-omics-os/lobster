@@ -2,7 +2,7 @@
 
 import json
 import os
-import subprocess
+import subprocess  # nosec B404 # runs this interpreter with a fixed argv
 import sys
 from pathlib import Path
 
@@ -93,7 +93,7 @@ def test_the_helper_pulls_in_no_engine():
         "bad=[m for m in ('langchain','langchain_core','langgraph','anndata','scanpy') if m in sys.modules]; "
         "print(bad)"
     )
-    out = subprocess.run(
+    out = subprocess.run(  # nosec B603 # fixed argv: this interpreter and a literal script
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     ).stdout
     assert out.strip() == "[]"
