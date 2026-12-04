@@ -4,6 +4,7 @@ import os
 import shutil
 import sys
 import textwrap
+import threading
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ import pytest
 from lobster.scaffold import scaffold_agent
 from lobster.scaffold.validators import (
     _check_aquadif_metadata,
+    _check_import_boundaries,
     _check_provenance_calls,
     validate_plugin,
 )
@@ -708,7 +710,8 @@ class TestCoverageIsNamed:
 
 
 class TestNeverACrash:
-    """A module no check can read or parse is a failure that names it; the validator never crashes."""
+    """A module no check can read is a failure that names it, and one too deeply
+    nested for the parser a named warning; the validator never crashes."""
 
     @staticmethod
     def _plugin(tmp_path) -> Path:
@@ -723,20 +726,21 @@ class TestNeverACrash:
         "name, make",
         [
             ("rot.py", lambda p: p.write_bytes(b"# -*- coding: rot13 -*-\nk = 1\n")),
-            (
-                "deep.py",
-                lambda p: p.write_text("X = " + "+".join(["1"] * 200000) + "\n"),
-            ),
-            ("gone.py", lambda p: p.symlink_to(p.parent / "nowhere" / "gone.py")),
-            ("weird.py", lambda p: (p.mkdir(), (p / "inner.txt").write_text("x"))),
         ],
-        ids=["non-text-codec", "too-deep", "broken-symlink", "directory"],
+        ids=["non-text-codec"],
     )
     def test_an_unreadable_module_is_a_failure(self, tmp_path, name, make):
         module = self._plugin(tmp_path)
         make(module / name)
         results = validate_plugin(tmp_path)
         assert any(not r.passed and name in r.message for r in results)
+
+    def test_a_module_too_deep_to_parse_is_named(self, tmp_path):
+        module = self._plugin(tmp_path)
+        (module / "deep.py").write_text("X = " + "+".join(["1"] * 200000) + "\n")
+        about = [r for r in validate_plugin(tmp_path) if "deep.py" in r.message]
+        assert about and all(r.passed for r in about), [r.message for r in about]
+        assert any("too deeply nested" in r.message for r in about)
 
 
 class TestListedFormsAreIdentified:
@@ -1252,6 +1256,355 @@ class TestWhatTheReaderCannotFollowIsNamed:
         assert not any("not bound to a name" in r.message for r in results)
 
 
+class TestNeverFailedOnAGuess:
+    """Aliases, builders, scopes, test modules and deep sources: what the reader
+    cannot be sure of is read correctly or named, never failed."""
+
+    UTIL = TestNoFalseFailure.UTIL
+    PING = '@tool\ndef ping() -> str:\n    """p"""\n    return "x"\n'
+    _write = staticmethod(TestWhatTheReaderCannotFollowIsNamed._write)
+    _results = TestWhatTheReaderCannotFollowIsNamed._results
+    _named_not_failed = staticmethod(
+        TestWhatTheReaderCannotFollowIsNamed._named_not_failed
+    )
+
+    def _module(self, tmp_path, tail, header="from langchain_core.tools import tool\n"):
+        return self._results(
+            tmp_path, header + self.PING + tail.replace("{UTIL}", self.UTIL) + "\n"
+        )
+
+    def test_a_tool_returned_by_its_builder_is_not_a_failure(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            f"""
+            from langchain_core.tools import tool
+
+            def _make_ping():
+                @tool
+                def ping() -> str:
+                    \"\"\"p\"\"\"
+                    return "x"
+
+                return ping
+
+            def factory(data_manager):
+                p = _make_ping()
+                p.metadata = {self.UTIL}
+                return [p]
+            """,
+        )
+        self._named_not_failed(results, "ping")
+        assert all(r.passed for r in results)
+
+    def test_metadata_on_an_alias_of_the_tool_is_read(self, tmp_path):
+        results = self._module(tmp_path, "t = ping\nt.metadata = {UTIL}")
+        assert all(r.passed for r in results), [r.message for r in results]
+        assert any("metadata complete for 1 tool" in r.message for r in results)
+
+    def test_an_alias_does_not_hide_invalid_metadata(self, tmp_path):
+        results = self._module(
+            tmp_path,
+            't = ping\nt.metadata = {"categories": ["ANALYSE"], "provenance": False}',
+        )
+        assert any(
+            not r.passed and ": ping" in r.message and "ANALYSE" in r.message
+            for r in results
+        )
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            'md = ping.metadata\nmd["categories"] = ["UTILITY"]',
+            'cats = ping.metadata["categories"]\ncats.append("UTILITY")',
+            'ping.metadata.get("categories").append("UTILITY")',
+        ],
+        ids=["alias-item", "alias-of-an-item", "call-chain"],
+    )
+    def test_a_change_through_an_alias_or_a_call_is_not_a_failure(
+        self, tmp_path, change
+    ):
+        results = self._module(
+            tmp_path,
+            'ping.metadata = {"categories": [], "provenance": False}\n' + change,
+        )
+        self._named_not_failed(results, "ping")
+
+    @pytest.mark.parametrize(
+        "tagging",
+        [
+            'setattr(ping, *("metadata", {UTIL}))',
+            'spec = (ping, "metadata", {UTIL})\nsetattr(*spec)',
+            'object.__setattr__(*(ping, "metadata", {UTIL}))',
+        ],
+        ids=["starred-rest", "starred-all", "object-starred"],
+    )
+    def test_setattr_with_unpacked_arguments_is_not_a_failure(self, tmp_path, tagging):
+        results = self._module(tmp_path, tagging)
+        self._named_not_failed(results, "ping")
+
+    @pytest.mark.parametrize(
+        "completion",
+        [
+            'tools = [ping]\ntools[0].metadata["categories"].append("UTILITY")',
+            'tools = [ping]\nfor t in tools:\n    t.metadata["provenance"] = False',
+        ],
+        ids=["through-an-index", "in-a-loop"],
+    )
+    def test_an_incomplete_literal_completed_where_the_reader_cannot_follow(
+        self, tmp_path, completion
+    ):
+        first = (
+            '{"categories": [], "provenance": False}'
+            if "categories" in completion
+            else '{"categories": ["UTILITY"]}'
+        )
+        results = self._module(tmp_path, f"ping.metadata = {first}\n" + completion)
+        self._named_not_failed(results, "ping")
+        named = " ".join(r.message for r in results if ": ping" in r.message)
+        assert "missing" in named
+
+    def test_an_invalid_category_still_fails_beside_an_unrelated_doubt(self, tmp_path):
+        results = self._module(
+            tmp_path,
+            'ping.metadata = {"categories": ["ANALYSE"], "provenance": False}\n'
+            "def _tag(t):\n    t.metadata = {UTIL}\n",
+        )
+        assert any(
+            not r.passed and ": ping" in r.message and "ANALYSE" in r.message
+            for r in results
+        )
+
+    def test_a_function_local_import_does_not_relabel_another_librarys_tool(
+        self, tmp_path
+    ):
+        results = self._results(
+            tmp_path,
+            f"""
+            from smolagents import tool
+
+            @tool
+            def fetch() -> str:
+                \"\"\"f\"\"\"
+                return "x"
+
+            def factory(data_manager):
+                from langchain_core.tools import tool
+
+                @tool
+                def ping() -> str:
+                    \"\"\"p\"\"\"
+                    return "x"
+
+                ping.metadata = {self.UTIL}
+                return [ping]
+            """,
+        )
+        self._named_not_failed(results, "fetch")
+        assert all(r.passed for r in results)
+        assert any("metadata complete for 1 tool" in r.message for r in results)
+
+    def test_a_tool_under_a_function_local_langchain_import_is_still_checked(
+        self, tmp_path
+    ):
+        results = self._results(
+            tmp_path,
+            """
+            def factory(data_manager):
+                from langchain_core.tools import tool
+
+                @tool
+                def ping() -> str:
+                    \"\"\"p\"\"\"
+                    return "x"
+
+                return [ping]
+            """,
+        )
+        assert any(not r.passed and ": ping" in r.message for r in results)
+
+    def test_a_loop_variable_named_tool_elsewhere_hides_no_tool(self, tmp_path):
+        results = self._module(
+            tmp_path, "def show(tools):\n    for tool in tools:\n        print(tool)"
+        )
+        assert any(not r.passed and ": ping" in r.message for r in results)
+
+    @pytest.mark.parametrize(
+        "builder",
+        [
+            "def build(server):\n    tool = server.tool\n\n    @tool()\n",
+            "def build(tool):\n    @tool\n",
+            "def build(server):\n    from fastmcp import tool\n\n    @tool\n",
+        ],
+        ids=["local-rebinding", "parameter", "local-foreign-import"],
+    )
+    def test_tool_rebound_inside_a_function_is_not_a_failure(self, tmp_path, builder):
+        results = self._results(
+            tmp_path,
+            "from langchain_core.tools import tool\n\n"
+            + builder
+            + '    def search() -> str:\n        """s"""\n        return "x"\n\n'
+            "    return search\n",
+        )
+        self._named_not_failed(results, "search")
+
+    @pytest.mark.parametrize(
+        "construction",
+        [
+            "import pydantic_ai\n\nspec = pydantic_ai.Tool(_search, metadata={META})",
+            "from fastmcp.tools import Tool as McpTool\n\n"
+            "spec = McpTool.from_function(_search, metadata={META})",
+            "class Registry:\n    @classmethod\n    def from_function(cls, f, metadata):\n"
+            "        return f\n\nspec = Registry.from_function(_search, metadata={META})",
+        ],
+        ids=["module-Tool", "foreign-from_function", "own-from_function"],
+    )
+    def test_another_librarys_tool_construction_is_not_a_failure(
+        self, tmp_path, construction
+    ):
+        results = self._results(
+            tmp_path,
+            'def _search() -> str:\n    """s"""\n    return "x"\n\n'
+            + construction.replace("{META}", '{"source": "pubmed"}')
+            + "\n",
+        )
+        assert all(r.passed for r in results), [r.message for r in results]
+
+    def test_the_packages_own_tool_classes_are_not_langchains(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            """
+            class BaseTool:
+                def __init__(self, name, metadata=None):
+                    self.name = name
+                    self.metadata = metadata
+
+            class Tool(BaseTool):
+                pass
+
+            fetch = Tool("fetch", metadata={"categories": ["search"]})
+            """,
+        )
+        assert all(r.passed for r in results), [r.message for r in results]
+
+    @pytest.mark.parametrize(
+        "construction",
+        [
+            "from langchain_core.tools import StructuredTool\n\n"
+            "spec = StructuredTool.from_function(func=_search, metadata={META})",
+            "import langchain_core.tools as lct\n\n"
+            "spec = lct.StructuredTool.from_function(func=_search, metadata={META})",
+        ],
+        ids=["imported-class", "module-attribute"],
+    )
+    def test_langchains_tool_construction_is_still_checked(
+        self, tmp_path, construction
+    ):
+        results = self._results(
+            tmp_path,
+            'def _search() -> str:\n    """s"""\n    return "x"\n\n'
+            + construction.replace(
+                "{META}", '{"categories": ["ANALYSE"], "provenance": False}'
+            )
+            + "\n",
+        )
+        assert any(
+            not r.passed and ": spec" in r.message and "ANALYSE" in r.message
+            for r in results
+        )
+
+    @pytest.mark.parametrize(
+        "name, test",
+        [
+            ("test_echo.py", "def test_echo_round_trip(tmp_path):"),
+            ("echo_test.py", "async def test_echo_async(monkeypatch):"),
+        ],
+    )
+    def test_a_test_module_with_fixtures_is_not_read_and_is_named(
+        self, tmp_path, name, test
+    ):
+        self._write(
+            tmp_path,
+            "from langchain_core.tools import tool\n\n@tool\n"
+            'def echo(text: str) -> str:\n    """e"""\n    return text\n\n\n'
+            + test
+            + '\n    assert echo.invoke({"text": "a"}) == "a"\n',
+            name=name,
+        )
+        results = _check_aquadif_metadata(tmp_path) + _check_provenance_calls(tmp_path)
+        assert not any("echo:" in r.message for r in results)
+        assert any(name in r.message and r.passed for r in results)
+
+    def test_an_agent_module_with_a_test_like_helper_is_read(self, tmp_path):
+        self._write(
+            tmp_path,
+            "from langchain_core.tools import tool\n\n"
+            'AGENT_CONFIG = {"name": "probe"}\n\n'
+            "def test_connection(url):\n    return url\n\n@tool\n"
+            'def echo(text: str) -> str:\n    """e"""\n    return text\n',
+            name="test_tools.py",
+        )
+        results = _check_aquadif_metadata(tmp_path)
+        assert any(not r.passed and ": echo" in r.message for r in results)
+
+    def test_a_module_too_deep_for_the_parser_is_named_not_failed(
+        self, tmp_path, monkeypatch
+    ):
+        import ast
+
+        from lobster.scaffold import validators
+
+        text = 'AGENT_CONFIG = {"name": "probe"}\n'
+
+        class Parser:
+            """The validator's ast, whose parser runs out of depth on *text*."""
+
+            def __getattr__(self, name):
+                return getattr(ast, name)
+
+            @staticmethod
+            def parse(source, *args, **kwargs):
+                if source == text:
+                    raise RecursionError("maximum recursion depth exceeded")
+                return ast.parse(source, *args, **kwargs)
+
+        self._write(tmp_path, text)
+        monkeypatch.setattr(validators, "ast", Parser())
+        results = validate_plugin(tmp_path)
+        about = [r for r in results if "agent.py" in r.message]
+        assert about and all(r.passed for r in about), [r.message for r in about]
+        assert any("too deeply nested" in r.message for r in about)
+
+    @pytest.mark.parametrize(
+        "metadata",
+        [
+            '{"categories": [0x' + "f" * 3600 + '], "provenance": False}',
+            "0x" + "f" * 3600,
+        ],
+        ids=["category", "whole-value"],
+    )
+    def test_a_huge_number_in_metadata_is_a_finding_not_a_crash(
+        self, tmp_path, metadata
+    ):
+        results = self._module(tmp_path, f"ping.metadata = {metadata}")
+        assert any(not r.passed and ": ping" in r.message for r in results)
+
+    def test_only_identified_tools_are_counted_as_complete(self, tmp_path):
+        results = self._module(
+            tmp_path,
+            "ping.metadata = {UTIL}\nclass S:\n    pass\n\nsummary = S()\n"
+            "summary.metadata = {UTIL}",
+        )
+        assert any("metadata complete for 1 tool(s)" in r.message for r in results)
+
+    def test_an_unreadable_module_is_said_once(self, tmp_path):
+        module = tmp_path / "lobster" / "agents" / "dom"
+        module.mkdir(parents=True)
+        (module / "agent.py").write_bytes(b"X = 1\nY = 2\nZ = '\xff'\n")
+        results = _check_import_boundaries(tmp_path)
+        assert any("cannot be read" in r.message for r in results)
+        assert not any("cannot be read: cannot be read" in r.message for r in results)
+
+
 @pytest.mark.skipif(
     sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
     reason="needs POSIX permissions that apply to this user",
@@ -1285,3 +1638,48 @@ class TestListingNeverCrashes:
         (tmp_path / "lobster").mkdir()
         (tmp_path / "lobster" / "agents").write_text("not a folder\n")
         validate_plugin(tmp_path)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX FIFOs and symlinks")
+class TestOddEntriesAreNotModules:
+    """A folder, a broken link or a FIFO named ``*.py`` in a domain is not a
+    module: never a failure, never a hang."""
+
+    @staticmethod
+    def _plugin(tmp_path):
+        module = tmp_path / "lobster" / "agents" / "dom"
+        module.mkdir(parents=True)
+        (module / "agent.py").write_text(
+            'AGENT_CONFIG = {"name": "probe"}\n' + TestNoToolPassesSilently.GOOD
+        )
+        return module
+
+    @pytest.mark.parametrize("kind", ["folder", "broken-link"])
+    def test_an_entry_that_is_not_a_file_is_passed_over(self, tmp_path, kind):
+        module = self._plugin(tmp_path)
+        if kind == "folder":
+            (module / "helpers.py").mkdir()
+        else:
+            (module / "helpers.py").symlink_to(module / "missing.py")
+        results = validate_plugin(tmp_path)
+        assert not any("helpers.py" in r.message and not r.passed for r in results), [
+            r.message for r in results if "helpers.py" in r.message
+        ]
+
+    def test_a_fifo_never_hangs_the_validator(self, tmp_path):
+        module = self._plugin(tmp_path)
+        fifo = module / "stuck.py"
+        os.mkfifo(fifo)
+        done = threading.Thread(target=validate_plugin, args=(tmp_path,), daemon=True)
+        done.start()
+        done.join(20)
+        hung = done.is_alive()
+        for _ in range(50):  # release a reader blocked on the FIFO
+            if not done.is_alive():
+                break
+            try:
+                os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+            except OSError:
+                pass
+            done.join(0.2)
+        assert not hung, "validate_plugin blocked on a FIFO named *.py"
