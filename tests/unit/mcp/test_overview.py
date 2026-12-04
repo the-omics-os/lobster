@@ -226,7 +226,8 @@ def test_a_server_started_elsewhere_says_the_projects_key_is_not_used(
     monkeypatch.chdir(elsewhere)
     seen = overview(project.root)
     assert seen["provider"] == "ollama-cloud"
-    assert seen["key"]["present"] is True  # from the .env of the server's folder
+    # the next run reads the project's keys, not the .env of the server's folder
+    assert seen["key"]["present"] is False
     assert str(elsewhere) in seen["project_settings_not_applied"]
     assert SECRET not in json.dumps(seen)
 
