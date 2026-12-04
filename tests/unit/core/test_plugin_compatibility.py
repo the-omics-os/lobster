@@ -59,10 +59,23 @@ def test_a_requirement_the_installed_version_meets_is_compatible(
     [
         "lobster-ai-tui>=9.0",
         'lobster-ai>=9.0; extra == "dev"',
-        "lobster-ai >= not-a-version",
+        "another-package >= not-a-version",
     ],
-    ids=["another-package", "only-under-an-extra", "unparsable"],
+    ids=["another-package", "only-under-an-extra", "another-package-unparsable"],
 )
 def test_a_requirement_that_does_not_apply_is_passed_over(monkeypatch, requirement):
     ok, message = _check(monkeypatch, requirement)
     assert ok is True, message
+
+
+def test_an_unparsable_lobster_ai_requirement_is_named_and_does_not_block(
+    monkeypatch, caplog
+):
+    with caplog.at_level("WARNING", logger=component_registry.__name__):
+        ok, message = _check(monkeypatch, "lobster-ai >= not-a-version")
+    assert ok is True  # a metadata quirk must not stop the plugin from loading
+    expected = (
+        "the lobster-ai requirement cannot be parsed: lobster-ai >= not-a-version"
+    )
+    assert expected in message
+    assert any(expected in r.getMessage() for r in caplog.records)
