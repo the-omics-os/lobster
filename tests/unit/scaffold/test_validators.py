@@ -2217,6 +2217,53 @@ class TestFactoryAndImportsAsTheRegistryFindsThem:
         ]
         assert any(factory in r.message for r in results), [r.message for r in results]
 
+    @pytest.mark.parametrize(
+        "change",
+        ["entry-point-module-outside", "non-literal-factory", "alias-cycle"],
+    )
+    def test_a_config_the_reader_cannot_follow_is_named(self, tmp_path, change):
+        pkg = self._pkg(tmp_path)
+        agent = self._agent(pkg)
+        source = agent.read_text()
+        if change == "entry-point-module-outside":
+            pyproject = pkg / "pyproject.toml"
+            pyproject.write_text(
+                pyproject.read_text().replace(
+                    '"lobster.agents.epigenomics.epigenomics_expert:AGENT_CONFIG"',
+                    '"lobster.agents.elsewhere.expert:AGENT_CONFIG"',
+                )
+            )
+            expected = "lobster.agents.elsewhere.expert is not in this package"
+        elif change == "non-literal-factory":
+            agent.write_text(
+                source.replace(
+                    'factory_function="lobster.agents.epigenomics.epigenomics_expert.'
+                    'epigenomics_expert"',
+                    "factory_function=FACTORY",
+                ).replace("AGENT_CONFIG = ", 'FACTORY = "x.y"\nAGENT_CONFIG = ', 1)
+            )
+            expected = "not a literal string"
+        else:
+            agent.write_text(
+                source.replace("AGENT_CONFIG = ", "CONFIG = ", 1)
+                + "\nCONFIG = AGENT_CONFIG\nAGENT_CONFIG = CONFIG\n"
+            )
+            expected = "too many aliases"
+        results = self._check(pkg, "Factory signature")
+        assert results and all(r.passed and r.severity == "warning" for r in results), [
+            r.message for r in results
+        ]
+        assert any(expected in r.message for r in results), [r.message for r in results]
+
+    def test_a_module_check_7_cannot_read_fails_by_name(self, tmp_path):
+        pkg = self._pkg(tmp_path)
+        broken = self._agent(pkg).parent / "broken.py"
+        broken.write_bytes(b"# one\n# two\nx = '\xff'\n")
+        results = self._check(pkg, "Import boundaries")
+        named = [r for r in results if "broken.py" in r.message]
+        assert len(named) == 1 and not named[0].passed, [r.message for r in results]
+        assert "epigenomics/broken.py: cannot be read" in named[0].message
+
     def test_an_import_from_the_packages_own_other_domain_is_allowed(self, tmp_path):
         pkg = self._pkg(tmp_path)
         other = pkg / "lobster" / "agents" / "chromatin"
