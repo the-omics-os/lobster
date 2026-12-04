@@ -588,7 +588,7 @@ def key_presence(
             if values is not None:
                 sources.append((str(env), values))
     # the server's environment: a shell export or a host config's env block
-    sources.append(("environment", os.environ))
+    sources.append(("environment", _run_environment()))
     path = global_config.get_global_credentials_path()
     if path.is_file():
         values = read(path)
@@ -610,6 +610,16 @@ def key_presence(
     if found_in is None:
         presence["fix"] = key_fix(names, root)
     return presence
+
+
+def _run_environment() -> Dict[str, str]:
+    """The server's environment as a project run sees it. The run first puts back
+    what this process's own .env loads set (from the folder the server started in,
+    or for an earlier run), so a key only they gave is not the run's."""
+    loaded = sys.modules.get("lobster.config.settings")
+    if loaded is None:  # nothing has loaded a .env into this process yet
+        return dict(os.environ)
+    return loaded.settings.environment_for_project()
 
 
 def _env_file(root: Optional[Path]) -> str:
