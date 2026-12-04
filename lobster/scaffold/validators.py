@@ -552,13 +552,24 @@ def _check_factory_signature(plugin_dir: Path) -> List[ValidationResult]:
     """Check 4: the factory each entry point's AGENT_CONFIG names has the
     standard parameters, as AgentContractTestMixin checks it. The config and
     the factory are followed through plain aliases and imports within the
-    package; a factory the static reader cannot find is a named warning.
-    Decorators on the factory are not followed."""
+    package; a factory the static reader cannot find, or no entry point to
+    follow, is a named warning. Decorators on the factory are not followed."""
     check = "Factory signature"
     results = []
     agents = plugin_dir / "lobster" / "agents"
     seen = set()
-    for name, value in _entry_points(plugin_dir):
+    entry_points = _entry_points(plugin_dir)
+    if not entry_points:
+        results.append(
+            ValidationResult(
+                check,
+                True,
+                "no lobster.agents entry point names a config, so no factory is "
+                "checked",
+                "warning",
+            )
+        )
+    for name, value in entry_points:
         module, _, attr = value.partition(":")
         path = _package_module(plugin_dir, module.strip())
         if path is None:
