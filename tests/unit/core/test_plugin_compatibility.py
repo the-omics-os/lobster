@@ -75,7 +75,7 @@ def test_an_unparsable_lobster_ai_requirement_is_named_and_does_not_block(
         ok, message = _check(monkeypatch, "lobster-ai >= not-a-version")
     assert ok is True  # a metadata quirk must not stop the plugin from loading
     expected = (
-        "the lobster-ai requirement cannot be parsed: lobster-ai >= not-a-version"
+        "the lobster-ai requirement cannot be parsed: 'lobster-ai >= not-a-version'"
     )
     assert expected in message
     assert any(expected in r.getMessage() for r in caplog.records)

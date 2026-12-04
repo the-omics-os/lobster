@@ -45,3 +45,24 @@ def test_the_summary_counts_checks_not_results(tmp_path):
     done = CliRunner().invoke(validate_app, [str(pkg)])
     assert done.exit_code == 0, done.output
     assert f"All {len(checks)} checks passed" in done.output, done.output
+
+
+def test_a_package_without_entry_points_still_counts_every_check(tmp_path):
+    pkg = scaffold_agent(
+        name="epigenomics_expert",
+        display_name="E",
+        description="d",
+        tier="free",
+        output_dir=tmp_path,
+    )
+    checks = {r.check for r in validate_plugin(pkg)}
+    pyproject = pkg / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text().replace(
+            '[project.entry-points."lobster.agents"]',
+            '[project.entry-points."lobster.unused"]',
+        )
+    )
+    done = CliRunner().invoke(validate_app, [str(pkg)])
+    assert done.exit_code == 1, done.output
+    assert f"1 check(s) failed, {len(checks) - 1} passed." in done.output, done.output
