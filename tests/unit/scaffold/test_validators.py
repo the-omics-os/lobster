@@ -464,3 +464,240 @@ class TestNoToolPassesSilently:
     def test_the_good_tool_beside_them_passes(self, tmp_path):
         results = self._results(tmp_path, "")
         assert results and all(r.passed and r.severity == "error" for r in results)
+
+    @pytest.mark.parametrize(
+        "bind, decorator",
+        [
+            ("my_tool = tool", "@my_tool"),
+            ("ptool = functools.partial(tool, parse_docstring=False)", "@ptool"),
+            ("", "@functools.partial(tool, parse_docstring=False)"),
+        ],
+        ids=["assigned", "partial-bound", "partial-inline"],
+    )
+    def test_a_rebound_tool_decorator_is_checked(self, tmp_path, bind, decorator):
+        results = self._results(
+            tmp_path,
+            f"""
+            import functools
+
+            {bind}
+
+            def factory(data_manager):
+                {decorator}
+                def hidden() -> str:
+                    \"\"\"h\"\"\"
+                    return "x"
+
+                return [hidden]
+            """,
+        )
+        found = self._about(results, "hidden")
+        assert found and not any(r.passed for r in found)
+
+    def test_a_basetool_subclass_is_a_named_warning(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            """
+            from langchain_core.tools import BaseTool
+
+            class Hidden(BaseTool):
+                name: str = "hidden"
+                description: str = "d"
+
+                def _run(self) -> str:
+                    return "x"
+
+            def factory(data_manager):
+                return [Hidden()]
+            """,
+        )
+        found = self._about(results, "Hidden")
+        assert found and all(r.severity == "warning" for r in found)
+
+    @pytest.mark.parametrize(
+        "value", ["None", '{"owner": "me"}'], ids=["none", "no-aquadif-keys"]
+    )
+    def test_a_built_tool_with_wrong_metadata_fails(self, tmp_path, value):
+        results = self._results(
+            tmp_path,
+            f"""
+            def _impl() -> str:
+                \"\"\"h\"\"\"
+                return "x"
+
+            def factory(data_manager):
+                hidden = tool(_impl)
+                hidden.metadata = {value}
+                return [hidden]
+            """,
+        )
+        found = self._about(results, "hidden")
+        assert found and not any(r.passed for r in found)
+
+    def test_a_built_tool_with_metadata_from_a_name_is_a_named_warning(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            """
+            META = {"owner": "me"}
+
+            def _impl() -> str:
+                \"\"\"h\"\"\"
+                return "x"
+
+            def factory(data_manager):
+                hidden = tool(_impl)
+                hidden.metadata = META
+                return [hidden]
+            """,
+        )
+        found = self._about(results, "hidden")
+        assert found and all(r.severity == "warning" for r in found)
+
+    def test_metadata_on_a_reused_name_built_elsewhere_is_checked(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            """
+            from somewhere import make_analyze
+
+            def factory_a(data_manager):
+                @tool
+                def analyze() -> str:
+                    \"\"\"a\"\"\"
+                    return "x"
+
+                analyze.metadata = {"categories": ["UTILITY"], "provenance": False}
+                return [analyze]
+
+            def factory_b(data_manager):
+                analyze = make_analyze(data_manager)
+                analyze.metadata = {"categories": ["ANALYSE"], "provenance": True}
+                return [analyze]
+            """,
+        )
+        found = self._about(results, "analyze")
+        assert any(not r.passed and "ANALYSE" in r.message for r in found)
+
+    def test_a_reused_name_without_its_own_metadata_fails(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            """
+            def factory_a(data_manager):
+                @tool
+                def analyze() -> str:
+                    \"\"\"a\"\"\"
+                    return "x"
+
+                analyze.metadata = {"categories": ["UTILITY"], "provenance": False}
+                return [analyze]
+
+            def factory_b(data_manager):
+                @tool
+                def analyze() -> str:
+                    \"\"\"a\"\"\"
+                    return "x"
+
+                return [analyze]
+            """,
+        )
+        found = self._about(results, "analyze")
+        assert any(not r.passed for r in found)
+        assert not any("another function" in r.message for r in found)
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            """
+            def factory(data_manager):
+                @tool
+                def ping() -> str:
+                    \"\"\"p\"\"\"
+                    return "x"
+
+                setattr(ping, "metadata", {"categories": ["UTILITY"], "provenance": False})
+                return [ping]
+            """,
+            """
+            def factory(data_manager):
+                @tool
+                def ping() -> str:
+                    \"\"\"p\"\"\"
+                    return "x"
+
+                ping.metadata: dict = {"categories": ["UTILITY"], "provenance": False}
+                return [ping]
+            """,
+            """
+            class Tools:
+                @tool
+                def ping() -> str:
+                    \"\"\"p\"\"\"
+                    return "x"
+
+            Tools.ping.metadata = {"categories": ["UTILITY"], "provenance": False}
+
+            def factory(data_manager):
+                return [Tools.ping]
+            """,
+        ],
+        ids=["setattr", "annotated", "class-attribute"],
+    )
+    def test_metadata_set_another_valid_way_passes(self, tmp_path, source):
+        results = self._results(tmp_path, source)
+        assert not self._about(results, "ping")
+        assert results and all(r.passed and r.severity == "error" for r in results)
+
+
+class TestSourcesInAnyEncoding:
+    """A module Python can read is read the same way; one it cannot is a failure, never a crash."""
+
+    TOOL = (
+        "from langchain_core.tools import tool\n"
+        "# café\n"
+        "def factory(data_manager):\n"
+        "    @tool\n"
+        "    def hidden() -> str:\n"
+        '        """h"""\n'
+        '        return "x"\n'
+        "    return [hidden]\n"
+    )
+
+    @staticmethod
+    def _write(tmp_path, data: bytes) -> Path:
+        module = tmp_path / "lobster" / "agents" / "dom"
+        module.mkdir(parents=True)
+        (module / "agent.py").write_bytes(data)
+        return tmp_path
+
+    @pytest.mark.parametrize(
+        "data",
+        [
+            ("# -*- coding: latin-1 -*-\n" + TOOL).encode("latin-1"),
+            b"\xef\xbb\xbf" + TOOL.encode("utf-8"),
+        ],
+        ids=["latin-1-cookie", "utf-8-bom"],
+    )
+    def test_a_valid_module_in_another_encoding_is_checked(self, tmp_path, data):
+        plugin = self._write(tmp_path, data)
+        results = validate_plugin(plugin)
+        hidden = [r for r in results if "hidden" in r.message]
+        assert hidden and not any(r.passed for r in hidden)
+        assert not any("syntax error" in r.message for r in results)
+
+    def test_an_undecodable_module_is_a_failure_not_a_crash(self, tmp_path):
+        plugin = self._write(tmp_path, self.TOOL.encode("latin-1"))
+        results = validate_plugin(plugin)
+        unread = [r for r in results if "agent.py" in r.message and not r.passed]
+        assert unread
+
+
+class TestCoverageIsNamed:
+    def test_the_metadata_check_says_what_it_did_not_read(self, tmp_path):
+        module = tmp_path / "lobster" / "agents" / "dom"
+        module.mkdir(parents=True)
+        (module / "agent.py").write_text(
+            "from langchain_core.tools import tool\n" + TestNoToolPassesSilently.GOOD
+        )
+        messages = [r.message for r in _check_aquadif_metadata(tmp_path) if r.passed]
+        assert any(
+            "tools defined outside lobster/agents/ are not read" in m for m in messages
+        )
