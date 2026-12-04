@@ -2264,8 +2264,16 @@ class TestTheSkillScriptIsTheCommand:
 
     @staticmethod
     def _run(argv):
+        # Both children import the checkout under test, whatever lobster-ai is
+        # installed: the script's own folder comes first on its sys.path.
+        root = str(Path(validators.__file__).parents[2])
+        path = os.pathsep.join(p for p in (root, os.environ.get("PYTHONPATH")) if p)
         return subprocess.run(  # nosec B603 # this interpreter, an argv list, no shell
-            [sys.executable, "-B", *argv], capture_output=True, text=True, timeout=120
+            [sys.executable, "-B", *argv],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            env={**os.environ, "PYTHONPATH": path},
         )
 
     def test_a_figure_contract_defect_fails_the_script_as_it_fails_the_command(
