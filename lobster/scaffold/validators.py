@@ -11,7 +11,8 @@ Nine validation checks (ordered by severity):
 4. Factory signature — the factory each entry point's AGENT_CONFIG names has the
    standard parameters
 5. AQUADIF metadata — each @tool in any module under lobster/agents/ has valid metadata
-6. Provenance calls — each tool with provenance: True calls log_tool_usage(ir=...) itself
+6. Provenance calls — each tool with provenance: True calls log_tool_usage(ir=...) itself,
+   with an ir other than None
 7. No core imports — no module under lobster/agents/ imports another package's
    lobster.agents.<domain>.<module>; the package's own domains may import one another
 8. No ImportError guards — domain __init__.py must not use try/except ImportError
@@ -1926,17 +1927,14 @@ def _check_provenance_calls(plugin_dir: Path) -> List[ValidationResult]:
         elif has_provenance_call(tool.node):
             logged[tool.module] = logged.get(tool.module, 0) + 1
         elif _has_only_hollow_provenance(tool.node):
-            # Transition: `ir=None` was documented as an acceptable bridge, so
-            # existing plugins get one release of warning before it fails.
             results.append(
                 ValidationResult(
                     check,
-                    True,
+                    False,
                     f"{where}: declares provenance=True but only calls "
                     "log_tool_usage(ir=None), which records nothing reproducible. "
                     "Pass a real AnalysisStep, or set provenance=False for a tool "
-                    "that changes no data. This will fail in a future release.",
-                    "warning",
+                    "that changes no data.",
                 )
             )
         else:

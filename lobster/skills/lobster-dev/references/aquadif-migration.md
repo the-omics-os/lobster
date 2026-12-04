@@ -102,10 +102,8 @@ uv run pytest packages/lobster-domain/tests/ -m contract -v
 uv run pytest packages/lobster-domain/tests/ -v
 ```
 
-Run only the scope authorized for the task. The canonical validator is static
-and still has a hollow-IR warning transition; strict AgentContractTestMixin
-rejects hollow IR. The bundled skill validator script is superseded and should
-not be used as a release gate.
+Run only the scope authorized for the task. The validator is static; like
+AgentContractTestMixin, it rejects hollow IR. Neither is a release gate on its own.
 
 Report executed cases, skip reasons, warnings, scientific comparisons and any
 notebook execution separately. Do not treat a successful export, metadata check
