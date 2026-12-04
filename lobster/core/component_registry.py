@@ -270,7 +270,7 @@ def check_plugin_compatibility(package_name: str) -> tuple[bool, str]:
                 name = re.match(r"\s*([A-Za-z0-9._-]+)", req)
                 if name and canonicalize_name(name.group(1)) == "lobster-ai":
                     # Named but not blocking: a metadata quirk must not stop a load.
-                    message = f"the lobster-ai requirement cannot be parsed: {req}"
+                    message = f"the lobster-ai requirement cannot be parsed: {req!r}"
                     logger.warning(f"{package_name}: {message}; loading it anyway")
                     return True, message
                 continue

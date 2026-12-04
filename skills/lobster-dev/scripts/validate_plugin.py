@@ -10,16 +10,25 @@ Usage:
     python scripts/validate_plugin.py ./lobster-epigenomics/
 """
 
+import importlib.metadata
 import sys
 
 
 def main() -> int:
     try:
         from lobster.cli_internal.commands.light.validate_commands import validate_app
-    except ImportError:
+    except ImportError as error:
+        try:
+            importlib.metadata.distribution("lobster-ai")
+        except importlib.metadata.PackageNotFoundError:
+            print(
+                "lobster-ai is not installed in this Python. Install it, then run: "
+                "lobster validate-plugin <plugin-directory>",
+                file=sys.stderr,
+            )
+            return 2
         print(
-            "lobster-ai is not installed in this Python. Install it, then run: "
-            "lobster validate-plugin <plugin-directory>",
+            f"lobster-ai is installed in this Python but cannot be imported: {error}",
             file=sys.stderr,
         )
         return 2

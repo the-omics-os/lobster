@@ -2252,6 +2252,23 @@ class TestFactoryAndImportsAsTheRegistryFindsThem:
         ]
         assert any(expected in r.message for r in results), [r.message for r in results]
 
+    def test_every_check_answers_for_a_package_without_entry_points(self, tmp_path):
+        pkg = self._pkg(tmp_path)
+        every = {r.check for r in validate_plugin(pkg)}
+        pyproject = pkg / "pyproject.toml"
+        pyproject.write_text(
+            pyproject.read_text().replace(
+                '[project.entry-points."lobster.agents"]',
+                '[project.entry-points."lobster.unused"]',
+            )
+        )
+        assert {r.check for r in validate_plugin(pkg)} >= every
+        results = self._check(pkg, "Factory signature")
+        assert results and all(r.passed and r.severity == "warning" for r in results), [
+            r.message for r in results
+        ]
+        assert any("lobster.agents entry point" in r.message for r in results)
+
     def test_a_module_check_7_cannot_read_fails_by_name(self, tmp_path):
         pkg = self._pkg(tmp_path)
         broken = self._agent(pkg).parent / "broken.py"
@@ -2319,6 +2336,52 @@ class TestTheSkillScriptIsTheCommand:
             timeout=120,
             env={**os.environ, "PYTHONPATH": path},
         )
+
+    def _main_when_import_fails(self, monkeypatch, capsys, missing, installed):
+        import importlib.metadata
+        import importlib.util
+
+        command = "lobster.cli_internal.commands.light.validate_commands"
+
+        class Fails:
+            @staticmethod
+            def find_spec(name, path=None, target=None):
+                if name == command:
+                    raise ModuleNotFoundError(
+                        f"No module named {missing!r}", name=missing
+                    )
+                return None
+
+        def distribution(name):
+            if name == "lobster-ai" and not installed:
+                raise importlib.metadata.PackageNotFoundError(name)
+            return None
+
+        monkeypatch.delitem(sys.modules, command, raising=False)
+        monkeypatch.setattr(sys, "meta_path", [Fails, *sys.meta_path])
+        monkeypatch.setattr(importlib.metadata, "distribution", distribution)
+        spec = importlib.util.spec_from_file_location("skill_script", self.SCRIPT)
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        code = script.main()
+        return code, capsys.readouterr().err
+
+    def test_a_broken_dependency_is_not_called_lobster_ai_missing(
+        self, monkeypatch, capsys
+    ):
+        code, err = self._main_when_import_fails(
+            monkeypatch, capsys, "a_broken_dependency", installed=True
+        )
+        assert code == 2
+        assert "not installed" not in err, err
+        assert "a_broken_dependency" in err, err
+
+    def test_without_lobster_ai_the_script_says_so(self, monkeypatch, capsys):
+        code, err = self._main_when_import_fails(
+            monkeypatch, capsys, "lobster", installed=False
+        )
+        assert code == 2
+        assert "lobster-ai is not installed in this Python" in err, err
 
     def test_a_figure_contract_defect_fails_the_script_as_it_fails_the_command(
         self, tmp_path
