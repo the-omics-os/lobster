@@ -2248,3 +2248,52 @@ class TestFactoryAndImportsAsTheRegistryFindsThem:
         assert any(not r.passed and "flat_helper.py" in r.message for r in results), [
             r.message for r in results
         ]
+
+
+class TestTheSkillScriptIsTheCommand:
+    """The lobster-dev skill's scripts/validate_plugin.py runs the installed
+    engine's validate-plugin, so its checks cannot drift from the command's."""
+
+    SCRIPT = (
+        Path(validators.__file__).parents[1]
+        / "skills"
+        / "lobster-dev"
+        / "scripts"
+        / "validate_plugin.py"
+    )
+
+    @staticmethod
+    def _run(argv):
+        return subprocess.run(  # nosec B603 # this interpreter, an argv list, no shell
+            [sys.executable, "-B", *argv], capture_output=True, text=True, timeout=120
+        )
+
+    def test_a_figure_contract_defect_fails_the_script_as_it_fails_the_command(
+        self, tmp_path
+    ):
+        pkg = scaffold_agent(
+            name="epigenomics_expert",
+            display_name="Epigenomics Expert",
+            description="Epigenomics analysis",
+            tier="free",
+            output_dir=tmp_path,
+        )
+        tests = pkg / "tests" / "test_contract.py"
+        tests.write_text(
+            tests.read_text().replace(
+                "class TestEpigenomicsExpertFigureContract(FigureContractTestMixin):",
+                "class TestEpigenomicsExpertFigureContract:",
+            )
+        )
+        command = self._run(
+            [
+                "-c",
+                "from lobster.cli_internal.commands.light.validate_commands "
+                "import validate_app; validate_app()",
+                str(pkg),
+            ]
+        )
+        script = self._run([str(self.SCRIPT), str(pkg)])
+        assert command.returncode == 1, command.stdout + command.stderr
+        assert script.returncode == command.returncode, script.stdout + script.stderr
+        assert script.stdout == command.stdout
