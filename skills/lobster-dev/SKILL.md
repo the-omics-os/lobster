@@ -68,9 +68,9 @@ establish that the biology is correct or that a notebook produces the same outpu
 
 The scaffold generates `lobster-ai~=1.3`; keep the plugin's compatibility range aligned with the installed engine.
 
-The bundled `scripts/validate_plugin.py` is **superseded** by
-`lobster validate-plugin`. It is retained for compatibility; use the installed
-engine's command and current test kit, not that older script as a release gate.
+The bundled `scripts/validate_plugin.py` runs the installed engine's
+`lobster validate-plugin` (it needs lobster-ai installed), so the two give the
+same checks and exit code. Neither replaces the package's executed contract tests.
 
 ## Hard Rules
 

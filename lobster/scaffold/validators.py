@@ -23,7 +23,8 @@ Nine validation checks (ordered by severity):
    ``FigureToolCase(...)`` and literal ``figure_contract_skips`` keys are seen (no AST
    evaluation); non-literal ones are reported as "not checked".
 
-SYNC NOTE: Standalone equivalent at skills/lobster-dev/scripts/validate_plugin.py — keep checks aligned.
+The lobster-dev skill's scripts/validate_plugin.py runs ``lobster validate-plugin``, so it
+has no checks of its own to keep aligned.
 """
 
 import ast
