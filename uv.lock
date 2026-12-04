@@ -3695,6 +3695,7 @@ research = [
 ]
 server = [
     { name = "fastapi" },
+    { name = "opentelemetry-api" },
     { name = "python-multipart" },
     { name = "uvicorn" },
 ]
@@ -3799,6 +3800,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=2.2" },
     { name = "ollama", marker = "extra == 'ollama'", specifier = ">=0.6.0" },
     { name = "openpyxl", specifier = ">=3.1.0" },
+    { name = "opentelemetry-api", marker = "extra == 'server'", specifier = "<1.46" },
     { name = "packaging", specifier = ">=25.0" },
     { name = "pandas", specifier = ">=1.5.0" },
     { name = "pandera", marker = "extra == 'lamin'", specifier = ">=0.24.0" },
