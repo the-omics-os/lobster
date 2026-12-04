@@ -1,15 +1,16 @@
 """Tests for plugin validation checks."""
 
 import os
+import re
 import shutil
+import subprocess  # nosec B404 # runs the validator CLI in a child process with a timeout
 import sys
 import textwrap
-import threading
 from pathlib import Path
 
 import pytest
 
-from lobster.scaffold import scaffold_agent
+from lobster.scaffold import scaffold_agent, validators
 from lobster.scaffold.validators import (
     _check_aquadif_metadata,
     _check_import_boundaries,
@@ -1605,6 +1606,199 @@ class TestNeverFailedOnAGuess:
         assert not any("cannot be read: cannot be read" in r.message for r in results)
 
 
+class TestFollowedAcrossScopesAndBuilders:
+    """A change from another function, an alias chain or a reused alias, and a
+    tool a builder returns: followed or named, never failed on a guess, never
+    silent."""
+
+    UTIL = TestNoFalseFailure.UTIL
+    PING = TestNeverFailedOnAGuess.PING
+    PONG = PING.replace("ping", "pong")
+    _write = staticmethod(TestWhatTheReaderCannotFollowIsNamed._write)
+    _results = TestWhatTheReaderCannotFollowIsNamed._results
+    _named_not_failed = staticmethod(
+        TestWhatTheReaderCannotFollowIsNamed._named_not_failed
+    )
+
+    def _module(self, tmp_path, tail, tools=None):
+        return self._results(
+            tmp_path,
+            "from langchain_core.tools import tool\n"
+            + (tools if tools is not None else self.PING)
+            + tail.replace("{UTIL}", self.UTIL)
+            + "\n",
+        )
+
+    def test_a_change_from_another_function_is_not_a_failure(self, tmp_path):
+        results = self._module(
+            tmp_path,
+            'ping.metadata = {"categories": ["ANALYZE"], "provenance": False}\n\n'
+            'def _enable():\n    ping.metadata["provenance"] = True\n',
+        )
+        self._named_not_failed(results, "ping")
+
+    def test_a_change_from_a_closure_is_not_a_failure(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            """
+            from langchain_core.tools import tool
+
+            def factory(data_manager):
+                @tool
+                def ping() -> str:
+                    \"\"\"p\"\"\"
+                    return "x"
+
+                ping.metadata = {"categories": ["UTILITY"]}
+
+                def _fix():
+                    ping.metadata["provenance"] = False
+
+                _fix()
+                return [ping]
+            """,
+        )
+        self._named_not_failed(results, "ping")
+
+    def test_a_change_from_another_function_is_never_silent(self, tmp_path):
+        results = self._module(
+            tmp_path,
+            "ping.metadata = {UTIL}\n\n"
+            'def _retag():\n    ping.metadata["categories"] = ["ANALYSE"]\n',
+        )
+        named = [r for r in results if ": ping" in r.message]
+        assert named and all(r.severity == "warning" for r in named)
+        assert not any("metadata complete" in r.message for r in results)
+
+    def test_a_local_name_in_another_function_is_not_the_tool(self, tmp_path):
+        results = self._module(
+            tmp_path,
+            "ping.metadata = {UTIL}\n\n"
+            "def other(thing):\n    ping = thing\n"
+            '    ping.metadata["source"] = "x"\n',
+        )
+        assert all(r.passed for r in results), [r.message for r in results]
+        assert any("metadata complete for 1 tool" in r.message for r in results)
+
+    def test_an_alias_reused_for_two_tools_is_not_a_failure(self, tmp_path):
+        results = self._module(
+            tmp_path,
+            "t = ping\nt.metadata = {UTIL}\nt = pong\nt.metadata = {UTIL}",
+            tools=self.PING + self.PONG,
+        )
+        self._named_not_failed(results, "ping", "pong")
+
+    def test_an_alias_of_an_alias_is_read(self, tmp_path):
+        results = self._module(tmp_path, "t = ping\nu = t\nu.metadata = {UTIL}")
+        assert all(r.passed for r in results), [r.message for r in results]
+        assert any("metadata complete for 1 tool" in r.message for r in results)
+
+    @pytest.mark.parametrize(
+        "returned, caller",
+        [
+            ("    t = ping\n    return t\n", "p = _make()\np.metadata = {UTIL}"),
+            (
+                "    return ping, pong\n",
+                "a, b = _make()\na.metadata = {UTIL}\nb.metadata = {UTIL}",
+            ),
+            (
+                "    return [ping, pong]\n",
+                "a, b = _make()\na.metadata = {UTIL}\nb.metadata = {UTIL}",
+            ),
+        ],
+        ids=["through-an-alias", "in-a-tuple", "in-a-list"],
+    )
+    def test_tools_a_builder_returns_and_its_caller_tags_are_not_failures(
+        self, tmp_path, returned, caller
+    ):
+        tools = "def _make():\n" + textwrap.indent(self.PING + self.PONG, "    ")
+        results = self._module(tmp_path, returned + "\n" + caller, tools=tools)
+        self._named_not_failed(results, "ping")
+
+    def test_a_builder_whose_caller_is_in_another_module(self, tmp_path):
+        self._write(
+            tmp_path,
+            "from langchain_core.tools import tool\n\n"
+            "def make_ping():\n"
+            + textwrap.indent(self.PING, "    ")
+            + "    return ping\n",
+            name="common.py",
+        )
+        results = self._results(
+            tmp_path,
+            "from lobster.agents.dom.common import make_ping\n\n"
+            f"p = make_ping()\np.metadata = {self.UTIL}\n",
+        )
+        self._named_not_failed(results, "ping")
+
+    @pytest.mark.parametrize(
+        "returned", ["    return ping\n", "    return [ping, pong]\n"]
+    )
+    def test_a_returned_tool_nobody_tags_still_fails(self, tmp_path, returned):
+        tools = "def _make():\n" + textwrap.indent(self.PING + self.PONG, "    ")
+        results = self._module(
+            tmp_path,
+            returned + "\ndef factory(data_manager):\n    return _make()\n",
+            tools=tools,
+        )
+        assert any(not r.passed and ": ping" in r.message for r in results)
+
+    def test_a_shared_tools_builder_still_fails_its_untagged_tool(self, tmp_path):
+        tools = (
+            "def create_shared_tools(data_manager):\n"
+            + textwrap.indent(self.PING + self.PONG, "    ")
+            + f"    ping.metadata = {self.UTIL}\n    return [ping, pong]\n"
+        )
+        results = self._module(
+            tmp_path,
+            "\ndef factory(data_manager):\n"
+            "    tools = create_shared_tools(data_manager)\n    return tools\n",
+            tools=tools,
+        )
+        assert any(not r.passed and ": pong" in r.message for r in results)
+
+    def test_a_huge_number_in_the_tool_options_is_not_a_crash(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            "from langchain_core.tools import tool\n\n"
+            'def _impl() -> str:\n    """h"""\n    return "x"\n\n'
+            'hidden = tool("hidden", return_direct=0x' + "f" * 3600 + ")(_impl)\n",
+        )
+        assert any(": hidden" in r.message for r in results)
+
+
+class TestEveryCheckFinishes:
+    """A check that raises is a named warning, and the other checks still run."""
+
+    def test_a_check_that_raises_is_named_and_the_others_still_run(
+        self, tmp_path, monkeypatch
+    ):
+        pkg = scaffold_agent(
+            name="test_expert",
+            display_name="Test Expert",
+            description="Test agent",
+            tier="free",
+            output_dir=tmp_path,
+        )
+        before = validate_plugin(pkg)
+
+        def boom(plugin_dir):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(validators, "_check_provenance_calls", boom)
+        after = validate_plugin(pkg)
+        check = "Provenance calls"
+        named = [r for r in after if r.check == check]
+        assert len(named) == 1, [r.message for r in named]
+        assert named[0].passed and named[0].severity == "warning"
+        assert re.fullmatch(
+            r"check 6 could not finish: RuntimeError at [\w.]+:\d+", named[0].message
+        ), named[0].message
+        assert [r for r in after if r.check != check] == [
+            r for r in before if r.check != check
+        ]
+
+
 @pytest.mark.skipif(
     sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
     reason="needs POSIX permissions that apply to this user",
@@ -1642,8 +1836,9 @@ class TestListingNeverCrashes:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX FIFOs and symlinks")
 class TestOddEntriesAreNotModules:
-    """A folder, a broken link or a FIFO named ``*.py`` in a domain is not a
-    module: never a failure, never a hang."""
+    """A folder, a broken link or a FIFO named ``*.py`` in a domain, and a FIFO
+    named ``__init__.py`` or ``pyproject.toml``, is never opened: never a hang,
+    and the "Files read" line names it."""
 
     @staticmethod
     def _plugin(tmp_path):
@@ -1665,21 +1860,40 @@ class TestOddEntriesAreNotModules:
         assert not any("helpers.py" in r.message and not r.passed for r in results), [
             r.message for r in results if "helpers.py" in r.message
         ]
+        assert any(
+            r.check == "Files read" and "lobster/agents/dom/helpers.py" in r.message
+            for r in results
+        ), [r.message for r in results]
 
-    def test_a_fifo_never_hangs_the_validator(self, tmp_path):
-        module = self._plugin(tmp_path)
-        fifo = module / "stuck.py"
-        os.mkfifo(fifo)
-        done = threading.Thread(target=validate_plugin, args=(tmp_path,), daemon=True)
-        done.start()
-        done.join(20)
-        hung = done.is_alive()
-        for _ in range(50):  # release a reader blocked on the FIFO
-            if not done.is_alive():
-                break
-            try:
-                os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
-            except OSError:
-                pass
-            done.join(0.2)
-        assert not hung, "validate_plugin blocked on a FIFO named *.py"
+    @pytest.mark.parametrize(
+        "where",
+        [
+            "lobster/agents/dom/stuck.py",
+            "lobster/agents/dom/__init__.py",
+            "pyproject.toml",
+        ],
+        ids=["module", "package-init", "pyproject"],
+    )
+    def test_a_fifo_never_hangs_the_cli(self, tmp_path, where):
+        self._plugin(tmp_path)
+        os.mkfifo(tmp_path / where)
+        code = (
+            "from lobster.cli_internal.commands.light.validate_commands "
+            "import validate_app; validate_app()"
+        )
+        try:
+            done = (
+                subprocess.run(  # nosec B603 # this interpreter, an argv list, no shell
+                    [sys.executable, "-B", "-c", code, str(tmp_path)],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+            )
+        except subprocess.TimeoutExpired:
+            pytest.fail(f"the validator CLI blocked on a FIFO named {where}")
+        assert "Traceback" not in done.stderr, done.stderr
+        assert any(
+            "[Files read]" in line and where in line
+            for line in done.stdout.splitlines()
+        ), done.stdout
