@@ -68,7 +68,8 @@ def scaffold_agent_cmd(
     # Show a relative path to avoid confusing agents/users; one outside the folder
     # as it is ("./" before an absolute path would name another folder)
     try:
-        rel_path = f"./{pkg_dir.resolve().relative_to(Path.cwd().resolve())}"
+        rel = pkg_dir.resolve().relative_to(Path.cwd().resolve())
+        rel_path = "." if rel == Path(".") else f"./{rel}"
     except ValueError:
         rel_path = str(pkg_dir.resolve())
     typer.echo(h("Plugin package created at: {path}").format(path=rel_path))
