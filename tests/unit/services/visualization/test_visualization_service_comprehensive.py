@@ -46,7 +46,9 @@ def _assert_same_qc_data(actual, before):
     else:
         np.testing.assert_array_equal(actual.X, before.X)
     pd.testing.assert_frame_equal(actual.obs, before.obs)
-    pd.testing.assert_frame_equal(actual.var, before.var)
+    # anndata 0.13.5's copy() gives an empty object column index the str dtype, so the
+    # snapshot's index type can differ from the original's: compare names, not index type.
+    pd.testing.assert_frame_equal(actual.var, before.var, check_column_type=False)
     assert set(actual.obsm) == set(before.obsm)
     for key in before.obsm:
         np.testing.assert_array_equal(actual.obsm[key], before.obsm[key])
