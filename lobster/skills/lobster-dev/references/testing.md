@@ -27,8 +27,8 @@ declarations. It is not an execution test. It may still warn rather than fail fo
 an old hollow `ir=None` declaration; that does **not** make the IR acceptable.
 `AgentContractTestMixin` rejects hollow provenance and unreadable tool source.
 
-The bundled skill `scripts/validate_plugin.py` is superseded by the installed
-engine's `lobster validate-plugin`; do not use its older checks as a release gate.
+The bundled skill `scripts/validate_plugin.py` runs the installed engine's
+`lobster validate-plugin`, so both give the same checks and exit code.
 Neither command produces an assurance about scientific correctness.
 
 ## Agent/AQUADIF Contract

@@ -106,6 +106,6 @@ declarations. Results vary with package contents; do not hardcode a result count
 It does not execute the science. The static hollow-IR transition may produce a
 warning even though strict AgentContractTestMixin rejects `ir=None`.
 
-The skill's bundled `scripts/validate_plugin.py` is superseded by this installed
-command and retained only for compatibility. Use current engine validation plus
-executed contracts and scientific tests, not the older script as a release gate.
+The skill's bundled `scripts/validate_plugin.py` runs this installed command, so
+both give the same result. Use it together with executed contracts and scientific
+tests; structural validation alone is not a release gate.

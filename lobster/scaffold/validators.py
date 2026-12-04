@@ -8,10 +8,12 @@ Nine validation checks (ordered by severity):
 1. PEP 420 compliance — no __init__.py at lobster/ or lobster/agents/ level
 2. pyproject.toml entry points — lobster.agents group exists with correct format
 3. AGENT_CONFIG position — appears before heavy imports (AST check)
-4. Factory signature — has standard parameters
+4. Factory signature — the factory each entry point's AGENT_CONFIG names has the
+   standard parameters
 5. AQUADIF metadata — each @tool in any module under lobster/agents/ has valid metadata
 6. Provenance calls — each tool with provenance: True calls log_tool_usage(ir=...) itself
-7. No core imports — plugin doesn't import from lobster.agents.* core agents
+7. No core imports — no module under lobster/agents/ imports another package's
+   lobster.agents.<domain>.<module>; the package's own domains may import one another
 8. No ImportError guards — domain __init__.py must not use try/except ImportError
 9. Figure contract — tests use FigureContractTestMixin and every tool whose primary
    AQUADIF category requires provenance has a FigureToolCase or a skip with a reason.
@@ -21,7 +23,8 @@ Nine validation checks (ordered by severity):
    ``FigureToolCase(...)`` and literal ``figure_contract_skips`` keys are seen (no AST
    evaluation); non-literal ones are reported as "not checked".
 
-SYNC NOTE: Standalone equivalent at skills/lobster-dev/scripts/validate_plugin.py — keep checks aligned.
+The lobster-dev skill's scripts/validate_plugin.py runs ``lobster validate-plugin``, so it
+has no checks of its own to keep aligned.
 """
 
 import ast
@@ -33,7 +36,7 @@ import tokenize
 import traceback
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 # Delta 1: Import has_provenance_call from aquadif.py, don't reimplement
 from lobster.config.aquadif import (
@@ -385,68 +388,224 @@ def _check_agent_config_position(plugin_dir: Path) -> List[ValidationResult]:
     return results
 
 
-def _check_factory_signature(plugin_dir: Path) -> List[ValidationResult]:
-    """Check 4: Factory functions have standard parameters."""
-    results = []
-    required_params = {
+# The parameters every agent factory takes (AgentContractTestMixin.STANDARD_PARAMS).
+_FACTORY_PARAMS = frozenset(
+    {
         "data_manager",
         "callback_handler",
         "agent_name",
         "delegation_tools",
         "workspace_path",
     }
+)
 
-    for module_path in _find_agent_modules(plugin_dir):
-        if module_path.name in (
-            "shared_tools.py",
-            "state.py",
-            "config.py",
-            "prompts.py",
-            "conftest.py",
-        ):
-            continue
 
-        try:
-            tree = _parse_module(module_path)
-        except SyntaxError:
-            continue
+def _entry_points(plugin_dir: Path) -> List[Tuple[str, str]]:
+    """``(name, value)`` of each ``lobster.agents`` entry point; none when
+    pyproject.toml cannot be read, which check 2 reports."""
+    pyproject = plugin_dir / "pyproject.toml"
+    if not _regular_file(pyproject):
+        return []
+    try:
+        import tomllib
 
-        # Check if this file has AGENT_CONFIG (it's an agent module)
-        has_config = any(
-            isinstance(node, ast.Assign)
-            and any(
-                isinstance(t, ast.Name) and t.id == "AGENT_CONFIG" for t in node.targets
-            )
-            for node in ast.walk(tree)
+        with _open_regular(pyproject) as f:
+            parsed = tomllib.load(f)
+        eps = (
+            parsed.get("project", {}).get("entry-points", {}).get("lobster.agents", {})
         )
-        if not has_config:
+        return [
+            (str(name), value) for name, value in eps.items() if isinstance(value, str)
+        ]
+    except Exception:  # check 2 says what is wrong with the file
+        return []
+
+
+def _package_module(plugin_dir: Path, dotted: str) -> Optional[Path]:
+    """The file of this package that Python imports for *dotted*: a package's
+    ``__init__.py`` before a module of the same name; None if neither exists."""
+    parts = dotted.split(".")
+    if not all(part.isidentifier() for part in parts):
+        return None
+    folder = plugin_dir.joinpath(*parts)
+    for path in (folder / "__init__.py", folder.with_name(parts[-1] + ".py")):
+        if _regular_file(path):
+            return path
+    return None
+
+
+def _top_level(tree: ast.AST, name: str) -> Optional[ast.AST]:
+    """The last module-level statement that binds *name* (the one Python keeps):
+    a def or class, an assignment or an import; None if none does."""
+    found = None
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.name == name:
+                found = node
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            if any((a.asname or a.name.split(".")[0]) == name for a in node.names):
+                found = node
+        elif any(
+            isinstance(t, ast.Name) and t.id == name for t, _ in _assignments(node)
+        ):
+            found = node
+    return found
+
+
+def _imported_from(
+    plugin_dir: Path, path: Path, node: ast.AST, name: str
+) -> Tuple[Optional[Path], str]:
+    """For ``from <module> import <x> as <name>``: the package's file of
+    ``<module>`` and ``<x>``; None when the module is not in this package."""
+    alias = next(a for a in node.names if (a.asname or a.name.split(".")[0]) == name)
+    if not isinstance(node, ast.ImportFrom) or alias.name == "*":
+        return None, alias.name
+    parts = (node.module or "").split(".") if node.module else []
+    if node.level:
+        here = Path(os.path.relpath(path, plugin_dir)).parent.parts
+        if node.level - 1 > len(here):
+            return None, alias.name
+        parts = list(here[: len(here) - (node.level - 1)]) + parts
+    return (_package_module(plugin_dir, ".".join(parts)) if parts else None), alias.name
+
+
+def _config_factory(
+    plugin_dir: Path, path: Path, name: str, hops: int = 0
+) -> Tuple[Optional[str], str]:
+    """The ``factory_function`` string of the config bound to *name* in *path*,
+    through plain aliases and imports within the package; else None and why."""
+    if hops > 8:
+        return None, f"{name} is reached through too many aliases"
+    try:
+        tree = _parse_module(path)
+    except SyntaxError as e:
+        return None, f"{path.name} cannot be parsed ({e})"
+    node = _top_level(tree, name)
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        source, original = _imported_from(plugin_dir, path, node, name)
+        if source is None:
+            return None, f"{name} is imported from outside this package"
+        return _config_factory(plugin_dir, source, original, hops + 1)
+    value = (
+        next(
+            (
+                v
+                for t, v in _assignments(node)
+                if isinstance(t, ast.Name) and t.id == name
+            ),
+            None,
+        )
+        if node is not None
+        else None
+    )
+    if isinstance(value, ast.Name):
+        return _config_factory(plugin_dir, path, value.id, hops + 1)
+    if isinstance(value, ast.Call):
+        given = [kw.value for kw in value.keywords if kw.arg == "factory_function"]
+        if (
+            not given and len(value.args) >= 4
+        ):  # name, display_name, description, factory
+            given = [value.args[3]]
+        if (
+            given
+            and isinstance(given[0], ast.Constant)
+            and isinstance(given[0].value, str)
+        ):
+            return given[0].value, ""
+        return None, "its factory_function is not a literal string"
+    return None, f"{name} is not a config call at the top of {path.name}"
+
+
+def _factory_def(
+    plugin_dir: Path, dotted: str, hops: int = 0
+) -> Tuple[Optional[ast.AST], Optional[Path], str]:
+    """The top-level def that *dotted* (``module.function``) names, following
+    imports within the package; else None and why."""
+    module, _, function = dotted.rpartition(".")
+    path = _package_module(plugin_dir, module) if module else None
+    if path is None:
+        return None, None, f"its module {module or dotted} is not in this package"
+    return _function_in(plugin_dir, path, function, hops)
+
+
+def _function_in(
+    plugin_dir: Path, path: Path, function: str, hops: int
+) -> Tuple[Optional[ast.AST], Optional[Path], str]:
+    if hops > 8:
+        return None, path, f"{function} is reached through too many imports"
+    try:
+        tree = _parse_module(path)
+    except SyntaxError as e:
+        return None, path, f"{path.name} cannot be parsed ({e})"
+    node = _top_level(tree, function)
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return node, path, ""
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        source, original = _imported_from(plugin_dir, path, node, function)
+        if source is not None:
+            return _function_in(plugin_dir, source, original, hops + 1)
+    return None, path, f"{function} is not a def at the top of {path.name}"
+
+
+def _check_factory_signature(plugin_dir: Path) -> List[ValidationResult]:
+    """Check 4: the factory each entry point's AGENT_CONFIG names has the
+    standard parameters, as AgentContractTestMixin checks it. The config and
+    the factory are followed through plain aliases and imports within the
+    package; a factory the static reader cannot find is a named warning.
+    Decorators on the factory are not followed."""
+    check = "Factory signature"
+    results = []
+    agents = plugin_dir / "lobster" / "agents"
+    seen = set()
+    for name, value in _entry_points(plugin_dir):
+        module, _, attr = value.partition(":")
+        path = _package_module(plugin_dir, module.strip())
+        if path is None:
+            results.append(
+                ValidationResult(
+                    check,
+                    True,
+                    f"entry point {name!r}: module {module.strip()} is not in this "
+                    "package, so its factory is not checked",
+                    "warning",
+                )
+            )
             continue
-
-        # Find factory function (function with same name as file stem, or named in AGENT_CONFIG)
-        for node in ast.iter_child_nodes(tree):
-            if isinstance(node, ast.FunctionDef):
-                params = {arg.arg for arg in node.args.args}
-                missing = required_params - params
-                if not missing:
-                    results.append(
-                        ValidationResult(
-                            check="Factory signature",
-                            passed=True,
-                            message=f"{module_path.name}:{node.name}() has all standard params",
-                        )
-                    )
-                    break
-                elif params & required_params:
-                    # Looks like a factory but missing some params
-                    results.append(
-                        ValidationResult(
-                            check="Factory signature",
-                            passed=False,
-                            message=f"{module_path.name}:{node.name}() missing params: {sorted(missing)}",
-                        )
-                    )
-                    break
-
+        dotted, why = _config_factory(plugin_dir, path, attr.strip() or "AGENT_CONFIG")
+        node = where = None
+        if dotted is not None:
+            node, where, why = _factory_def(plugin_dir, dotted)
+        if node is None:
+            what = f"factory {dotted}: " if dotted else ""
+            results.append(
+                ValidationResult(
+                    check,
+                    True,
+                    f"entry point {name!r}: {what}{why}; its factory's signature is "
+                    "checked only by the contract tests",
+                    "warning",
+                )
+            )
+            continue
+        if (where, node.name) in seen:
+            continue
+        seen.add((where, node.name))
+        a = node.args
+        params = {x.arg for x in a.posonlyargs + a.args + a.kwonlyargs}
+        params |= {x.arg for x in (a.vararg, a.kwarg) if x is not None}
+        missing = _FACTORY_PARAMS - params
+        shown = Path(os.path.relpath(where, agents)).as_posix()
+        results.append(
+            ValidationResult(
+                check,
+                not missing,
+                (
+                    f"{shown}:{node.name}() missing params: {sorted(missing)}"
+                    if missing
+                    else f"{shown}:{node.name}() has all standard params"
+                ),
+            )
+        )
     return results
 
 
@@ -1805,7 +1964,9 @@ def _check_provenance_calls(plugin_dir: Path) -> List[ValidationResult]:
 
 
 def _check_import_boundaries(plugin_dir: Path) -> List[ValidationResult]:
-    """Check 7: Plugin doesn't import from core lobster.agents.* agents."""
+    """Check 7: no module under lobster/agents/ (nested or flat) imports
+    ``lobster.agents.<domain>.<module>`` for a domain outside this package; the
+    package's own domains may import one another."""
     results = []
 
     # Core agent modules that plugins should NOT import from
@@ -1818,7 +1979,16 @@ def _check_import_boundaries(plugin_dir: Path) -> List[ValidationResult]:
         r"\s+import"
     )
 
-    for module_path in _find_agent_modules(plugin_dir):
+    # The package's own lobster.agents names: its domain folders and flat modules.
+    agents = plugin_dir / "lobster" / "agents"
+    own = {
+        p.stem if p.suffix == ".py" else p.name
+        for p in _listdir(agents)
+        if p.suffix == ".py" or os.path.isdir(p)
+    }
+
+    for module_path in _agent_python_files(plugin_dir):
+        shown = Path(os.path.relpath(module_path, agents)).as_posix()
         try:
             source = _read_source(module_path)
         except SyntaxError as e:
@@ -1826,7 +1996,7 @@ def _check_import_boundaries(plugin_dir: Path) -> List[ValidationResult]:
                 ValidationResult(
                     check="Import boundaries",
                     passed=False,
-                    message=f"{module_path.name}: "
+                    message=f"{shown}: "
                     + (
                         str(e)
                         if str(e).startswith("cannot be read")
@@ -1836,14 +2006,10 @@ def _check_import_boundaries(plugin_dir: Path) -> List[ValidationResult]:
             )
             continue
 
-        # Find the domain this plugin is in
-        # Plugin structure: lobster/agents/{domain}/
-        domain = module_path.parent.name
-
         violations = []
         for match in core_agent_pattern.finditer(source):
             imported_domain = match.group(1)
-            if imported_domain != domain:
+            if imported_domain not in own:
                 violations.append(f"lobster.agents.{imported_domain}.{match.group(2)}")
 
         if violations:
@@ -1851,7 +2017,7 @@ def _check_import_boundaries(plugin_dir: Path) -> List[ValidationResult]:
                 ValidationResult(
                     check="Import boundaries",
                     passed=False,
-                    message=f"{module_path.name}: imports from core agents: {', '.join(violations)}",
+                    message=f"{shown}: imports from core agents: {', '.join(violations)}",
                 )
             )
         else:
@@ -1859,7 +2025,7 @@ def _check_import_boundaries(plugin_dir: Path) -> List[ValidationResult]:
                 ValidationResult(
                     check="Import boundaries",
                     passed=True,
-                    message=f"{module_path.name}: no cross-agent imports",
+                    message=f"{shown}: no cross-agent imports",
                 )
             )
 
