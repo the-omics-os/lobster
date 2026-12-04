@@ -704,8 +704,8 @@ def _startup_error(
         # The engine reports some providers' missing key as a plain failure.
         message += _missing_key_fix(workspace, project_ws)
     if diagnostic.code in fixes:
-        message = f"{message}. {fixes[diagnostic.code]()}"
         root = project_ws.parent if project_ws is not None else None
+        message = f"{message}. {fixes[diagnostic.code](root=root)}"
         if (
             diagnostic.code == "missing_credentials"
             and root is not None
@@ -733,7 +733,7 @@ def _missing_key_fix(workspace: Path, project_ws: Optional[Path]) -> str:
     found = "was" if len(names) == 1 else "were"
     return (
         f". No {' and '.join(names)} {found} found for {provider}. "
-        f"{mcp_overview.key_fix(names)}"
+        f"{mcp_overview.key_fix(names, project_ws.parent if project_ws else None)}"
     )
 
 

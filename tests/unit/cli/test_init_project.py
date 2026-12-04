@@ -552,7 +552,11 @@ def test_no_setup_refuses_with_a_code_and_changes_nothing(dirs):
     assert text.startswith("✗ no_provider_setup:")
     assert f"In a terminal: {LOBSTER} init {dirs / 'study'}" in text
     assert f"{LOBSTER} init --help" in text and "--global" not in text
-    assert "--provider" not in text
+    assert (
+        f"Without a terminal: {LOBSTER} init {dirs / 'study'} --provider <provider>"
+        in text
+    )
+    assert f"in {dirs / 'study' / '.env'} as NAME=<the key>" in text
 
 
 def test_the_refusal_names_the_providers_whose_key_is_in_the_shell(dirs, monkeypatch):

@@ -226,7 +226,7 @@ def test_a_startup_failure_without_the_key_gives_the_two_fixes(
     assert message.startswith("Startup failed: Set GOOGLE_API_KEY to use Gemini. ")
     names = mcp_overview.key_names("gemini")
     assert f"No {' and '.join(names)} " in message
-    assert mcp_overview.key_fix(names) in message
+    assert mcp_overview.key_fix(names, project.root) in message
 
 
 # start lines, expert names, start text, links, waits
