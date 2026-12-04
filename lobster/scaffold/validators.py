@@ -692,6 +692,34 @@ def _target_names(target: ast.AST):
             yield from _target_names(element)
 
 
+def _bindings(scope: ast.AST) -> dict:
+    """How many times *scope* itself binds each name: an assignment, a walrus,
+    ``del``, a loop, ``with``, ``except`` or ``match`` target, a parameter, an
+    import, a ``def`` or a ``class``. Names it declares global or nonlocal are
+    left out; a comprehension's variables are its own."""
+    names, declared = [], set()
+    for n in _own_nodes(scope):
+        if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
+            names.append(n.id)
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.append(n.name)
+        elif isinstance(n, ast.arg):
+            names.append(n.arg)
+        elif isinstance(n, ast.alias):
+            names.append((n.asname or n.name).split(".")[0])
+        elif isinstance(n, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and n.name:
+            names.append(n.name)
+        elif isinstance(n, ast.MatchMapping) and n.rest:
+            names.append(n.rest)
+        elif isinstance(n, (ast.Global, ast.Nonlocal)):
+            declared.update(n.names)
+    counts = {}
+    for name in names:
+        if name not in declared:
+            counts[name] = counts.get(name, 0) + 1
+    return counts
+
+
 def _rebound(own: list, names: _Names, module: bool) -> set:
     """Names the scope binds to something other than LangChain's tool API. At
     module level, where bindings run in order, a default name defined or
@@ -1066,7 +1094,7 @@ def _module_tools(
     changed, used = {}, {}
     scopes = {id(tree): tree}
     classes = {}  # (scope, name) -> the class definitions of that name there
-    foreign, selfs, loose = [], {}, {}
+    foreign, selfs, loose, in_comprehension = [], {}, {}, {}
     for scope, node in nodes:
         scopes[id(scope)] = scope
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -1092,8 +1120,17 @@ def _module_tools(
                 for x in a.posonlyargs + a.args + a.kwonlyargs + [a.vararg, a.kwarg]
                 if x
             )
+        if isinstance(node, _COMPREHENSIONS):  # its variables are its own
+            names = {
+                n.id
+                for g in node.generators
+                for n in ast.walk(g.target)
+                if isinstance(n, ast.Name)
+            }
+            for inner in ast.walk(node):
+                in_comprehension.setdefault(id(inner), set()).update(names)
         bound = None
-        if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+        if isinstance(node, (ast.For, ast.AsyncFor)):
             bound = node.target
         elif isinstance(node, ast.withitem):
             bound = node.optional_vars
@@ -1108,26 +1145,11 @@ def _module_tools(
     bindings = {}
 
     def binds(scope, name):
-        """*scope* binds *name* itself, so Python looks no further."""
+        """How many times *scope* itself binds *name*; with none, Python looks
+        further (see ``_bindings``)."""
         if id(scope) not in bindings:
-            names, declared = set(), set()
-            for n in _own_nodes(scope):
-                if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
-                    names.add(n.id)
-                elif isinstance(
-                    n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-                ):
-                    names.add(n.name)
-                elif isinstance(n, ast.arg):
-                    names.add(n.arg)
-                elif isinstance(n, ast.alias):
-                    names.add((n.asname or n.name).split(".")[0])
-                elif isinstance(n, ast.ExceptHandler) and n.name:
-                    names.add(n.name)
-                elif isinstance(n, (ast.Global, ast.Nonlocal)):
-                    declared.update(n.names)
-            bindings[id(scope)] = names - declared
-        return name in bindings[id(scope)]
+            bindings[id(scope)] = _bindings(scope)
+        return bindings[id(scope)].get(name, 0)
 
     def resolve(scope, name):
         """The scope whose *name* code in *scope* sees, as Python resolves it:
@@ -1148,6 +1170,8 @@ def _module_tools(
         or of such an alias, is that tool. With *follow*, a plain name is looked
         up as Python does (see ``resolve``)."""
         if isinstance(owner, ast.Name):
+            if owner.id in in_comprehension.get(id(owner), ()):
+                return None
             for where in [scope] + ([resolve(scope, owner.id)] if follow else []):
                 if owner.id == selfs.get(id(where)):
                     return _self
@@ -1187,8 +1211,7 @@ def _module_tools(
 
     # A name for a tool; a name holding a tool's .metadata; a name bound to a
     # tool and bound again in its scope; the function whose result a name holds.
-    aliases, held, ambiguous, called = {}, {}, set(), {}
-    bound, plain = {}, []
+    aliases, held, ambiguous, called, plain = {}, {}, set(), {}, []
     for scope, node in nodes:
         if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(
             node.value, ast.Call
@@ -1202,7 +1225,6 @@ def _module_tools(
             if not isinstance(target, ast.Name):
                 continue
             key = (id(scope), target.id)
-            bound[key] = bound.get(key, 0) + 1
             if (
                 isinstance(value, ast.Name)
                 and key not in functions
@@ -1212,23 +1234,26 @@ def _module_tools(
             owner = _metadata_owner(value)
             if owner is not None:
                 held[key] = owner
-    while True:  # an alias of an alias (t = tool; u = t) is that tool too
-        before = len(aliases) + len(ambiguous)
+    # An alias of an alias (t = tool; u = t) is that tool too, and a copy of
+    # what a function returned holds that too. The source is looked up as
+    # Python looks it up, in this scope or the module; a name bound more than
+    # once in its scope, or a copy of such a name, is ambiguous.
+    while True:
+        before = len(aliases) + len(ambiguous) + len(called)
         for scope, key, name in plain:
-            for where in (id(scope), id(tree)):
-                found = (where, name)
-                tool = (
-                    found
-                    if found in functions or found in built
-                    else aliases.get(found)
-                )
-                if tool is not None:
-                    if bound[key] > 1:
-                        ambiguous.add(key)
-                    else:
-                        aliases[key] = tool
-                    break
-        if len(aliases) + len(ambiguous) == before:
+            where = resolve(scope, name)
+            if where is not scope and where is not tree:
+                continue  # a name of an enclosing function: not followed
+            found, once = (id(where), name), binds(scope, key[1]) == 1
+            if found in called and once:
+                called.setdefault(key, called[found])
+            tool = found if found in functions or found in built else aliases.get(found)
+            if found in ambiguous or (tool is not None and not once):
+                ambiguous.add(key)
+                aliases.pop(key, None)
+            elif tool is not None:
+                aliases[key] = tool
+        if len(aliases) + len(ambiguous) + len(called) == before:
             break
 
     for scope, node in nodes:
@@ -1580,21 +1605,24 @@ def _check_aquadif_metadata(plugin_dir: Path) -> List[ValidationResult]:
     Metadata is read from ``t.metadata = ...`` (also annotated or in a tuple),
     ``setattr(t, "metadata", ...)`` and ``Cls.t.metadata = ...``, in the scope of
     the tool, also through a plain alias of it or an alias of that alias
-    (``t2 = t``). A tool with no metadata it can pair fails, unless the package
-    may set metadata where it cannot follow: on a loop variable or a parameter
-    (a helper or a decorator), through an index, ``vars()``, ``__dict__``,
-    ``exec``, ``copy(update=...)`` or ``setattr`` with unpacked arguments, on a
-    name bound to a tool and bound again in the same scope, or in a decorator
-    over ``@tool``; then the tool is named. In such a package, so is a literal
-    that is only incomplete (a missing key, no category, provenance not True);
-    an invalid value still fails. A tool a function defines and returns (by
-    name, through an alias, or in a tuple or list) is named when a caller
-    anywhere under ``lobster/agents/`` binds what a function of that name
-    returns and gives it ``.metadata``; otherwise it fails. A tool whose
-    ``.metadata`` is changed in place after it is set (also through an alias of
-    the dict or a call on it, such as ``.get()``), or is aliased, passed on or
-    read, is named; there a name is looked up as Python looks it up, so a change
-    in another function or a closure that sees the tool counts.
+    (``t2 = t``), its source looked up as Python looks it up (this scope or the
+    module). A tool with no metadata it can pair fails, unless the package may
+    set metadata where it cannot follow: on a loop or comprehension variable or
+    a parameter (a helper or a decorator), through an index, ``vars()``,
+    ``__dict__``, ``exec``, ``copy(update=...)`` or ``setattr`` with unpacked
+    arguments, on a name bound to a tool and bound again in the same scope (by
+    any binding: ``=``, a walrus, ``match``...) or an alias of such a name, or in
+    a decorator over ``@tool``; then the tool is named. In such a package, so
+    is a literal that is only incomplete (a missing key, no category,
+    provenance not True); an invalid value still fails. A tool a function
+    defines and returns (by name, through an alias, or in a tuple or list) is
+    named when a caller anywhere under ``lobster/agents/`` binds what a
+    function of that name returns and gives it, or a plain alias of it,
+    ``.metadata``; otherwise it fails. A tool whose ``.metadata`` is changed in
+    place after it is set (also through an alias of the dict or a call on it,
+    such as ``.get()``), or is aliased, passed on or read, is named; there a
+    name is looked up as Python looks it up, so a change in another function or
+    a closure that sees the tool counts.
     ``self.metadata`` in a method belongs to the method's class.
     ``@server.tool()`` on a variable is not a LangChain tool.
 
