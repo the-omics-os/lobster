@@ -25,9 +25,12 @@ SYNC NOTE: Standalone equivalent at skills/lobster-dev/scripts/validate_plugin.p
 """
 
 import ast
+import contextvars
 import os
 import re
+import stat
 import tokenize
+import traceback
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import List, Optional
@@ -53,7 +56,10 @@ class ValidationResult:
 def validate_plugin(plugin_dir: Path) -> List[ValidationResult]:
     """Validate a plugin package for contract compliance.
 
-    Runs 9 structural checks against the plugin directory.
+    Runs 9 structural checks against the plugin directory. Each check runs on
+    its own: one that raises is a named warning, and the others still run.
+    Entries that are not regular files are never opened; a last "Files read"
+    result names them.
 
     Args:
         plugin_dir: Root directory of the plugin package
@@ -61,19 +67,94 @@ def validate_plugin(plugin_dir: Path) -> List[ValidationResult]:
     Returns:
         List of ValidationResult objects (all checks, pass or fail)
     """
+    checks = (
+        ("PEP 420 compliance", _check_pep420),
+        ("Entry points", _check_entry_points),
+        ("AGENT_CONFIG position", _check_agent_config_position),
+        ("Factory signature", _check_factory_signature),
+        ("AQUADIF metadata", _check_aquadif_metadata),
+        ("Provenance calls", _check_provenance_calls),
+        ("Import boundaries", _check_import_boundaries),
+        ("No ImportError guard", _check_no_import_error_guard),
+        ("Figure contract (D8)", _check_figure_contract),
+    )
     results = []
-
-    results.append(_check_pep420(plugin_dir))
-    results.extend(_check_entry_points(plugin_dir))
-    results.extend(_check_agent_config_position(plugin_dir))
-    results.extend(_check_factory_signature(plugin_dir))
-    results.extend(_check_aquadif_metadata(plugin_dir))
-    results.extend(_check_provenance_calls(plugin_dir))
-    results.extend(_check_import_boundaries(plugin_dir))
-    results.extend(_check_no_import_error_guard(plugin_dir))
-    results.extend(_check_figure_contract(plugin_dir))
-
+    passed_over = set()
+    token = _PASSED_OVER.set(passed_over)
+    try:
+        for number, (name, check) in enumerate(checks, 1):
+            try:
+                found = check(plugin_dir)
+            except Exception as e:  # one check's bug must not hide the others
+                found = ValidationResult(
+                    name,
+                    True,
+                    f"check {number} could not finish: {type(e).__name__} at "
+                    f"{_raised_at(e)}",
+                    "warning",
+                )
+            results.extend(found if isinstance(found, list) else [found])
+    finally:
+        _PASSED_OVER.reset(token)
+    if passed_over:
+        results.append(
+            ValidationResult(
+                "Files read",
+                True,
+                "passed over, as not regular files (a folder, a FIFO, a device or "
+                "a broken link), which no check opens: "
+                + ", ".join(
+                    sorted(
+                        Path(os.path.relpath(p, plugin_dir)).as_posix()
+                        for p in passed_over
+                    )
+                ),
+                "warning",
+            )
+        )
     return results
+
+
+def _raised_at(error: BaseException) -> str:
+    """``file:line`` where *error* was raised: the deepest frame in this module,
+    else the deepest frame."""
+    frames = traceback.extract_tb(error.__traceback__)
+    frame = ([f for f in frames if f.filename == __file__] or frames)[-1]
+    return f"{os.path.basename(frame.filename)}:{frame.lineno}"
+
+
+# The entries checks passed over as not regular files, while validate_plugin runs.
+_PASSED_OVER: contextvars.ContextVar = contextvars.ContextVar(
+    "_PASSED_OVER", default=None
+)
+
+
+def _regular_file(path: Path) -> bool:
+    """True when *path* is a regular file, also through a symlink: what every
+    check asks before it opens or parses a file. Anything else (a folder, a
+    FIFO, a socket, a device, a broken link) is passed over and named in the
+    "Files read" result: Python never imports it, and opening a FIFO blocks."""
+    try:
+        if stat.S_ISREG(os.stat(path).st_mode):
+            return True
+    except (OSError, ValueError):
+        pass
+    passed_over = _PASSED_OVER.get()
+    if passed_over is not None and os.path.lexists(path):
+        passed_over.add(path)
+    return False
+
+
+def _open_regular(path: Path):
+    """*path* opened for binary reading without waiting on a FIFO; OSError when
+    it is not a regular file once open (it may have changed since it was
+    listed)."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    f = open(os.open(path, flags), "rb")
+    if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+        f.close()
+        raise OSError(f"{path.name} is not a regular file")
+    return f
 
 
 def _read_source(path: Path) -> str:
@@ -81,8 +162,11 @@ def _read_source(path: Path) -> str:
     UTF-8). A file that cannot be read or decoded raises SyntaxError, so each
     check reports it as it reports a syntax error instead of crashing."""
     try:
-        with tokenize.open(path) as f:
-            return f.read()
+        with _open_regular(path) as f:
+            encoding, _ = tokenize.detect_encoding(f.readline)
+            f.seek(0)
+            data = f.read()
+        return data.decode(encoding)
     except (OSError, UnicodeDecodeError, LookupError) as e:
         raise SyntaxError(f"cannot be read: {e}") from e
 
@@ -117,15 +201,15 @@ def _listdir(folder: Path) -> List[Path]:
 
 
 def _find_agent_modules(plugin_dir: Path) -> List[Path]:
-    """Find all Python files in lobster/agents/*/: files only, never a folder, a
-    broken link or a FIFO that is named ``*.py`` (opening a FIFO would block)."""
+    """Find all Python files in lobster/agents/*/: regular files only (see
+    ``_regular_file``)."""
     modules = []
     for d in _listdir(plugin_dir / "lobster" / "agents"):
         if d.name != "__pycache__" and os.path.isdir(d):
             modules.extend(
                 p
                 for p in _listdir(d)
-                if p.suffix == ".py" and p.name != "__init__.py" and os.path.isfile(p)
+                if p.suffix == ".py" and p.name != "__init__.py" and _regular_file(p)
             )
     return modules
 
@@ -136,9 +220,10 @@ def _check_pep420(plugin_dir: Path) -> ValidationResult:
     lobster_init = plugin_dir / "lobster" / "__init__.py"
     agents_init = plugin_dir / "lobster" / "agents" / "__init__.py"
 
-    if os.path.exists(lobster_init):
+    # Python makes a regular package only of a regular __init__.py file.
+    if _regular_file(lobster_init):
         violations.append("lobster/__init__.py")
-    if os.path.exists(agents_init):
+    if _regular_file(agents_init):
         violations.append("lobster/agents/__init__.py")
 
     if violations:
@@ -159,12 +244,17 @@ def _check_entry_points(plugin_dir: Path) -> List[ValidationResult]:
     results = []
     pyproject = plugin_dir / "pyproject.toml"
 
-    if not os.path.exists(pyproject):
+    if not _regular_file(pyproject):
         results.append(
             ValidationResult(
                 check="Entry points",
                 passed=False,
-                message="pyproject.toml not found",
+                message=(
+                    "pyproject.toml is not a regular file, so its entry points "
+                    "cannot be read"
+                    if os.path.lexists(pyproject)
+                    else "pyproject.toml not found"
+                ),
             )
         )
         return results
@@ -172,8 +262,8 @@ def _check_entry_points(plugin_dir: Path) -> List[ValidationResult]:
     try:
         import tomllib
 
-        content = pyproject.read_text()
-        parsed = tomllib.loads(content)
+        with _open_regular(pyproject) as f:
+            parsed = tomllib.load(f)
 
         eps = (
             parsed.get("project", {}).get("entry-points", {}).get("lobster.agents", {})
@@ -370,6 +460,7 @@ class _ToolDefinition:
     metadata: Optional[ast.AST]  # the value assigned to <name>.metadata
     problem: str = ""  # why its metadata cannot be paired or read
     identified: bool = True  # False: metadata on a name not known to be a tool
+    builder: str = ""  # the function that defines and returns it, if any
 
 
 def _python_files(root: Path, skip_tests: bool = False) -> List[Path]:
@@ -394,8 +485,8 @@ def _python_files(root: Path, skip_tests: bool = False) -> List[Path]:
             path = os.path.join(folder, name)
             if (
                 name.endswith(".py")
-                and os.path.isfile(path)
                 and not (skip_tests and name == "conftest.py")
+                and _regular_file(Path(path))
             ):
                 found.append(Path(path))
     return sorted(found)
@@ -895,6 +986,8 @@ def _shown(node: ast.AST) -> str:
         return ast.unparse(node)
     except RecursionError:
         return "<an expression too deep to show>"
+    except ValueError:  # an int too long to convert
+        return "<an expression with a number too large to show>"
 
 
 def _tool_base(node: ast.ClassDef, names: _Names) -> Optional[str]:
@@ -912,18 +1005,29 @@ def _is_aquadif_dict(node: ast.AST) -> bool:
     )
 
 
-def _returned_by(scope: ast.AST, name: str) -> bool:
-    """*scope* is a function that returns *name* itself: a tool builder."""
-    return isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
-        isinstance(n, ast.Return)
-        and isinstance(n.value, ast.Name)
-        and n.value.id == name
-        for n in _own_nodes(scope)
-    )
+def _returned_names(scope: ast.AST) -> set:
+    """The names a function returns, alone or inside a tuple or list display:
+    ``return t``, ``return a, b``, ``return [a, *rest]``."""
+    found = set()
+    if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return found
+    stack = [n.value for n in _own_nodes(scope) if isinstance(n, ast.Return)]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, ast.Name):
+            found.add(value.id)
+        elif isinstance(value, (ast.Tuple, ast.List)):
+            stack.extend(value.elts)
+        elif isinstance(value, ast.Starred):
+            stack.append(value.value)
+    return found
 
 
 def _module_tools(
-    module: str, tree: ast.AST, doubts: Optional[List[str]] = None
+    module: str,
+    tree: ast.AST,
+    doubts: Optional[List[str]] = None,
+    tagged: Optional[set] = None,
 ) -> List["_ToolDefinition"]:
     """Pair each tool with its ``<name>.metadata = ...`` in the same scope.
 
@@ -937,8 +1041,13 @@ def _module_tools(
     a way the reader cannot follow: on a loop variable or a parameter, through an
     index, ``vars()`` or ``exec``, or by changing ``.metadata`` of an object it
     cannot name. ``self`` and ``cls`` in a method are the method's class.
+
+    *tagged* collects the functions whose result the module binds to a name and
+    gives ``.metadata``; each tool notes the function that defines and returns
+    it, if any (``builder``).
     """
     doubts = [] if doubts is None else doubts
+    tagged = set() if tagged is None else tagged
     nodes = list(_scoped_nodes(tree))
     parents = {id(n): s for s, n in nodes if isinstance(n, _SCOPES)}
     cache = {id(tree): _scope_names(tree)}
@@ -996,19 +1105,57 @@ def _module_tools(
             )
 
     _self = object()
+    bindings = {}
 
-    def owner_key(scope, owner, line):
+    def binds(scope, name):
+        """*scope* binds *name* itself, so Python looks no further."""
+        if id(scope) not in bindings:
+            names, declared = set(), set()
+            for n in _own_nodes(scope):
+                if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
+                    names.add(n.id)
+                elif isinstance(
+                    n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+                ):
+                    names.add(n.name)
+                elif isinstance(n, ast.arg):
+                    names.add(n.arg)
+                elif isinstance(n, ast.alias):
+                    names.add((n.asname or n.name).split(".")[0])
+                elif isinstance(n, ast.ExceptHandler) and n.name:
+                    names.add(n.name)
+                elif isinstance(n, (ast.Global, ast.Nonlocal)):
+                    declared.update(n.names)
+            bindings[id(scope)] = names - declared
+        return name in bindings[id(scope)]
+
+    def resolve(scope, name):
+        """The scope whose *name* code in *scope* sees, as Python resolves it:
+        *scope*, then the enclosing functions (class bodies aside), then the
+        module."""
+        while scope is not tree and not binds(scope, name):
+            scope = parents[id(scope)]
+            while isinstance(scope, ast.ClassDef):
+                scope = parents[id(scope)]
+        return scope
+
+    def owner_key(scope, owner, line, follow=False):
         """``tool`` in this scope, or ``Cls.tool`` for a tool in the class of that
         name defined last before *line*, in this scope or else in the module;
         ``_self`` for self or cls in a method; None when the reader cannot tell
-        which object it is (an index, a loop variable, a parameter...). A plain
-        alias of a tool (``t = tool_name``) is that tool."""
+        which object it is (an index, a loop variable, a parameter, a name bound
+        to a tool and bound again...). A plain alias of a tool (``t = tool_name``),
+        or of such an alias, is that tool. With *follow*, a plain name is looked
+        up as Python does (see ``resolve``)."""
         if isinstance(owner, ast.Name):
-            if owner.id == selfs.get(id(scope)):
-                return _self
-            if owner.id in loose.get(id(scope), ()):
+            for where in [scope] + ([resolve(scope, owner.id)] if follow else []):
+                if owner.id == selfs.get(id(where)):
+                    return _self
+                if owner.id in loose.get(id(where), ()):
+                    return None
+            key = (id(where), owner.id)
+            if key in ambiguous:
                 return None
-            key = (id(scope), owner.id)
             return aliases.get(key, key)
         if isinstance(owner, ast.Attribute) and isinstance(owner.value, ast.Name):
             for where in (id(scope), id(tree)):
@@ -1038,24 +1185,51 @@ def _module_tools(
                 built[(id(scope), target.id)] = calls[0]
                 unnamed = [(s, c) for s, c in unnamed if id(c) not in inner]
 
-    aliases, held = {}, {}  # a name for a tool; a name holding a tool's .metadata
+    # A name for a tool; a name holding a tool's .metadata; a name bound to a
+    # tool and bound again in its scope; the function whose result a name holds.
+    aliases, held, ambiguous, called = {}, {}, set(), {}
+    bound, plain = {}, []
     for scope, node in nodes:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(
+            node.value, ast.Call
+        ):
+            callee = _callee(node.value.func)
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for name in (n for t in targets for n in _target_names(t)):
+                if callee:
+                    called[(id(scope), name)] = callee
         for target, value in _assignments(node):
             if not isinstance(target, ast.Name):
                 continue
             key = (id(scope), target.id)
+            bound[key] = bound.get(key, 0) + 1
             if (
                 isinstance(value, ast.Name)
                 and key not in functions
                 and key not in built
             ):
-                for where in (id(scope), id(tree)):
-                    if (where, value.id) in functions or (where, value.id) in built:
-                        aliases[key] = (where, value.id)
-                        break
+                plain.append((scope, key, value.id))
             owner = _metadata_owner(value)
             if owner is not None:
                 held[key] = owner
+    while True:  # an alias of an alias (t = tool; u = t) is that tool too
+        before = len(aliases) + len(ambiguous)
+        for scope, key, name in plain:
+            for where in (id(scope), id(tree)):
+                found = (where, name)
+                tool = (
+                    found
+                    if found in functions or found in built
+                    else aliases.get(found)
+                )
+                if tool is not None:
+                    if bound[key] > 1:
+                        ambiguous.add(key)
+                    else:
+                        aliases[key] = tool
+                    break
+        if len(aliases) + len(ambiguous) == before:
+            break
 
     for scope, node in nodes:
         line = getattr(node, "lineno", 0)
@@ -1070,18 +1244,22 @@ def _module_tools(
                     doubts.append(f"{module} line {line}")
             elif key is not _self:
                 metadata.setdefault(key, []).append(value)
+                if key in called:
+                    tagged.add(called[key])
         for owner in _metadata_changes(node, aliased):
-            key = owner_key(scope, owner, line)
+            key = owner_key(scope, owner, line, follow=True)
             if key is None:
                 doubts.append(f"{module} line {line}")
             elif key is not _self:
                 changed.setdefault(key, line)
+                if key in called:
+                    tagged.add(called[key])
         if (
             isinstance(node, ast.Attribute)
             and node.attr == "metadata"
             and isinstance(node.ctx, ast.Load)
         ):
-            key = owner_key(scope, node.value, line)
+            key = owner_key(scope, node.value, line, follow=True)
             if key is not None and key is not _self:
                 used.setdefault(key, line)
         if _sets_attributes_unseen(node):
@@ -1125,12 +1303,7 @@ def _module_tools(
                 f"no {name}.metadata assignment, and a decorator over its @tool "
                 "may set one"
             )
-        elif not values and _returned_by(scopes[scope], name):
-            problem = (
-                f"returned by {scopes[scope].name}() with no {name}.metadata in "
-                "its scope; its caller may set one, which the static reader "
-                "cannot pair"
-            )
+        returned = _returned_names(scopes[scope])
         tools.append(
             _ToolDefinition(
                 name,
@@ -1138,6 +1311,17 @@ def _module_tools(
                 defs[0],
                 values[0] if values else None,
                 problem or changed_after((scope, name)),
+                builder=(
+                    scopes[scope].name
+                    if not values
+                    and (
+                        name in returned
+                        or any(
+                            aliases.get((scope, r)) == (scope, name) for r in returned
+                        )
+                    )
+                    else ""
+                ),
             )
         )
     for (scope, name), call in built.items():
@@ -1227,7 +1411,7 @@ def _tool_definitions(
     failed; an invalid value still fails.
     """
     agents = plugin_dir / "lobster" / "agents"
-    tools, doubts = [], []
+    tools, doubts, tagged = [], [], set()
     for module_path in _agent_python_files(plugin_dir):
         module = module_path.relative_to(agents).as_posix()
         try:
@@ -1236,7 +1420,7 @@ def _tool_definitions(
                 if skipped is not None:
                     skipped.append(module)
                 continue
-            tools.extend(_module_tools(module, tree, doubts))
+            tools.extend(_module_tools(module, tree, doubts, tagged))
         except _TooDeep as e:
             reason = str(e)
         except SyntaxError as e:
@@ -1259,6 +1443,13 @@ def _tool_definitions(
                     "contract tests",
                     "warning",
                 )
+            )
+    for tool in tools:
+        if tool.builder in tagged and tool.metadata is None and not tool.problem:
+            tool.problem = (
+                f"returned by {tool.builder}() with no {tool.name}.metadata in its "
+                f"scope, and a caller gives what {tool.builder}() returns a "
+                ".metadata, which the static reader cannot pair"
             )
     if doubts:
         where = doubts[0] + (f" and {len(doubts) - 1} more" if len(doubts) > 1 else "")
@@ -1388,23 +1579,30 @@ def _check_aquadif_metadata(plugin_dir: Path) -> List[ValidationResult]:
 
     Metadata is read from ``t.metadata = ...`` (also annotated or in a tuple),
     ``setattr(t, "metadata", ...)`` and ``Cls.t.metadata = ...``, in the scope of
-    the tool, also through a plain alias of it (``t2 = t``). A tool with no
-    metadata it can pair fails, unless the package may set metadata where it
-    cannot follow: on a loop variable or a parameter (a helper or a decorator),
-    through an index, ``vars()``, ``__dict__``, ``exec``, ``copy(update=...)``
-    or ``setattr`` with unpacked arguments, in a decorator over ``@tool``, or
-    in the caller of a builder that returns the tool; then the tool is named.
-    In such a package, so is a literal that is only incomplete (a missing key,
-    no category, provenance not True); an invalid value still fails. A tool
-    whose ``.metadata`` is changed in place after it is set (also through an
-    alias of the dict or a call on it, such as ``.get()``), or is aliased,
-    passed on or read, is named. ``self.metadata`` in a method belongs to the
-    method's class. ``@server.tool()`` on a variable is not a LangChain tool.
+    the tool, also through a plain alias of it or an alias of that alias
+    (``t2 = t``). A tool with no metadata it can pair fails, unless the package
+    may set metadata where it cannot follow: on a loop variable or a parameter
+    (a helper or a decorator), through an index, ``vars()``, ``__dict__``,
+    ``exec``, ``copy(update=...)`` or ``setattr`` with unpacked arguments, on a
+    name bound to a tool and bound again in the same scope, or in a decorator
+    over ``@tool``; then the tool is named. In such a package, so is a literal
+    that is only incomplete (a missing key, no category, provenance not True);
+    an invalid value still fails. A tool a function defines and returns (by
+    name, through an alias, or in a tuple or list) is named when a caller
+    anywhere under ``lobster/agents/`` binds what a function of that name
+    returns and gives it ``.metadata``; otherwise it fails. A tool whose
+    ``.metadata`` is changed in place after it is set (also through an alias of
+    the dict or a call on it, such as ``.get()``), or is aliased, passed on or
+    read, is named; there a name is looked up as Python looks it up, so a change
+    in another function or a closure that sees the tool counts.
+    ``self.metadata`` in a method belongs to the method's class.
+    ``@server.tool()`` on a variable is not a LangChain tool.
 
     It cannot follow, and leaves to the contract tests, which run the factories:
     aliases or tool base classes imported from another module of the package;
     a plain alias of a tool made in another function; tools built by any other
-    helper (``create_retriever_tool``, a package's own builder); a helper given
+    helper (``create_retriever_tool``, a package's own builder); a builder's
+    caller, which is matched by the function's name only; a helper given
     the ``.metadata`` of an object the reader cannot name
     (``fix(tools[0].metadata)``); one dict shared by two tools; metadata assigned where it never
     runs (after ``return``); a tool name rebound to another tool; a decorator
@@ -1653,7 +1851,7 @@ def _check_no_import_error_guard(plugin_dir: Path) -> List[ValidationResult]:
             continue
 
         init_file = domain_dir / "__init__.py"
-        if not os.path.exists(init_file):
+        if not _regular_file(init_file):
             continue
 
         try:
