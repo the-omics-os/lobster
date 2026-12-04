@@ -1767,6 +1767,194 @@ class TestFollowedAcrossScopesAndBuilders:
         assert any(": hidden" in r.message for r in results)
 
 
+class TestNamesAreResolvedAsPythonDoes:
+    """A name a function binds is that function's own, a doubt carries down an
+    alias chain, every kind of rebinding counts, a comprehension's variable is
+    its own, and what a builder returns is followed through an alias."""
+
+    UTIL = TestNoFalseFailure.UTIL
+    _results = TestWhatTheReaderCannotFollowIsNamed._results
+    _named_not_failed = staticmethod(
+        TestWhatTheReaderCannotFollowIsNamed._named_not_failed
+    )
+    LS = '@tool\ndef list_samples() -> str:\n    """l"""\n    return "a"\n'
+    CS = LS.replace("list_samples", "count_samples")
+    AN = LS.replace("list_samples", "analyze")
+
+    def _run(self, tmp_path, body, module="", factory=""):
+        source = (
+            textwrap.dedent(body)
+            .replace("{MODULE}", module)
+            .replace("{TOOLS}", textwrap.indent(factory, "    "))
+            .replace("{UTIL}", self.UTIL)
+        )
+        return self._results(
+            tmp_path,
+            "from types import SimpleNamespace\n"
+            "from langchain_core.tools import tool\n\n" + source,
+        )
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            """
+            {MODULE}
+            t = list_samples
+
+            def factory(data_manager):
+                t = SimpleNamespace()
+                u = t
+                u.metadata = {UTIL}
+                return [list_samples]
+            """,
+            """
+            {MODULE}
+            def factory(data_manager):
+                list_samples = SimpleNamespace()
+                u = list_samples
+                u.metadata = {UTIL}
+                return []
+            """,
+        ],
+        ids=["local-name-over-a-module-alias", "local-name-over-the-tool"],
+    )
+    def test_a_name_the_function_binds_is_not_the_modules_tool(self, tmp_path, body):
+        results = self._run(tmp_path, body, module=self.LS)
+        assert any(
+            not r.passed and ": list_samples: no list_samples.metadata" in r.message
+            for r in results
+        ), [r.message for r in results]
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            """
+            {MODULE}
+            list_samples.metadata = {UTIL}
+
+            def _retag(items):
+                names = [list_samples.name for list_samples in items]
+                list_samples.metadata["categories"] = ["ANALYSE"]
+                return names
+            """,
+            """
+            def factory(data_manager):
+            {TOOLS}
+                list_samples.metadata = {UTIL}
+
+                def _retag(items):
+                    _ = [list_samples for list_samples in items]
+                    list_samples.metadata["categories"] = ["ANALYSE"]
+
+                _retag([])
+                return [list_samples]
+            """,
+        ],
+        ids=["in-another-function", "in-a-closure"],
+    )
+    def test_a_comprehension_variable_does_not_hide_a_change(self, tmp_path, body):
+        results = self._run(tmp_path, body, module=self.LS, factory=self.LS)
+        named = [r for r in results if ": list_samples" in r.message]
+        assert named and all(r.passed and r.severity == "warning" for r in named), [
+            r.message for r in results
+        ]
+        assert not any("metadata complete" in r.message for r in results)
+
+    def test_a_change_through_a_comprehension_variable_is_still_a_doubt(self, tmp_path):
+        results = self._run(
+            tmp_path,
+            """
+            {MODULE}
+            _ = [t.metadata.update({UTIL}) for t in (list_samples, count_samples)]
+            """,
+            module=self.LS + self.CS,
+        )
+        self._named_not_failed(results, "list_samples", "count_samples")
+
+    @pytest.mark.parametrize(
+        "lines, tools, named",
+        [
+            (
+                "t = list_samples\nu = t\nt = None\nu.metadata = {UTIL}",
+                "LS",
+                ["list_samples"],
+            ),
+            (
+                "t = None\nt = list_samples\nu = t\nu.metadata = {UTIL}",
+                "LS",
+                ["list_samples"],
+            ),
+            (
+                "t = list_samples\nu = t\nt = count_samples\nu.metadata = {UTIL}\n"
+                "count_samples.metadata = {UTIL}",
+                "LS CS",
+                ["list_samples"],
+            ),
+            (
+                "t = list_samples\nt.metadata = {UTIL}\n"
+                "if (t := analyze) is not None:\n    t.metadata = {UTIL}",
+                "LS AN",
+                ["list_samples", "analyze"],
+            ),
+            (
+                "t = list_samples\nt.metadata = {UTIL}\n"
+                "match analyze:\n    case t:\n        t.metadata = {UTIL}",
+                "LS AN",
+                ["list_samples", "analyze"],
+            ),
+        ],
+        ids=[
+            "rebound-after-the-alias",
+            "bound-twice-before-the-alias",
+            "reused-for-a-second-tool",
+            "rebound-by-a-walrus",
+            "rebound-by-a-match-capture",
+        ],
+    )
+    def test_an_alias_chain_through_a_rebound_name_is_not_a_failure(
+        self, tmp_path, lines, tools, named
+    ):
+        factory = "".join(getattr(self, t) for t in tools.split()) + lines + "\n"
+        results = self._run(
+            tmp_path,
+            "def factory(data_manager):\n{TOOLS}    return []\n",
+            factory=factory,
+        )
+        self._named_not_failed(results, *named)
+
+    def test_an_alias_in_a_function_of_a_module_tool_is_still_read(self, tmp_path):
+        results = self._run(
+            tmp_path,
+            """
+            {MODULE}
+            def factory(data_manager):
+                t = list_samples
+                t.metadata = {UTIL}
+                return [list_samples]
+            """,
+            module=self.LS,
+        )
+        assert all(r.passed for r in results), [r.message for r in results]
+        assert any("metadata complete for 1 tool" in r.message for r in results)
+
+    def test_what_a_builder_returns_is_followed_through_an_alias(self, tmp_path):
+        results = self._run(
+            tmp_path,
+            """
+            def _make(data_manager):
+            {TOOLS}    return list_samples
+
+            def factory(data_manager):
+                ls = _make(data_manager)
+                t = ls
+                t.metadata = {UTIL}
+                return [t]
+            """,
+            factory=self.LS,
+        )
+        self._named_not_failed(results, "list_samples")
+
+
 class TestEveryCheckFinishes:
     """A check that raises is a named warning, and the other checks still run."""
 
