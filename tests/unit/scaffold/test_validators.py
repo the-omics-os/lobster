@@ -150,8 +150,9 @@ class TestValidatePlugin:
         )
 
 
-class TestHollowProvenanceTransition:
-    """`ir=None` was a documented bridge: validate-plugin warns before failing."""
+class TestIrNoneFails:
+    """`log_tool_usage(ir=None)` records nothing reproducible: validate-plugin fails
+    it, as AgentContractTestMixin's provenance test does."""
 
     @staticmethod
     def _provenance_results(tmp_path, transform):
@@ -167,12 +168,13 @@ class TestHollowProvenanceTransition:
         results = validate_plugin(pkg_dir)
         return [r for r in results if r.check == "Provenance calls"]
 
-    def test_only_ir_none_is_a_warning_not_a_failure(self, tmp_path):
+    def test_only_ir_none_fails(self, tmp_path):
         results = self._provenance_results(
             tmp_path, lambda src: src.replace("ir=ir,", "ir=None,")
         )
-        assert results and all(r.passed for r in results)
-        assert any(r.severity == "warning" and "ir=None" in r.message for r in results)
+        failed = [r for r in results if not r.passed]
+        assert failed and all("ir=None" in r.message for r in failed)
+        assert not any(r.severity == "warning" for r in results)
 
     def test_no_ir_keyword_still_fails(self, tmp_path):
         results = self._provenance_results(
@@ -303,19 +305,14 @@ class TestEachToolIsChecked:
         )
         assert found and not any(r.passed for r in found)
 
-    def test_one_tool_passing_ir_none_is_named(self, pkg):
-        # A warning until ir=None becomes an error; never a silent pass.
+    def test_one_tool_passing_ir_none_fails_by_name(self, pkg):
         self._analyze_ir_none(pkg)
         results = validate_plugin(pkg)
         found = self._about(results, "Provenance calls", "analyze_epigenomics")
-        assert found and all(r.severity == "warning" for r in found)
+        assert found and not any(r.passed for r in found)
         assert "ir=None" in found[0].message
-        warnings = [
-            r
-            for r in results
-            if r.check == "Provenance calls" and r.severity == "warning"
-        ]
-        assert len(warnings) == 1
+        failed = [r for r in results if r.check == "Provenance calls" and not r.passed]
+        assert failed == found
 
     def test_metadata_the_reader_cannot_evaluate_is_a_named_warning(self, pkg):
         self._edit(
