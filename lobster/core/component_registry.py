@@ -57,6 +57,7 @@ Note on factory contract:
 
 import importlib.metadata
 import logging
+import re
 import signal
 import sys
 import threading
@@ -241,8 +242,9 @@ def check_plugin_compatibility(package_name: str) -> tuple[bool, str]:
     Validates that the plugin's lobster-ai requirement (``~=1.3``, ``>=1.3.5,<2``,
     ...) is satisfied by the currently installed version, as pip evaluates it; a
     development or pre-release build is compared like any version (pip's --pre).
-    A requirement that applies only under an extra, or that cannot be parsed, is
-    passed over.
+    A requirement that applies only under an extra is passed over. A lobster-ai
+    requirement that cannot be parsed is named, in the answer and a warning, and
+    does not block.
 
     Args:
         package_name: Name of the plugin package (e.g., "lobster-transcriptomics")
@@ -265,6 +267,12 @@ def check_plugin_compatibility(package_name: str) -> tuple[bool, str]:
             try:
                 parsed = Requirement(req)
             except InvalidRequirement:
+                name = re.match(r"\s*([A-Za-z0-9._-]+)", req)
+                if name and canonicalize_name(name.group(1)) == "lobster-ai":
+                    # Named but not blocking: a metadata quirk must not stop a load.
+                    message = f"the lobster-ai requirement cannot be parsed: {req}"
+                    logger.warning(f"{package_name}: {message}; loading it anyway")
+                    return True, message
                 continue
             if canonicalize_name(parsed.name) != "lobster-ai":
                 continue
