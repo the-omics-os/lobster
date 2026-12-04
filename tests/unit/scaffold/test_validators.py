@@ -701,3 +701,276 @@ class TestCoverageIsNamed:
         assert any(
             "tools defined outside lobster/agents/ are not read" in m for m in messages
         )
+
+
+class TestNeverACrash:
+    """A module no check can read or parse is a failure that names it; the validator never crashes."""
+
+    @staticmethod
+    def _plugin(tmp_path) -> Path:
+        module = tmp_path / "lobster" / "agents" / "dom"
+        module.mkdir(parents=True)
+        (module / "agent.py").write_text(
+            "from langchain_core.tools import tool\n" + TestNoToolPassesSilently.GOOD
+        )
+        return module
+
+    @pytest.mark.parametrize(
+        "name, make",
+        [
+            ("rot.py", lambda p: p.write_bytes(b"# -*- coding: rot13 -*-\nk = 1\n")),
+            (
+                "deep.py",
+                lambda p: p.write_text("X = " + "+".join(["1"] * 200000) + "\n"),
+            ),
+            ("gone.py", lambda p: p.symlink_to(p.parent / "nowhere" / "gone.py")),
+            ("weird.py", lambda p: (p.mkdir(), (p / "inner.txt").write_text("x"))),
+        ],
+        ids=["non-text-codec", "too-deep", "broken-symlink", "directory"],
+    )
+    def test_an_unreadable_module_is_a_failure(self, tmp_path, name, make):
+        module = self._plugin(tmp_path)
+        make(module / name)
+        results = validate_plugin(tmp_path)
+        assert any(not r.passed and name in r.message for r in results)
+
+
+class TestListedFormsAreIdentified:
+    """Each listed way to make a tool, written another way, is still read."""
+
+    _results = TestNoToolPassesSilently._results
+    _about = staticmethod(TestNoToolPassesSilently._about)
+
+    @pytest.mark.parametrize(
+        "bind, decorator",
+        [
+            (
+                "from functools import partial as P\nptool = P(tool, parse_docstring=False)",
+                "@ptool",
+            ),
+            ("from typing import Any\nmy_tool: Any = tool", "@my_tool"),
+            ("my_tool, _unused = tool, None", "@my_tool"),
+            ("lc = tool('renamed', return_direct=False)", "@lc"),
+            ("import langchain_core.tools as lt", "@lt.tool"),
+        ],
+        ids=["partial-renamed", "annotated", "tuple", "decorator-factory", "module"],
+    )
+    def test_the_decorator_written_another_way_is_checked(
+        self, tmp_path, bind, decorator
+    ):
+        source = textwrap.indent(bind, " " * 12)
+        results = self._results(
+            tmp_path,
+            f"""
+{source}
+
+            def factory(data_manager):
+                {decorator}
+                def hidden() -> str:
+                    \"\"\"h\"\"\"
+                    return "x"
+
+                return [hidden]
+            """,
+        )
+        found = self._about(results, "hidden")
+        assert found and not any(r.passed for r in found)
+        assert not any("lc: built by" in r.message for r in results)
+
+    @pytest.mark.parametrize(
+        "header, base",
+        [
+            ("from langchain_core.tools import BaseTool as BT", "BT"),
+            (
+                "from langchain_core.tools import BaseTool\n"
+                "class DomBase(BaseTool):\n"
+                "    pass",
+                "DomBase",
+            ),
+        ],
+        ids=["aliased", "through-a-base"],
+    )
+    def test_a_tool_class_written_another_way_is_a_named_warning(
+        self, tmp_path, header, base
+    ):
+        source = textwrap.indent(header, " " * 12)
+        results = self._results(
+            tmp_path,
+            f"""
+{source}
+
+            class Analyze({base}):
+                name: str = "analyze"
+                description: str = "d"
+
+                def _run(self) -> str:
+                    return "x"
+
+            def factory(data_manager):
+                return [Analyze()]
+            """,
+        )
+        found = self._about(results, "Analyze")
+        assert found and all(r.severity == "warning" for r in found)
+
+    def test_an_aliased_tool_constructor_is_a_named_warning(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            """
+            from langchain_core.tools import StructuredTool as ST
+
+            def _impl() -> str:
+                return "x"
+
+            def factory(data_manager):
+                hidden = ST(name="hidden", description="d", func=_impl)
+                return [hidden]
+            """,
+        )
+        found = self._about(results, "hidden")
+        assert found and all(r.severity == "warning" for r in found)
+
+    @pytest.mark.parametrize(
+        "metadata, fails",
+        [
+            ('{"categories": ["UTILITY"], "provenance": False}', False),
+            ('{"categories": ["ANALYSE"], "provenance": False}', True),
+        ],
+        ids=["valid", "invalid"],
+    )
+    def test_metadata_passed_to_the_constructor_is_read(
+        self, tmp_path, metadata, fails
+    ):
+        results = self._results(
+            tmp_path,
+            f"""
+            def _impl() -> str:
+                \"\"\"h\"\"\"
+                return "x"
+
+            def factory(data_manager):
+                hidden = StructuredTool.from_function(
+                    func=_impl, name="hidden", description="d", metadata={metadata}
+                )
+                return [hidden]
+            """,
+        )
+        found = self._about(results, "hidden")
+        if fails:
+            assert any(not r.passed and "ANALYSE" in r.message for r in found)
+        else:
+            assert not found
+
+
+class TestNoFalseFailure:
+    """Code the contract tests accept is never a failure."""
+
+    _results = TestNoToolPassesSilently._results
+    _about = staticmethod(TestNoToolPassesSilently._about)
+    UTIL = '{"categories": ["UTILITY"], "provenance": False}'
+
+    def test_setattr_with_the_name_in_a_variable_is_not_a_failure(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            f"""
+            ATTR = "metadata"
+
+            def factory(data_manager):
+                @tool
+                def ping() -> str:
+                    \"\"\"p\"\"\"
+                    return "x"
+
+                setattr(ping, ATTR, {self.UTIL})
+                return [ping]
+            """,
+        )
+        assert all(r.passed for r in self._about(results, "ping"))
+
+    @pytest.mark.parametrize(
+        "first, fails",
+        [(UTIL, False), ('{"categories": ["ANALYSE"], "provenance": False}', True)],
+        ids=["valid", "invalid"],
+    )
+    def test_metadata_set_by_tuple_unpacking_is_paired(self, tmp_path, first, fails):
+        results = self._results(
+            tmp_path,
+            f"""
+            def factory(data_manager):
+                @tool
+                def ping() -> str:
+                    \"\"\"p\"\"\"
+                    return "x"
+
+                @tool
+                def pong() -> str:
+                    \"\"\"p\"\"\"
+                    return "x"
+
+                ping.metadata, pong.metadata = {first}, {self.UTIL}
+                return [ping, pong]
+            """,
+        )
+        assert all(r.passed for r in self._about(results, "pong"))
+        ping = self._about(results, "ping")
+        if fails:
+            assert any(not r.passed and "ANALYSE" in r.message for r in ping)
+        else:
+            assert all(r.passed for r in ping)
+
+    def test_the_same_class_name_in_two_factories_is_paired_in_each(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            f"""
+            def factory_a(data_manager):
+                class Tools:
+                    @tool
+                    def ping() -> str:
+                        \"\"\"p\"\"\"
+                        return "x"
+
+                Tools.ping.metadata = {self.UTIL}
+                return [Tools.ping]
+
+            def factory_b(data_manager):
+                class Tools:
+                    @tool
+                    def ping() -> str:
+                        \"\"\"p\"\"\"
+                        return "x"
+
+                Tools.ping.metadata = {self.UTIL}
+                return [Tools.ping]
+            """,
+        )
+        assert results and all(r.passed and r.severity == "error" for r in results)
+
+    def test_a_server_tool_decorator_is_not_a_langchain_tool(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            """
+            from mcp.server.fastmcp import FastMCP
+
+            server = FastMCP("x")
+
+            @server.tool()
+            def search() -> str:
+                return "x"
+            """,
+        )
+        assert not self._about(results, "search")
+
+    def test_a_hidden_folder_is_not_read(self, tmp_path):
+        stale = tmp_path / "lobster" / "agents" / "other" / ".ipynb_checkpoints"
+        stale.mkdir(parents=True)
+        (stale / "agent-checkpoint.py").write_text(
+            "from langchain_core.tools import tool\n"
+            "def factory(data_manager):\n"
+            "    @tool\n"
+            "    def hidden() -> str:\n"
+            '        """h"""\n'
+            '        return "x"\n'
+            "    return [hidden]\n"
+        )
+        results = self._results(tmp_path, "")
+        assert not self._about(results, "hidden")
