@@ -531,6 +531,75 @@ def test_a_present_key_needs_no_fix(monkeypatch, project):
     assert "fix" not in overview(project.root)["key"]
 
 
+@pytest.mark.parametrize(
+    "store",
+    [
+        pytest.param("_start_applied", id="the-servers-folder-env-at-its-start"),
+        pytest.param("_project_applied", id="the-env-an-earlier-run-loaded"),
+    ],
+)
+def test_a_key_only_a_dotenv_load_gave_the_server_is_not_the_runs(
+    project, monkeypatch, store
+):
+    """A project run first puts back what this process's own .env loads set, so a
+    key that only such a load gave the server is not reported present."""
+    from lobster.config.settings import settings
+
+    monkeypatch.setenv(KEY, SECRET)
+    monkeypatch.setitem(settings.__dict__, store, {KEY: (SECRET, None)})
+    key = overview(project.root)["key"]
+    assert key["present"] is False
+    assert "fix" in key
+    assert mcp_overview.os.environ[KEY] == SECRET  # read, never changed
+
+
+def test_the_env_of_the_folder_the_server_started_in_is_not_the_projects(
+    project, monkeypatch, tmp_path
+):
+    """The real load at the server's start, in another folder whose .env holds
+    the key: a run in the project undoes it, so the overview does not count it."""
+    from lobster.config.settings import settings
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / ".env").write_text(f"{KEY}={SECRET}\n")
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setitem(settings.__dict__, "_start_applied", {})
+    monkeypatch.setitem(settings.__dict__, "_project_applied", {})
+    try:
+        settings._load_credentials()  # what importing settings does in that folder
+        assert mcp_overview.os.environ.get(KEY) == SECRET
+        key = overview(project.root)["key"]
+    finally:
+        mcp_overview.os.environ.pop(KEY, None)
+    assert key["present"] is False
+    assert "fix" in key
+
+
+def test_a_shell_key_a_dotenv_load_replaced_is_the_runs(project, monkeypatch):
+    from lobster.config.settings import settings
+
+    monkeypatch.setenv(KEY, "sk-from-a-dotenv")
+    monkeypatch.setitem(
+        settings.__dict__, "_start_applied", {KEY: ("sk-from-a-dotenv", SECRET)}
+    )
+    key = overview(project.root)["key"]
+    assert key["present"] is True
+    assert key["found_in"] == "environment"
+
+
+def test_a_key_changed_since_the_dotenv_load_is_the_runs(project, monkeypatch):
+    from lobster.config.settings import settings
+
+    monkeypatch.setenv(KEY, SECRET)
+    monkeypatch.setitem(
+        settings.__dict__, "_start_applied", {KEY: ("sk-loaded-earlier", None)}
+    )
+    key = overview(project.root)["key"]
+    assert key["present"] is True
+    assert key["found_in"] == "environment"
+
+
 def test_key_limit_names_only_sign_ins_lobster_reads():
     from lobster.cli_internal.mcp_overview import KEY_LIMIT
 
