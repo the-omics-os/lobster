@@ -2085,3 +2085,166 @@ class TestOddEntriesAreNotModules:
             "[Files read]" in line and where in line
             for line in done.stdout.splitlines()
         ), done.stdout
+
+
+class TestFactoryAndImportsAsTheRegistryFindsThem:
+    """Check 4 judges the factory each entry point's AGENT_CONFIG names, not the
+    first function that shares a parameter name; check 7 allows imports between
+    the package's own domains and reads flat modules too."""
+
+    DOMAIN = "lobster/agents/epigenomics"
+
+    @staticmethod
+    def _pkg(tmp_path):
+        return scaffold_agent(
+            name="epigenomics_expert",
+            display_name="Epigenomics Expert",
+            description="Epigenomics analysis",
+            tier="free",
+            output_dir=tmp_path,
+        )
+
+    @staticmethod
+    def _check(pkg, name):
+        return [r for r in validate_plugin(pkg) if r.check == name]
+
+    def _agent(self, pkg):
+        return pkg / self.DOMAIN / "epigenomics_expert.py"
+
+    def _put_above_factory(self, pkg, text):
+        agent = self._agent(pkg)
+        source = agent.read_text()
+        at = source.index("def epigenomics_expert(")
+        agent.write_text(source[:at] + text + "\n\n" + source[at:])
+
+    def _drop_param(self, pkg, module):
+        source = module.read_text()
+        assert "    workspace_path: Optional[Path] = None,\n" in source
+        module.write_text(
+            source.replace("    workspace_path: Optional[Path] = None,\n", "", 1)
+        )
+
+    def test_a_helper_above_the_factory_is_not_judged_as_the_factory(self, tmp_path):
+        pkg = self._pkg(tmp_path)
+        self._put_above_factory(
+            pkg, "def _resolve_root(data_manager, workspace_path=None):\n    return 1"
+        )
+        results = self._check(pkg, "Factory signature")
+        assert results and all(r.passed for r in results), [r.message for r in results]
+        assert any("epigenomics_expert()" in r.message for r in results)
+
+    def test_the_named_factory_missing_a_param_fails_by_its_name(self, tmp_path):
+        pkg = self._pkg(tmp_path)
+        self._put_above_factory(pkg, "def _helper(data_manager):\n    return 1")
+        self._drop_param(pkg, self._agent(pkg))
+        results = self._check(pkg, "Factory signature")
+        assert any(
+            not r.passed
+            and "epigenomics_expert()" in r.message
+            and "workspace_path" in r.message
+            for r in results
+        ), [r.message for r in results]
+
+    def test_a_config_in_the_domain_package_names_a_factory_elsewhere(self, tmp_path):
+        """AGENT_CONFIG in the domain's __init__.py, the factory in a module."""
+        pkg = self._pkg(tmp_path)
+        agent = self._agent(pkg)
+        source = agent.read_text()
+        start = source.index("AGENT_CONFIG = ")
+        end = source.index("\n)\n", start) + 3
+        (pkg / self.DOMAIN / "__init__.py").write_text(
+            "from lobster.config.agent_registry import AgentRegistryConfig\n\n"
+            + source[start:end]
+        )
+        agent.write_text(source[:start] + source[end:])
+        pyproject = pkg / "pyproject.toml"
+        pyproject.write_text(
+            pyproject.read_text().replace(
+                '"lobster.agents.epigenomics.epigenomics_expert:AGENT_CONFIG"',
+                '"lobster.agents.epigenomics:AGENT_CONFIG"',
+            )
+        )
+        self._drop_param(pkg, agent)
+        results = self._check(pkg, "Factory signature")
+        assert any(not r.passed and "workspace_path" in r.message for r in results), [
+            r.message for r in results
+        ]
+
+    def test_a_config_imported_from_a_config_module_is_followed(self, tmp_path):
+        """AGENT_CONFIG = X_CONFIG, imported from the domain's config module."""
+        pkg = self._pkg(tmp_path)
+        agent = self._agent(pkg)
+        source = agent.read_text()
+        start = source.index("AGENT_CONFIG = ")
+        end = source.index("\n)\n", start) + 3
+        (pkg / self.DOMAIN / "agent_configs.py").write_text(
+            "from lobster.config.agent_registry import AgentRegistryConfig\n\n"
+            + source[start:end].replace("AGENT_CONFIG = ", "EPI_CONFIG = ", 1)
+        )
+        agent.write_text(
+            source[:start]
+            + "from lobster.agents.epigenomics.agent_configs import EPI_CONFIG\n\n"
+            + "AGENT_CONFIG = EPI_CONFIG\n"
+            + source[end:]
+        )
+        self._drop_param(pkg, agent)
+        results = self._check(pkg, "Factory signature")
+        assert any(not r.passed and "workspace_path" in r.message for r in results), [
+            r.message for r in results
+        ]
+
+    @pytest.mark.parametrize(
+        "factory",
+        [
+            "lobster.agents.epigenomics.epigenomics_expert.no_such_factory",
+            "lobster.agents.elsewhere.module.epigenomics_expert",
+        ],
+        ids=["not-defined-in-its-module", "module-not-in-the-package"],
+    )
+    def test_a_factory_the_reader_cannot_find_is_named(self, tmp_path, factory):
+        pkg = self._pkg(tmp_path)
+        agent = self._agent(pkg)
+        agent.write_text(
+            agent.read_text().replace(
+                'factory_function="lobster.agents.epigenomics.epigenomics_expert.'
+                'epigenomics_expert"',
+                f'factory_function="{factory}"',
+            )
+        )
+        results = self._check(pkg, "Factory signature")
+        assert not any(r.passed and r.severity == "error" for r in results), [
+            r.message for r in results
+        ]
+        assert any(factory in r.message for r in results), [r.message for r in results]
+
+    def test_an_import_from_the_packages_own_other_domain_is_allowed(self, tmp_path):
+        pkg = self._pkg(tmp_path)
+        other = pkg / "lobster" / "agents" / "chromatin"
+        other.mkdir()
+        (other / "helpers.py").write_text("def peaks():\n    return []\n")
+        self._put_above_factory(
+            pkg, "from lobster.agents.chromatin.helpers import peaks"
+        )
+        results = self._check(pkg, "Import boundaries")
+        assert results and all(r.passed for r in results), [r.message for r in results]
+
+    def test_an_import_from_a_domain_outside_the_package_still_fails(self, tmp_path):
+        pkg = self._pkg(tmp_path)
+        self._put_above_factory(
+            pkg, "from lobster.agents.transcriptomics.shared_tools import x"
+        )
+        results = self._check(pkg, "Import boundaries")
+        assert any(
+            not r.passed and "lobster.agents.transcriptomics.shared_tools" in r.message
+            for r in results
+        ), [r.message for r in results]
+
+    def test_a_flat_module_is_read_for_imports(self, tmp_path):
+        pkg = self._pkg(tmp_path)
+        (pkg / "lobster" / "agents" / "flat_helper.py").write_text(
+            "from lobster.agents.transcriptomics.shared_tools import x\n"
+        )
+        results = self._check(pkg, "Import boundaries")
+        assert any(not r.passed and "flat_helper.py" in r.message for r in results), [
+            r.message for r in results
+        ]
