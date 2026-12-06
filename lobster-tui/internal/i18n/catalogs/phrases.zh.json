@@ -2254,6 +2254,7 @@
   "Not replayed, for manual review: `{tool}` (recorded activity {position}) ran here; {reason}. Check its effect before relying on the cells below.": "未重放，需人工检查：`{tool}`（第 {position} 条记录的活动）在此处运行；{reason}。依赖下方单元格之前，请先检查它的影响。",
   "its record marks it as not replayable": "其记录标明它不可重放",
   "no code was recorded for it": "没有为它记录代码",
+  "its record could not be read": "其记录无法读取",
   "it uses figure helpers that exist only in a session": "它使用了只存在于会话中的绘图辅助函数",
   "its record excludes it from replay": "其记录将它排除在重放之外",
   "None of this project's experts ({names}) are installed; run lobster agents install <package> or lobster init --force.": "此项目的专家（{names}）均未安装；请运行 lobster agents install <package> 或 lobster init --force。",

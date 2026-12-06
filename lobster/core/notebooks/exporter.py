@@ -413,6 +413,7 @@ SKIPPED_STEP_KEY = "skipped_step"
 SKIPPED_STEP_REASONS = {
     "marked_not_replayable": "its record marks it as not replayable",
     "no_code_recorded": "no code was recorded for it",
+    "unreadable_record": "its record could not be read",
     "uses_attempt_figure_helpers": "it uses figure helpers that exist only in a session",
     "excluded": "its record excludes it from replay",
 }
@@ -521,12 +522,20 @@ class NotebookExporter:
     @classmethod
     def _skipped_cell(cls, activity: Dict[str, Any], position: int) -> NotebookNode:
         """Where a recorded step a replay leaves out ran: what it was and why it is
-        not replayed; for manual review. Fixed labels only, never raw metadata."""
-        if activity.get("ir") is None:
+        not replayed; for manual review. The step's label (``_step_label``) and a
+        fixed reason, never other metadata."""
+        ir = activity.get("ir")
+        if ir is None:
             reason = "no_code_recorded"
+        elif not cls._ir_readable(ir):
+            reason = "unreadable_record"
         elif "replay_excluded" in cls._ir_context(activity):
             known = cls._ir_context(activity).get("replay_excluded")
-            reason = known if known in cls._EXCLUSION_REASONS else "excluded"
+            reason = (
+                known
+                if isinstance(known, str) and known in cls._EXCLUSION_REASONS
+                else "excluded"
+            )
         else:
             reason = "marked_not_replayable"
         label = cls._step_label(activity)
@@ -540,6 +549,16 @@ class NotebookExporter:
             SKIPPED_STEP_KEY: {"activity": position, "type": label, "reason": reason}
         }
         return cell
+
+    @staticmethod
+    def _ir_readable(ir: Any) -> bool:
+        if isinstance(ir, AnalysisStep):
+            return True
+        try:
+            AnalysisStep.from_dict(ir)
+        except Exception:
+            return False
+        return True
 
     @staticmethod
     def _outdated_cell(tool: str, step: int) -> NotebookNode:
@@ -743,10 +762,12 @@ class NotebookExporter:
 
         # Initialize ML bindings once per run, on mutually exclusive input paths.
         # Self-loading roots supply their own load but still need a run boundary.
+        self._loader_activity = None
         if self._has_download_activity(exportable_pairs):
             notebook.cells.append(self._create_ml_run_reset_cell())
         else:
             notebook.cells.append(self._create_data_loading_cell())
+        loader_index = len(notebook.cells) - 1
 
         # Convert exportable (activity, IR) pairs to code cells
         # This iterates over ONLY exportable IRs, not all activities
@@ -774,6 +795,10 @@ class NotebookExporter:
             for position, activity in enumerate(activities, start=1):
                 if id(activity) in step_ids:
                     skipped_before[id(activity)] = skipped_after
+                    skipped_after = []
+                elif activity is self._loader_activity:
+                    # the loading cell renders it: steps before it, before that cell
+                    notebook.cells[loader_index:loader_index] = skipped_after
                     skipped_after = []
                 elif id(activity) not in exportable_activity_ids:
                     skipped_after.append(self._skipped_cell(activity, position))
@@ -1740,6 +1765,7 @@ Recorded when this notebook was exported, for your own checks.
                     # any analysis step: the stock loader would not be this load.
                     code = self._ir_to_code_cell(ir, validate=False).source
                     logger.debug("Using IR for data loading cell")
+                    self._loader_activity = activity
                     return new_code_cell(code + ml_reset)
 
         # Fallback to hardcoded cell if no IR found
