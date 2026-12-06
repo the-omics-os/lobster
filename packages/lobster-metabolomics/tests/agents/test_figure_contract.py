@@ -5,9 +5,11 @@ metabolomics matrix stored in the case's own DataManagerV2. The harness fails
 when a tool stages, saves or writes a figure, or when the expected science
 output is missing.
 
-Network-bound tools (pathway enrichment against a live library) are skipped with
+Network-bound tools (pathway enrichment against the live INDRA Discovery API) are skipped with
 a reason and reported by the mixin.
 """
+
+import re
 
 import anndata as ad
 import numpy as np
@@ -51,9 +53,13 @@ def _check(marker):
     def check(reply, dm):
         text = str(reply)
         low = text.lower()
+        first = low.lstrip().splitlines()[0] if low.strip() else ""
         for bad in ("not found", "unavailable", "traceback", "failed to"):
             assert bad not in low, f"reply carries {bad!r}: {text[:400]}"
-        assert not low.lstrip().startswith("error"), f"reply is an error: {text[:400]}"
+        # A failure reply leads with the failure; later text may say "are not available".
+        assert not re.match(
+            r"\s*(❌\s*)?(error|not available)", first
+        ), f"reply is an error: {text[:400]}"
         assert marker.lower() in low, f"expected {marker!r}: {text[:400]}"
 
     return check
@@ -75,7 +81,7 @@ class TestMetabolomicsExpertFigureContract(FigureContractTestMixin):
     factory_name = "metabolomics_expert"
 
     figure_contract_skips = {
-        "run_pathway_enrichment": "needs a registered pathway_enrichment service",
+        "run_pathway_enrichment": "needs the INDRA Discovery REST API",
     }
 
     def figure_tool_cases(self):
