@@ -82,5 +82,6 @@
   "tui.complete.data": "Current data summary",
   "tui.complete.plots": "List generated plots",
   "tui.complete.read": "View file contents",
-  "tui.complete.files": "List workspace files"
+  "tui.complete.files": "List workspace files",
+  "config.model_retired": "{model} is retired ({vendor}, end date {date}). Use {replacement} instead: lobster chat --model {replacement}, then /config model {replacement} --save to keep it."
 }
