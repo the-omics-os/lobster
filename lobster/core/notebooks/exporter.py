@@ -2418,29 +2418,28 @@ IR coverage alone does not show that running it gives the same results.
         }
 
     def _snapshot_dependencies(self) -> Dict[str, str]:
+        """The Python version, then every installed distribution by name and version.
+
+        Names as the distributions give them, sorted case-insensitively; where a
+        name is installed twice, the first on the path (the one imported). A
+        distribution whose metadata cannot be read is left out. A record of what
+        was installed, not a lock file: nothing installs from it.
         """
-        Snapshot current package versions.
-
-        Returns:
-            Dictionary of package versions
-        """
-        versions = {}
-
-        # Core bioinformatics packages
-        packages = ["scanpy", "anndata", "pandas", "numpy", "scipy", "scikit-learn"]
-
-        for package in packages:
+        versions = {
+            "python": f"{sys.version_info.major}.{sys.version_info.minor}."
+            f"{sys.version_info.micro}"
+        }
+        found: Dict[str, str] = {}
+        for dist in metadata.distributions():
             try:
-                module = __import__(package)
-                versions[package] = getattr(module, "__version__", "unknown")
-            except ImportError:
-                pass
-
-        # Add Python version
-        versions["python"] = (
-            f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
-        )
-
+                name, version = dist.metadata["Name"], dist.version
+            except Exception as e:  # left out of the list
+                logger.debug(f"Installed distribution not read: {e}")
+                continue
+            if isinstance(name, str) and name and name not in found:
+                found[name] = str(version)
+        for name in sorted(found, key=lambda n: (n.lower(), n)):
+            versions[name] = found[name]
         return versions
 
     def _get_lobster_version(self) -> str:
