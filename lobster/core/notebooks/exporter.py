@@ -405,6 +405,17 @@ OUTDATED_STEPS_KEY = "outdated_steps"
 # {"step": <step number>, "tool": <step label>}; the code cell of each carries
 # the same entry under this key (under "lobster"). Replay refuses either.
 NOT_REPLAYED_STEPS_KEY = "not_replayed_steps"
+# Cell metadata (under "lobster") on the markdown cell a replay export puts where
+# a recorded step it leaves out ran: {"activity": <position among the recorded
+# activities>, "type": <fixed label>, "reason": <one of SKIPPED_STEP_REASONS>}.
+# Informational: the step was never in the replay, so replay does not refuse it.
+SKIPPED_STEP_KEY = "skipped_step"
+SKIPPED_STEP_REASONS = {
+    "marked_not_replayable": "its record marks it as not replayable",
+    "no_code_recorded": "no code was recorded for it",
+    "uses_attempt_figure_helpers": "it uses figure helpers that exist only in a session",
+    "excluded": "its record excludes it from replay",
+}
 UNRECORDED_INPUT_NOTE = (
     "*Input not recorded: this step runs on the result of the cells above.*"
 )
@@ -506,6 +517,29 @@ class NotebookExporter:
             "(it may use paths of the machine it ran on)"
         ).format(source=self._source_words(origin))
         return new_markdown_cell(f"**{label}**\n\n{fence}python\n{code}\n{fence}\n")
+
+    @classmethod
+    def _skipped_cell(cls, activity: Dict[str, Any], position: int) -> NotebookNode:
+        """Where a recorded step a replay leaves out ran: what it was and why it is
+        not replayed; for manual review. Fixed labels only, never raw metadata."""
+        if activity.get("ir") is None:
+            reason = "no_code_recorded"
+        elif "replay_excluded" in cls._ir_context(activity):
+            known = cls._ir_context(activity).get("replay_excluded")
+            reason = known if known in cls._EXCLUSION_REASONS else "excluded"
+        else:
+            reason = "marked_not_replayable"
+        label = cls._step_label(activity)
+        text = h(
+            "Not replayed, for manual review: `{tool}` (recorded activity "
+            "{position}) ran here; {reason}. Check its effect before relying on the "
+            "cells below."
+        ).format(tool=label, position=position, reason=h(SKIPPED_STEP_REASONS[reason]))
+        cell = new_markdown_cell(f"**{text}**\n")
+        cell.metadata["lobster"] = {
+            SKIPPED_STEP_KEY: {"activity": position, "type": label, "reason": reason}
+        }
+        return cell
 
     @staticmethod
     def _outdated_cell(tool: str, step: int) -> NotebookNode:
@@ -731,6 +765,18 @@ class NotebookExporter:
             and isinstance(ir.parameters.get("code"), str)  # else rendered as recorded
         }
         step_activities = [activity for _, activity, _ in steps]
+        # A replay marks each recorded step it leaves out where it ran: before the
+        # next step it keeps, else after the last.
+        skipped_before: Dict[int, List[NotebookNode]] = {}
+        skipped_after: List[NotebookNode] = []
+        if filter_strategy == "replay":
+            step_ids = {id(activity) for activity in step_activities}
+            for position, activity in enumerate(activities, start=1):
+                if id(activity) in step_ids:
+                    skipped_before[id(activity)] = skipped_after
+                    skipped_after = []
+                elif id(activity) not in exportable_activity_ids:
+                    skipped_after.append(self._skipped_cell(activity, position))
         keep, rebind, save_at, read_plans, keep_vars = self._lineage(
             step_activities,
             list(saves),
@@ -774,6 +820,7 @@ class NotebookExporter:
 
         after(-1)
         for position, (idx, activity, ir) in enumerate(steps):
+            notebook.cells.extend(skipped_before.get(id(activity), []))
             # Add documentation cell
             doc_cell = self._create_doc_cell(activity, idx)
             if (keep or rebind) and self._reads_data_unnamed(activity, ir):
@@ -833,6 +880,7 @@ class NotebookExporter:
             notebook.cells.append(code_cell)
 
             after(position)
+        notebook.cells.extend(skipped_after)
 
         # The closing save cell, unless its modality was written where it was
         # made. A save the steps never made stays unwritten unless it is this
@@ -1170,7 +1218,8 @@ class NotebookExporter:
         if mode == "replay":
             mode_text = (
                 "`replay`: the recorded steps marked replayable; "
-                "steps that cannot be replayed are listed below"
+                "steps that cannot be replayed are marked where they ran "
+                "and listed below"
             )
         else:
             mode_text = (
