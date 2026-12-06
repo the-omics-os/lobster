@@ -143,9 +143,13 @@ def test_real_marker_producer_has_write_safe_names_without_science_rewrite(
     # Execute the actual recorded imports/helpers, not an invented replay API.
     namespace = {"adata": source.copy()}
     for statement in ir.imports:
-        exec(compile(statement, "<marker-ir-import>", "exec"), namespace)
+        exec(  # nosec B102 # the test runs the recorded IR's own imports
+            compile(statement, "<marker-ir-import>", "exec"), namespace
+        )
     for helper in getattr(ir, "helper_code", []):
-        exec(compile(helper, "<marker-ir-helper>", "exec"), namespace)
+        exec(  # nosec B102 # the test runs the recorded IR's own helper code
+            compile(helper, "<marker-ir-helper>", "exec"), namespace
+        )
     replayed = replay_ir(ir, **namespace)["adata"]
     _assert_numeric_and_original_ranking(replayed, reference)
     for group in names.dtype.names:

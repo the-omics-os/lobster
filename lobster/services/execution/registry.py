@@ -2,7 +2,7 @@
 Custom code execution services registry for Lobster AI agents.
 
 This module provides services for executing arbitrary Python code with
-workspace context injection, safety validation, and W3C-PROV compliance.
+workspace context injection, safety validation, and PROV-inspired provenance.
 It also provides SDK delegation for complex reasoning tasks.
 
 Note: This module exists because PEP 420 namespace packages cannot have __init__.py.

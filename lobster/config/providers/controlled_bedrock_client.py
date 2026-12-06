@@ -7,6 +7,7 @@ from the environment. Other SDK operations are deliberately unavailable.
 
 import asyncio
 import json
+import random
 import time
 from contextvars import ContextVar
 from threading import RLock, local
@@ -23,6 +24,29 @@ from lobster.config.inference_context import (
     UsageOutcome,
 )
 from lobster.core.exceptions import InferenceRefused, reraise_inference_refusal
+
+try:  # the bedrock extra is optional; the module is imported without it too
+    from botocore.eventstream import EventStreamError
+except ImportError:  # pragma: no cover - exercised only without the extra
+    EventStreamError = None  # type: ignore[assignment]
+
+# A provider can fail inside an open stream (one at capacity answers 503 mid-answer).
+# botocore retries only before the stream opens, so the client retries these errors
+# itself, and only while nothing past messageStart has been yielded: a retry after a
+# partial answer would duplicate events the caller already saw.
+_RETRYABLE_STREAM_ERRORS = frozenset(
+    {"serviceUnavailableException", "throttlingException", "modelStreamErrorException"}
+)
+_RETRY_DELAYS = (1.0, 4.0)
+
+
+def _retry_sleep(index):
+    """Seconds to wait before retry ``index``: 1 s then 4 s, each with jitter."""
+    base = _RETRY_DELAYS[index]
+    return base + random.uniform(
+        0, base * 0.25
+    )  # nosec B311 # Retry timing jitter, not cryptographic randomness.
+
 
 _USAGE_FIELDS = (
     "inputTokens",
@@ -219,6 +243,7 @@ class ControlledBedrockClient:
             if descriptor.attempt_id in self._attempt_ids:
                 raise InferenceRefused("context")
             self._attempt_ids.add(descriptor.attempt_id)
+        attempt.deadline = descriptor.deadline_at
         attempt.permit = self._authorizer.before_request(descriptor)
         attempt.admitted = True
         if descriptor.deadline_at <= time.time():
@@ -249,7 +274,12 @@ class ControlledBedrockClient:
             ),
         )
 
-    def _call(self, operation, parameters):
+    def _call(self, operation, parameters, stream=None):
+        """One admission and one provider call.
+
+        ``stream`` is the caller's open stream when this call retries it: the new
+        response is rebound into that stream rather than wrapped in another.
+        """
         with self._lock:
             if self._closed:
                 raise InferenceRefused("context")
@@ -273,10 +303,15 @@ class ControlledBedrockClient:
             if not attempt.admitted:
                 raise InferenceRefused("context")
             if operation == "ConverseStream":
-                stream = _ControlledStream(self, attempt, response["stream"])
-                with self._lock:
-                    self._streams.add(stream)
-                response = {**response, "stream": stream}
+                if stream is None:
+                    stream = _ControlledStream(
+                        self, attempt, response["stream"], parameters
+                    )
+                    with self._lock:
+                        self._streams.add(stream)
+                    response = {**response, "stream": stream}
+                else:
+                    stream._rebind(attempt, response["stream"])
                 stream_transferred = True
             else:
                 attempt.observe(response.get("usage"), response.get("stopReason"))
@@ -327,41 +362,103 @@ class ControlledBedrockClient:
 
 
 class _ControlledStream:
-    def __init__(self, owner, attempt, stream):
+    def __init__(self, owner, attempt, stream, parameters):
         self._owner = owner
         self._attempt = attempt
         self._stream = stream
         self._iterator = iter(stream)
+        self._parameters = parameters
+        self._retries = 0
+        self._started = False
+        self._past_start = False
         self._closed = False
         self._close_lock = RLock()
 
     def __iter__(self):
         return self
 
-    def __next__(self):
-        if self._closed:
-            raise StopIteration
+    def _retryable(self, error):
+        if EventStreamError is None or not isinstance(error, EventStreamError):
+            return False
+        code = (error.response or {}).get("Error", {}).get("Code")
+        return code in _RETRYABLE_STREAM_ERRORS
+
+    def _retry(self):
+        """Abandon this attempt as its own invocation, wait, and open a fresh stream."""
+        index = self._retries
+        self._retries += 1
+        deadline = self._attempt.deadline
         try:
-            event = next(self._iterator)
+            self._stream.close()
+        finally:
+            self._owner._finalize(self._attempt, "failed")
+        delay = _retry_sleep(index)
+        if deadline is not None:
+            delay = min(delay, max(0.0, deadline - time.time() - 0.5))
+        if delay > 0:
+            time.sleep(delay)
+        if not self._closed:
+            self._owner._call("ConverseStream", self._parameters, stream=self)
+
+    def _rebind(self, attempt, stream):
+        """Take over a retried attempt, unless the caller closed this stream meanwhile."""
+        with self._close_lock:
+            if not self._closed:
+                self._attempt = attempt
+                self._stream = stream
+                self._iterator = iter(stream)
+                return
+        try:
+            stream.close()
+        finally:
+            self._owner._finalize(attempt, "cancelled")
+
+    def __next__(self):
+        while not self._closed:
+            try:
+                event = next(self._iterator)
+            except StopIteration:
+                self._finish("completed" if self._attempt.stopped else "failed")
+                if not self._attempt.stopped:
+                    raise InferenceRefused("provider") from None
+                raise
+            except BaseException as error:
+                if (
+                    self._retryable(error)
+                    and not self._past_start
+                    and self._retries < len(_RETRY_DELAYS)
+                    and (
+                        self._attempt.deadline is None
+                        or time.time() + 0.5 < self._attempt.deadline
+                    )
+                ):
+                    try:
+                        self._retry()
+                    except BaseException:
+                        self._finish("failed")
+                        raise
+                    continue
+                self._finish("failed")
+                if isinstance(error, Exception):
+                    reraise_inference_refusal(error)
+                    raise InferenceRefused("provider") from None
+                raise
             if any(name.endswith("Exception") for name in event):
+                self._finish("failed")
                 raise InferenceRefused("provider")
+            if "messageStart" in event:
+                if self._started:
+                    continue  # a retried stream opens again; the caller has its start
+                self._started = True
+            else:
+                self._past_start = True
             if "messageStop" in event:
                 self._attempt.stopped = True
                 self._attempt.observe(None, event["messageStop"].get("stopReason"))
             if "metadata" in event:
                 self._attempt.observe(event["metadata"].get("usage"))
             return event
-        except StopIteration:
-            self._finish("completed" if self._attempt.stopped else "failed")
-            if not self._attempt.stopped:
-                raise InferenceRefused("provider") from None
-            raise
-        except BaseException as error:
-            self._finish("failed")
-            if isinstance(error, Exception):
-                reraise_inference_refusal(error)
-                raise InferenceRefused("provider") from None
-            raise
+        raise StopIteration
 
     def _finish(self, outcome):
         with self._close_lock:

@@ -1,7 +1,7 @@
 """
 Provenance tracking utilities for the modular DataManager architecture.
 
-This module provides W3C-PROV-like provenance tracking for complete
+This module provides PROV-inspired provenance tracking for complete
 reproducibility and audit trail of data processing operations.
 
 Supports optional disk persistence via session_dir parameter for
@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 
 class ProvenanceTracker:
     """
-    W3C-PROV-like provenance tracking system.
+    PROV-inspired provenance tracking system.
 
     This class tracks data processing activities, entities, and agents
     to provide a complete audit trail and enable reproducibility.

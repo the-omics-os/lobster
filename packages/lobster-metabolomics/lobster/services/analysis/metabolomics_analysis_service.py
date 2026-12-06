@@ -463,7 +463,7 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
 
                     p_values[j] = pval
                     test_statistics[j] = stat
-                except Exception:
+                except Exception:  # nosec B112 # an unscorable feature is skipped
                     continue
 
             # FDR correction
@@ -804,7 +804,7 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
                         )
                         if result_perm["r2"] >= r2:
                             n_better += 1
-                    except Exception:
+                    except Exception:  # nosec B112 # a failed permutation is skipped
                         continue
                 permutation_p_value = float((n_better + 1) / (n_permutations + 1))
                 adata_opls.uns["oplsda_permutation_p"] = permutation_p_value

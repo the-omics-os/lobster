@@ -3887,7 +3887,7 @@ class DataManagerV2:
         agent: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """
-        Log tool usage for reproducibility tracking via W3C-PROV provenance system.
+        Log tool usage for reproducibility tracking via the PROV-inspired provenance system.
 
         Args:
             tool_name: Name of the tool used

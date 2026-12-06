@@ -462,9 +462,9 @@ def test_publication_priority_ordering(agent_client):
 
 @pytest.mark.integration
 def test_publication_queue_provenance_logging(agent_client):
-    """Test W3C-PROV provenance logging for publication queue operations.
+    """Test PROV-inspired provenance logging for publication queue operations.
 
-    This test verifies that W3C-PROV logging is properly set up in
+    This test verifies that PROV-inspired provenance logging is properly set up in
     research_agent tools by checking the provenance tracker state after
     operations. The actual logging happens within the research_agent tools
     (process_publication_entry with status_override mode), which are tested

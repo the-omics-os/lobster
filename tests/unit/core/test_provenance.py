@@ -1,8 +1,8 @@
 """
-Comprehensive unit tests for W3C-PROV compliant provenance tracking.
+Comprehensive unit tests for PROV-inspired provenance tracking.
 
 This module provides thorough testing of the ProvenanceTracker class including
-W3C-PROV compliance, activity tracking, entity management, agent handling,
+the PROV-inspired structure, activity tracking, entity management, agent handling,
 data integrity, serialization/deserialization, and integration capabilities.
 
 Test coverage target: 95%+ with meaningful tests for provenance standards.
@@ -383,16 +383,16 @@ class TestProvenanceAgentManagement:
 
 
 # ===============================================================================
-# W3C-PROV Compliance Tests
+# PROV-Inspired Structure Tests
 # ===============================================================================
 
 
 @pytest.mark.unit
-class TestW3CProvCompliance:
-    """Test W3C-PROV standard compliance."""
+class TestProvStructure:
+    """Test the PROV-inspired provenance structure."""
 
     def test_activity_structure_compliance(self):
-        """Test that activities conform to W3C-PROV activity structure."""
+        """Test that activities follow the PROV-inspired activity structure."""
         tracker = ProvenanceTracker()
 
         activity_id = tracker.create_activity(
@@ -404,7 +404,7 @@ class TestW3CProvCompliance:
 
         activity = tracker.activities[0]
 
-        # W3C-PROV required fields for activities
+        # required fields of a PROV-inspired activity
         assert "id" in activity  # prov:id
         assert "type" in activity  # prov:type
         assert "timestamp" in activity  # prov:startedAtTime (approximation)
@@ -413,7 +413,7 @@ class TestW3CProvCompliance:
         assert "outputs" in activity  # prov:generated relations
 
     def test_entity_structure_compliance(self):
-        """Test that entities conform to W3C-PROV entity structure."""
+        """Test that entities follow the PROV-inspired entity structure."""
         tracker = ProvenanceTracker()
 
         entity_id = tracker.create_entity(
@@ -422,14 +422,14 @@ class TestW3CProvCompliance:
 
         entity = tracker.entities[entity_id]
 
-        # W3C-PROV required fields for entities
+        # required fields of a PROV-inspired entity
         assert "id" in entity  # prov:id
         assert "type" in entity  # prov:type
         assert "uri" in entity  # prov:location (approximation)
         assert "created" in entity  # prov:generatedAtTime (approximation)
 
     def test_agent_structure_compliance(self):
-        """Test that agents conform to W3C-PROV agent structure."""
+        """Test that agents follow the PROV-inspired agent structure."""
         tracker = ProvenanceTracker()
 
         agent_id = tracker.create_agent(
@@ -438,13 +438,13 @@ class TestW3CProvCompliance:
 
         agent = tracker.agents[agent_id]
 
-        # W3C-PROV required fields for agents
+        # required fields of a PROV-inspired agent
         assert "id" in agent  # prov:id
         assert "name" in agent  # rdfs:label (approximation)
         assert "type" in agent  # prov:type
 
     def test_provenance_relations_compliance(self):
-        """Test that provenance relations follow W3C-PROV patterns."""
+        """Test that provenance relations follow the PROV-inspired patterns."""
         tracker = ProvenanceTracker()
 
         # Create entities
@@ -464,7 +464,7 @@ class TestW3CProvCompliance:
 
         activity = tracker.activities[0]
 
-        # Check W3C-PROV relation patterns
+        # Check the PROV-inspired relation patterns
         # prov:used relation
         assert any(
             inp["entity"] == input_entity and inp["role"] == "used"
@@ -481,7 +481,7 @@ class TestW3CProvCompliance:
         assert activity["agent"] == agent_id
 
     def test_identifier_format_compliance(self):
-        """Test that identifiers follow W3C-PROV naming conventions."""
+        """Test that identifiers follow the PROV-inspired naming conventions."""
         tracker = ProvenanceTracker(namespace="test_namespace")
 
         # Create each type of entity

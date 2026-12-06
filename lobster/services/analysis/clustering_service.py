@@ -31,7 +31,7 @@ from lobster.core.runtime.buffer_sharing import (
     sharing_enabled,
     skip_noop_eliminate_zeros,
 )
-from lobster.core.utils.cluster_keys import resolve_cluster_key
+from lobster.core.utils.cluster_keys import ClusterKeyError, resolve_cluster_key
 from lobster.utils.deviance import calculate_deviance
 from lobster.utils.logger import get_logger
 from lobster.utils.progress_wrapper import with_periodic_progress
@@ -3088,7 +3088,7 @@ print(f"Quality metrics computed for {len(np.unique(labels))} clusters")
     def subcluster_cells(
         self,
         adata: anndata.AnnData,
-        cluster_key: str = "leiden",
+        cluster_key: Optional[str] = None,
         clusters_to_refine: Optional[List[str]] = None,
         resolution: float = 0.5,
         resolutions: Optional[List[float]] = None,
@@ -3108,7 +3108,8 @@ print(f"Quality metrics computed for {len(np.unique(labels))} clusters")
 
         Args:
             adata: AnnData object with existing clustering results
-            cluster_key: Key in adata.obs containing cluster assignments (default: "leiden")
+            cluster_key: Key in adata.obs containing cluster assignments. If None,
+                resolved from the clustering columns present (resolve_cluster_key).
             clusters_to_refine: List of cluster IDs to re-cluster (e.g., ["0", "3", "5"])
                                If None, re-clusters ALL cells (full re-clustering)
             resolution: Single resolution for sub-clustering (default: 0.5)
@@ -3133,11 +3134,12 @@ print(f"Quality metrics computed for {len(np.unique(labels))} clusters")
             adata = adata.copy()
 
             # Step 1: Validation
-            if cluster_key not in adata.obs.columns:
+            try:
+                cluster_key = resolve_cluster_key(adata, cluster_key)
+            except ClusterKeyError as error:
                 raise ValueError(
-                    f"Cluster key '{cluster_key}' not found in adata.obs. "
-                    f"Available keys: {list(adata.obs.columns)}"
-                )
+                    f"{error} Available keys: {list(adata.obs.columns)}"
+                ) from None
 
             # Get unique clusters
             all_clusters = set(adata.obs[cluster_key].astype(str).unique())

@@ -1983,7 +1983,7 @@ def create_list_modalities_tool(
                 filter_pattern=filter_pattern
             )
 
-            # Log to provenance (W3C-PROV compliant)
+            # Log to provenance (PROV-inspired)
             data_manager.log_tool_usage(
                 tool_name="list_available_modalities",
                 parameters={"filter_pattern": filter_pattern},

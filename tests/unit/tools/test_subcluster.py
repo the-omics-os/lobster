@@ -287,6 +287,26 @@ def test_error_invalid_cluster_key(clustering_service, clustered_adata):
         )
 
 
+def test_louvain_only_clustering_needs_no_cluster_key(
+    clustering_service, clustered_adata
+):
+    """A louvain-only run writes 'louvain' and 'louvain_res0_5', never 'leiden'."""
+    labels = clustered_adata.obs.pop("leiden")
+    clustered_adata.obs["louvain"] = labels
+    clustered_adata.obs["louvain_res0_5"] = labels
+
+    adata_result, stats, _ = clustering_service.subcluster_cells(
+        clustered_adata,
+        clusters_to_refine=[sorted(labels.unique())[0]],
+        n_pcs=10,
+        n_neighbors=10,
+        demo_mode=True,
+    )
+
+    assert stats["cluster_key"] == "louvain"
+    assert "leiden_subcluster" in adata_result.obs.columns
+
+
 # ============================================
 # TEST 6: Error Handling - Invalid Cluster IDs
 # ============================================
