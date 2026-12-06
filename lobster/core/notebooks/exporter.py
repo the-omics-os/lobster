@@ -903,8 +903,8 @@ class NotebookExporter:
                 elif id(activity) not in exportable_activity_ids:
                     skipped_after.append(self._skipped_cell(activity, position))
                 elif activity.get("type", "") == "load_dataset":
-                    # the notebook loads one input: a later load, or any load
-                    # after a download, is not in it
+                    # the notebook loads one input: a later load, or any load in
+                    # a notebook that starts from a download, is not in it
                     skipped_after.append(
                         self._skipped_cell(activity, position, "not_the_rendered_load")
                     )
