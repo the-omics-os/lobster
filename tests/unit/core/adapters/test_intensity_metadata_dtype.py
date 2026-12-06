@@ -13,6 +13,8 @@ coerced to all-NaN. These tests assert the text column lands in metadata under
 both ``pd.options.future.infer_string`` regimes.
 """
 
+import logging
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -132,3 +134,72 @@ def test_empty_string_token_routes_column_to_metadata(cls, pandas_infer_string):
     intensity_df, metadata_df = adapter._separate_intensity_metadata_columns(df)
     assert metadata_df is not None and "maybe_num" in metadata_df.columns
     assert "maybe_num" not in intensity_df.columns
+
+
+EXCEL_CASES = [
+    pytest.param(ProteomicsAdapter, ["protein", "uniprot"], id="proteomics"),
+    pytest.param(MetabolomicsAdapter, ["compound", "hmdb"], id="metabolomics"),
+]
+
+
+@pytest.mark.parametrize(("cls", "metadata_columns"), EXCEL_CASES)
+def test_excel_sheet_splits_pattern_metadata(cls, metadata_columns, tmp_path):
+    """A metadata column named after the adapter's own pattern becomes var metadata."""
+    pytest.importorskip("openpyxl")
+
+    frame = pd.DataFrame(
+        {
+            "feature_id": ["f1", "f2"],
+            "sample_1": [1.0, 2.0],
+            "sample_2": [3.0, 4.0],
+            metadata_columns[0]: ["p1", "p2"],
+            metadata_columns[1]: ["A", "B"],
+        }
+    )
+    path = tmp_path / "table.xlsx"
+    frame.to_excel(path, index=False)
+
+    adapter = cls.__new__(cls)
+    adapter.logger = logging.getLogger("test")
+    adata = adapter._load_excel_feature_table(path)
+
+    assert adata.shape == (2, 2)
+    assert list(adata.var.columns) == metadata_columns
+    np.testing.assert_array_equal(adata.X, [[1.0, 3.0], [2.0, 4.0]])
+
+
+NUMERIC_PATTERN_CASES = [
+    pytest.param(
+        ProteomicsAdapter,
+        {"length": [10, 20], "mw": [1.5, 2.5]},
+        id="proteomics",
+    ),
+    pytest.param(
+        MetabolomicsAdapter,
+        {"mz": [100.1, 200.2], "retention_time": [1.0, 2.0]},
+        id="metabolomics",
+    ),
+]
+
+
+@pytest.mark.parametrize(("cls", "metadata_columns"), NUMERIC_PATTERN_CASES)
+def test_numeric_pattern_column_is_metadata(cls, metadata_columns):
+    """A numeric column named after the adapter's pattern list is metadata, not intensity.
+
+    Only the name pattern can route it: every value coerces to a number, so the
+    dtype branch would call it intensity.
+    """
+    frame = pd.DataFrame(
+        {
+            **{name: pd.Series(values) for name, values in metadata_columns.items()},
+            "sample_1": [1.0, 2.0],
+            "sample_2": [3.0, 4.0],
+        }
+    )
+
+    intensity_df, metadata_df = cls.__new__(cls)._separate_intensity_metadata_columns(
+        frame
+    )
+
+    assert list(metadata_df.columns) == list(metadata_columns)
+    assert list(intensity_df.columns) == ["sample_1", "sample_2"]
