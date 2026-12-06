@@ -84,14 +84,39 @@ class TestOmicsOSProvider:
         p = OmicsOSProvider()
         models = p.list_models()
         assert len(models) >= 1
-        assert models[0].name == "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+        assert models[0].name == "global.anthropic.claude-sonnet-5-5"
         assert models[0].is_default is True
+        assert [m.name for m in models if m.is_default] == [models[0].name]
 
     def test_get_default_model(self):
+        """The gateway's own default (GET /api/v1/gateway/models, read 2026-12-06)."""
         from lobster.config.providers.omics_os_provider import OmicsOSProvider
 
         p = OmicsOSProvider()
-        assert p.get_default_model() == "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+        assert p.get_default_model() == "global.anthropic.claude-sonnet-5-5"
+
+    def test_sonnet_4_5_shows_its_bedrock_end_of_life(self):
+        """Legacy on Bedrock since 2026-10-08; end of life 2027-04-08 (AWS, read 2026-12-06)."""
+        from lobster.config.providers.omics_os_provider import OmicsOSProvider
+
+        by_name = {m.name: m for m in OmicsOSProvider().list_models()}
+        sonnet_4_5 = by_name["us.anthropic.claude-sonnet-4-5-20250929-v1:0"]
+        assert sonnet_4_5.is_default is False
+        assert "2027-04-08" in sonnet_4_5.description
+
+    def test_each_description_has_a_chinese_line(self):
+        import lobster.i18n as i18n
+        from lobster.config.providers.omics_os_provider import OmicsOSProvider
+
+        phrases = json.loads(
+            (Path(i18n.__file__).parent / "phrases.zh.json").read_text(encoding="utf-8")
+        )
+        missing = [
+            m.description
+            for m in OmicsOSProvider().list_models()
+            if m.description not in phrases
+        ]
+        assert missing == []
 
     def test_is_configured_false(self, monkeypatch):
         from lobster.config.providers.omics_os_provider import OmicsOSProvider
