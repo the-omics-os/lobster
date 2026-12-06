@@ -102,7 +102,8 @@ class MatrixParser:
                             else ""
                         ),
                         "url": f"https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc={gsm_id}",
-                        "download_url": f"https://ftp.ncbi.nlm.nih.gov/geo/samples/{gsm_id[:6]}nnn/{gsm_id}/suppl/",
+                        # GEO's folder: the accession with its last three digits as "nnn"
+                        "download_url": f"https://ftp.ncbi.nlm.nih.gov/geo/samples/GSM{gsm_id[3:-3]}nnn/{gsm_id}/suppl/",
                     }
 
             if multimodal_info and multimodal_info.get("is_multimodal"):
