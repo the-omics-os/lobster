@@ -46,7 +46,8 @@ class TestCreateFilesystemTools:
             assert hasattr(t, "metadata"), f"{t.name} missing .metadata"
             assert hasattr(t, "tags"), f"{t.name} missing .tags"
             assert t.metadata["categories"] == ["UTILITY"]
-            assert t.metadata["provenance"] is False
+            # shell_execute records each call as a step that is not replayed
+            assert t.metadata["provenance"] is (t.name == "shell_execute")
             assert t.tags == ["UTILITY"]
 
 
@@ -335,3 +336,115 @@ class TestShellExecute:
         result = await tools["shell_execute"].ainvoke({"command": "seq 1 100000"})
         # Result should be capped, not 100K lines
         assert len(result) < 50000
+
+
+class _Recorder:
+    """A data manager that records log_tool_usage calls."""
+
+    def __init__(self):
+        self.calls = []
+
+    def log_tool_usage(self, tool_name, parameters, description=None, ir=None, **kw):
+        self.calls.append(
+            {"tool_name": tool_name, "parameters": parameters, "ir": ir, **kw}
+        )
+
+
+def _shell(workspace, data_manager):
+    from lobster.tools.filesystem_tools import create_filesystem_tools
+
+    tools = create_filesystem_tools(workspace_path=workspace, data_manager=data_manager)
+    return {t.name: t for t in tools}["shell_execute"]
+
+
+class TestShellExecuteStepRecord:
+    """Each shell call is a recorded step that a replay does not run."""
+
+    @pytest.mark.asyncio
+    async def test_a_call_is_recorded_with_its_command_exit_code_and_files_written(
+        self, workspace
+    ):
+        dm = _Recorder()
+        (workspace / "data" / "counts.csv").write_text("changed\n")
+        os.utime(workspace / "data" / "counts.csv", (1, 1))
+        await _shell(workspace, dm).ainvoke(
+            {"command": "echo x > data/new.txt && echo y >> data/counts.csv"}
+        )
+
+        (call,) = dm.calls
+        assert call["tool_name"] == "shell_execute"
+        assert call["parameters"] == {
+            "command": "echo x > data/new.txt && echo y >> data/counts.csv",
+            "exit_code": 0,
+            "files_written": ["data/counts.csv", "data/new.txt"],
+        }
+        ir = call["ir"]
+        assert ir.replayable is False and ir.exportable is False
+        assert ir.parameters == call["parameters"]
+        assert ir.execution_context.get("replay_incomplete") is not True
+
+    @pytest.mark.asyncio
+    async def test_a_failing_command_records_its_exit_code(self, workspace):
+        dm = _Recorder()
+        await _shell(workspace, dm).ainvoke({"command": "exit 3"})
+
+        (call,) = dm.calls
+        assert call["parameters"]["exit_code"] == 3
+        assert call["parameters"]["files_written"] == []
+
+    @pytest.mark.asyncio
+    async def test_a_timed_out_command_is_recorded_as_such(self, workspace):
+        dm = _Recorder()
+        await _shell(workspace, dm).ainvoke({"command": "sleep 5", "timeout": 1})
+
+        (call,) = dm.calls
+        assert call["parameters"]["exit_code"] == "timeout"
+
+    @pytest.mark.asyncio
+    async def test_a_long_command_is_cut(self, workspace):
+        from lobster.tools.filesystem_tools import MAX_RECORDED_COMMAND_CHARS
+
+        dm = _Recorder()
+        command = "true " + "#" * (MAX_RECORDED_COMMAND_CHARS + 50)
+        await _shell(workspace, dm).ainvoke({"command": command})
+
+        recorded = dm.calls[0]["parameters"]["command"]
+        assert recorded.startswith("true ###")
+        assert len(recorded) < len(command)
+
+    @pytest.mark.asyncio
+    async def test_files_under_the_lobster_folders_are_not_listed(self, workspace):
+        dm = _Recorder()
+        await _shell(workspace, dm).ainvoke(
+            {"command": "mkdir -p .lobster .lamindb && touch .lobster/a .lamindb/b c"}
+        )
+
+        assert dm.calls[0]["parameters"]["files_written"] == ["c"]
+
+    @pytest.mark.asyncio
+    async def test_too_many_files_to_watch_are_not_listed(self, workspace, monkeypatch):
+        from lobster.tools import filesystem_tools
+
+        monkeypatch.setattr(filesystem_tools, "MAX_WATCHED_FILES", 2)
+        dm = _Recorder()
+        await _shell(workspace, dm).ainvoke({"command": "touch z"})
+
+        assert dm.calls[0]["parameters"]["files_written"] == "not recorded"
+
+    @pytest.mark.asyncio
+    async def test_without_a_data_manager_nothing_is_recorded(self, workspace):
+        from lobster.tools.filesystem_tools import create_filesystem_tools
+
+        shell = {t.name: t for t in create_filesystem_tools(workspace_path=workspace)}[
+            "shell_execute"
+        ]
+        assert "hello" in await shell.ainvoke({"command": "echo hello"})
+
+    @pytest.mark.asyncio
+    async def test_a_failing_record_never_fails_the_command(self, workspace):
+        class Broken:
+            def log_tool_usage(self, *a, **k):
+                raise RuntimeError("provenance unavailable")
+
+        result = await _shell(workspace, Broken()).ainvoke({"command": "echo ok"})
+        assert "ok" in result
