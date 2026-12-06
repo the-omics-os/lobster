@@ -75,3 +75,32 @@ def test_unreadable_agent_config_falls_back_to_none(workspace, graph, monkeypatc
 
     assert client._load_agent_config() is None
     assert graph.call_args.kwargs["config"] is None
+
+
+@pytest.fixture
+def builds(monkeypatch):
+    """Every graph the client builds, by its options; no model is created."""
+    from lobster.core import client as client_module
+
+    seen = []
+
+    def build(**options):
+        seen.append(options)
+        return object(), {}
+
+    monkeypatch.setattr(client_module, "create_bioinformatics_graph", build)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-not-a-key")
+    return seen
+
+
+def test_provider_switch_reloads_the_agent_config(builds, workspace):
+    """The provider switch rebuilds with the workspace agent filter, not None."""
+    WorkspaceAgentConfig(enabled_agents=["research_agent"]).save(Path(workspace))
+
+    client = AgentClient(workspace_path=workspace, provider_override="bedrock")
+    result = client.switch_provider("anthropic")
+
+    assert result["success"], result
+    config = builds[-1]["config"]
+    assert config is not None
+    assert config.enabled_agents == ["research_agent"]
