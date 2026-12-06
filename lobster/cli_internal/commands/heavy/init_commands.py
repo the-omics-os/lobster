@@ -1984,6 +1984,23 @@ def _save_lamin_choice(
     apply_init_choice(choice, workspace_path, previous=previous)
 
 
+def _save_lamin_flag(
+    flag: Optional[bool], global_config: bool, workspace: Path
+) -> None:
+    """An init that keeps the existing setup still saves a --lamin/--no-lamin flag."""
+    if flag is None:
+        return
+    if global_config:
+        from lobster.config.global_config import GlobalProviderConfig
+
+        config = GlobalProviderConfig.load()
+        config.lamin_enabled = flag
+        config.save()
+    else:
+        _save_lamin_choice(flag, workspace, previous=_lamin_saved(workspace))
+    _print_lamin_notes(flag, global_config=global_config)
+
+
 def _print_lamin_notes(
     choice: Optional[bool], *, global_config: bool, install: bool = False
 ) -> None:
@@ -3322,6 +3339,7 @@ def init_impl(
                         "already configured for Omics-OS Cloud (account access not checked)."
                     )
                 )
+                _save_lamin_flag(lamin, global_config, config_path.parent)
                 _save_typed_questions_flag(
                     typed_questions, global_config, typed_workspace
                 )
@@ -3386,6 +3404,7 @@ def init_impl(
                 )
             )
         )
+        _save_lamin_flag(lamin, global_config, config_path.parent)
         _save_typed_questions_flag(typed_questions, global_config, typed_workspace)
         raise typer.Exit(0)
 

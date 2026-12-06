@@ -34,6 +34,7 @@ Usage:
 """
 
 import argparse
+import ast
 import json
 import os
 import resource
@@ -365,6 +366,20 @@ def capture(runner, work, harness, cap, policy):
     return out
 
 
+def defines_check_input(notebook):
+    """Whether the notebook's parameters cell assigns ``lobster_check_input``."""
+    for cell in json.loads(notebook.read_text())["cells"]:
+        if "parameters" in cell.get("metadata", {}).get("tags", []):
+            source = "".join(cell["source"])
+            return any(
+                isinstance(target, ast.Name) and target.id == "lobster_check_input"
+                for node in ast.walk(ast.parse(source))
+                if isinstance(node, ast.Assign)
+                for target in node.targets
+            )
+    return False
+
+
 def stage(runner, work, sid, spec, cap_dir):
     cap = json.loads((cap_dir / "capture.json").read_text())
     stage_dir = work / "stage" / sid
@@ -398,6 +413,9 @@ def stage(runner, work, sid, spec, cap_dir):
         "input_data": f"{in_stage}/roots/input.h5ad",
         "output_prefix": f"{runner.path(outputs, '/outputs')}/{OUTPUT_BASENAME}",
     }
+    if defines_check_input(notebook):
+        # as Lobster's runner does: the comparison checks the root after the run
+        parameters["lobster_check_input"] = False
     record = {
         "scenario_id": sid,
         "capture": spec["capture"],
