@@ -37,6 +37,12 @@ from lobster.core.data_manager_v2 import DataManagerV2
 from lobster.core.interfaces.download_service import IDownloadService
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.core.schemas.download_queue import DownloadQueueEntry
+from lobster.services.data_access.metabolights_queue_preparer import (  # noqa: F401
+    MAF_EXTENSIONS,
+    MZML_EXTENSIONS,
+    RAW_EXTENSIONS,
+    _classify_file,
+)
 from lobster.utils.logger import get_logger
 from lobster.utils.safe_paths import safe_download_path
 
@@ -50,11 +56,6 @@ METABOLIGHTS_FTP_BASE = "ftp://ftp.ebi.ac.uk/pub/databases/metabolights/studies/
 
 # MTBLS accession pattern
 MTBLS_PATTERN = re.compile(r"^MTBLS\d+$", re.IGNORECASE)
-
-# File extensions for each strategy
-MAF_EXTENSIONS = (".tsv", ".txt")
-MZML_EXTENSIONS = (".mzml", ".mzml.gz")
-RAW_EXTENSIONS = (".raw", ".wiff", ".wiff2", ".d", ".mzxml")
 
 
 class MetaboLightsDownloadService(IDownloadService):
@@ -433,42 +434,8 @@ class MetaboLightsDownloadService(IDownloadService):
     # =========================================================================
 
     def _classify_file(self, filename: str) -> str:
-        """
-        Classify a file by its extension into a category.
-
-        Args:
-            filename: Name of the file
-
-        Returns:
-            File category string: "maf", "mzml", "raw", "metadata", or "other"
-        """
-        lower = filename.lower()
-
-        # MAF files (Metabolite Assignment Files)
-        if lower.startswith("m_") and lower.endswith(MAF_EXTENSIONS):
-            return "maf"
-
-        # Sample metadata files
-        if lower.startswith("s_") and lower.endswith(MAF_EXTENSIONS):
-            return "sample_metadata"
-
-        # Investigation files (ISA-Tab)
-        if lower.startswith("i_") and lower.endswith(MAF_EXTENSIONS):
-            return "investigation"
-
-        # Assay files
-        if lower.startswith("a_") and lower.endswith(MAF_EXTENSIONS):
-            return "assay"
-
-        # mzML files
-        if lower.endswith(MZML_EXTENSIONS):
-            return "mzml"
-
-        # Vendor raw files
-        if lower.endswith(RAW_EXTENSIONS):
-            return "raw"
-
-        return "other"
+        """Classify a MetaboLights file name; see the queue preparer."""
+        return _classify_file(filename)
 
     def _select_files_by_strategy(
         self,

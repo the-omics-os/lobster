@@ -653,3 +653,156 @@ class TestDownloadDirUsesWorkspacePath:
         self._assert_reaches_download(
             service, self._entry("metabolights", "MTBLS1"), data_manager, "mtbls1"
         )
+
+
+class _FakeFTP:
+    """Stand-in for ftplib.FTP; class attributes script one scenario."""
+
+    size_error = None
+    retr_errors = []
+    commands = []
+
+    def __init__(self, host, timeout=60):
+        self.host = host
+
+    def login(self):
+        pass
+
+    def set_pasv(self, value):
+        pass
+
+    def size(self, path):
+        if self.size_error is not None:
+            raise self.size_error
+        return 2048
+
+    def retrbinary(self, cmd, callback):
+        _FakeFTP.commands.append(cmd)
+        if _FakeFTP.retr_errors:
+            raise _FakeFTP.retr_errors.pop(0)
+        callback(b"payload")
+
+    def quit(self):
+        pass
+
+
+@pytest.fixture
+def fake_ftp(monkeypatch):
+    """Patch ftplib.FTP and time.sleep in every module that uses them."""
+    import ftplib  # nosec B402 # tests replace the FTP client
+    import time
+
+    _FakeFTP.size_error = None
+    _FakeFTP.retr_errors = []
+    _FakeFTP.commands = []
+    monkeypatch.setattr(ftplib, "FTP", _FakeFTP)
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    return _FakeFTP
+
+
+PRIDE_AND_MASSIVE = [
+    pytest.param("pride", id="pride"),
+    pytest.param("massive", id="massive"),
+]
+
+
+def _ftp_service(database, data_manager):
+    if database == "pride":
+        from lobster.services.data_access.pride_download_service import (
+            PRIDEDownloadService,
+        )
+
+        return PRIDEDownloadService(data_manager)
+    from lobster.services.data_access.massive_download_service import (
+        MassIVEDownloadService,
+    )
+
+    return MassIVEDownloadService(data_manager)
+
+
+@pytest.mark.parametrize("database", PRIDE_AND_MASSIVE)
+def test_ftp_download_writes_the_file(database, mock_data_manager, fake_ftp, tmp_path):
+    service = _ftp_service(database, mock_data_manager)
+    target = tmp_path / "result.mzML"
+
+    result = service._download_ftp_file("ftp://host/pub/result.mzML", target)
+
+    assert result == target
+    assert target.read_bytes() == b"payload"
+    assert fake_ftp.commands == ["RETR pub/result.mzML"]
+
+
+@pytest.mark.parametrize("database", PRIDE_AND_MASSIVE)
+def test_ftp_download_retries_a_temporary_error(
+    database, mock_data_manager, fake_ftp, tmp_path
+):
+    import ftplib  # nosec B402 # tests replace the FTP client
+
+    service = _ftp_service(database, mock_data_manager)
+    fake_ftp.retr_errors = [ftplib.error_temp("421 busy")]
+
+    result = service._download_ftp_file("ftp://host/pub/result.mzML", tmp_path / "r")
+
+    assert result is not None
+    assert len(fake_ftp.commands) == 2
+
+
+@pytest.mark.parametrize("database", PRIDE_AND_MASSIVE)
+def test_ftp_download_gives_up_on_a_permission_error(
+    database, mock_data_manager, fake_ftp, tmp_path
+):
+    import ftplib  # nosec B402 # tests replace the FTP client
+
+    service = _ftp_service(database, mock_data_manager)
+    fake_ftp.retr_errors = [ftplib.error_perm("550 denied")]
+
+    assert (
+        service._download_ftp_file("ftp://host/pub/result.mzML", tmp_path / "r") is None
+    )
+
+
+def test_pride_download_survives_a_refused_size(mock_data_manager, fake_ftp, tmp_path):
+    """A server that refuses SIZE no longer fails a PRIDE download."""
+    import ftplib  # nosec B402 # tests replace the FTP client
+
+    from lobster.services.data_access.pride_download_service import (
+        PRIDEDownloadService,
+    )
+
+    service = PRIDEDownloadService(mock_data_manager)
+    fake_ftp.size_error = ftplib.error_perm("500 SIZE not implemented")
+    target = tmp_path / "result.mzML"
+
+    result = service._download_ftp_file("ftp://host/pub/result.mzML", target)
+
+    assert result == target
+    assert target.read_bytes() == b"payload"
+
+
+CLASSIFIER_CASES = [
+    ("m_x.tsv", "maf"),
+    ("s_x.txt", "sample_metadata"),
+    ("i_x.txt", "investigation"),
+    ("a_x.txt", "assay"),
+    ("x.mzML.gz", "mzml"),
+    ("x.wiff2", "raw"),
+    ("x.csv", "other"),
+]
+
+
+@pytest.mark.parametrize(("filename", "expected"), CLASSIFIER_CASES)
+def test_metabolights_classifier_agrees_in_both_places(
+    mock_data_manager, filename, expected
+):
+    from lobster.services.data_access.metabolights_download_service import (
+        MetaboLightsDownloadService,
+    )
+    from lobster.services.data_access.metabolights_queue_preparer import (
+        MetaboLightsQueuePreparer,
+    )
+
+    downloader = MetaboLightsDownloadService(mock_data_manager)
+    preparer = MetaboLightsQueuePreparer(mock_data_manager)
+
+    assert downloader._classify_file(filename) == expected
+    assert preparer._classify_file(filename) == expected
