@@ -33,6 +33,7 @@ from lobster.config.providers.request_bounds import (
     chat_openai_kwargs,
     with_request_bounds,
 )
+from lobster.config.providers.retired import refuse_retired
 from lobster.config.providers.stream_usage_hint import with_stream_usage_hint
 
 logger = logging.getLogger(__name__)
@@ -234,7 +235,7 @@ _FALLBACK_MODELS: List[ModelInfo] = [
     ModelInfo(
         name="openai/gpt-4o",
         display_name="GPT-4o",
-        description="Via OpenRouter",
+        description="Via OpenRouter; OpenAI shuts it down 2027-01-14",
         provider="openrouter",
         context_window=128000,
         is_default=False,
@@ -244,7 +245,7 @@ _FALLBACK_MODELS: List[ModelInfo] = [
     ModelInfo(
         name="openai/gpt-4o-mini",
         display_name="GPT-4o-mini",
-        description="Via OpenRouter",
+        description="Via OpenRouter; OpenAI shuts it down 2027-01-14",
         provider="openrouter",
         context_window=128000,
         is_default=False,
@@ -282,26 +283,6 @@ _FALLBACK_MODELS: List[ModelInfo] = [
         output_cost_per_million=1.0,
     ),
     ModelInfo(
-        name="google/gemini-2.5-pro-preview",
-        display_name="Gemini 2.5 Pro Preview 06-05",
-        description="Via OpenRouter",
-        provider="openrouter",
-        context_window=1048576,
-        is_default=False,
-        input_cost_per_million=1.25,
-        output_cost_per_million=10.0,
-    ),
-    ModelInfo(
-        name="mistralai/mistral-large",
-        display_name="Mistral Large",
-        description="Via OpenRouter",
-        provider="openrouter",
-        context_window=128000,
-        is_default=False,
-        input_cost_per_million=2.0,
-        output_cost_per_million=6.0,
-    ),
-    ModelInfo(
         name="mistralai/mistral-nemo",
         display_name="Mistral Nemo",
         description="Via OpenRouter",
@@ -334,6 +315,21 @@ _FALLBACK_MODELS: List[ModelInfo] = [
 ]
 
 
+# Retired (OpenRouter API, read 2026-12-06): no endpoint serves them. The date is the read.
+_RETIRED_MODELS = {
+    "google/gemini-2.5-pro-preview": (
+        "OpenRouter",
+        "2026-12-06",
+        "google/gemini-4-neon",
+    ),
+    "mistralai/mistral-large": (
+        "OpenRouter",
+        "2026-12-06",
+        "mistralai/mistral-large-4-0",
+    ),
+}
+
+
 class OpenRouterProvider(ILLMProvider):
     """
     OpenRouter provider — unified API gateway to 600+ LLM models.
@@ -363,6 +359,7 @@ class OpenRouterProvider(ILLMProvider):
 
     # Class-level in-process cache for live model catalog
     _models_cache: ClassVar[Optional[List[ModelInfo]]] = None
+    RETIRED_MODELS: ClassVar[dict] = _RETIRED_MODELS
 
     @property
     def name(self) -> str:
@@ -507,6 +504,7 @@ class OpenRouterProvider(ILLMProvider):
         Uses the OpenAI-compatible API with OpenRouter's base URL and
         hardcoded Lobster AI branding headers.
         """
+        refuse_retired(self.RETIRED_MODELS, model_id)
         try:
             from langchain_openai import ChatOpenAI
         except ImportError:
