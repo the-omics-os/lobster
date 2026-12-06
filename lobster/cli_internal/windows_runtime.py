@@ -34,6 +34,16 @@ def vc_runtime_message() -> Optional[str]:
     return t("cli.windows.vc_runtime_missing", url=VC_REDIST_URL)
 
 
+def runtime_failure_line(error: BaseException) -> Optional[str]:
+    """The runtime line when an import failed because the runtime is missing.
+
+    None for any other failure, so its own text is shown.
+    """
+    if "DLL load failed" not in str(error):
+        return None
+    return vc_runtime_message()
+
+
 def warn_if_vc_runtime_missing(console: Any) -> None:
     """Print the line on a Rich console when the runtime is missing."""
     message = vc_runtime_message()

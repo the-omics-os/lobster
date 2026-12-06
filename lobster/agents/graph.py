@@ -794,6 +794,8 @@ def _create_agents_single_pass(
     """
     strict_binding = validate_inference_binding(inference_context, model_factory)
     failed_agents = set()
+    # Installed agents that failed only because the Visual C++ runtime is missing.
+    runtime_failed = set()
 
     for agent_name, agent_config in worker_agents.items():
         try:
@@ -802,16 +804,21 @@ def _create_agents_single_pass(
             reraise_inference_refusal(e)
             if strict_binding:
                 raise InferenceRefused("context") from None
+            from lobster.cli_internal.windows_runtime import runtime_failure_line
             from lobster.core.component_registry import AGENT_TO_PACKAGE
 
+            reason = runtime_failure_line(e)
+            if reason:  # the whole Numba block is for --debug only
+                logger.debug(f"Skipping agent '{agent_name}': {e}")
+                runtime_failed.add(agent_name)
             package = AGENT_TO_PACKAGE.get(agent_name)
             if package:
                 logger.warning(
-                    f"Skipping agent '{agent_name}' (package '{package}'): {e}"
+                    f"Skipping agent '{agent_name}' (package '{package}'): {reason or e}"
                 )
             else:
                 logger.warning(
-                    f"Skipping agent '{agent_name}': factory import failed: {e}"
+                    f"Skipping agent '{agent_name}': factory import failed: {reason or e}"
                 )
             failed_agents.add(agent_name)
             continue
@@ -902,7 +909,8 @@ def _create_agents_single_pass(
         )
 
         missing_packages = {}
-        for agent in sorted(failed_agents):
+        # The package is installed; reinstalling it does not bring the runtime.
+        for agent in sorted(failed_agents - runtime_failed):
             pkg = AGENT_TO_PACKAGE.get(agent)
             if pkg:
                 missing_packages.setdefault(pkg, []).append(agent)
