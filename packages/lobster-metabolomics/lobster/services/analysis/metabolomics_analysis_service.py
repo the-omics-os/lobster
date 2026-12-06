@@ -14,7 +14,6 @@ from typing import Any, Dict, Optional, Tuple
 
 import anndata
 import numpy as np
-import pandas as pd
 from scipy import stats as scipy_stats
 from sklearn.cross_decomposition import PLSRegression
 from sklearn.decomposition import PCA
