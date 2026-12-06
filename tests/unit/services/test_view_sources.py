@@ -155,6 +155,20 @@ def test_without_the_ontology_it_is_a_plain_choice_with_a_notice():
     assert "names, not toy ids" in notes[0]
 
 
+def test_without_the_ontology_no_nearby_term_is_offered():
+    """The fallback must not let anyone promise a nearby term it cannot show."""
+
+    def missing(name):
+        raise OntologyUnavailable("ontology browsing isn't installed")
+
+    context, _, notes = expand_view_sources(
+        {"fields": [_ontology_field()]}, None, load=missing
+    )
+    asked = AskUserContext.model_validate(context).fields[0]
+    assert "nearby terms can't be browsed" in asked.details
+    assert "don't offer nearby terms" in notes[0]
+
+
 def test_the_install_hint_names_an_extra_that_brings_obonet():
     """The hint named an extra without obonet, so following it changed nothing."""
     import tomllib

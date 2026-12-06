@@ -930,8 +930,8 @@ def init(
         None,
         "--typed-questions/--no-typed-questions",
         help=h(
-            "Ask decisions with forms in the terminal (default: ask; Yes); "
-            "lobster mcp always keeps them"
+            "Ask decisions with forms in the terminal (experimental; default: "
+            "ask; Yes); lobster mcp always keeps them"
         ),
     ),
 ):
@@ -1729,7 +1729,7 @@ def config_models(
     name="typed-questions",
     help=h(
         "Show or set whether Lobster asks for decisions with forms in the "
-        "terminal; lobster mcp always keeps them."
+        "terminal (experimental); lobster mcp always keeps them."
     ),
 )
 def config_typed_questions(

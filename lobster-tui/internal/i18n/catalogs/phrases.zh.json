@@ -2063,11 +2063,11 @@
   "Keep a LaminDB catalog?": "要保留 LaminDB 目录吗？",
   "Keep a LaminDB catalog (default: ask; No)": "保留 LaminDB 目录（默认：询问；否）",
   "Typed questions": "表单提问",
-  "When Lobster needs a decision from you (which samples go in which group, a threshold), it can ask with a form in the terminal instead of a question in its reply. The form's instructions are sent with every request, about 1,700 tokens each time. Turn typed questions off to save those tokens; Lobster then asks in plain text and you answer in your next message. Change it later with `lobster config typed-questions on` or `off`; `lobster mcp` always keeps them.": "当 Lobster 需要你做决定时（哪些样本分到哪一组、取哪个阈值），它可以在终端里用表单来问，而不是在回复里提问。表单的说明会随每次请求一起发送，每次约 1,700 个 token。关闭表单提问可以省下这些 token；之后 Lobster 会用纯文本提问，你在下一条消息里回答。以后可以用 `lobster config typed-questions on` 或 `off` 修改。`lobster mcp` 始终保留表单提问。",
-  "Use typed questions?": "使用表单提问吗？",
-  "Ask decisions with forms in the terminal (default: ask; Yes); lobster mcp always keeps them": "在终端里用表单询问决定（默认：询问；是）；lobster mcp 始终保留表单提问",
+  "When Lobster needs a decision from you, it can show an interactive on-screen component in the terminal (a slider, options or a plate of samples), so you can answer in one step instead of going back and forth. This uses about 1,700 more tokens per request. If you turn it off, Lobster asks in plain text. Change it any time: `lobster config typed-questions on` or `off`.": "当 Lobster 需要你做决定时，它可以在终端里显示一个交互式组件（滑块、选项或样本板），让你一步作答，而不必来回多次沟通。每次请求大约多用 1,700 个 token。关闭后，Lobster 会用纯文本提问。随时可以修改：`lobster config typed-questions on` 或 `off`。",
+  "Use typed questions? (experimental)": "使用表单提问吗？（实验性）",
+  "Ask decisions with forms in the terminal (experimental; default: ask; Yes); lobster mcp always keeps them": "在终端里用表单询问决定（实验性；默认：询问；是）；lobster mcp 始终保留表单提问",
   "lobster mcp: always on": "lobster mcp：始终开启",
-  "Show or set whether Lobster asks for decisions with forms in the terminal; lobster mcp always keeps them.": "查看或设置 Lobster 是否在终端里用表单询问你的决定；`lobster mcp` 始终保留表单提问。",
+  "Show or set whether Lobster asks for decisions with forms in the terminal (experimental); lobster mcp always keeps them.": "查看或设置 Lobster 是否在终端里用表单询问你的决定（实验性）；`lobster mcp` 始终保留表单提问。",
   "on or off; leave it out to show the setting": "on 或 off；不填则显示当前设置",
   "Set it for every workspace without its own setting": "为所有没有自己设置的工作区设置它",
   "Give on or off.": "请给出 on 或 off。",
@@ -2334,5 +2334,6 @@
   "Deprecated by the vendor; shuts down 2027-01-14": "厂商已弃用；2027-01-14 停止服务",
   "Via OpenRouter; OpenAI shuts it down 2027-01-14": "通过 OpenRouter 提供；OpenAI 于 2027-01-14 停止服务",
   "Deprecated by the vendor; retires 2027-01-14 (version 2024-05-13) or 2027-04-14": "厂商已弃用；2027-01-14 停用（版本 2024-05-13）或 2027-04-14 停用",
-  "Previous generation; retires 2027-01-17": "上一代模型；2027-01-17 停用"
+  "Previous generation; retires 2027-01-17": "上一代模型；2027-01-17 停用",
+  "Lobster: {why}, so only the suggested terms are shown; nearby terms can't be browsed. Install {hint} to browse the {ontology} ontology.": "Lobster：{why}，因此只显示建议的术语，无法浏览相邻术语。安装 {hint} 即可浏览 {ontology} 本体。"
 }

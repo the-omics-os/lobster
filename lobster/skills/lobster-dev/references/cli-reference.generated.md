@@ -181,7 +181,7 @@ Test LLM provider connectivity and configuration.
 
 ### `lobster config typed-questions`
 
-Show or set whether Lobster asks for decisions with forms in the terminal; lobster mcp always keeps them.
+Show or set whether Lobster asks for decisions with forms in the terminal (experimental); lobster mcp always keeps them.
 
   - `value` (string, optional) - on or off; leave it out to show the setting
   - `global` (boolean, optional) - Set it for every workspace without its own setting
@@ -239,7 +239,7 @@ Initialize Lobster AI configuration.
   - `name` (string, optional) - Project name (default: the folder name)
   - `provider` (string, optional) - Provider for a project made without a terminal (no key is read or saved)
   - `lamin` (boolean, optional) - Keep a LaminDB catalog (default: ask; No)
-  - `typed-questions` (boolean, optional) - Ask decisions with forms in the terminal (default: ask; Yes); lobster mcp always keeps them
+  - `typed-questions` (boolean, optional) - Ask decisions with forms in the terminal (experimental; default: ask; Yes); lobster mcp always keeps them
 
 ### `lobster lamin init`
 

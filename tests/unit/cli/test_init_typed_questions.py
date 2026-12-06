@@ -26,7 +26,7 @@ from lobster.config.workspace_config import WorkspaceProviderConfig
 
 pytestmark = pytest.mark.unit
 
-PROMPT = "Use typed questions?"
+PROMPT = "Use typed questions? (experimental)"
 
 
 @pytest.fixture
@@ -52,8 +52,25 @@ def _saved(ws):
 def test_question_text_names_the_cost_and_the_way_back():
     title, text = init_question()
     assert title == "Typed questions"
-    for said in ("form", "tokens", "plain text"):
+    for said in ("one step", "1,700 more tokens", "plain text", "typed-questions on"):
         assert said in text
+    # An interactive screen, not a "form"; lobster mcp is left to the docs.
+    assert "form" not in text and "lobster mcp" not in text
+
+
+def test_the_question_says_the_feature_is_experimental():
+    from lobster.config.typed_questions import init_prompt
+
+    assert init_prompt() == PROMPT
+
+
+def test_init_summary_says_whether_typed_questions_are_on(project, monkeypatch):
+    ws = project / ".lobster_workspace"
+    monkeypatch.setenv("LOBSTER_WORKSPACE", str(ws))
+    _run_init(typed_questions=False)
+    out = " ".join(init_commands.console.file.getvalue().split())
+    summary = out[out.index("Setup complete") :]
+    assert "Typed questions: off (workspace config)." in summary
 
 
 def test_the_zh_catalogs_have_the_new_text():
@@ -381,7 +398,7 @@ def test_init_says_when_the_shell_overrides_the_answer(project, monkeypatch):
 MCP_KEEPS = "lobster mcp"
 
 
-def test_every_place_that_offers_the_setting_says_mcp_keeps_them(project):
+def test_the_config_row_and_help_say_mcp_keeps_them_and_experimental(project):
     from lobster.cli_internal.commands.light.config_commands import (
         _typed_questions_row,
     )
@@ -389,8 +406,6 @@ def test_every_place_that_offers_the_setting_says_mcp_keeps_them(project):
 
     from lobster.cli import app
 
-    _, text = init_question()
-    assert "`lobster mcp` always keeps them" in text
     assert "lobster mcp: always on" in _typed_questions_row(project)[2]
     helps = [
         CliRunner().invoke(app, ["config", "typed-questions", "--help"]).stdout,
@@ -401,3 +416,42 @@ def test_every_place_that_offers_the_setting_says_mcp_keeps_them(project):
         plain = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", shown)
         flat = " ".join(plain.replace("│", " ").split())  # help wraps in a box
         assert "lobster mcp always keeps them" in flat, flat[-400:]
+        assert "experimental" in flat, flat[-400:]
+
+
+@pytest.mark.parametrize(
+    "global_config,where", [(False, "workspace config"), (True, "global user config")]
+)
+def test_classic_summary_says_whether_typed_questions_are_on(
+    project, monkeypatch, global_config, where
+):
+    def prompt(text, *args, **kwargs):
+        if "provider" in str(text):
+            return "2"  # Claude API (Anthropic)
+        if "Claude API key" in str(text):
+            return "sk-ant-unit"
+        return kwargs.get("default", "1")
+
+    monkeypatch.delenv("LOBSTER_WORKSPACE", raising=False)
+    monkeypatch.setattr("lobster.core.uv_tool_env.is_uv_tool_env", lambda: False)
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(init_commands.Prompt, "ask", prompt)
+    monkeypatch.setattr(init_commands.Confirm, "ask", lambda *a, **k: False)
+    monkeypatch.setattr(
+        init_commands,
+        "_perform_agent_selection_interactive",
+        lambda *args, **kwargs: ([], None),
+    )
+    kwargs = _init_kwargs(
+        non_interactive=False,
+        ui_mode="classic",
+        global_config=global_config,
+        nebius_key=None,
+    )
+    try:
+        init_impl(**kwargs)  # the classic wizard returns without typer.Exit
+    except typer.Exit as error:
+        assert error.exit_code == 0
+    out = " ".join(init_commands.console.file.getvalue().split())
+    summary = out[out.index("onfiguration saved!") :]  # "Global c…" too
+    assert f"Typed questions: off ({where})." in summary
