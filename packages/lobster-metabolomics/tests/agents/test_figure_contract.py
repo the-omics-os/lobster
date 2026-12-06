@@ -68,7 +68,7 @@ class TestMetabolomicsExpertFigureContract(FigureContractTestMixin):
     factory_name = "metabolomics_expert"
 
     figure_contract_skips = {
-        "run_pathway_enrichment": "the pathway enrichment bridge is not available in this release (PathwayEnrichmentBridgeService is undefined and no service is registered)",
+        "run_pathway_enrichment": "no pathway enrichment service ships in this release; the tool replies that it is not available",
     }
 
     def figure_tool_cases(self):
