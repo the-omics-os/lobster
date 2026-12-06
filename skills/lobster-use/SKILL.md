@@ -113,13 +113,13 @@ field type, such as `interval` (a start and an end).
 A question can carry checks: `each_option_kept` (an answer may not drop an
 option the question offered), `reason_required` (a choice must say why) and
 `no_default_for` (the user chooses it, never a pre-filled value). A refused
-answer is asked again with what the user got right; after repeated refusals the supervisor
-is told rather than the user being asked once more. If the user answers in free
+answer is asked again with what the user got right; after repeated refusals the
+supervisor is told rather than the user being asked once more. If the user answers in free
 text instead of through the fields, the answer was not checked: say how you
 understood it and confirm before acting on it.
 
 Typed questions can be turned off: `lobster init` asks, `lobster config
-typed-questions on` or `off` changes it later, and `lobster mcp` keeps them always.
+typed-questions on` or `off` changes it later, and `lobster mcp` keeps them.
 
 ## Where the Detail Lives (read references/ for X)
 
