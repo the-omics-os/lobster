@@ -20,6 +20,7 @@
   "cli.init.install_failed": "These installs failed: {packages}",
   "cli.init.next_install": "Next: install them, then run lobster chat: {command}",
   "cli.init.windows_tool_install": "Close Lobster first: Windows does not let it replace itself while it runs. Then run: {command}",
+  "cli.windows.vc_runtime_missing": "The Microsoft Visual C++ Redistributable is not installed, so the single-cell agents cannot load. Install it from {url} and start Lobster again.",
   "cli.init.done_env": "Credentials: {path}",
   "cli.init.done_backup": "Backup: {path}",
   "cli.init.cancelled": "Setup cancelled.",
