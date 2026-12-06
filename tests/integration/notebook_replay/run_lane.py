@@ -367,12 +367,12 @@ def capture(runner, work, harness, cap, policy):
 
 
 def defines_check_input(notebook):
-    """Whether the notebook's parameters cell assigns ``check_input``."""
+    """Whether the notebook's parameters cell assigns ``lobster_check_input``."""
     for cell in json.loads(notebook.read_text())["cells"]:
         if "parameters" in cell.get("metadata", {}).get("tags", []):
             source = "".join(cell["source"])
             return any(
-                isinstance(target, ast.Name) and target.id == "check_input"
+                isinstance(target, ast.Name) and target.id == "lobster_check_input"
                 for node in ast.walk(ast.parse(source))
                 if isinstance(node, ast.Assign)
                 for target in node.targets
@@ -414,8 +414,8 @@ def stage(runner, work, sid, spec, cap_dir):
         "output_prefix": f"{runner.path(outputs, '/outputs')}/{OUTPUT_BASENAME}",
     }
     if defines_check_input(notebook):
-        # as lobster replay does: the comparison checks the root after the run
-        parameters["check_input"] = False
+        # as Lobster's runner does: the comparison checks the root after the run
+        parameters["lobster_check_input"] = False
     record = {
         "scenario_id": sid,
         "capture": spec["capture"],

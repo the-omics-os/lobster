@@ -320,7 +320,7 @@ class TestNotebookExporter:
         ):
             assert phrase not in lowered, phrase
 
-        assert "Nothing in this notebook checks these hashes" in source
+        assert "Nothing checks `input_files` when the notebook runs" in source
         assert "activity and entity counts only" in source
         assert "not tamper evidence and not proof of regulatory compliance" in source
         assert "does not show that running this notebook reproduces" in source

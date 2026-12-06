@@ -362,7 +362,7 @@ def _run_check(notebook, input_path, check_input=True):
     params = _parameters_cell(notebook).source
     scope = {}
     exec(params, scope)  # nosec B102
-    scope.update(input_data=str(input_path), check_input=check_input)
+    scope.update(input_data=str(input_path), lobster_check_input=check_input)
     exec(_check_cell(notebook).source, scope)  # nosec B102
 
 
@@ -374,7 +374,7 @@ def test_the_first_cell_after_the_parameters_checks_the_input(data_manager, tmp_
     index = cells.index(_parameters_cell(notebook))
 
     assert cells[index + 1] is _check_cell(notebook)
-    assert "check_input = True" in _parameters_cell(notebook).source
+    assert "lobster_check_input = True" in _parameters_cell(notebook).source
 
     good = tmp_path / "input.h5ad"
     good.write_bytes(b"session input bytes")
@@ -391,7 +391,7 @@ def test_no_check_cell_when_the_session_recorded_no_loaded_file(data_manager):
     _, notebook = _export(data_manager, _step("adata.uns['x'] = 1"))
 
     assert _check_cell(notebook) is None
-    assert "check_input" not in _parameters_cell(notebook).source
+    assert "lobster_check_input" not in _parameters_cell(notebook).source
 
 
 def test_the_record_cell_says_when_the_notebook_checks_its_input(data_manager):
@@ -404,4 +404,33 @@ def test_the_record_cell_says_when_the_notebook_checks_its_input(data_manager):
     )
 
     assert "Nothing in this notebook checks these hashes" not in record
-    assert "`check_input`" in record
+    assert "`lobster_check_input`" in record
+
+
+@patch("lobster.core.notebooks.executor.papermill")
+def test_lobster_runs_a_notebook_with_its_input_check_off(
+    papermill, data_manager, tmp_path
+):
+    """Lobster's runners choose the input: replay checks it after the run, and
+    /pipeline run is for new data. A caller can still turn the check on."""
+    tracker = _loaded_session(data_manager)
+    path = NotebookExporter(tracker, data_manager).export("nb")
+    executor = NotebookExecutor(data_manager)
+
+    executor.execute(path, _input_file())
+    passed = papermill.execute_notebook.call_args.kwargs["parameters"]
+    assert passed["lobster_check_input"] is False
+
+    executor.execute(path, _input_file(), parameters={"lobster_check_input": True})
+    passed = papermill.execute_notebook.call_args.kwargs["parameters"]
+    assert passed["lobster_check_input"] is True
+
+
+@patch("lobster.core.notebooks.executor.papermill")
+def test_a_notebook_without_the_check_runs_as_before(papermill, data_manager):
+    path, _ = _export(data_manager, _step("adata.uns['x'] = 1"))
+
+    NotebookExecutor(data_manager).execute(path, _input_file())
+
+    passed = papermill.execute_notebook.call_args.kwargs["parameters"]
+    assert "lobster_check_input" not in passed
