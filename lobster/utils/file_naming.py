@@ -290,13 +290,12 @@ class BioinformaticsFileNaming:
         if not matching_files:
             return None
 
-        # Sort by timestamp (newest first)
+        # Sort by timestamp (newest first); a file without one sorts last
         def extract_timestamp(filepath):
-            try:
-                parsed = self.parse_filename(filepath.name)
-                return parsed["timestamp"]
-            except Exception:
-                return "00000000_000000"
+            timestamp = self.parse_filename(filepath.name)["timestamp"]
+            if re.fullmatch(r"\d{8}_\d{6}", timestamp):
+                return timestamp
+            return "00000000_000000"
 
         matching_files.sort(key=extract_timestamp, reverse=True)
         return matching_files[0]
