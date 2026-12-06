@@ -2021,7 +2021,7 @@ class TestLegacyCompatibility:
 # Machine Learning Integration Tests - REMOVED
 # ===============================================================================
 # ML integration tests have been replaced with comprehensive isolated tests in:
-#   - tests/unit/services/ml/test_ml_preparation_service.py (42 tests)
+#   - packages/lobster-ml/tests/services/ml/test_ml_preparation_service.py
 #
 # The ML methods have been extracted to MLPreparationService. To test ML functionality,
 # use the isolated service tests instead of DataManagerV2 integration tests.
