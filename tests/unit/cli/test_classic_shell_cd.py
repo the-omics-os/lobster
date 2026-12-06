@@ -56,6 +56,11 @@ def test_read_after_cd_resolves_from_the_new_directory(start, tmp_path):
     client = SimpleNamespace(
         workspace_path=tmp_path / "workspace",
         locate_file=lambda name: {"found": False, "error": f"{name} not found"},
+        detect_file_type=lambda path: {
+            "description": "Text file",
+            "category": "text",
+            "binary": False,
+        },
     )
 
     assert chat_commands.execute_shell_command("cd sub")
