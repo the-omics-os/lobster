@@ -4,7 +4,8 @@ Consecutive steps often store the same matrix again (quality assessment keeps
 ``.X``, clustering snapshots it as ``.raw``). On store, large buffers already
 held by a resident modality are reused instead of kept twice. Shared buffers
 are made read-only, so an in-place write raises instead of changing another
-version. Set ``LOBSTER_SHARE_MODALITY_BUFFERS=0`` to disable sharing.
+version: copy a stored modality before editing it in place, or set
+``LOBSTER_SHARE_MODALITY_BUFFERS=0`` to disable sharing.
 """
 
 from __future__ import annotations
