@@ -45,7 +45,7 @@ class MockEmbedder(BaseEmbedder):
     DIMENSIONS = 768
 
     def embed_text(self, text: str) -> list[float]:
-        h = hashlib.md5(text.encode()).hexdigest()
+        h = hashlib.md5(text.encode(), usedforsecurity=False).hexdigest()
         return [int(c, 16) / 15.0 for c in h] * 48  # 768 dims
 
     def embed_batch(self, texts: list[str]) -> list[list[float]]:
