@@ -19,10 +19,7 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
-from lobster.services.ml.sparse_utils import (
-    SparseConversionError,
-    check_sparse_conversion_safe,
-)
+from lobster.services.ml.sparse_utils import check_sparse_conversion_safe
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
