@@ -2325,5 +2325,11 @@
   "[red]❌ The answer holds esc or an arrow key; type it again.[/red]": "[red]❌ 输入中含有 esc 或方向键；请重新输入。[/red]",
   "Warning: {problem}. Until then, nothing is recorded.": "警告：{problem}。在此之前，不会记录任何内容。",
   "Without a terminal: {line}": "没有终端时：{line}",
-  "Then the user puts that provider's key in {env} as NAME=<the key>; a run in the project reads it. Key names: {names}.": "然后由用户把该提供方的密钥以 NAME=<密钥> 的形式写入 {env}；项目中的运行会读取它。密钥名称：{names}。"
+  "Then the user puts that provider's key in {env} as NAME=<the key>; a run in the project reads it. Key names: {names}.": "然后由用户把该提供方的密钥以 NAME=<密钥> 的形式写入 {env}；项目中的运行会读取它。密钥名称：{names}。",
+  "Legacy on Bedrock; end of life 2027-04-08": "Bedrock 上已列为旧版；2027-04-08 停止服务",
+  "Legacy on Bedrock; end of life 2027-05-23": "Bedrock 上已列为旧版；2027-05-23 停止服务",
+  "Deprecated by the vendor; shuts down 2027-01-14": "厂商已弃用；2027-01-14 停止服务",
+  "Via OpenRouter; OpenAI shuts it down 2027-01-14": "通过 OpenRouter 提供；OpenAI 于 2027-01-14 停止服务",
+  "Deprecated by the vendor; retires 2027-01-14 (version 2024-05-13) or 2027-04-14": "厂商已弃用；2027-01-14 停用（版本 2024-05-13）或 2027-04-14 停用",
+  "Previous generation; retires 2027-01-17": "上一代模型；2027-01-17 停用"
 }
