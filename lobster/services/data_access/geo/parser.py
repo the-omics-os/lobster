@@ -312,6 +312,54 @@ class ParseResult:
         return self.data is None or self.data.empty
 
 
+def _required_opener(
+    file_path: Path, compression: Optional[str]
+) -> Tuple[Any, Optional[str]]:
+    """Resolve an inferred text format, then pick the opener for a required matrix."""
+    if compression == "infer":
+        text_format, normalized_compression = resolve_text_matrix_format(file_path)
+        if text_format is not None:
+            compression = normalized_compression
+    opener = (
+        gzip.open
+        if compression == "gzip"
+        or (compression == "infer" and file_path.name.endswith(".gz"))
+        else open
+    )
+    return opener, compression
+
+
+def _read_10x_barcodes(path: Path) -> list:
+    """One stripped barcode per line, gz or plain, platform default encoding."""
+    if path.name.endswith(".gz"):
+        with gzip.open(path, "rt") as handle:
+            return [line.strip() for line in handle]
+    with open(path, "r") as handle:
+        return [line.strip() for line in handle]
+
+
+def _read_10x_features(path: Path) -> Tuple[list, list]:
+    """Feature ids and names; column 2 names a feature, column 1 when alone."""
+    if path.name.endswith(".gz"):
+        with gzip.open(path, "rt") as handle:
+            lines = handle.readlines()
+    else:
+        with open(path, "r") as handle:
+            lines = handle.readlines()
+
+    gene_ids = []
+    gene_names = []
+    for line in lines:
+        parts = line.strip().split("\t")
+        if len(parts) >= 2:
+            gene_ids.append(parts[0])
+            gene_names.append(parts[1])
+        elif len(parts) == 1:
+            gene_ids.append(parts[0])
+            gene_names.append(parts[0])
+    return gene_ids, gene_names
+
+
 class GEOParser:
     """
     Advanced parser for GEO database files with optimized performance.
@@ -678,16 +726,7 @@ class GEOParser:
         """
         from pandas._libs.parsers import STR_NA_VALUES
 
-        if compression == "infer":
-            text_format, normalized_compression = resolve_text_matrix_format(file_path)
-            if text_format is not None:
-                compression = normalized_compression
-        opener = (
-            gzip.open
-            if compression == "gzip"
-            or (compression == "infer" and file_path.name.endswith(".gz"))
-            else open
-        )
+        opener, compression = _required_opener(file_path, compression)
         header_width = width = rows = 0
         header = []
         tokens_valid = True
@@ -750,16 +789,7 @@ class GEOParser:
         self, file_path: Path, *, compression: Optional[str] = "infer"
     ) -> str:
         """Never infer an identifier character as a separator for R row names."""
-        if compression == "infer":
-            text_format, normalized_compression = resolve_text_matrix_format(file_path)
-            if text_format is not None:
-                compression = normalized_compression
-        opener = (
-            gzip.open
-            if compression == "gzip"
-            or (compression == "infer" and file_path.name.endswith(".gz"))
-            else open
-        )
+        opener, compression = _required_opener(file_path, compression)
         with opener(file_path, "rt", encoding="utf-8-sig") as stream:
             sample = stream.read(8192)
         choices = "\t,;| "
@@ -1568,12 +1598,7 @@ class GEOParser:
             cell_ids = []
             if barcodes_file and barcodes_file.exists():
                 try:
-                    if barcodes_file.name.endswith(".gz"):
-                        with gzip.open(barcodes_file, "rt") as f:
-                            cell_ids = [line.strip() for line in f]
-                    else:
-                        with open(barcodes_file, "r") as f:
-                            cell_ids = [line.strip() for line in f]
+                    cell_ids = _read_10x_barcodes(barcodes_file)
                     logger.debug(f"Read {len(cell_ids)} cell barcodes")
                 except Exception as e:
                     logger.warning(f"Error reading barcodes file: {e}")
@@ -1583,22 +1608,7 @@ class GEOParser:
             gene_names = []
             if features_file and features_file.exists():
                 try:
-                    if features_file.name.endswith(".gz"):
-                        with gzip.open(features_file, "rt") as f:
-                            lines = f.readlines()
-                    else:
-                        with open(features_file, "r") as f:
-                            lines = f.readlines()
-
-                    for line in lines:
-                        parts = line.strip().split("\t")
-                        if len(parts) >= 2:
-                            gene_ids.append(parts[0])
-                            gene_names.append(parts[1])
-                        elif len(parts) == 1:
-                            gene_ids.append(parts[0])
-                            gene_names.append(parts[0])
-
+                    gene_ids, gene_names = _read_10x_features(features_file)
                     logger.debug(f"Read {len(gene_ids)} gene features")
                 except Exception as e:
                     logger.warning(f"Error reading features file: {e}")
