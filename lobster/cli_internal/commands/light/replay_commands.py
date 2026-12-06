@@ -37,7 +37,7 @@ import json
 import os
 import re
 import secrets
-import subprocess
+import subprocess  # nosec B404 # git queries for the run's source identity
 import sys
 from dataclasses import dataclass, field, fields, replace
 from functools import lru_cache
@@ -263,14 +263,14 @@ def _source_revision() -> Tuple[str, bool]:
     root = _checkout_root()
     if (root / ".git").exists():
         try:
-            head = subprocess.run(
+            head = subprocess.run(  # nosec B603 B607 # fixed git query, no shell
                 ["git", "-C", str(root), "rev-parse", "HEAD"],
                 capture_output=True,
                 text=True,
                 check=True,
                 timeout=10,
             ).stdout.strip()
-            changed = subprocess.run(
+            changed = subprocess.run(  # nosec B603 B607 # fixed git query, no shell
                 ["git", "-C", str(root), "status", "--porcelain", "-uno"],
                 capture_output=True,
                 text=True,
@@ -283,7 +283,8 @@ def _source_revision() -> Tuple[str, bool]:
             pass
     from lobster.version import __version__
 
-    return hashlib.sha1(f"lobster-ai=={__version__}".encode()).hexdigest(), True
+    version = f"lobster-ai=={__version__}".encode()
+    return hashlib.sha1(version, usedforsecurity=False).hexdigest(), True
 
 
 def _bindings(
@@ -832,7 +833,7 @@ def _served_paths(tree: Any) -> set:
         ):
             continue
         session, sources, missing = node.args[1], node.args[2], node.args[3]
-        roots = {"/tmp/workspace"}
+        roots = {"/tmp/workspace"}  # nosec B108 # a path text compared, no file made
         if isinstance(session, ast.Constant) and isinstance(session.value, str):
             roots.add(os.path.normpath(session.value))
         names = [
@@ -2123,13 +2124,18 @@ def verify_notebook(
         before = _watched(workspace, replay_dir, *watched)
     except _Unreadable as exc:
         return unreadable(exc.args[0])
-    injected = {"output_prefix": str(outputs)}
+    injected: Dict[str, Any] = {"output_prefix": str(outputs)}
     try:
-        if "workspace_path" in NotebookExecutor.notebook_parameters(notebook):
-            # custom-code cells: WORKSPACE (and OUTPUT_DIR) is the replay's folder
-            injected["workspace_path"] = str(replay_dir.resolve())
+        defined = NotebookExecutor.notebook_parameters(notebook)
     except Exception:  # an unreadable parameters cell fails in execute() below
-        pass
+        defined = set()
+    if "workspace_path" in defined:
+        # custom-code cells: WORKSPACE (and OUTPUT_DIR) is the replay's folder
+        injected["workspace_path"] = str(replay_dir.resolve())
+    if "check_input" in defined:
+        # the notebook's own input check: replay checks the input itself after
+        # the run and refuses a wrong one, with its reason
+        injected["check_input"] = False
     try:
         # The executor logs to stdout; stdout is the result of this command.
         with _working_in(replay_dir, workspace), contextlib.redirect_stdout(sys.stderr):
