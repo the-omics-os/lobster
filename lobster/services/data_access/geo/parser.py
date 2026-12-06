@@ -486,15 +486,6 @@ class GEOParser:
             bytes_value /= 1024.0
         return f"{bytes_value:.2f} PB"
 
-    def _timeout_handler(self, signum, frame):
-        """Signal handler for loading timeouts."""
-        raise LoadingTimeout(
-            f"Dataset loading exceeded {self.timeout_seconds}s timeout. "
-            "This usually indicates insufficient memory or corrupted file. "
-            "Try: (1) subsample with --max-cells, (2) use cloud mode, or "
-            "(3) increase system RAM."
-        )
-
     def _estimate_dimensions_from_file(
         self, file_path: Path
     ) -> Tuple[Optional[int], Optional[int]]:
