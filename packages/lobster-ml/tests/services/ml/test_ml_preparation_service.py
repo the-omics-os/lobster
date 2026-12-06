@@ -229,10 +229,7 @@ def test_prepare_ml_features_no_scanpy(ml_service, sample_adata):
         sample_adata, "test_modality", n_features=15, normalization="none"
     )
 
-    # scanpy picks highly variable genes by binning on mean expression, so a tie at
-    # the bin edge can add one gene: 15 requested, 16 selected for this fixture.
-    assert result_adata.shape[1] == stats["n_features_selected"]
-    assert 15 <= result_adata.shape[1] <= 16
+    assert result_adata.shape[1] == stats["n_features_selected"] == 15
     assert "processing_steps" in stats
 
 
@@ -848,3 +845,44 @@ def test_export_empty_adata(ml_service, output_dir):
 # - Edge cases (extreme values, empty data)
 # - Statelessness verification
 # - Isolated (no DataManagerV2 dependency)
+
+
+def test_prepare_ml_features_returns_exactly_the_requested_count(
+    ml_service, sample_adata
+):
+    """Highly variable gene selection keeps every gene tied at its cutoff; the
+    genes tied at the edge are trimmed by dispersion, then by name, to the count."""
+    pytest.importorskip("scanpy")
+    from lobster.testing.provenance_replay import replay_ir
+
+    result_adata, stats, ir = ml_service.prepare_ml_features(
+        sample_adata, "test_modality", n_features=15, normalization="none"
+    )
+
+    assert result_adata.shape[1] == 15
+    replayed = replay_ir(ir, adata=sample_adata.copy())["selected_feature_names"]
+    assert list(replayed) == list(result_adata.var_names)
+    assert stats["n_features_selected"] == 15
+    assert stats["n_tied_features_trimmed"] == 1
+    assert any("tied" in step for step in stats["processing_steps"])
+
+    # For this fixture scanpy flags the same genes in either order, so the trim
+    # picks the same set
+    shuffled = sample_adata[:, sample_adata.var_names[::-1]].copy()
+    again, _, _ = ml_service.prepare_ml_features(
+        shuffled, "test_modality", n_features=15, normalization="none"
+    )
+    assert set(again.var_names) == set(result_adata.var_names)
+
+
+def test_select_ml_features_returns_exactly_the_requested_count(
+    ml_service, sample_adata
+):
+    """The ML expert's prepare_ml_features tool selects through this method."""
+    pytest.importorskip("scanpy")
+    result_adata, stats, _ = ml_service.select_ml_features(
+        sample_adata, "test_modality", n_features=15
+    )
+
+    assert result_adata.shape[1] == 15
+    assert stats["n_tied_features_trimmed"] == 1
