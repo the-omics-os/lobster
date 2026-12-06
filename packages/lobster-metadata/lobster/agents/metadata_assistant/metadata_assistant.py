@@ -1801,6 +1801,46 @@ Which approach would you prefer?"""
         )
         return "\n### Quality Flag Summary\n" + lines
 
+    def _read_sra_samples(entry):
+        """Read an entry's SRA sample files.
+
+        Returns (samples, validation results, quality stats), one validation result
+        and one quality summary per file that held a table.
+        """
+        samples_all, validation_results, quality_stats_all = [], [], []
+        for ws_key in entry.workspace_metadata_keys:
+            # Only process SRA sample files (skip pub_queue_*_metadata/methods/identifiers.json)
+            if not (ws_key.startswith("sra_") and ws_key.endswith("_samples")):
+                logger.debug(f"Skipping non-SRA workspace key: {ws_key}")
+                continue
+
+            logger.debug(
+                f"Processing SRA sample file: {ws_key} for entry {entry.entry_id}"
+            )
+
+            from lobster.services.data_access.workspace_content_service import (
+                ContentType,
+            )
+
+            ws_data = workspace_service.read_content(
+                ws_key, content_type=ContentType.METADATA
+            )
+            if ws_data:
+                samples, validation_result, quality_stats = (
+                    _extract_samples_from_workspace(ws_data)
+                )
+                samples_all.extend(samples)
+                validation_results.append(validation_result)
+                quality_stats_all.append(quality_stats)
+
+                logger.debug(
+                    f"Extracted {len(samples)} valid samples from {ws_key} "
+                    f"(validation_rate: {validation_result.metadata.get('validation_rate', 0):.1f}%, "
+                    f"avg_completeness: {quality_stats.get('avg_completeness', 0):.1f}, "
+                    f"unique_individuals: {quality_stats.get('unique_individuals', 0)})"
+                )
+        return samples_all, validation_results, quality_stats_all
+
     def _process_single_entry_for_queue(
         entry, filter_criteria, min_disease_coverage, strict_disease_validation
     ):
@@ -1825,31 +1865,11 @@ Which approach would you prefer?"""
                 )
                 return [], {}, None
 
-            entry_samples = []
-            entry_validation_results = []
-            entry_quality_stats = []
-
-            for ws_key in entry.workspace_metadata_keys:
-                # Only process SRA sample files
-                if not (ws_key.startswith("sra_") and ws_key.endswith("_samples")):
-                    continue
-
-                logger.debug(f"Processing {ws_key} for entry {entry.entry_id}")
-
-                from lobster.services.data_access.workspace_content_service import (
-                    ContentType,
-                )
-
-                ws_data = workspace_service.read_content(
-                    ws_key, content_type=ContentType.METADATA
-                )
-                if ws_data:
-                    samples, validation_result, quality_stats = (
-                        _extract_samples_from_workspace(ws_data)
-                    )
-                    entry_samples.extend(samples)
-                    entry_validation_results.append(validation_result)
-                    entry_quality_stats.append(quality_stats)
+            (
+                entry_samples,
+                entry_validation_results,
+                entry_quality_stats,
+            ) = _read_sra_samples(entry)
 
             samples_extracted = sum(
                 vr.metadata.get("total_samples", 0) for vr in entry_validation_results
@@ -2321,36 +2341,11 @@ Which approach would you prefer?"""
                         f"Processing entry {entry.entry_id}: '{entry.title or 'No title'}'"
                     )
 
-                    entry_samples = []
-                    entry_validation_results = []
-                    entry_quality_stats = []
-
-                    for ws_key in entry.workspace_metadata_keys:
-                        # Only process SRA sample files (skip pub_queue_*_metadata/methods/identifiers.json)
-                        if not (
-                            ws_key.startswith("sra_") and ws_key.endswith("_samples")
-                        ):
-                            logger.debug(f"Skipping non-SRA workspace key: {ws_key}")
-                            continue
-
-                        logger.debug(
-                            f"Processing SRA sample file: {ws_key} for entry {entry.entry_id}"
-                        )
-
-                        from lobster.services.data_access.workspace_content_service import (
-                            ContentType,
-                        )
-
-                        ws_data = workspace_service.read_content(
-                            ws_key, content_type=ContentType.METADATA
-                        )
-                        if ws_data:
-                            samples, validation_result, quality_stats = (
-                                _extract_samples_from_workspace(ws_data)
-                            )
-                            entry_samples.extend(samples)
-                            entry_validation_results.append(validation_result)
-                            entry_quality_stats.append(quality_stats)
+                    (
+                        entry_samples,
+                        entry_validation_results,
+                        entry_quality_stats,
+                    ) = _read_sra_samples(entry)
 
                     # Update stats with validation info
                     samples_extracted = sum(
