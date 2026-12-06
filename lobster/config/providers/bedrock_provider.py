@@ -346,7 +346,9 @@ class BedrockProvider(ILLMProvider):
         # This catalog is also the pricing source of truth (see
         # `get_all_models_with_pricing`), so a missing profile ID can leave real
         # production calls without a pricing entry.
-        # 'us.' and 'global.' variants are priced identically.
+        # 'us.' (geo and in-region) variants cost 10% more than 'global.' ones, so a
+        # 'us.' entry carries 1.1x the rate of its 'global.' twin below. In-region IDs
+        # (no prefix) use the geo and in-region rows too.
         #
         # Keep the provider catalog's model prices aligned with current list rates.
         # A rate that is wrong in the expensive direction is not "conservative":
