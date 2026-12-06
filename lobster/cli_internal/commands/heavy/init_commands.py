@@ -1537,16 +1537,20 @@ def _ensure_provider_installed(provider_name: str) -> bool:
         console.print(h("  [green]✓[/green] {pkg} installed").format(pkg=pkg))
         return True
     else:
+        from lobster.cli_internal.commands.light.agent_commands import FAILED_INSTALLS
         from lobster.core.component_registry import get_install_command
 
         console.print(
             h("  [yellow]⚠ Could not auto-install {pkg}[/yellow]").format(pkg=pkg)
         )
-        console.print(
-            h("  [dim]Run manually: {get_install_command}[/dim]").format(
-                get_install_command=get_install_command(pkg)
+        # A recorded failure gets its command in the init summary, built for
+        # the installer that ran; a second command here could disagree.
+        if pkg not in FAILED_INSTALLS:
+            console.print(
+                h("  [dim]Run manually: {get_install_command}[/dim]").format(
+                    get_install_command=get_install_command(pkg)
+                )
             )
-        )
         return False
 
 
@@ -3905,6 +3909,8 @@ def init_impl(
                     console.print(
                         h("  • Backup: {backup_path}").format(backup_path=backup_path)
                     )
+                for line in _failed_install_lines():
+                    console.print("  " + line, markup=False, soft_wrap=True)
             except Exception as e:
                 if config_dict.get("provider") == "omics-os":
                     from lobster.config.cloud_setup import fail_cloud_setup_write
