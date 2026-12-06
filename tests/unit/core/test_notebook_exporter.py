@@ -817,6 +817,51 @@ class TestNotebookExporter:
         assert "pandas" in deps  # Should capture pandas version
         assert isinstance(deps, dict)
 
+    def test_the_dependencies_are_every_installed_distribution(
+        self, provenance_tracker, data_manager
+    ):
+        """Every installed distribution by name and version, not a chosen few."""
+        from importlib import metadata
+
+        deps = NotebookExporter(
+            provenance_tracker, data_manager
+        )._snapshot_dependencies()
+        installed = {d.metadata["Name"] for d in metadata.distributions()}
+
+        assert deps["nbformat"] == metadata.version("nbformat")
+        assert deps["lobster-ai"] == metadata.version("lobster-ai")
+        assert deps["pandas"] == metadata.version("pandas")
+        assert set(deps) - {"python"} == installed
+        assert list(deps) == [
+            "python",
+            *sorted(installed, key=lambda n: (n.lower(), n)),
+        ]
+
+    def test_an_unreadable_distribution_is_left_out_and_never_fails(
+        self, monkeypatch, provenance_tracker, data_manager
+    ):
+        from importlib import metadata
+
+        class Broken:
+            @property
+            def metadata(self):
+                raise OSError("unreadable METADATA")
+
+        class Nameless:
+            metadata = {"Name": None}
+            version = "1.0"
+
+        real = list(metadata.distributions())
+        monkeypatch.setattr(
+            metadata, "distributions", lambda: [Broken(), Nameless(), *real]
+        )
+        deps = NotebookExporter(
+            provenance_tracker, data_manager
+        )._snapshot_dependencies()
+
+        assert deps["pandas"] == metadata.version("pandas")
+        assert None not in deps
+
     def test_export_creates_directory(self, provenance_tracker, data_manager):
         """Test export creates .lobster/notebooks/ directory."""
         exporter = NotebookExporter(provenance_tracker, data_manager)
