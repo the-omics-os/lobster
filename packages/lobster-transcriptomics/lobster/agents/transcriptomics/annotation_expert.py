@@ -58,6 +58,7 @@ from lobster.core.component_registry import component_registry
 from lobster.core.export_scope import WORKSPACE_EXPORT_MESSAGE, outside_workspace
 from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE, export_refused
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.utils.cluster_keys import ClusterKeyError, resolve_cluster_key
 from lobster.services.analysis.enhanced_singlecell_service import (
     EnhancedSingleCellService,
 )
@@ -1527,7 +1528,7 @@ Use this mapping to apply consistent annotations to similar datasets."""
     @tool
     def annotate_cell_types_semantic(
         modality_name: str,
-        cluster_key: str = "leiden",
+        cluster_key: Optional[str] = None,
         k: int = 5,
         min_confidence: float = 0.5,
         validate_graph: bool = False,
@@ -1545,7 +1546,8 @@ Use this mapping to apply consistent annotations to similar datasets."""
 
         Args:
             modality_name: Name of the single-cell modality with clustering results
-            cluster_key: Column name in adata.obs containing cluster assignments
+            cluster_key: Column name in adata.obs containing cluster assignments.
+                Omit to use the column clustering wrote (leiden or louvain).
             k: Number of candidate ontology matches per cluster (default 5)
             min_confidence: Minimum similarity score threshold (0-1) for accepting a match
             validate_graph: If True, validate top matches via ontology graph traversal
@@ -1562,12 +1564,12 @@ Use this mapping to apply consistent annotations to similar datasets."""
 
             adata = data_manager.get_modality(modality_name)
 
-            # Validate cluster_key exists
-            if cluster_key not in adata.obs.columns:
-                available_cols = list(adata.obs.columns)
+            try:
+                cluster_key = resolve_cluster_key(adata, cluster_key)
+            except ClusterKeyError as error:
                 return (
-                    f"Cluster column '{cluster_key}' not found.\n\n"
-                    f"Available columns: {available_cols}\n\n"
+                    f"{error}\n\n"
+                    f"Available columns: {list(adata.obs.columns)}\n\n"
                     f"Use check_data_status() to identify the correct cluster column."
                 )
 
