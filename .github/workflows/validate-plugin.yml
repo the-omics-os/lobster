@@ -69,13 +69,21 @@ jobs:
             printf '%s\n' "$out"
             echo "::endgroup::"
             other=$(printf '%s\n' "$out" | grep '  ✗ ' | grep -v '\[Figure contract (D8)\]' || true)
+            # D8 only: a D8 ✗ line, no other ✗ line, and a summary of one failed check, so a
+            # crash (non-zero exit, no ✗ lines) is never taken for the known D8 failure.
+            d8_only=false
+            if [ -z "$other" ] \
+              && printf '%s\n' "$out" | grep -q '  ✗ \[Figure contract (D8)\]' \
+              && printf '%s\n' "$out" | grep -Eq '(^|[^0-9])1 check\(s\) failed'; then
+              d8_only=true
+            fi
             known=false
             case " $(echo $KNOWN_D8) " in *" $name "*) known=true ;; esac
             if [ "$code" -eq 0 ]; then
               if $known; then
                 echo "::warning::$name now passes validate-plugin: remove it from KNOWN_D8"
               fi
-            elif $known && [ -z "$other" ]; then
+            elif $known && $d8_only; then
               echo "::notice::$name fails only the figure contract (D8), a known failure"
             else
               echo "::error::$name fails lobster validate-plugin"
