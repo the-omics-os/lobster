@@ -325,8 +325,9 @@ def _check_agent_config_position(plugin_dir: Path) -> List[ValidationResult]:
     module, AGENT_CONFIG comes before any LangChain or LangGraph import.
 
     Neither makes discovery light today: ``entry.load()`` imports the whole
-    module an entry point names, and the ``lobster.states`` entry points load
-    each package's state module, which imports LangGraph.
+    module an entry point names, and a package's ``lobster.states`` entry
+    points load its state module, which imports LangGraph in the scaffold and
+    in the shipped packages that declare one.
     """
     results = []
     config_modules = _config_modules(plugin_dir)
