@@ -287,7 +287,7 @@ def _render(source, names, hostile):
         values.update(hostile)
         try:
             return _JINJA_ENV.from_string(source).render(**values)
-        except Exception:  # noqa: BLE001 - try the next neutral value
+        except Exception:  # noqa: BLE001  # nosec B112 # try the next neutral value
             continue
     return None
 
