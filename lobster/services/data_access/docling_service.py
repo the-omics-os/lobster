@@ -200,7 +200,7 @@ class DoclingService:
         """
         Initialize Docling with graceful degradation.
 
-        If Docling is not installed, logs a warning and sets converter to None.
+        If Docling is not installed, logs at DEBUG and sets converter to None.
         Consumers should check is_available() before using.
         """
         try:
@@ -245,7 +245,8 @@ class DoclingService:
             from lobster.core.component_registry import get_install_command
 
             cmd = get_install_command("docling")
-            logger.warning(
+            # DEBUG: a feature that needs Docling raises DoclingError with this hint when used
+            logger.debug(
                 f"Docling not installed, structure-aware extraction unavailable. "
                 f"Install with: {cmd}"
             )
@@ -1210,7 +1211,8 @@ class DoclingService:
 
     def _cache_path_for(self, source: str) -> Path:
         """Return cache file path for a source string."""
-        cache_key = hashlib.md5(source.encode()).hexdigest()
+        # A cache file name, not a security use; the digest is unchanged.
+        cache_key = hashlib.md5(source.encode(), usedforsecurity=False).hexdigest()
         return self.cache_dir / f"{cache_key}.json"
 
     def _normalize_publisher_url(self, url: str) -> str:

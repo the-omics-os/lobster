@@ -102,7 +102,8 @@ class MatrixParser:
                             else ""
                         ),
                         "url": f"https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc={gsm_id}",
-                        "download_url": f"https://ftp.ncbi.nlm.nih.gov/geo/samples/{gsm_id[:6]}nnn/{gsm_id}/suppl/",
+                        # GEO's folder: the accession with its last three digits as "nnn"
+                        "download_url": f"https://ftp.ncbi.nlm.nih.gov/geo/samples/GSM{gsm_id[3:-3]}nnn/{gsm_id}/suppl/",
                     }
 
             if multimodal_info and multimodal_info.get("is_multimodal"):
@@ -196,36 +197,36 @@ class MatrixParser:
         except Exception as e:
             reraise_inference_refusal(e)
             logger.debug(f"Single-cell download attempt failed for {gsm_id}: {e}")
-
-            is_single_cell = False
-            if gse_id in self.service.data_manager.metadata_store:
-                metadata = self.service.data_manager.metadata_store[gse_id]
-                data_type = metadata.get("data_type", "")
-                is_single_cell = "single_cell" in data_type.lower()
-
-            if not is_single_cell:
-                if gsm is not None and hasattr(gsm, "table") and gsm.table is not None:
-                    logger.info(
-                        f"Using expression table for non-single-cell sample {gsm_id}"
-                    )
-                    matrix = gsm.table
-                    return self.service._store_single_sample_as_modality(
-                        gsm_id, matrix, gsm
-                    )
-            else:
-                logger.error(
-                    f"Single-cell sample {gsm_id} failed to download 10X/H5 files. "
-                    f"Expression table (series matrix) not suitable for single-cell data. "
-                    f"Consider using SUPPLEMENTARY_FIRST or H5_FIRST strategies."
-                )
+            try:
+                return self._expression_table_fallback(gsm_id, gsm, gse_id)
+            except Exception as fallback_error:
+                reraise_inference_refusal(fallback_error)
+                logger.error(f"Error downloading sample {gsm_id}: {fallback_error}")
                 return None
 
-            logger.debug(f"No expression data found for {gsm_id}")
-            return None
+    def _expression_table_fallback(
+        self, gsm_id: str, gsm: Any, gse_id: str
+    ) -> Optional[pd.DataFrame]:
+        """A non-single-cell sample's expression table, when its files failed."""
+        is_single_cell = False
+        if gse_id in self.service.data_manager.metadata_store:
+            metadata = self.service.data_manager.metadata_store[gse_id]
+            data_type = metadata.get("data_type", "")
+            is_single_cell = "single_cell" in data_type.lower()
 
-        except Exception as e:
-            logger.error(f"Error downloading sample {gsm_id}: {e}")
+        if is_single_cell:
+            logger.error(
+                f"Single-cell sample {gsm_id} failed to download 10X/H5 files. "
+                f"Expression table (series matrix) not suitable for single-cell data. "
+                f"Consider using SUPPLEMENTARY_FIRST or H5_FIRST strategies."
+            )
             return None
+        if gsm is not None and getattr(gsm, "table", None) is not None:
+            logger.info(f"Using expression table for non-single-cell sample {gsm_id}")
+            return gsm.table
+
+        logger.debug(f"No expression data found for {gsm_id}")
+        return None
 
     def _extract_supplementary_files_from_metadata(
         self, metadata: Dict[str, Any], gsm_id: str

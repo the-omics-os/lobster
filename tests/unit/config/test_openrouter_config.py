@@ -185,7 +185,7 @@ def test_llm_factory_creates_openrouter_model(monkeypatch, reset_singletons):
     call_kwargs = mock_chat_openai.call_args.kwargs
 
     # Verify the default model for the openrouter provider
-    assert call_kwargs.get("model") == "anthropic/claude-sonnet-4-5"
+    assert call_kwargs.get("model") == "anthropic/claude-sonnet-5.5"
 
     # Verify the OpenRouter routing base URL
     assert call_kwargs.get("base_url") == "https://openrouter.ai/api/v1"

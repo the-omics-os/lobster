@@ -160,3 +160,12 @@ def test_cache_failure_truncates_long_error_messages(tmp_path):
     # Message should be truncated to 500 chars
     assert len(data["message"]) == 500
     assert data["message"] == "A" * 500
+
+
+def test_the_cache_file_name_is_the_md5_hex_of_the_source(tmp_path):
+    """usedforsecurity=False leaves the digest as it was: earlier caches still hit."""
+    service = object.__new__(DoclingService)
+    service.cache_dir = tmp_path
+    assert service._cache_path_for("https://example.com/paper.pdf") == (
+        tmp_path / "7526c1059d831a2f41f61df5610e5713.json"
+    )

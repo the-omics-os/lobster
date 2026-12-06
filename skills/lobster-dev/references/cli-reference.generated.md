@@ -12,7 +12,7 @@ Run Lobster as a machine interface for other programs (NDJSON on stdin and stdou
   - `workspace` (path, optional) - Workspace directory. Can also be set via LOBSTER_WORKSPACE env var. Default: ./.lobster_workspace
   - `session-id` (string, optional) - Session ID to continue (use 'latest' for most recent session in workspace)
   - `provider` (string, optional) - LLM provider to use (anthropic, bedrock, ollama, gemini, azure, openai, openrouter, nebius, ollama-cloud, omics-os). Overrides auto-detection.
-  - `model` (string, optional) - Model to use (e.g., claude-4-sonnet, llama3:70b-instruct, mixtral:8x7b). Overrides configuration.
+  - `model` (string, optional) - Model to use (e.g., claude-sonnet-5-5, gpt-6.2-sol, glm-5.3). Overrides configuration.
 
 ### `lobster agents info`
 
@@ -69,7 +69,7 @@ Start an interactive chat session with the multi-agent system.
   - `debug` (boolean, optional) - Enable debug mode with enhanced error reporting
   - `profile-timings` (boolean, optional) - Enable timing diagnostics for data manager operations
   - `provider` (string, optional) - LLM provider to use (anthropic, bedrock, ollama, gemini, azure, openai, openrouter, nebius, ollama-cloud, omics-os). Overrides auto-detection.
-  - `model` (string, optional) - Model to use (e.g., claude-4-sonnet, llama3:70b-instruct, mixtral:8x7b). Overrides configuration.
+  - `model` (string, optional) - Model to use (e.g., claude-sonnet-5-5, gpt-6.2-sol, glm-5.3). Overrides configuration.
   - `no-intro` (boolean, optional) - Disable the Go TUI inline intro animation (useful for automation and PTY capture).
   - `stream` (boolean, optional) - Enable real-time text streaming (default: on)
   - `ui` (string, optional) - UI mode: auto (Go TUI, then classic), go (Go TUI), classic (Rich terminal)
@@ -91,17 +91,17 @@ Start an interactive cloud chat session (lobster-cli, direct connection).
 
 ### `lobster cloud login`
 
-Authenticate the Python local gateway provider with --api-key <key>.
+Save your Omics-OS Cloud API key for Lobster: --api-key <key>.
 
   - `api-key` (string, optional) - Omics-OS API key from app.omics-os.com/account
 
 ### `lobster cloud logout`
 
-Log out of Omics-OS Cloud.
+Remove the Omics-OS Cloud key Lobster saved (not the omics-os CLI's sign-in).
 
 ### `lobster cloud projects`
 
-List your Omics-OS Cloud projects (also: omics-os lobster projects list).
+List your Omics-OS Cloud projects (also: omics-os projects list).
 
   - `json` (boolean, optional) - Output JSON
 
@@ -179,6 +179,14 @@ Test LLM provider connectivity and configuration.
   - `profile` (string, optional) - Profile to test (optional, auto-detects if not provided)
   - `agent` (string, optional) - Specific agent to test
 
+### `lobster config typed-questions`
+
+Show or set whether Lobster asks for decisions with forms in the terminal (experimental); lobster mcp always keeps them.
+
+  - `value` (string, optional) - on or off; leave it out to show the setting
+  - `global` (boolean, optional) - Set it for every workspace without its own setting
+  - `workspace` (string, optional) - Workspace path (default: current directory)
+
 ### `lobster config-test`
 
 Test API connectivity and validate configuration.
@@ -216,8 +224,6 @@ Initialize Lobster AI configuration.
   - `azure-credential` (string, optional) - Azure AI API credential (non-interactive mode)
   - `profile` (string, optional) - Agent profile (development, production, performance, max). Only for Anthropic/Bedrock providers.
   - `ncbi-key` (string, optional) - NCBI API key (optional, non-interactive mode)
-  - `cloud-key` (string, optional) - Omics-OS Cloud API key (optional, enables premium tier)
-  - `cloud-endpoint` (string, optional) - Custom cloud endpoint URL (optional)
   - `skip-ssl-test` (boolean, optional) - Skip SSL connectivity test during init
   - `ssl-verify` (boolean, optional) - Enable/disable SSL verification (non-interactive mode)
   - `ssl-cert-path` (string, optional) - Path to custom CA certificate bundle
@@ -233,6 +239,7 @@ Initialize Lobster AI configuration.
   - `name` (string, optional) - Project name (default: the folder name)
   - `provider` (string, optional) - Provider for a project made without a terminal (no key is read or saved)
   - `lamin` (boolean, optional) - Keep a LaminDB catalog (default: ask; No)
+  - `typed-questions` (boolean, optional) - Ask decisions with forms in the terminal (experimental; default: ask; Yes); lobster mcp always keeps them
 
 ### `lobster lamin init`
 

@@ -11,11 +11,11 @@ contract::
         "agents":             list[str],  # selected agent names
         "preset":             str | None,  # set by init: --preset, kept as picked
         "ncbi_key":           str,   # optional NCBI API key
-        "cloud_key":          str,   # optional Omics-OS Cloud key
         "ollama_model":       str,   # Ollama model name (empty for non-Ollama)
         "smart_standardization_enabled": bool,  # enable vector-search setup
         "smart_standardization_openai_key": str,  # OpenAI key for embeddings
         "lamin_enabled":      bool | None,  # LaminDB catalog; None: not asked
+        "typed_questions":    bool | None,  # forms for questions; None: not asked
         "cancelled":          bool,  # True when user pressed Escape / Ctrl-C
     }
 
@@ -26,6 +26,8 @@ contract::
 - ``.lobster_workspace/agent_config.json``
 - ``LOBSTER_LAMIN`` in ``.lobster_workspace/.env`` (or ``lamin_enabled`` in the
   global config) when the LaminDB question was answered
+- ``typed_questions`` in ``provider_config.json`` (or the global config) when that
+  question was answered
 
 It intentionally reuses the same helpers that ``init_impl()`` uses so that
 workspace files are byte-for-byte identical regardless of which UI path was
@@ -95,7 +97,6 @@ def apply_tui_init_result(
     profile = (result.get("profile") or "").strip()
     agents = result.get("agents") or []
     ncbi_key = (result.get("ncbi_key") or "").strip()
-    cloud_key = (result.get("cloud_key") or "").strip()
     ollama_model = (result.get("ollama_model") or "").strip()
     smart_std_enabled = bool(result.get("smart_standardization_enabled"))
     smart_std_openai_key = (
@@ -176,17 +177,13 @@ def apply_tui_init_result(
         effective_profile = "production"  # match classic init default
     if effective_profile:
         env_lines.append("\n# Agent Configuration Profile")
-        env_lines.append("# Determines which Claude models are used for analysis")
+        env_lines.append("# Shown as Mode in lobster status; it does not choose models")
         env_lines.append(f"LOBSTER_PROFILE={effective_profile}")
 
     # Optional keys
     if ncbi_key:
         env_lines.append("\n# Optional: Enhanced literature search")
         env_lines.append(f"NCBI_API_KEY={ncbi_key}")
-
-    if cloud_key:
-        env_lines.append("\n# Omics-OS Cloud configuration (enables premium tier)")
-        env_lines.append(f"LOBSTER_CLOUD_KEY={cloud_key}")
 
     if smart_std_enabled:
         embedding_key = smart_std_openai_key
@@ -218,15 +215,16 @@ def apply_tui_init_result(
         config_dict["model_id"] = model_id
     if lamin_enabled is not None:
         config_dict["lamin_enabled"] = lamin_enabled
+    if isinstance(result.get("typed_questions"), bool):
+        config_dict["typed_questions"] = result["typed_questions"]
 
     # ------------------------------------------------------------------
     # Write files
     # ------------------------------------------------------------------
-    workspace_path.mkdir(parents=True, exist_ok=True)
-
     if global_config:
         _write_global(config_dict, env_lines)
     else:
+        workspace_path.mkdir(parents=True, exist_ok=True)
         from lobster.cli_internal.commands.light.lamin_commands import (
             apply_init_choice,
             saved_settings,
@@ -238,7 +236,9 @@ def apply_tui_init_result(
         apply_init_choice(lamin_enabled, workspace_path, previous=previous)
 
     if agents:
-        _write_agent_config(agents, workspace_path, result.get("preset"))
+        _write_agent_config(
+            agents, workspace_path, result.get("preset"), global_config=global_config
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -269,33 +269,15 @@ def _write_provider_config(config_dict: Dict[str, Any], workspace_path: Path) ->
 
 def _write_global(config_dict: Dict[str, Any], env_lines: list[str]) -> None:
     """Write global provider config + credentials file."""
-    from lobster.cli_internal.commands.heavy.init_commands import _create_global_config
+    from lobster.cli_internal.commands.heavy.init_commands import (
+        _create_global_config,
+        _global_credentials,
+    )
 
     _create_global_config(config_dict)
     logger.info("Wrote global provider config")
 
-    # Extract credentials from env_lines and save securely
-    credentials: Dict[str, str] = {}
-    for line in env_lines:
-        if "=" in line and not line.startswith("#"):
-            key, _, value = line.partition("=")
-            key = key.strip()
-            if (
-                any(
-                    tok in key
-                    for tok in [
-                        "API_KEY",
-                        "ACCESS_KEY",
-                        "SECRET_KEY",
-                        "CLOUD_KEY",
-                        "CREDENTIAL",
-                    ]
-                )
-                # The Azure endpoint is half of the Azure credential pair.
-                or key == "AZURE_AI_ENDPOINT"
-                or key == "LOBSTER_EMBEDDING_PROVIDER"
-            ):
-                credentials[key] = value.strip()
+    credentials = _global_credentials(env_lines)
 
     if credentials:
         try:
@@ -314,12 +296,18 @@ def _write_global(config_dict: Dict[str, Any], env_lines: list[str]) -> None:
 
 
 def _write_agent_config(
-    agents: list[str], workspace_path: Path, preset: Optional[str] = None
+    agents: list[str],
+    workspace_path: Path,
+    preset: Optional[str] = None,
+    *,
+    global_config: bool = False,
 ) -> None:
     """Write .lobster_workspace/agent_config.json via the shared helper."""
     from lobster.cli_internal.commands.heavy.init_commands import _save_agent_config
 
-    _save_agent_config(agents, workspace_path, preset)
+    _save_agent_config(agents, workspace_path, preset, global_config=global_config)
+    if global_config:
+        return
     logger.info(
         "Wrote agent_config.json in %s (%d agents)", workspace_path, len(agents)
     )

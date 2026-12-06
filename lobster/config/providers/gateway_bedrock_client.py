@@ -216,21 +216,29 @@ class GatewayBedrockClient:
             operation_name=operation,
         ) from error
 
-    def _handle_error(self, status_code: int, body: str) -> None:
+    def _handle_error(self, status_code: int, body: str) -> NoReturn:
         """Raise botocore-compatible ClientError for ChatBedrockConverse error handling."""
         from botocore.exceptions import ClientError
 
         from lobster.config.cloud_setup import rejected_key_message
 
         error_map = {
+            400: (
+                "ValidationException",
+                f"Invalid request: {body}",
+            ),
             401: ("UnauthorizedAccess", rejected_key_message(self._endpoint)),
             402: (
                 "BudgetExceeded",
-                "Monthly budget exhausted. Visit https://app.omics-os.com/settings/billing",
+                "Monthly budget exhausted. Visit https://app.omics-os.com/account",
             ),
             403: (
                 "AccessDeniedException",
                 "Model not available for your tier.",
+            ),
+            404: (
+                "ResourceNotFoundException",
+                f"Not found: {body}",
             ),
             422: (
                 "ValidationException",
@@ -279,6 +287,17 @@ class GatewayBedrockClient:
                 },
                 operation_name="Converse",
             )
+
+        # Callers pass every non-200 status here; none may fall through as success.
+        raise ClientError(
+            error_response={
+                "Error": {
+                    "Code": "GatewayError",
+                    "Message": f"Omics-OS Cloud gateway error ({status_code}): {body}",
+                }
+            },
+            operation_name="Converse",
+        )
 
     def converse(self, **kwargs) -> dict:
         """Send a Bedrock Converse request through the gateway.

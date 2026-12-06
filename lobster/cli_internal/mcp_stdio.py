@@ -17,13 +17,15 @@ that); the two commands share no framing.
 * A question from the engine puts the run in ``needs_decision``; the worker
   waits (no timer) until ``lobster_answer``, ``lobster_cancel`` or EOF.
 * A tool result is one text block holding a JSON object and nothing else, the
-  shape hosts unwrap into a plain value. Tool failures set ``isError`` with a
-  one-line message; protocol mistakes are JSON-RPC errors.
+  shape hosts unwrap into a plain value. Its first key, ``headline``, is one
+  line for the host to show its user (``mcp_headline``). Tool failures set
+  ``isError`` with a one-line message; protocol mistakes are JSON-RPC errors.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sys
@@ -48,6 +50,7 @@ from typing import (
 from lobster.cli_internal import mcp_contract as contract
 from lobster.cli_internal import (
     mcp_decision,
+    mcp_headline,
     mcp_inspect,
     mcp_lock,
     mcp_overview,
@@ -67,6 +70,10 @@ INTERNAL_ERROR = -32603
 # a decision the host answers with ``lobster_answer``. Without the tool every
 # question would stop the run again, so the two ship together.
 INTERACTIVE = True
+# The typed-questions setting is about forms in a terminal. An MCP host answers
+# through lobster_answer, and the plan-first turn asks with ask_user, so MCP runs
+# keep the tools whatever the setting says.
+TYPED_QUESTIONS = True
 # How long EOF waits for the active run to stop at its next graph event.
 SHUTDOWN_WAIT_S = 5.0
 # How often lobster_wait re-reads a run's status.
@@ -164,7 +171,8 @@ class RunProgress:
         try:
             fields = probe()
         except Exception:  # unknown stays absent, never invented
-            pass
+            # stdout is claimed for JSON-RPC (_claim_stdout), so this reaches stderr only.
+            logging.getLogger(__name__).debug("status probe failed", exc_info=True)
         from lobster.utils import download_activity  # heavy package: not at start
 
         download = download_activity.snapshot()
@@ -696,10 +704,8 @@ def _startup_error(
         # The engine reports some providers' missing key as a plain failure.
         message += _missing_key_fix(workspace, project_ws)
     if diagnostic.code in fixes:
-        message = f"{message}. {fixes[diagnostic.code]()}"
-        if diagnostic.code == "missing_credentials" and workspace is not None:
-            message += _login_fix(workspace)
         root = project_ws.parent if project_ws is not None else None
+        message = f"{message}. {fixes[diagnostic.code](root=root)}"
         if (
             diagnostic.code == "missing_credentials"
             and root is not None
@@ -711,18 +717,6 @@ def _startup_error(
                 "settings."
             )
     return {"code": diagnostic.code, "message": message, "retryable": False}
-
-
-def _login_fix(workspace: Path) -> str:
-    """The line to log in again when the session's provider is omics-os and a
-    saved login exists: the run just got no key from it."""
-    try:
-        provider = mcp_overview.run_settings(workspace)[0]
-    except Exception:
-        return ""
-    if provider != "omics-os" or not mcp_overview.saved_login_present():
-        return ""
-    return f" {mcp_overview.login_line()}"
 
 
 def _missing_key_fix(workspace: Path, project_ws: Optional[Path]) -> str:
@@ -739,7 +733,7 @@ def _missing_key_fix(workspace: Path, project_ws: Optional[Path]) -> str:
     found = "was" if len(names) == 1 else "were"
     return (
         f". No {' and '.join(names)} {found} found for {provider}. "
-        f"{mcp_overview.key_fix(names)}"
+        f"{mcp_overview.key_fix(names, project_ws.parent if project_ws else None)}"
     )
 
 
@@ -1057,6 +1051,9 @@ def _forget_cancelled_turn(client: Any, stop: _Stop) -> None:
     try:
         if stop.messages_before is not None:
             client.messages = client.messages[: stop.messages_before]
+        # The forgotten question may have carried the session context.
+        if hasattr(client, "_session_context_hash"):
+            client._session_context_hash = None
         client.graph.update_state(
             _thread_config(client),
             {"messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *stop.thread_before]},
@@ -1799,7 +1796,10 @@ class McpServer:
     def _reply_later(self, request_id: Any, method: str, params: Dict[str, Any]):
         if params.get("name") != "lobster_wait":
             return self._send_reply(request_id, method, params)
-        with self._watch.watching(_late_after_s(params)):
+        late_after_s = _late_after_s(params)
+        if late_after_s is None:
+            return self._send_reply(request_id, method, params)
+        with self._watch.watching(late_after_s):
             self._send_reply(request_id, method, params)
 
     def _send_reply(self, request_id: Any, method: str, params: Dict[str, Any]):
@@ -1876,8 +1876,11 @@ class McpServer:
         except ToolError as exc:
             text = _one_line(exc, limit=1000)
             return {"content": [{"type": "text", "text": text}], "isError": True}
+        if isinstance(payload, dict):  # first, so a host's preview shows it
+            payload = {"headline": mcp_headline.headline(name, payload), **payload}
         try:
-            text = json.dumps(payload, default=str, allow_nan=False)
+            # Unescaped, so a host that shows the raw text shows the glyphs.
+            text = json.dumps(payload, default=str, allow_nan=False, ensure_ascii=False)
         except ValueError:  # NaN or Infinity is not JSON
             text = "internal: the result held a number that is not valid JSON."
             return {"content": [{"type": "text", "text": text}], "isError": True}
@@ -1910,12 +1913,13 @@ class McpServer:
         project = _project_of(resolved)
         if project is not None:
             _check_in_runs(output_dir, resolved, project)
-        experts = _check_experts(args.get("experts"), project)
-        if experts is None and project is not None:
+        settings = self._settings_project(project)
+        experts = _check_experts(args.get("experts"), settings)
+        if experts is None and settings is not None:
             from lobster.core.projects import project_settings
 
-            _refuse_not_installed(project_settings(project).experts, project)
-        _refuse_without_loader(input_path, experts, project)
+            _refuse_not_installed(project_settings(settings).experts, settings)
+        _refuse_without_loader(input_path, experts, settings)
         self._refuse_if_busy()
         from lobster.core.runs import new_run_id
 
@@ -1940,7 +1944,7 @@ class McpServer:
                 channel=self._channel,
                 claim=claim,
                 experts=experts,
-                project_ws=project.workspace if project is not None else None,
+                project_ws=settings.workspace if settings is not None else None,
                 plan=plan,
             )
         )
@@ -1955,11 +1959,19 @@ class McpServer:
         }
         if experts is not None:
             started["experts"] = list(experts)
-        if project is not None:
-            note = mcp_overview.settings_note(project)
+        if settings is not None:
+            note = mcp_overview.settings_note(settings)
             if note:
                 started["project_settings_not_applied"] = note
         return started
+
+    def _settings_project(self, project: Any) -> Any:
+        """The project whose experts, provider, model and key a run uses: the
+        one its output_dir is in, else the one the server works in, which the
+        overview shows; never the global settings while that project exists."""
+        if project is not None:
+            return project
+        return mcp_overview.find_project_or_reason(self._start_folder)[0]
 
     def _new_run_folder(self) -> Path:
         """A folder that does not exist yet in the runs folder of the project
@@ -2073,6 +2085,7 @@ class McpServer:
         from lobster.core.runs import new_run_id
 
         new_id = new_run_id()
+        settings = self._settings_project(_project_of(output_dir))
         self._start(
             RunRequest(
                 new_id,
@@ -2086,7 +2099,7 @@ class McpServer:
                 restore=restore,
                 claim=claim,
                 experts=experts,
-                project_ws=_project_ws(output_dir),
+                project_ws=settings.workspace if settings is not None else None,
             )
         )
         self._active = new_id
@@ -2225,14 +2238,10 @@ class McpServer:
         return status
 
     def _lobster_wait(self, args: Dict[str, Any], request_id: Any = None):
-        """The run's status once it changes, or after ``timeout_s``."""
+        """The run's status once it settles, or after ``timeout_s`` if given."""
         run_id = _string_arg(args, "run_id")
-        timeout = args.get("timeout_s", contract.WAIT_DEFAULT_S)
-        if (
-            isinstance(timeout, bool)
-            or not isinstance(timeout, (int, float))
-            or not 0 <= timeout <= contract.WAIT_MAX_S
-        ):
+        timeout = args.get("timeout_s")
+        if timeout is not None and not _good_timeout(timeout):
             raise ToolError(
                 f"bad_argument: timeout_s must be a number from 0 to "
                 f"{contract.WAIT_MAX_S}."
@@ -2244,16 +2253,18 @@ class McpServer:
             return status
         wait = self._open_wait(run_id, request_id)
         try:
-            deadline = time.monotonic() + timeout
+            deadline = None if timeout is None else time.monotonic() + timeout
             # shortcut: the status is re-read every WAIT_STEP_S rather than the
             # worker waking the wait, so the end shows up to WAIT_STEP_S late.
             while not wait.ended.wait(
-                max(0.0, min(WAIT_STEP_S, deadline - time.monotonic()))
+                WAIT_STEP_S
+                if deadline is None
+                else max(0.0, min(WAIT_STEP_S, deadline - time.monotonic()))
             ):
                 status = self.runner.status(run_id)
                 if _settled(status):
                     return status
-                if time.monotonic() >= deadline:
+                if deadline is not None and time.monotonic() >= deadline:
                     return _still(run_id, status)
             if wait.cancelled:
                 raise _NoReply()
@@ -2402,13 +2413,18 @@ def _build_client(
     **kwargs: Any,
 ) -> Any:
     """The engine client of one run, its session in *workspace*, which
-    _prepare_session has given the run's provider file and expert list."""
+    _prepare_session has given the run's provider file and expert list. A run
+    in a project uses the project's keys, wherever the server was started."""
     from lobster.cli_internal.commands.heavy.session_infra import (
         init_client_or_raise_startup_diagnostic,
     )
 
     return init_client_or_raise_startup_diagnostic(
-        workspace=workspace, interactive=INTERACTIVE, **kwargs
+        workspace=workspace,
+        interactive=INTERACTIVE,
+        typed_questions=TYPED_QUESTIONS,
+        credentials_from=project_ws,
+        **kwargs,
     )
 
 
@@ -2685,11 +2701,6 @@ def _check_in_runs(output_dir: str, resolved: Path, project: Any) -> None:
         )
 
 
-def _project_ws(output_dir: Path) -> Optional[Path]:
-    project = _project_of(output_dir)
-    return project.workspace if project is not None else None
-
-
 def _check_project_experts(experts: Optional[Tuple[str, ...]], project: Any) -> None:
     """A run in a project may name only the experts the project has (all
     installed ones when it lists none)."""
@@ -2837,9 +2848,10 @@ def enter_start_folder(workspace: Optional[Path]) -> Path:
     current folder) the working folder, else *workspace* itself; returns the
     resolved start folder. Called once, as the server starts.
 
-    A run of this build takes its provider file and .env from the working
-    folder, so this makes ``--workspace`` and a start in a subfolder the same
-    as a start in the project folder. Values read later relative to the
+    A run of this build takes its provider file from the working folder (a run
+    in a project reads that project's .env files itself), so this makes
+    ``--workspace`` and a start in a subfolder the same as a start in the
+    project folder. Values read later relative to the
     first working folder are made absolute first."""
     from lobster.core.runtime.workspace import find_project_root
 
@@ -2856,17 +2868,23 @@ def enter_start_folder(workspace: Optional[Path]) -> Path:
     return start
 
 
-def _late_after_s(params: Dict[str, Any]) -> float:
-    """How long a lobster_wait with *params* may take before it is late."""
+def _good_timeout(timeout: Any) -> bool:
+    return (
+        not isinstance(timeout, bool)
+        and isinstance(timeout, (int, float))
+        and 0 <= timeout <= contract.WAIT_MAX_S
+    )
+
+
+def _late_after_s(params: Dict[str, Any]) -> Optional[float]:
+    """How long a lobster_wait with *params* may take before it is late; None
+    for a wait without a timer, which is never late. A bad timer is refused at
+    once, so it is late after the grace alone."""
     arguments = params.get("arguments")
     timeout = arguments.get("timeout_s") if isinstance(arguments, dict) else None
-    if (
-        isinstance(timeout, bool)
-        or not isinstance(timeout, (int, float))
-        or not 0 <= timeout <= contract.WAIT_MAX_S
-    ):
-        timeout = contract.WAIT_DEFAULT_S  # a bad one is refused at once anyway
-    return timeout + mcp_watch.GRACE_S
+    if timeout is None:
+        return None
+    return (timeout if _good_timeout(timeout) else 0) + mcp_watch.GRACE_S
 
 
 def run_mcp_stdio(

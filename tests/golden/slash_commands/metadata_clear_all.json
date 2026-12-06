@@ -54,6 +54,44 @@
     },
     {
       "payload": {
+        "level": "warning",
+        "message": "This folder is not a Lobster project; files in its metadata folder may be your own."
+      },
+      "type": "alert"
+    },
+    {
+      "payload": {
+        "content": "Files\n"
+      },
+      "type": "text"
+    },
+    {
+      "payload": {
+        "content": "- study_metadata.json\n"
+      },
+      "type": "text"
+    },
+    {
+      "payload": {
+        "level": "warning",
+        "message": "This folder is not a Lobster project; files in its exports folder may be your own."
+      },
+      "type": "alert"
+    },
+    {
+      "payload": {
+        "content": "Files\n"
+      },
+      "type": "text"
+    },
+    {
+      "payload": {
+        "content": "- analysis_summary.csv\n"
+      },
+      "type": "text"
+    },
+    {
+      "payload": {
         "content": "Operation cancelled\n"
       },
       "type": "text"

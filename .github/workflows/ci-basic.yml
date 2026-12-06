@@ -228,7 +228,7 @@ jobs:
 
     - name: Run Go tests
       working-directory: lobster-tui
-      run: go test ./internal/chat ./internal/protocol ./internal/initwizard ./internal/i18n -v
+      run: go test ./... -v
 
     - name: Build Go binary with version injection
       working-directory: lobster-tui

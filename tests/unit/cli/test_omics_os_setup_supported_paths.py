@@ -27,7 +27,7 @@ _MINOR = "{}.{}.0".format(*lobster_release()[:2])
 pytestmark = pytest.mark.no_auto_config
 KEY = "omk_local_setup_test"
 API_KEYS_URL = "https://app.omics-os.com/account"
-NPM_INSTALL = "npm install -g omics-os"
+NPM_INSTALL = "npm install -g @omics-os/cli"
 
 
 @pytest.fixture(autouse=True)
@@ -41,10 +41,6 @@ def isolated_setup(monkeypatch, tmp_path):
     from lobster.config import global_config
 
     monkeypatch.setattr(global_config, "CONFIG_DIR", tmp_path / "global-config")
-    monkeypatch.setattr(credentials, "CREDENTIALS_DIR", tmp_path / "credentials")
-    monkeypatch.setattr(
-        credentials, "CREDENTIALS_FILE", tmp_path / "credentials" / "credentials.json"
-    )
     for name in (
         "OMICS_OS_API_KEY",
         "OMICS_OS_ENDPOINT",
@@ -80,12 +76,36 @@ def invoke_init(*options):
     )
 
 
+def lobster_saved_key():
+    from lobster.config import global_config
+
+    return global_config.get_global_credentials_path()
+
+
 def assert_supported_guidance(output):
     output = " ".join(output.split())  # Rich wraps lines at the console width
     assert "app.omics-os.com" in output
     assert NPM_INSTALL in output
     assert "omics-os login --device" in output
     assert "@omicsos/lobster" not in output
+
+
+def test_shipped_hints_name_the_omics_os_cli_only():
+    # Every h() literal is a key of this catalog, so it covers the code strings too.
+    import lobster.i18n as i18n
+
+    phrases = json.loads(
+        (Path(i18n.__file__).parent / "phrases.zh.json").read_text(encoding="utf-8")
+    )
+    text = "\n".join([*phrases, *phrases.values()])
+    assert "omics-os files download {sid} <path>" in text
+    for stale in (
+        "@omicsos/lobster",
+        "lobster-cli cloud",
+        "lobster cloud files download",
+        "settings/billing",
+    ):
+        assert stale not in text
 
 
 def assert_cloud_config(tmp_path, expected_key):
@@ -100,7 +120,7 @@ def assert_cloud_config(tmp_path, expected_key):
     assert KEY not in str(config)
 
 
-@pytest.mark.parametrize("route", ["explicit", "environment", "saved-profile"])
+@pytest.mark.parametrize("route", ["explicit", "environment", "saved-by-login"])
 def test_machine_cloud_setup_saves_actual_provider_without_prompts(
     route, monkeypatch, tmp_path, forbid_interactive_and_install
 ):
@@ -110,18 +130,32 @@ def test_machine_cloud_setup_saves_actual_provider_without_prompts(
         options = ["--use-omics-os"]
         if route == "environment":
             monkeypatch.setenv("OMICS_OS_API_KEY", KEY)
-        else:
-            credentials.save_credentials(
-                {
-                    "auth_mode": "api_key",
-                    "api_key": KEY,
-                    "endpoint": "https://app.omics-os.com",
-                }
-            )
+        else:  # what lobster cloud login --api-key saves
+            from lobster.config import global_config
+
+            global_config.save_global_credentials({"OMICS_OS_API_KEY": KEY})
     result = invoke_init(*options)
     assert result.exit_code == 0, result.output
     assert_cloud_config(tmp_path, KEY)
     assert KEY not in result.output
+
+
+def test_machine_cloud_setup_does_not_take_the_omics_os_cli_sign_in(
+    monkeypatch, tmp_path, forbid_interactive_and_install
+):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    sign_in = tmp_path / "home" / ".config" / "omics-os" / "credentials.json"
+    sign_in.parent.mkdir(parents=True)
+    sign_in.write_text(json.dumps({"auth_mode": "api_key", "api_key": KEY}))
+    before = sign_in.read_bytes()
+    study = tmp_path / "study"  # init refuses a folder that holds the home
+    study.mkdir()
+    monkeypatch.chdir(study)
+    result = invoke_init("--use-omics-os")
+    assert result.exit_code != 0
+    assert "--omics-os-key" in result.output
+    assert not (study / ".env").exists()
+    assert sign_in.read_bytes() == before
 
 
 @pytest.mark.parametrize("key", [None, "", "   "])
@@ -214,7 +248,7 @@ def test_python_login_without_key_only_redirects_without_browser_or_listener(
     assert result.exit_code != 0
     assert_supported_guidance(result.output)
     assert "--api-key" in result.output
-    assert not credentials.CREDENTIALS_FILE.exists()
+    assert not lobster_saved_key().exists()
 
 
 def test_init_login_helper_returns_false_with_supported_guidance_only(
@@ -230,7 +264,7 @@ def test_init_login_helper_returns_false_with_supported_guidance_only(
     monkeypatch.setattr(http.server, "HTTPServer", forbidden)
     assert cloud_commands.attempt_login_for_init() is False
     assert_supported_guidance(capsys.readouterr().out)
-    assert not credentials.CREDENTIALS_FILE.exists()
+    assert not lobster_saved_key().exists()
 
 
 def test_provider_help_explains_supported_local_and_device_paths():
@@ -249,19 +283,14 @@ def test_provider_missing_key_error_does_not_offer_bare_browser_login():
     assert "OMICS_OS_API_KEY" in str(error.value)
 
 
-def test_manual_api_key_login_preserves_v2_profiles_and_uses_allowed_endpoint(
-    monkeypatch,
+def test_manual_api_key_login_saves_lobsters_key_and_leaves_the_cli_sign_in(
+    monkeypatch, tmp_path
 ):
-    credentials.save_credentials(
-        {
-            "version": 2,
-            "active_profile": "default",
-            "profiles": {
-                "default": {"auth_mode": "api_key", "api_key": "omk_old"},
-                "other": {"auth_mode": "api_key", "api_key": "omk_sibling"},
-            },
-        }
-    )
+    monkeypatch.setenv("HOME", str(tmp_path))
+    sign_in = tmp_path / ".config" / "omics-os" / "credentials.json"
+    sign_in.parent.mkdir(parents=True)
+    sign_in.write_text(json.dumps({"auth_mode": "api_key", "api_key": "omk_cli"}))
+    before = sign_in.read_bytes()
     requests = []
     real_client = httpx.Client
 
@@ -281,9 +310,8 @@ def test_manual_api_key_login_preserves_v2_profiles_and_uses_allowed_endpoint(
     assert len(requests) == 1
     assert str(requests[0].url) == "https://app.omics-os.com/api/v1/gateway/usage"
     assert requests[0].headers["Authorization"] == f"Bearer {KEY}"
-    raw = credentials.load_credentials()
-    assert raw["profiles"]["default"]["api_key"] == KEY
-    assert raw["profiles"]["other"]["api_key"] == "omk_sibling"
+    assert f"OMICS_OS_API_KEY={KEY}" in lobster_saved_key().read_text().splitlines()
+    assert sign_in.read_bytes() == before
     assert KEY not in result.output
 
 
@@ -297,7 +325,7 @@ def test_manual_api_key_login_refuses_untrusted_endpoint_before_http(monkeypatch
     result = CliRunner().invoke(cloud_commands.cloud_app, ["login", "--api-key", KEY])
     assert result.exit_code != 0
     assert "allowlist" in result.output
-    assert not credentials.CREDENTIALS_FILE.exists()
+    assert not lobster_saved_key().exists()
 
 
 def init_kwargs():
@@ -638,7 +666,10 @@ def test_python_cloud_login_help_describes_supported_paths_not_automatic_oauth()
     result = CliRunner().invoke(app, ["cloud", "login", "--help"])
     assert result.exit_code == 0
     output = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", result.output)
-    assert_supported_guidance(output)
+    output = " ".join(output.split())
+    assert "app.omics-os.com/account" in output
+    assert "credentials.env" in output
+    assert "omics-os CLI" in output  # whose sign-in stays its own
     assert "opens a browser for OAuth" not in output
 
 
@@ -869,9 +900,11 @@ def test_classic_cancel_on_the_question_returns_to_the_providers(
     assert saved_provider(tmp_path) == "anthropic"
 
 
-@pytest.mark.parametrize("abort", [EOFError(), KeyboardInterrupt()])
-def test_classic_end_of_input_at_the_providers_cancels(monkeypatch, capsys, abort):
-    _, out = run_classic(monkeypatch, capsys, ["1", abort], exit_code=1)
+@pytest.mark.parametrize("abort,code", [(EOFError(), 1), (KeyboardInterrupt(), 130)])
+def test_classic_end_of_input_at_the_providers_cancels(
+    monkeypatch, capsys, abort, code
+):
+    _, out = run_classic(monkeypatch, capsys, ["1", abort], exit_code=code)
 
     assert "Configuration cancelled" in out
     assert "Configuration failed" not in out
@@ -1002,9 +1035,9 @@ def test_classic_no_runs_through_the_real_prompts(
 def test_classic_yes_runs_through_the_real_prompts(
     monkeypatch, capsys, tmp_path, opened
 ):
-    # language, Omics-OS, Yes, the key, no NCBI key, no catalog
+    # language, Omics-OS, Yes, the key, no NCBI key, typed questions, no catalog
     code, out = run_classic_for_real(
-        monkeypatch, capsys, ["1", "1", "1", KEY, "n", "n"]
+        monkeypatch, capsys, ["1", "1", "1", KEY, "n", "y", "n"]
     )
 
     assert code == 0, out
@@ -1042,7 +1075,6 @@ def test_classic_prompts_pass_only_what_the_prompt_takes():
 
 @pytest.mark.parametrize("display", [None, "DISPLAY", "WAYLAND_DISPLAY"])
 def test_access_request_starts_no_console_browser_on_linux(monkeypatch, display):
-    import subprocess
     import webbrowser
 
     from lobster.config.cloud_setup import request_access
@@ -1051,10 +1083,12 @@ def test_access_request_starts_no_console_browser_on_linux(monkeypatch, display)
         raise AssertionError("webbrowser may pick a console browser on Linux")
 
     started = []
+    devnull = object()
     monkeypatch.setattr(webbrowser, "open", forbidden)
     monkeypatch.setattr(
-        subprocess, "Popen", lambda argv, **kw: started.append((argv, kw))
+        "subprocess.Popen", lambda argv, **kw: started.append((argv, kw))
     )
+    monkeypatch.setattr("subprocess.DEVNULL", devnull)
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.delenv("DISPLAY", raising=False)
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
@@ -1075,7 +1109,7 @@ def test_access_request_starts_no_console_browser_on_linux(monkeypatch, display)
     [(argv, kw)] = started
     assert argv == ["xdg-open", ACCESS_URL]
     # Detached from the wizard's terminal, so no browser can read or draw on it.
-    assert kw["stdin"] is kw["stdout"] is kw["stderr"] is subprocess.DEVNULL
+    assert kw["stdin"] is kw["stdout"] is kw["stderr"] is devnull
     assert kw["start_new_session"] is True
 
 

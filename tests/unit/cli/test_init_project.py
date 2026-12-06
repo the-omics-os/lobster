@@ -15,7 +15,7 @@ KEY = "sk-ant-synthetic-test-key"  # nosec B105 - synthetic value
 
 @pytest.fixture
 def dirs(monkeypatch, tmp_path):
-    from lobster.config import credentials, global_config
+    from lobster.config import global_config
 
     home = tmp_path / "home"
     home.mkdir()
@@ -24,10 +24,6 @@ def dirs(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.chdir(work)
     monkeypatch.setattr(global_config, "CONFIG_DIR", tmp_path / "global")
-    monkeypatch.setattr(credentials, "CREDENTIALS_DIR", tmp_path / "creds")
-    monkeypatch.setattr(
-        credentials, "CREDENTIALS_FILE", tmp_path / "creds" / "credentials.json"
-    )
     monkeypatch.setattr("lobster.core.uv_tool_env.is_uv_tool_env", lambda: False)
     monkeypatch.setattr(
         "lobster.cli_internal.provider_hint.lobster_path", lambda: LOBSTER
@@ -41,6 +37,14 @@ def dirs(monkeypatch, tmp_path):
         "LOBSTER_WORKSPACE",
     ):
         monkeypatch.delenv(name, raising=False)
+    # Every provider's key variables, from the list the no-setup refusal reads:
+    # a key in the developer's shell must not change what these tests see.
+    from lobster.cli_internal.provider_hint import key_variables
+    from lobster.config.constants import VALID_PROVIDERS
+
+    for provider in VALID_PROVIDERS:
+        for name in key_variables(provider):
+            monkeypatch.delenv(name, raising=False)
     return work
 
 
@@ -162,6 +166,32 @@ def test_init_adopts_existing_configuration_without_force(dirs):
     assert (ws / "provider_config.json").read_text() == '{"global_provider": "ollama"}'
 
 
+def test_init_says_an_existing_configuration_is_kept(dirs):
+    ws = dirs / ".lobster_workspace"
+    ws.mkdir()
+    (ws / "provider_config.json").write_text('{"global_provider": "ollama"}')
+    (dirs / ".env").write_text("X=1\n")
+    result = run_init()
+    assert result.exit_code == 0, result.output
+    text = " ".join(result.output.split())
+    assert "Configuration Already Exists" in text
+    assert "It is kept as it is. To reconfigure, use:" in text
+    assert f"Project work created at {dirs}" in text
+    assert (dirs / ".env").read_text() == "X=1\n"
+    assert (ws / "provider_config.json").read_text() == '{"global_provider": "ollama"}'
+
+
+def test_init_with_only_a_stray_env_keeps_it_and_makes_no_project(dirs):
+    (dirs / ".env").write_text("X=1\n")
+    result = run_init()
+    assert result.exit_code == 0, result.output
+    text = " ".join(result.output.split())
+    assert "It is kept as it is." in text
+    assert "Project" not in text
+    assert (dirs / ".env").read_text() == "X=1\n"
+    assert not (dirs / ".lobster_workspace").exists()
+
+
 def test_global_init_makes_no_project_and_takes_no_folder(dirs):
     result = run_init("--global")
     assert result.exit_code == 0, result.output
@@ -275,8 +305,14 @@ def _init_impl(folder, **overrides):
     return exc.value.exit_code
 
 
-def test_cancelled_wizard_prints_setup_cancelled_exits_0_and_makes_no_project(
-    dirs, monkeypatch, capsys
+# A cancel exits non-zero, so `lobster init && lobster chat` stops there: 1 for
+# esc, 130 for Ctrl-C (an interrupt), as the CLI exit-code table says.
+@pytest.mark.parametrize(
+    "result,code",
+    [({"cancelled": True}, 1), ({"cancelled": True, "interrupted": True}, 130)],
+)
+def test_cancelled_wizard_prints_setup_cancelled_exits_non_zero_and_makes_no_project(
+    dirs, monkeypatch, capsys, result, code
 ):
     from rich.console import Console
 
@@ -284,8 +320,8 @@ def test_cancelled_wizard_prints_setup_cancelled_exits_0_and_makes_no_project(
 
     console = Console(width=200, record=True)
     monkeypatch.setattr(init_commands, "console", console)
-    _wizard(monkeypatch, {"cancelled": True})
-    assert _init_impl(dirs / "study") == 0
+    _wizard(monkeypatch, result)
+    assert _init_impl(dirs / "study") == code
     assert "Setup cancelled." in console.export_text()
     assert not (dirs / "study" / ".lobster_workspace" / "project.json").exists()
     assert not (dirs / "study" / ".env").exists()
@@ -371,7 +407,7 @@ def test_the_nested_refusal_names_the_way_out(dirs):
     assert f"lobster projects delete {dirs}" in result.output.replace("\n", "")
 
 
-@pytest.mark.parametrize("bad", ["a\x1b[31mb", "a‮b", "a​b"])
+@pytest.mark.parametrize("bad", ["a\x1b[31mb", "a\u202eb", "a\u200bb"])
 def test_init_refuses_names_with_control_or_invisible_characters(dirs, bad):
     result = run_init(str(dirs / "study"), "--name", bad)
     assert result.exit_code == 2, result.output
@@ -380,13 +416,13 @@ def test_init_refuses_names_with_control_or_invisible_characters(dirs, bad):
 
 def test_a_cancelled_wizard_removes_what_this_call_made(dirs, monkeypatch):
     _wizard(monkeypatch, {"cancelled": True})
-    assert _init_impl(dirs / "new" / "study") == 0
+    assert _init_impl(dirs / "new" / "study") == 1
     assert not (dirs / "new" / "study").exists()
     assert (dirs / "new").is_dir() or not (dirs / "new").exists()
     existing = dirs / "kept"
     existing.mkdir()
     (existing / "mine.txt").write_text("x")
-    assert _init_impl(existing) == 0
+    assert _init_impl(existing) == 1
     assert (existing / "mine.txt").read_text() == "x"
     assert not (existing / ".lobster_workspace").exists()
 
@@ -396,7 +432,7 @@ def test_a_cancelled_wizard_leaves_an_existing_workspace_alone(dirs, monkeypatch
     (legacy / ".lobster_workspace" / "data").mkdir(parents=True)
     (legacy / ".lobster_workspace" / "data" / "a.csv").write_text("1")
     _wizard(monkeypatch, {"cancelled": True})
-    assert _init_impl(legacy) == 0
+    assert _init_impl(legacy) == 1
     assert (legacy / ".lobster_workspace" / "data" / "a.csv").read_text() == "1"
 
 
@@ -516,7 +552,11 @@ def test_no_setup_refuses_with_a_code_and_changes_nothing(dirs):
     assert text.startswith("✗ no_provider_setup:")
     assert f"In a terminal: {LOBSTER} init {dirs / 'study'}" in text
     assert f"{LOBSTER} init --help" in text and "--global" not in text
-    assert "--provider" not in text
+    assert (
+        f"Without a terminal: {LOBSTER} init {dirs / 'study'} --provider <provider>"
+        in text
+    )
+    assert f"in {dirs / 'study' / '.env'} as NAME=<the key>" in text
 
 
 def test_the_refusal_names_the_providers_whose_key_is_in_the_shell(dirs, monkeypatch):
@@ -895,13 +935,12 @@ def test_a_rerun_does_not_say_a_setting_is_not_set_and_from_this_project(
         ("--ncbi-key", "K"),
         ("--profile", "development"),
         ("--ollama-model", "llama"),
-        ("--cloud-endpoint", "https://x.example"),
         ("--install-docling",),
         ("--install-vector-search",),
         ("--agents-description", "an agent"),
         ("--no-ssl-verify",),
         ("--ssl-verify",),
-        ("--ssl-cert-path", "/tmp/ca.pem"),
+        ("--ssl-cert-path", "ca.pem"),
         ("--skip-ssl-test",),
     ],
 )
@@ -913,6 +952,25 @@ def test_an_option_the_key_free_path_cannot_apply_is_refused(dirs, installed, ex
     text = " ".join(result.output.split())
     assert extra[0] in text and "needs a terminal; nothing was changed" in text
     assert sorted(p.name for p in dirs.iterdir()) == before
+
+
+def test_the_key_free_path_ignores_a_legacy_cloud_key(dirs, installed):
+    global_setup()
+    result = run_plain(
+        str(dirs / "study"),
+        "--provider",
+        "openai",
+        "--cloud-key",
+        "legacy_cloud_key",
+        "--cloud-endpoint",
+        "https://x.example",
+    )
+    assert result.exit_code == 0, result.output
+    text = " ".join(result.output.split())
+    assert "--cloud-key is no longer used" in text
+    assert "--cloud-endpoint is no longer used" in text
+    saved = "".join(p.read_text() for p in (dirs / "study").rglob("*") if p.is_file())
+    assert "legacy_cloud_key" not in saved and "x.example" not in saved
 
 
 def test_a_provider_without_a_model_setting_refuses_a_model_before_writing(dirs):
@@ -1134,6 +1192,26 @@ def test_the_catalog_flag_alone_changes_an_existing_project(
     assert _lamin_setting(study) == "1"
 
 
+def _typed_setting(folder):
+    from lobster.config.workspace_config import WorkspaceProviderConfig
+
+    return WorkspaceProviderConfig.load(folder / ".lobster_workspace").typed_questions
+
+
+def test_the_typed_questions_flags_work_without_a_terminal(dirs, installed):
+    global_setup()
+    study = dirs / "study"
+    result = run_plain(str(study), "--no-typed-questions")
+    assert result.exit_code == 0, result.output
+    text = " ".join(result.output.split())
+    assert "typed questions: off (set for this project)" in text
+    assert _typed_setting(study) is False
+    result = run_plain(str(study), "--typed-questions")  # alone, on the project
+    assert result.exit_code == 0, result.output
+    assert "Nothing was changed" not in result.output
+    assert _typed_setting(study) is True
+
+
 @pytest.mark.parametrize("existing", [False, True])
 def test_a_failed_catalog_write_gives_the_folder_back(
     dirs, installed, monkeypatch, existing
@@ -1313,3 +1391,20 @@ def test_a_preset_whose_experts_are_all_installed_is_kept_as_the_preset(
     assert f"{len(names)} of {len(names)} experts set" in " ".join(
         result.output.split()
     )
+
+
+def test_a_cancelled_questionary_wizard_exits_130(dirs, monkeypatch):
+    """questionary returns no answer only for Ctrl-C, so its cancel is an interrupt."""
+    from lobster.cli_internal.commands.heavy import init_commands
+
+    monkeypatch.setattr(
+        "sys.stdin", type("FakeTTY", (), {"isatty": lambda self: True})()
+    )
+    monkeypatch.setattr("lobster.ui.bridge.binary_finder.find_tui_binary", lambda: None)
+    monkeypatch.setattr(init_commands, "_ask_language", lambda **k: None)
+    monkeypatch.setattr(
+        "lobster.ui.bridge.questionary_fallback.run_questionary_init",
+        lambda *a, **k: {"cancelled": True},
+    )
+    assert _init_impl(dirs / "study", ui_mode="auto") == 130
+    assert not (dirs / "study" / ".lobster_workspace" / "project.json").exists()

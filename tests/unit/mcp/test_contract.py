@@ -12,7 +12,7 @@ import ast
 import json
 import queue
 import re
-import subprocess
+import subprocess  # nosec B404 # the test runs a child process
 import sys
 import threading
 import time
@@ -42,7 +42,7 @@ class Host:
     """A minimal MCP client: newline-delimited JSON-RPC over the child's pipes."""
 
     def __init__(self, argv=(sys.executable, "-c", _SERVER)):
-        self.proc = subprocess.Popen(
+        self.proc = subprocess.Popen(  # nosec B603 # fixed argv from the test, no shell
             list(argv),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -151,7 +151,14 @@ def test_initialize_list_and_fake_run_over_the_pipe(host, tmp_path):
         "lobster_docs",
     ]
     for tool in tools:
-        assert set(tool) == {"name", "description", "inputSchema", "annotations"}
+        assert set(tool) == {
+            "name",
+            "title",
+            "description",
+            "inputSchema",
+            "annotations",
+        }
+        assert tool["title"] == "Lobster: " + tool["name"].removeprefix("lobster_")
         assert tool["inputSchema"]["type"] == "object"
     by = {t["name"]: t for t in tools}
     # By design: run is not claimed non-destructive.
@@ -337,12 +344,14 @@ def test_descriptions_are_the_skill_contract():
         "lobster_status",
         "decision_id",
         "request_version",
-        "source human if the user gave the answer in this conversation",
-        "source model if you decided",
-        "ask them",
+        mcp_contract.ASK_THE_USER,
         "result.json",
     ):
         assert needle in answer
+    # The model decides only when the user said so; otherwise it asks the user.
+    assert "Show the question to the user" in mcp_contract.ASK_THE_USER
+    assert "only when the user told you to decide" in mcp_contract.ASK_THE_USER
+    assert "source model if you decided" not in json.dumps(mcp_contract.list_tools())
     for name in ("lobster_run", "lobster_status"):
         assert mcp_contract.DECISIONS in by_name[name]["description"]
     assert "needs_decision" in by_name["lobster_status"]["description"]
@@ -604,6 +613,15 @@ def test_instructions_are_sentences_of_the_connector_description():
     assert "lobster_continue" in connector and "lobster_inspect" in connector
 
 
+def test_instructions_are_unchanged_since_1_3_2_headline():
+    """A host sends INSTRUCTIONS with every prompt: a change costs every
+    session's prompt cache, so it changes only on purpose, with this hash."""
+    import hashlib
+
+    digest = hashlib.sha256(mcp_contract.INSTRUCTIONS.encode()).hexdigest()
+    assert digest == "06ded60a0af1ca5ebbba4194f3d8ddffe0fddd3858f1b42b38a92666286e5ce3"
+
+
 def test_lobster_mcp_stdio_command_answers_initialize():
     """The real CLI entry: nothing but JSON-RPC on stdout, well inside 60 s."""
     host = Host((sys.executable, "-m", "lobster", "mcp", "--stdio"))
@@ -633,7 +651,7 @@ def test_lobster_mcp_stdio_command_answers_initialize():
 
 
 def test_lobster_mcp_without_stdio_exits_non_zero():
-    result = subprocess.run(
+    result = subprocess.run(  # nosec B603 # fixed argv from the test, no shell
         [sys.executable, "-m", "lobster", "mcp"],
         capture_output=True,
         text=True,
@@ -649,3 +667,27 @@ def test_mcp_without_stdio_exits_non_zero():
     app.command(name="noop")(lambda: None)  # keep "mcp" a named subcommand
     result = CliRunner().invoke(app, ["mcp"])
     assert result.exit_code != 0
+
+
+_PROBE_LOG = (
+    "import logging, sys\n"
+    # A handler on the real stdout, set up before the claim: the worst case.
+    "logging.basicConfig(level=logging.DEBUG, stream=sys.stdout)\n"
+    "from lobster.cli_internal import mcp_stdio\n"
+    "from lobster.cli_internal.agent_stdio import _claim_stdout\n"
+    "out = _claim_stdout()\n"
+    "progress = mcp_stdio.RunProgress()\n"
+    "progress.begin(lambda: 1 / 0)\n"
+    "assert progress.snapshot()['phase'] == 'running'\n"
+    "out.write('{\"jsonrpc\": \"2.0\", \"id\": 1, \"result\": {}}\\n')\n"
+)
+
+
+def test_a_failed_status_probe_is_logged_on_stderr_never_on_stdout():
+    host = Host(argv=(sys.executable, "-c", _PROBE_LOG))
+    assert host.read() == {"jsonrpc": "2.0", "id": 1, "result": {}}
+    code, err = host.close()
+    assert code == 0, err
+    assert "status probe failed" in err and "ZeroDivisionError" in err
+    with pytest.raises(queue.Empty):  # stdout carried the protocol line only
+        host._lines.get(timeout=2)

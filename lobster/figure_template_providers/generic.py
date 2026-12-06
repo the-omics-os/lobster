@@ -1,7 +1,12 @@
 """Generic descriptive charts. Imports stay lazy for on-demand discovery."""
 
 from lobster.figure_templates import figure_template
-from lobster.figure_templates._style import HOUSE_COLORS
+from lobster.figure_templates._style import (
+    DIVERGING,
+    HOUSE_COLORS,
+    SEQUENTIAL_EXPRESSION,
+    value_scale,
+)
 
 TEMPLATE_MANIFEST = [
     {"name": f"generic.{name}", "version": "1", "purpose": purpose, "callable": name}
@@ -28,6 +33,21 @@ def _xy(kind, data, x, y, color, id_col, entity_kind, title, **kwargs):
                 "Entity IDs must be present and unique; row positions are not IDs"
             )
         table[id_col] = table[id_col].astype(str)
+    if color is not None and color in table.columns:
+        if kind == "line" or table[color].dtype.kind not in "iufc":
+            # px pins every trace to circle/solid; mapping the same column makes
+            # it cycle the template's symbols and dashes in step with the colours.
+            # px.line draws one line per colour value, numeric ones included.
+            if kind == "scatter":
+                kwargs["symbol"] = color
+            elif kind == "line":
+                kwargs["line_dash"] = color
+        else:
+            # Continuous colour on marks: grey start, or diverging when signed
+            scale, limit = value_scale(table[color], unsigned=SEQUENTIAL_EXPRESSION)
+            kwargs["color_continuous_scale"] = scale
+            if limit:
+                kwargs.update(range_color=[-limit, limit], color_continuous_midpoint=0)
     figure = getattr(px, kind)(
         table,
         x=x,
@@ -116,9 +136,7 @@ def box(data, *, x, y, color=None, points=False, title="Box distributions"):
 
 
 @figure_template("generic.heatmap")
-def heatmap(
-    data, *, x_labels=None, y_labels=None, colorscale="Viridis", title="Heatmap"
-):
+def heatmap(data, *, x_labels=None, y_labels=None, colorscale=None, title="Heatmap"):
     import numpy as np
     import plotly.graph_objects as go
 
@@ -129,10 +147,15 @@ def heatmap(
         raise ValueError("x_labels do not match matrix columns")
     if y_labels is not None and len(y_labels) != matrix.shape[0]:
         raise ValueError("y_labels do not match matrix rows")
+    scale = {"colorscale": colorscale}
+    if colorscale is None and matrix.dtype.kind in "fiu":
+        # A signed matrix diverges around 0 over a symmetric range.
+        chosen, limit = value_scale(matrix)
+        scale = {"colorscale": chosen}
+        if limit:
+            scale.update(zmid=0, zmin=-limit, zmax=limit)
     figure = go.Figure(
-        go.Heatmap(
-            z=matrix, x=x_labels, y=y_labels, colorscale=colorscale, uid="matrix:values"
-        )
+        go.Heatmap(z=matrix, x=x_labels, y=y_labels, uid="matrix:values", **scale)
     )
     figure.update_layout(title=title)
     return figure
@@ -157,10 +180,10 @@ def correlation(data, *, columns=None, method="pearson", title="Correlation"):
             z=corr.to_numpy(),
             x=corr.columns.tolist(),
             y=corr.index.tolist(),
+            zmid=0,
             zmin=-1,
             zmax=1,
-            colorscale="RdBu",
-            reversescale=True,
+            colorscale=DIVERGING,
             uid="matrix:correlation",
         )
     )

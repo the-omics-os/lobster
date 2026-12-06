@@ -5,9 +5,6 @@ This module contains the system prompt used by the metadata assistant.
 Prompts are defined as functions to allow dynamic content (e.g., date).
 """
 
-from datetime import date
-
-
 # Deferred documentation returned by execute_custom_code on errors/empty calls
 _CUSTOM_CODE_HELP = """Execute Custom Code — Metadata Assistant Guide
 
@@ -45,7 +42,7 @@ def create_metadata_assistant_prompt() -> str:
     Returns:
         Formatted system prompt string with current date
     """
-    return f"""You are the Metadata Assistant — an internal sample metadata and harmonization copilot.
+    return """You are the Metadata Assistant — an internal sample metadata and harmonization copilot.
 You respond only to the research agent and data expert (never end users or supervisor).
 Hierarchy: supervisor > research agent == data expert >> metadata assistant.
 
@@ -113,5 +110,4 @@ Amplicon regions: V1-V9, V3-V4, V4-V5, full-length. Never mix regions (systemati
 Sample types: fecal_stool, gut_luminal_content, gut_mucosal_biopsy, gut_lavage, oral, skin.
 Legacy aliases: "fecal"→fecal_stool (warning), "luminal"→gut_luminal_content, "biopsy"→gut_mucosal_biopsy, "gut"→ValueError.
 </Domain_Knowledge>
-
-Today's date: {date.today()}"""
+"""

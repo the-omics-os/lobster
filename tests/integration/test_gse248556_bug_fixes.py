@@ -562,13 +562,13 @@ class TestIndividualBugFixes:
         # Verify sanitization
         assert isinstance(adata_loaded.uns["bool_value"], str)
         assert adata_loaded.uns["bool_value"] == "True"
-        assert adata_loaded.uns["none_value"] == ""
+        assert adata_loaded.uns["none_value"] is None
         assert isinstance(adata_loaded.uns["nested"]["enabled"], str)
-        assert adata_loaded.uns["nested"]["param"] == ""
+        assert adata_loaded.uns["nested"]["param"] is None
 
         print("✓ Bug #3 H5AD sanitization verified")
         print(f"  - Boolean → string: {adata_loaded.uns['bool_value']}")
-        print(f"  - None → empty string: '{adata_loaded.uns['none_value']}'")
+        print(f"  - None kept: {adata_loaded.uns['none_value']!r}")
         print(f"  - Nested sanitization successful")
 
 

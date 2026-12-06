@@ -58,7 +58,11 @@ from lobster.config.inference_runtime import capture_inference_binding
 from lobster.config.llm_factory import create_llm
 from lobster.config.settings import get_settings
 from lobster.core.exceptions import HdfReadRefusal, reraise_inference_refusal
-from lobster.core.runtime.data_manager import DataManagerV2
+
+# A queue write refused in the managed figure folder (fixed reason and message)
+from lobster.core.figures.errors import ManagedPathError
+from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
+from lobster.core.runtime.data_manager import DataManagerV2, RecordedInputError
 from lobster.core.runtime.workspace import WORKSPACE_FOLDER_NAME
 from lobster.core.schemas.download_queue import DownloadStatus, ValidationStatus
 
@@ -66,6 +70,9 @@ from lobster.core.schemas.download_queue import DownloadStatus, ValidationStatus
 from lobster.services.data_access.geo.import_requirements import (
     ImportRequirement,
     ImportRequirementNotMet,
+)
+from lobster.services.data_management.modality_management_service import (
+    catalog_line as _catalog_line,
 )
 from lobster.services.execution.registry import (
     SDKDelegationError,
@@ -78,10 +85,6 @@ from lobster.tools.download_orchestrator import DownloadOrchestrator
 from lobster.tools.filesystem_tools import create_filesystem_tools
 from lobster.tools.workspace_tool import create_list_modalities_tool
 from lobster.utils.logger import get_logger
-
-# A queue write refused in the managed figure folder (fixed reason and message)
-from lobster.core.figures.errors import ManagedPathError
-from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
 
 logger = get_logger(__name__)
 
@@ -715,6 +718,50 @@ You can now analyze this dataset using the appropriate analysis tools.
     remove_modality.tags = ["UTILITY"]
 
     @tool
+    def save_modality(modality_name: str, filename: str) -> str:
+        """
+        Save a loaded modality as an .h5ad file under the name the user asks for.
+
+        Use this for every named save ("save it as X", "keep a copy as Y"), never
+        shell or custom code: only this save is recorded in the workspace's LaminDB
+        catalog when it is on, and saving again under the same name adds a version
+        there and keeps the earlier one.
+
+        Args:
+            modality_name: Name of the loaded modality to save
+            filename: File name in the workspace's data folder, e.g.
+                "pbmc_clustered.h5ad" (".h5ad" is added when missing)
+
+        Returns:
+            str: Where the file was written and whether the catalog recorded it
+        """
+        try:
+            path, stats, ir = modality_service.save_modality(modality_name, filename)
+
+            data_manager.log_tool_usage(
+                tool_name="save_modality",
+                parameters={"modality_name": modality_name, "filename": filename},
+                agent=agent_name,
+                description=f"Saved modality {modality_name} as {filename}: {stats['shape']['n_obs']} obs x {stats['shape']['n_vars']} vars",
+                ir=ir,
+            )
+
+            response = f"## Saved Modality: {modality_name}\n\n"
+            response += f"**File**: {path}\n"
+            response += f"**Shape**: {stats['shape']['n_obs']} obs × {stats['shape']['n_vars']} vars\n"
+            response += _catalog_line(stats["catalog"]) + "\n"
+            return response
+
+        except RecordedInputError as e:
+            return f"Not saved: {e}"
+        except Exception as e:
+            logger.error(f"Error saving modality {modality_name}: {e}")
+            return f"Error saving modality: {str(e)}"
+
+    save_modality.metadata = {"categories": ["UTILITY"], "provenance": False}
+    save_modality.tags = ["UTILITY"]
+
+    @tool
     def validate_modality_compatibility(modality_names: List[str]) -> str:
         """
         Validate compatibility between multiple modalities for integration.
@@ -832,7 +879,8 @@ You can now analyze this dataset using the appropriate analysis tools.
             response += f"**Validation**: {stats['validation_status']}\n"
             response += f"**Quality Metrics**: {stats['quality_metrics_count']} metrics calculated\n"
             response += (
-                f"\nThe modality '{modality_name}' is now available for analysis.\n"
+                f"\nThe modality '{modality_name}' is now available for analysis. "
+                "No file was saved: a named save is save_modality.\n"
             )
 
             return response
@@ -855,65 +903,6 @@ You can now analyze this dataset using the appropriate analysis tools.
 
     load_modality.metadata = {"categories": ["IMPORT"], "provenance": True}
     load_modality.tags = ["IMPORT"]
-
-    @tool
-    def create_mudata_from_modalities(
-        modality_names: List[str], output_name: str = "multimodal_analysis"
-    ) -> str:
-        """
-        Create a MuData object from multiple loaded modalities for integrated analysis.
-
-        Args:
-            modality_names: List of modality names to combine
-            output_name: Name for the output file
-
-        Returns:
-            str: Status of MuData creation
-        """
-        try:
-            # Check that all modalities exist
-            available_modalities = data_manager.list_modalities()
-            missing = [
-                name for name in modality_names if name not in available_modalities
-            ]
-            if missing:
-                return f"Modalities not found: {missing}. Available: {available_modalities}"
-
-            # Create MuData object
-            mdata = data_manager.to_mudata(modalities=modality_names)
-
-            # Save the MuData object
-            mudata_path = f"{output_name}.h5mu"
-            data_manager.save_mudata(mudata_path, modalities=modality_names)
-
-            data_manager.log_tool_usage(
-                tool_name="create_mudata_from_modalities",
-                parameters={
-                    "modality_names": modality_names,
-                    "output_name": output_name,
-                },
-                description=f"Created MuData from {len(modality_names)} modalities → {mudata_path}",
-                ir=None,
-                agent=agent_name,
-            )
-            return f"""Successfully created MuData from {len(modality_names)} modalities.
-
-Combined modalities: {", ".join(modality_names)}
-Global shape: {mdata.n_obs} obs across {len(mdata.mod)} modalities
-Saved to: {mudata_path}
-Ready for integrated multi-omics analysis
-
-The MuData object contains all selected modalities and is ready for cross-modal analysis."""
-
-        except Exception as e:
-            logger.error(f"Error creating MuData: {e}")
-            return f"Error creating MuData: {str(e)}"
-
-    create_mudata_from_modalities.metadata = {
-        "categories": ["PREPROCESS"],
-        "provenance": True,
-    }
-    create_mudata_from_modalities.tags = ["PREPROCESS"]
 
     @tool
     def get_adapter_info() -> str:
@@ -1308,7 +1297,9 @@ To save, run again with save_to_file=True"""
     # Create filesystem tools for file-level operations (DeepAgent-inspired)
     fs_workspace = _resolve_filesystem_root(data_manager, workspace_path)
     filesystem_tools = (
-        create_filesystem_tools(workspace_path=fs_workspace) if fs_workspace else []
+        create_filesystem_tools(workspace_path=fs_workspace, data_manager=data_manager)
+        if fs_workspace
+        else []
     )
 
     base_tools = [
@@ -1321,6 +1312,7 @@ To save, run again with save_to_file=True"""
         get_modality_details,
         load_modality,
         remove_modality,
+        save_modality,
         validate_modality_compatibility,
         # HELPER
         get_adapter_info,
@@ -1330,7 +1322,6 @@ To save, run again with save_to_file=True"""
         # FILESYSTEM (DeepAgent-inspired file-level tools)
         *filesystem_tools,
     ]
-    # create_mudata_from_modalities: Combine modalities into MuData for integrated analysis
 
     tools = base_tools
 

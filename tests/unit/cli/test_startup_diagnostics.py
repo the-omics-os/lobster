@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -37,13 +36,13 @@ def test_classify_missing_provider_package_preserves_install_hint():
     assert diagnostic.fix_lines == ("Run: uv pip install 'lobster-ai[bedrock]'",)
 
 
-def test_classify_provider_not_configured_uses_help_as_fix_text():
+def test_classify_provider_not_configured_uses_help_as_fix_text(tmp_path):
     diagnostic = classify_startup_exception(
         ConfigurationError(
             "No provider configured.",
             "Long resolver help text should not leak directly into compact UI alerts.",
         ),
-        workspace=Path("/tmp/project/.lobster_workspace"),
+        workspace=tmp_path / "project" / ".lobster_workspace",
     )
 
     assert diagnostic.code == "provider_not_configured"
@@ -56,11 +55,12 @@ def test_classify_provider_not_configured_uses_help_as_fix_text():
 
 
 def test_classify_provider_not_configured_prefers_existing_workspace_hint(
-    monkeypatch,
+    monkeypatch, tmp_path
 ):
+    existing = tmp_path / "existing" / ".lobster_workspace"
     monkeypatch.setattr(
         "lobster.core.config_resolver._find_existing_configs",
-        lambda *args, **kwargs: [Path("/tmp/existing/.lobster_workspace")],
+        lambda *args, **kwargs: [existing],
     )
 
     diagnostic = classify_startup_exception(
@@ -68,11 +68,11 @@ def test_classify_provider_not_configured_prefers_existing_workspace_hint(
             "No provider configured.",
             "Resolver help text is available but the shared diagnostic should stay compact.",
         ),
-        workspace=Path("/tmp/project/.lobster_workspace"),
+        workspace=tmp_path / "project" / ".lobster_workspace",
     )
 
     assert diagnostic.fix_lines[0] == (
-        "Reuse existing workspace: export LOBSTER_WORKSPACE=/tmp/existing/.lobster_workspace"
+        f"Reuse existing workspace: export LOBSTER_WORKSPACE={existing}"
     )
 
 
@@ -310,7 +310,7 @@ def test_init_client_go_tui_mode_skips_terminal_callbacks(tmp_path, monkeypatch)
     monkeypatch.setattr(
         session_infra,
         "validate_startup_or_raise_startup_diagnostic",
-        lambda workspace=None, provider_override=None: tmp_path,
+        lambda workspace=None, provider_override=None, credentials_from=None: tmp_path,
     )
     monkeypatch.setattr("lobster.ui.setup_logging", lambda *args, **kwargs: None)
     monkeypatch.setattr(

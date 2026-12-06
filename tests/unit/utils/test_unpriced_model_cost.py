@@ -58,6 +58,22 @@ class TestUnpricedReturnsNone:
             tracker._calculate_cost(UNPRICED, 1_000, 1_000)
         assert UNPRICED in caplog.text
 
+    @pytest.mark.parametrize(
+        "model, bedrock",
+        [
+            (UNPRICED, True),
+            ("anthropic.claude-nonexistent-9-v1:0", True),
+            ("deepseek-v9.1-flash", False),
+            ("glm-9", False),
+        ],
+    )
+    def test_only_a_bedrock_id_gets_the_bedrock_note(
+        self, tracker, caplog, model, bedrock
+    ):
+        with caplog.at_level("WARNING"):
+            tracker._calculate_cost(model, 1_000, 1_000)
+        assert ("Bedrock" in caplog.text) is bedrock
+
 
 class TestLocalModelsAreStillFree:
     """Absence from pricing_config means 'free' for local models, 'unknown' otherwise.

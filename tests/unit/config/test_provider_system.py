@@ -280,7 +280,7 @@ def test_gemini_provider_list_models():
     # Check default model exists
     default_models = [m for m in models if m.is_default]
     assert len(default_models) == 1
-    assert "gemini-3-pro" in default_models[0].name
+    assert default_models[0].name == "gemini-4-neon"
 
 
 def test_gemini_provider_get_default_model():
@@ -289,7 +289,7 @@ def test_gemini_provider_get_default_model():
     default = provider.get_default_model()
 
     assert default is not None
-    assert default == "gemini-3-pro-preview"
+    assert default == "gemini-4-neon"
 
 
 def test_gemini_provider_validate_model():
@@ -379,12 +379,12 @@ def test_azure_provider_list_models():
     # Check default model exists
     default_models = [m for m in models if m.is_default]
     assert len(default_models) == 1
-    assert "gpt-4o" in default_models[0].name
+    assert default_models[0].name == "gpt-6.2-sol"
 
     # Verify multi-provider models exist
     model_names = [m.name for m in models]
     assert "gpt-4o" in model_names
-    assert "deepseek-r1" in model_names
+    assert "DeepSeek-V4-Pro" in model_names
     assert "phi-4" in model_names
 
 
@@ -394,7 +394,7 @@ def test_azure_provider_get_default_model():
     default = provider.get_default_model()
 
     assert default is not None
-    assert default == "gpt-4o"
+    assert default == "gpt-6.2-sol"
 
 
 def test_azure_provider_validate_model():
@@ -515,16 +515,14 @@ def test_openai_provider_list_models():
     provider = get_provider("openai")
     models = provider.list_models()
 
-    assert (
-        len(models) == 10
-    )  # GPT-6.x (4), gpt-4o, gpt-4o-mini, o1, o1-mini, o3-mini, gpt-5.5
+    assert len(models) == 10  # GPT-6.x (7), gpt-5.5, gpt-4o, gpt-4o-mini
     assert all(isinstance(m, ModelInfo) for m in models)
     assert all(m.provider == "openai" for m in models)
 
     # Check default model exists
     default_models = [m for m in models if m.is_default]
     assert len(default_models) == 1
-    assert default_models[0].name == "gpt-6.1-sol"
+    assert default_models[0].name == "gpt-6.2-sol"
 
 
 def test_openai_provider_get_default_model():
@@ -533,7 +531,7 @@ def test_openai_provider_get_default_model():
     default = provider.get_default_model()
 
     assert default is not None
-    assert default == "gpt-6.1-sol"
+    assert default == "gpt-6.2-sol"
 
 
 def test_openai_provider_validate_model():
@@ -615,7 +613,7 @@ def test_openai_provider_configuration_help():
     assert "OPENAI_API_KEY" in help_text
     assert "platform.openai.com" in help_text
     assert "gpt-4o" in help_text
-    assert "o1" in help_text
+    assert "gpt-6.2-sol" in help_text
 
 
 def test_provider_registry_includes_openai():

@@ -29,7 +29,6 @@ AGENT_CONFIG = AgentRegistryConfig(
 )
 
 # === Heavy imports below ===
-from datetime import date
 from pathlib import Path
 from typing import Annotated, List, Optional
 
@@ -958,7 +957,7 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
         report_visualization_complete,
     ]
     tools = base_tools + (delegation_tools or [])
-    system_prompt = f"""
+    system_prompt = """
 You are a visualization expert for interactive bioinformatics figures.
 All requests and results go through the supervisor; never contact another agent directly.
 
@@ -988,8 +987,6 @@ Use compact key=value fields: figure_ref, plot_type, modality_name, path, warnin
 Use only committed refs/paths for SUCCESS; dry runs create no revision and deliver no view.
 PENDING means publication is unresolved, not available yet; do not claim failure or that nothing was saved.
 </Response_Format>
-
-Today's date: {date.today()}
 """.strip()
     from lobster.tools.code_tool_switch import attach_code_tool
 

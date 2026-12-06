@@ -1,14 +1,17 @@
 // Package initwizard provides the interactive init wizard for lobster-tui.
 //
-// The wizard collects configuration in up to seven steps:
+// The wizard collects configuration in up to six steps:
 //  0. Language (Select) — only when LOBSTER_INIT_ASK_LANG=1; the rest of the
 //     wizard switches to the chosen language immediately
 //  1. Provider selection (Select)
 //  2. API key entry (Input, provider-specific)
 //  3. Model selection — cloud providers only (Select + custom input)
-//  4. Profile selection — Anthropic and Bedrock only (Select)
-//  5. Agent package selection (MultiSelect)
-//  6. Optional keys — NCBI and Omics-OS Cloud (Confirm + Input)
+//  4. Agent package selection (MultiSelect)
+//  5. Optional keys — NCBI, Smart Standardization and, when asked, typed
+//     questions and the LaminDB catalog (Confirm + Input)
+//
+// There is no profile step: a profile chooses no model, so asking for one
+// after the model step only offered other models by name.
 //
 // On completion, a single JSON object is written to stdout and the process
 // exits 0. On user cancellation, {"cancelled":true} is written and the
@@ -40,17 +43,17 @@ type WizardResult struct {
 	Provider                      string   `json:"provider"`
 	APIKey                        string   `json:"api_key"`
 	APIKeySecondary               string   `json:"api_key_secondary"`
-	Profile                       string   `json:"profile"`
 	Agents                        []string `json:"agents"`
 	NCBIKey                       string   `json:"ncbi_key"`
-	CloudKey                      string   `json:"cloud_key"`
 	OllamaModel                   string   `json:"ollama_model"`
 	ModelID                       string   `json:"model_id"`
 	SmartStandardizationEnabled   bool     `json:"smart_standardization_enabled"`
 	SmartStandardizationOpenAIKey string   `json:"smart_standardization_openai_key"`
 	OAuthAuthenticated            bool     `json:"oauth_authenticated"`
-	LaminEnabled                  *bool    `json:"lamin_enabled,omitempty"` // nil: not asked
+	LaminEnabled                  *bool    `json:"lamin_enabled,omitempty"`   // nil: not asked
+	TypedQuestions                *bool    `json:"typed_questions,omitempty"` // nil: not asked
 	Cancelled                     bool     `json:"cancelled"`
+	Interrupted                   bool     `json:"interrupted,omitempty"` // cancelled by Ctrl-C
 	Lang                          string   `json:"lang,omitempty"`
 }
 
@@ -72,12 +75,6 @@ const (
 	customOllamaModel   = "__custom_ollama_model__"
 	defaultOllamaModel  = "gpt-oss:20b"
 )
-
-// providersWithProfile are the providers that expose a profile selection step.
-var providersWithProfile = map[string]bool{
-	providerAnthropic: true,
-	providerBedrock:   true,
-}
 
 type initAgentPackage struct {
 	Name         string
@@ -175,61 +172,64 @@ func curatedOllamaModels() []struct {
 // customModelSentinel is the value used for the "Other model" option.
 const customModelSentinel = "__custom_model__"
 
-// providerModels lists known models per cloud provider for the model selection step.
-// These mirror KNOWN_MODELS from the Python providers — UI catalog only.
-// providerModels is a function so descriptions follow the current language.
-func providerModels() map[string][]struct {
-	Name        string
-	Description string
-	IsDefault   bool
-} {
-	return map[string][]struct {
-		Name        string
-		Description string
-		IsDefault   bool
-	}{
+// modelChoice is one model offered at the model selection step.
+type modelChoice struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	IsDefault   bool   `json:"is_default"`
+}
+
+// modelsFor returns the models offered for provider: the Python side's list in
+// the modelsEnv file when it has one, else providerModels.
+func modelsFor(provider string) []modelChoice {
+	if raw, err := os.ReadFile(os.Getenv(modelsEnv)); err == nil {
+		var catalog map[string][]modelChoice
+		if json.Unmarshal(raw, &catalog) == nil {
+			var models []modelChoice
+			for _, model := range catalog[provider] {
+				if model.Name != "" {
+					model.Description = i18n.P(model.Description)
+					models = append(models, model)
+				}
+			}
+			if len(models) > 0 {
+				return models
+			}
+		}
+	}
+	return providerModels()[provider]
+}
+
+// providerModels gives each cloud provider's default model, for the model
+// selection step when the Python side sent no list (modelsEnv). Python owns the
+// catalogs: a Python test pins every default here to the Python one, and the
+// "Other model" entry takes any other ID. providerModels is a function so
+// descriptions follow the current language.
+func providerModels() map[string][]modelChoice {
+	return map[string][]modelChoice{
 		providerAnthropic: {
 			{Name: "claude-sonnet-5-5", Description: i18n.P("Claude Sonnet 5.5 — best balance of capability, speed & cost"), IsDefault: true},
-			{Name: "claude-haiku-5-5", Description: i18n.P("Claude Haiku 5.5 — fast and low-cost")},
-			{Name: "claude-opus-5-5", Description: i18n.P("Claude Opus 5.5 — most capable, complex reasoning")},
-			{Name: "claude-sonnet-4-20250514", Description: i18n.P("Claude Sonnet 4 — previous generation")},
 		},
 		providerBedrock: {
 			{Name: "global.anthropic.claude-sonnet-5-5", Description: i18n.P("Claude Sonnet 5.5 — best balance of capability, speed & cost"), IsDefault: true},
-			{Name: "global.anthropic.claude-haiku-5-5", Description: i18n.P("Claude Haiku 5.5 — fast and low-cost")},
-			{Name: "global.anthropic.claude-opus-5-5", Description: i18n.P("Claude Opus 5.5 — most capable")},
-			{Name: "global.openai.gpt-6.1-sol", Description: i18n.P("GPT-6.1 Sol on Bedrock")},
-			{Name: "us.anthropic.claude-sonnet-4-5-20250929-v1:0", Description: i18n.P("Claude Sonnet 4.5 — previous generation")},
 		},
 		providerOpenAI: {
-			{Name: "gpt-6.1-sol", Description: i18n.P("GPT-6.1 Sol — newest GPT model"), IsDefault: true},
-			{Name: "gpt-6-luna", Description: i18n.P("GPT-6 Luna — fast and low-cost")},
-			{Name: "gpt-6-astra", Description: i18n.P("GPT-6 Astra — most capable GPT model")},
-			{Name: "gpt-4o", Description: i18n.P("GPT-4o — previous generation")},
+			{Name: "gpt-6.2-sol", Description: i18n.P("Default - best balance of capability, speed and cost"), IsDefault: true},
 		},
 		providerGemini: {
-			{Name: "gemini-3-pro-preview", Description: i18n.P("Gemini 3 Pro — best balance of speed & capability"), IsDefault: true},
-			{Name: "gemini-3-flash-preview", Description: i18n.P("Gemini 3 Flash — fastest, free tier available")},
+			{Name: "gemini-4-neon", Description: i18n.P("Default - best balance of capability, speed and cost"), IsDefault: true},
 		},
 		providerAzure: {
-			{Name: "gpt-4o", Description: i18n.P("GPT-4o via Azure AI Foundry"), IsDefault: true},
-			{Name: "deepseek-r1", Description: i18n.P("DeepSeek R1 reasoning model")},
-			{Name: "phi-4", Description: i18n.P("Microsoft Phi-4 small language model")},
+			{Name: "gpt-6.2-sol", Description: i18n.P("Default - best balance of capability, speed and cost"), IsDefault: true},
 		},
 		providerOpenRouter: {
-			{Name: "anthropic/claude-sonnet-4-5", Description: i18n.P("Claude Sonnet 4.5 via OpenRouter"), IsDefault: true},
-			{Name: "openai/gpt-4o", Description: i18n.P("GPT-4o via OpenRouter")},
-			{Name: "google/gemini-3-pro-preview", Description: i18n.P("Gemini 3 Pro via OpenRouter")},
+			{Name: "anthropic/claude-sonnet-5.5", Description: i18n.P("Default - best balance of capability, speed and cost"), IsDefault: true},
 		},
 		providerOllamaCloud: {
-			{Name: "glm-5.2", Description: i18n.P("Hosted model, pricing varies by subscription"), IsDefault: true},
-			{Name: "gpt-oss:120b", Description: i18n.P("Hosted GPT-OSS 120B")},
-			{Name: "gpt-oss:20b", Description: i18n.P("Hosted GPT-OSS 20B")},
+			{Name: "glm-5.3", Description: i18n.P("Hosted completion and tool-calling model"), IsDefault: true},
 		},
 		providerNebius: {
 			{Name: "Qwen/Qwen3-30B-A3B-Instruct-2507", Description: i18n.P("Qwen3 30B A3B — versatile, 262k context"), IsDefault: true},
-			{Name: "Qwen/Qwen3-235B-A22B-Instruct-2507", Description: i18n.P("Qwen3 235B — flagship general reasoning")},
-			{Name: "deepseek-ai/DeepSeek-V4-Pro", Description: i18n.P("DeepSeek V4 Pro — advanced reasoning, 1M context")},
 		},
 	}
 }
@@ -251,7 +251,6 @@ const (
 	stepProvider wizardStep = iota
 	stepAPIKey
 	stepModelSelect
-	stepProfile
 	stepAgentPackages
 	stepOptionalKeys
 	stepDone
@@ -278,9 +277,19 @@ const askLangEnv = "LOBSTER_INIT_ASK_LANG"
 // starts at. Unset: not asked, and the result carries no answer.
 const laminEnv = "LOBSTER_INIT_LAMIN"
 
+// typedQuestionsEnv asks the typed-questions question before the LaminDB one, in
+// the same way: "1" or "0" is the answer it starts at; unset, not asked.
+const typedQuestionsEnv = "LOBSTER_INIT_TYPED_QUESTIONS"
+
 // packagesEnv names the agent packages ticked at the start, comma-separated
 // (the workspace's saved experts). Unset or empty: each package's Default.
 const packagesEnv = "LOBSTER_INIT_PACKAGES"
+
+// modelsEnv names a JSON file with each provider's models, written by the
+// Python side from the catalog `lobster config` uses (Ollama Cloud: the live
+// list): {"provider": [{"name", "description", "is_default"}]}. Unset, not
+// written yet, unreadable or without the provider: the list in providerModels.
+const modelsEnv = "LOBSTER_INIT_MODELS_FILE"
 
 const laminTitle = "LaminDB catalog"
 
@@ -290,10 +299,21 @@ const laminText = "Record what Lobster does in a LaminDB catalog? Datasets saved
 	"hashes; `lobster lamin ls` lists them. The catalog lives in the workspace, " +
 	"works offline and contacts no server. Optional; needs lobster-ai[lamin]. " +
 	"If you later point Lobster at a LaminDB instance of your own (`lobster " +
-	"lamin use`), saved files are copied into that instance's storage (local " +
-	"storage only), and LaminDB contacts Lamin's servers (lamin.ai) only if the " +
-	"instance is registered there, or to look up an instance that is not set " +
-	"up on this machine."
+	"lamin use`), saved files are copied into that instance's storage (a local " +
+	"folder, or S3 with s3fs installed), and LaminDB contacts Lamin's servers " +
+	"(lamin.ai) only if the instance is registered there, as every instance " +
+	"with S3 storage is."
+
+// typedQuestionsPrompt is the same English text as typed_questions.init_prompt.
+const typedQuestionsPrompt = "Use typed questions? (experimental)"
+
+// typedQuestionsText is the same English text as typed_questions.init_question.
+const typedQuestionsText = "When Lobster needs a decision from you, it can show an interactive " +
+	"on-screen component in the terminal (a slider, options or a plate of " +
+	"samples), so you can answer in one step instead of going back and forth. " +
+	"This uses about 1,700 more tokens per request. If you turn it off, " +
+	"Lobster asks in plain text. Change it any time: " +
+	"`lobster config typed-questions on` or `off`."
 
 // initLanguages are shown in their own language and never translated.
 var initLanguages = []singleSelectItem{
@@ -307,10 +327,9 @@ type optionalKeySubStep int
 const (
 	subStepNCBIConfirm optionalKeySubStep = iota
 	subStepNCBIKey
-	subStepCloudConfirm
-	subStepCloudKey
 	subStepSmartStdConfirm
 	subStepSmartStdKey
+	subStepTypedQuestionsConfirm
 	subStepLaminConfirm
 	subStepOptionalDone
 )
@@ -365,7 +384,8 @@ func (m multiSelectModel) Update(msg tea.Msg) (multiSelectModel, bool, bool) {
 	return m, false, false
 }
 
-func (m multiSelectModel) View(th *lobsterTheme.Theme) string {
+// View wraps the description and each item to width (0: not known yet).
+func (m multiSelectModel) View(th *lobsterTheme.Theme, width int) string {
 	titleStyle := lipgloss.NewStyle().Foreground(th.Colors.Primary).Bold(true)
 	descStyle := lipgloss.NewStyle().Foreground(th.Colors.TextMuted)
 	cursorStyle := lipgloss.NewStyle().Foreground(th.Colors.Accent2)
@@ -375,7 +395,7 @@ func (m multiSelectModel) View(th *lobsterTheme.Theme) string {
 	var sb strings.Builder
 	sb.WriteString(titleStyle.Render(i18n.P(m.title)) + "\n")
 	if m.description != "" {
-		sb.WriteString(descStyle.Render(i18n.P(m.description)) + "\n")
+		sb.WriteString(descStyle.Width(proseWidth(width)).Render(i18n.P(m.description)) + "\n")
 	}
 	sb.WriteString("\n")
 
@@ -392,10 +412,10 @@ func (m multiSelectModel) View(th *lobsterTheme.Theme) string {
 			style = selectedStyle
 		}
 
-		sb.WriteString(cursor + checkbox + style.Render(item.label) + "\n")
+		sb.WriteString(cursor + checkbox + hang(style, item.label, 6, width) + "\n")
 	}
 
-	sb.WriteString("\n" + descStyle.Render(i18n.P("space: toggle  enter: confirm  esc: cancel")))
+	sb.WriteString("\n" + descStyle.Render(i18n.P("space: toggle  enter: confirm  esc: back")))
 	return sb.String()
 }
 
@@ -417,6 +437,10 @@ type singleSelectItem struct {
 	label string
 	value string
 }
+
+// maxVisibleItems is how many choices a list shows at once; a longer list
+// scrolls with the cursor.
+const maxVisibleItems = 12
 
 type singleSelectModel struct {
 	title       string
@@ -449,7 +473,8 @@ func (m singleSelectModel) Update(msg tea.Msg) (singleSelectModel, string, bool,
 	return m, "", false, false
 }
 
-func (m singleSelectModel) View(th *lobsterTheme.Theme) string {
+// View wraps the description and each item to width (0: not known yet).
+func (m singleSelectModel) View(th *lobsterTheme.Theme, width int) string {
 	titleStyle := lipgloss.NewStyle().Foreground(th.Colors.Primary).Bold(true)
 	descStyle := lipgloss.NewStyle().Foreground(th.Colors.TextMuted)
 	cursorStyle := lipgloss.NewStyle().Foreground(th.Colors.Accent2)
@@ -458,11 +483,20 @@ func (m singleSelectModel) View(th *lobsterTheme.Theme) string {
 	var sb strings.Builder
 	sb.WriteString(titleStyle.Render(i18n.P(m.title)) + "\n")
 	if m.description != "" {
-		sb.WriteString(descStyle.Render(i18n.P(m.description)) + "\n")
+		sb.WriteString(descStyle.Width(proseWidth(width)).Render(i18n.P(m.description)) + "\n")
 	}
 	sb.WriteString("\n")
 
-	for i, item := range m.items {
+	start, end := 0, len(m.items)
+	if end > maxVisibleItems {
+		start = min(max(m.cursor-maxVisibleItems/2, 0), end-maxVisibleItems)
+		end = start + maxVisibleItems
+	}
+	if start > 0 {
+		sb.WriteString(descStyle.Render("  ↑") + "\n")
+	}
+	for i := start; i < end; i++ {
+		item := m.items[i]
 		cursor := "  "
 		if i == m.cursor {
 			cursor = cursorStyle.Render("> ")
@@ -471,7 +505,10 @@ func (m singleSelectModel) View(th *lobsterTheme.Theme) string {
 		if !m.rawLabels {
 			label = i18n.P(label)
 		}
-		sb.WriteString(cursor + itemStyle.Render(label) + "\n")
+		sb.WriteString(cursor + hang(itemStyle, label, 2, width) + "\n")
+	}
+	if end < len(m.items) {
+		sb.WriteString(descStyle.Render("  ↓") + "\n")
 	}
 
 	sb.WriteString("\n" + descStyle.Render(i18n.P("enter: select  esc: back")))
@@ -493,35 +530,33 @@ func (m confirmModel) Update(msg tea.Msg) (confirmModel, bool, bool) {
 	if !ok {
 		return m, false, false
 	}
+	// y and n choose, as the hint says; enter answers. Answering on y or n made
+	// "n, enter" answer the next question too.
 	switch km.String() {
-	case "y", "Y":
+	case "y", "Y", "left", "h":
 		m.value = true
-		return m, true, false
-	case "n", "N":
+	case "n", "N", "right", "l":
 		m.value = false
-		return m, true, false
 	case "enter":
 		return m, true, false
-	case "left", "h":
-		m.value = true
-	case "right", "l":
-		m.value = false
 	case "esc":
 		return m, false, true
 	}
 	return m, false, false
 }
 
-func (m confirmModel) View(th *lobsterTheme.Theme) string {
+// View wraps the title and the description to width: the renderer cuts a
+// line wider than the window.
+func (m confirmModel) View(th *lobsterTheme.Theme, width int) string {
 	titleStyle := lipgloss.NewStyle().Foreground(th.Colors.Primary).Bold(true)
 	descStyle := lipgloss.NewStyle().Foreground(th.Colors.TextMuted)
 	activeStyle := lipgloss.NewStyle().Foreground(th.Colors.Success).Bold(true)
 	inactiveStyle := lipgloss.NewStyle().Foreground(th.Colors.TextMuted)
 
 	var sb strings.Builder
-	sb.WriteString(titleStyle.Render(i18n.P(m.title)) + "\n")
+	sb.WriteString(titleStyle.Width(width).Render(i18n.P(m.title)) + "\n")
 	if m.description != "" {
-		sb.WriteString(descStyle.Render(i18n.P(m.description)) + "\n")
+		sb.WriteString(descStyle.Width(width).Render(i18n.P(m.description)) + "\n")
 	}
 	sb.WriteString("\n")
 
@@ -551,6 +586,8 @@ type WizardModel struct {
 	done       bool
 	err        error
 	resultPath string
+	// width is the window's width from the last tea.WindowSizeMsg; 0 before the first.
+	width int
 
 	// Step 1: Agent packages
 	agentSelect multiSelectModel
@@ -582,9 +619,6 @@ type WizardModel struct {
 	modelCustom   textinput.Model
 	modelIsCustom bool
 
-	// Step 4: Profile
-	profileSelect singleSelectModel
-
 	// OAuth browser login state (Omics-OS Cloud)
 	oauthCancel    chan struct{}
 	oauthWaiting   bool
@@ -595,10 +629,10 @@ type WizardModel struct {
 	optionalSub     optionalKeySubStep
 	ncbiConfirm     confirmModel
 	ncbiInput       textinput.Model
-	cloudConfirm    confirmModel
-	cloudInput      textinput.Model
 	smartStdConfirm confirmModel
 	smartStdInput   textinput.Model
+	askTyped        bool
+	typedConfirm    confirmModel
 	askLamin        bool
 	laminConfirm    confirmModel
 }
@@ -706,6 +740,19 @@ func (m WizardModel) Init() tea.Cmd {
 }
 
 func (m WizardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if ws, ok := msg.(tea.WindowSizeMsg); ok {
+		m.width = ws.Width
+	}
+	if km, ok := msg.(tea.KeyPressMsg); ok && km.String() == "ctrl+c" {
+		if m.oauthWaiting {
+			close(m.oauthCancel)
+			m.oauthWaiting = false
+		}
+		model, cmd := m.cancel()
+		stopped := model.(WizardModel)
+		stopped.result.Interrupted = true // lobster init exits 130, not 1
+		return stopped, cmd
+	}
 	switch m.step {
 	case stepLanguage:
 		return m.updateLanguage(msg)
@@ -721,8 +768,6 @@ func (m WizardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateAPIKey(msg)
 	case stepModelSelect:
 		return m.updateModelSelect(msg)
-	case stepProfile:
-		return m.updateProfile(msg)
 	case stepOptionalKeys:
 		return m.updateOptionalKeys(msg)
 	case stepDone:
@@ -735,21 +780,19 @@ func (m WizardModel) View() tea.View {
 	var content string
 	switch m.step {
 	case stepLanguage:
-		content = m.langSelect.View(m.theme)
+		content = m.langSelect.View(m.theme, m.lineWidth())
 	case stepAgentPackages:
-		content = m.agentSelect.View(m.theme)
+		content = m.agentSelect.View(m.theme, m.lineWidth())
 	case stepProvider:
 		content = m.viewProvider()
 	case stepOmicsAccount:
-		content = m.accountSelect.View(m.theme)
+		content = m.accountSelect.View(m.theme, m.lineWidth())
 	case stepAccessRequest:
 		content = m.viewAccessRequest()
 	case stepAPIKey:
 		content = m.viewAPIKey()
 	case stepModelSelect:
 		content = m.viewModelSelect()
-	case stepProfile:
-		content = m.profileSelect.View(m.theme)
 	case stepOptionalKeys:
 		content = m.viewOptionalKeys()
 	case stepDone:
@@ -759,17 +802,15 @@ func (m WizardModel) View() tea.View {
 }
 
 // ---------------------------------------------------------------------------
-// Step 5: Agent packages (after provider/model/profile)
+// Step 4: Agent packages (after provider/model)
 // ---------------------------------------------------------------------------
 
 func (m WizardModel) updateAgentPackages(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var done, cancelled bool
 	m.agentSelect, done, cancelled = m.agentSelect.Update(msg)
 	if cancelled {
-		// Go back to the previous step: profile if applicable, else model select, else API key.
-		if providersWithProfile[m.result.Provider] {
-			m.step = stepProfile
-		} else if _, ok := providerModels()[m.result.Provider]; ok {
+		// Go back to model select if the provider has a model catalog, else API key.
+		if len(modelsFor(m.result.Provider)) > 0 {
 			m.step = stepModelSelect
 		} else {
 			m.step = stepAPIKey
@@ -862,15 +903,50 @@ func (m WizardModel) chooseProvider(value string) (tea.Model, tea.Cmd) {
 	return m, textinput.Blink
 }
 
+// wrapWidth is the column width long text wraps to: the window's width less
+// one column, at most accessNoticeWidth; accessNoticeWidth before the first
+// window size message.
+func (m WizardModel) wrapWidth() int {
+	return proseWidth(m.lineWidth())
+}
+
+// lineWidth is the widest line the window shows whole: its width less one
+// column; 0 before the first window size message.
+func (m WizardModel) lineWidth() int {
+	if m.width <= 1 {
+		return 0
+	}
+	return m.width - 1
+}
+
+// proseWidth is the width text wraps to on lines of width columns (0: not
+// known): at most accessNoticeWidth.
+func proseWidth(width int) int {
+	if width <= 0 || width > accessNoticeWidth {
+		return accessNoticeWidth
+	}
+	return width
+}
+
+// hang renders text in style wrapped to width, its later lines indented by
+// indent columns so they start under the first. The renderer cuts a line wider
+// than the window. Width 0 (not known) leaves text on one line.
+func hang(style lipgloss.Style, text string, indent, width int) string {
+	if width-indent < 10 {
+		return style.Render(text)
+	}
+	wrapped := style.Width(width - indent).Render(text)
+	return strings.ReplaceAll(wrapped, "\n", "\n"+strings.Repeat(" ", indent))
+}
+
 func (m WizardModel) viewProvider() string {
-	list := m.providerSelect.View(m.theme)
+	list := m.providerSelect.View(m.theme, m.lineWidth())
 	if m.accessNotice == "" {
 		return list
 	}
-	// shortcut: fixed 72-column wrap; the wizard has no window width yet (1.3.1 L17 adds it).
 	// The renderer cuts a line wider than the window, and this one holds the instruction
 	// to choose another provider.
-	notice := lipgloss.NewStyle().Foreground(m.theme.Colors.Accent2).Width(accessNoticeWidth).
+	notice := lipgloss.NewStyle().Foreground(m.theme.Colors.Accent2).Width(m.wrapWidth()).
 		Render(i18n.P(m.accessNotice))
 	return notice + "\n\n" + list
 }
@@ -944,19 +1020,16 @@ func (m *WizardModel) initAPIKeyStep() {
 
 	switch m.result.Provider {
 	case providerAnthropic:
-		ti := textinput.New()
-		ti.Placeholder = "sk-ant-..."
+		ti := newInput("sk-ant-...")
 		ti.EchoMode = textinput.EchoPassword
 		ti.Focus()
 		m.apiKeyInputs = []textinput.Model{ti}
 		m.apiKeyLabels = []string{"Anthropic API Key"}
 
 	case providerBedrock:
-		ti1 := textinput.New()
-		ti1.Placeholder = "AKIAIOSFODNN7EXAMPLE"
+		ti1 := newInput("AKIAIOSFODNN7EXAMPLE")
 		ti1.Focus()
-		ti2 := textinput.New()
-		ti2.Placeholder = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+		ti2 := newInput("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
 		ti2.EchoMode = textinput.EchoPassword
 		m.apiKeyInputs = []textinput.Model{ti1, ti2}
 		m.apiKeyLabels = []string{"AWS Bedrock Access Key ID", "AWS Bedrock Secret Access Key"}
@@ -972,64 +1045,55 @@ func (m *WizardModel) initAPIKeyStep() {
 			cursor:      defaultChoice,
 		}
 		// Also prepare custom model input.
-		ti := textinput.New()
-		ti.Placeholder = defaultOllamaModel
+		ti := newInput(defaultOllamaModel)
 		ti.Focus()
 		m.ollamaCustom = ti
 
 	case providerGemini:
-		ti := textinput.New()
-		ti.Placeholder = "AIzaSy..."
+		ti := newInput("AIzaSy...")
 		ti.EchoMode = textinput.EchoPassword
 		ti.Focus()
 		m.apiKeyInputs = []textinput.Model{ti}
 		m.apiKeyLabels = []string{"Google API Key"}
 
 	case providerAzure:
-		ti1 := textinput.New()
-		ti1.Placeholder = "https://your-resource.openai.azure.com/"
+		ti1 := newInput("https://your-resource.openai.azure.com/")
 		ti1.Focus()
-		ti2 := textinput.New()
-		ti2.Placeholder = "your-azure-api-key"
+		ti2 := newInput("your-azure-api-key")
 		ti2.EchoMode = textinput.EchoPassword
 		m.apiKeyInputs = []textinput.Model{ti1, ti2}
 		m.apiKeyLabels = []string{"Azure AI Endpoint URL", "Azure AI API Key"}
 
 	case providerOpenAI:
-		ti := textinput.New()
-		ti.Placeholder = "sk-..."
+		ti := newInput("sk-...")
 		ti.EchoMode = textinput.EchoPassword
 		ti.Focus()
 		m.apiKeyInputs = []textinput.Model{ti}
 		m.apiKeyLabels = []string{"OpenAI API Key"}
 
 	case providerOpenRouter:
-		ti := textinput.New()
-		ti.Placeholder = "sk-or-..."
+		ti := newInput("sk-or-...")
 		ti.EchoMode = textinput.EchoPassword
 		ti.Focus()
 		m.apiKeyInputs = []textinput.Model{ti}
 		m.apiKeyLabels = []string{"OpenRouter API Key"}
 
 	case providerOllamaCloud:
-		ti := textinput.New()
-		ti.Placeholder = i18n.P("API key from ollama.com/settings/keys")
+		ti := newInput(i18n.P("API key from ollama.com/settings/keys"))
 		ti.EchoMode = textinput.EchoPassword
 		ti.Focus()
 		m.apiKeyInputs = []textinput.Model{ti}
 		m.apiKeyLabels = []string{"Ollama API Key"}
 
 	case providerNebius:
-		ti := textinput.New()
-		ti.Placeholder = "your-nebius-api-key"
+		ti := newInput("your-nebius-api-key")
 		ti.EchoMode = textinput.EchoPassword
 		ti.Focus()
 		m.apiKeyInputs = []textinput.Model{ti}
 		m.apiKeyLabels = []string{"Nebius API Key"}
 
 	case providerOmicsOS:
-		ti := textinput.New()
-		ti.Placeholder = i18n.P("Paste your API key from app.omics-os.com/account")
+		ti := newInput(i18n.P("Paste your API key from app.omics-os.com/account"))
 		ti.EchoMode = textinput.EchoPassword
 		ti.Focus()
 		m.apiKeyInputs = []textinput.Model{ti}
@@ -1079,7 +1143,7 @@ func (m WizardModel) updateAPIKey(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, textinput.Blink
 		case tea.KeyPressMsg:
-			if msg.String() == "esc" || msg.String() == "ctrl+c" {
+			if msg.String() == "esc" {
 				close(m.oauthCancel)
 				m.oauthWaiting = false
 				m.step = stepProvider
@@ -1104,10 +1168,17 @@ func (m WizardModel) updateAPIKey(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Submit all inputs.
 			m.collectAPIKeys()
 
-			// The local Python gateway uses an API key. Empty input must not
-			// start the separate npm client's device-login workflow.
-			if m.result.Provider == providerOmicsOS && strings.TrimSpace(m.result.APIKey) == "" {
-				m.oauthLastError = i18n.P("Omics-OS Cloud API key is required")
+			// Every field is required, as in the classic wizard: an empty key
+			// finished a setup that cannot start a chat. For Omics-OS, empty
+			// input must not start the separate npm client's device-login workflow.
+			if empty := m.firstEmptyKey(); empty >= 0 {
+				m.oauthLastError = i18n.P("Fill in this field to continue, or press esc to choose another provider.")
+				if m.result.Provider == providerOmicsOS {
+					m.oauthLastError = i18n.P("Omics-OS Cloud API key is required")
+				}
+				m.apiKeyInputs[m.apiKeyFocusIdx].Blur()
+				m.apiKeyFocusIdx = empty
+				m.apiKeyInputs[empty].Focus()
 				return m, textinput.Blink
 			}
 			m.oauthLastError = ""
@@ -1140,6 +1211,25 @@ func (m WizardModel) updateAPIKey(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+// newInput is a text input wide enough for its whole placeholder: with no width
+// set, an input shows only the placeholder's first character.
+func newInput(placeholder string) textinput.Model {
+	ti := textinput.New()
+	ti.Placeholder = placeholder
+	ti.SetWidth(max(lipgloss.Width(placeholder), 40))
+	return ti
+}
+
+// firstEmptyKey is the first key field left empty, or -1.
+func (m WizardModel) firstEmptyKey() int {
+	for i, input := range m.apiKeyInputs {
+		if strings.TrimSpace(input.Value()) == "" {
+			return i
+		}
+	}
+	return -1
+}
+
 func (m *WizardModel) collectAPIKeys() {
 	switch m.result.Provider {
 	case providerBedrock:
@@ -1157,7 +1247,7 @@ func (m *WizardModel) collectAPIKeys() {
 
 func (m *WizardModel) advanceFromAPIKey() {
 	// Show model selection for providers with a known model catalog.
-	if models, ok := providerModels()[m.result.Provider]; ok && len(models) > 0 {
+	if models := modelsFor(m.result.Provider); len(models) > 0 {
 		m.initModelSelectStep(models)
 		m.step = stepModelSelect
 		return
@@ -1165,11 +1255,7 @@ func (m *WizardModel) advanceFromAPIKey() {
 	m.advanceFromModelSelect()
 }
 
-func (m *WizardModel) initModelSelectStep(models []struct {
-	Name        string
-	Description string
-	IsDefault   bool
-}) {
+func (m *WizardModel) initModelSelectStep(models []modelChoice) {
 	items := make([]singleSelectItem, 0, len(models)+1)
 	defaultIdx := 0
 	for i, model := range models {
@@ -1189,30 +1275,14 @@ func (m *WizardModel) initModelSelectStep(models []struct {
 		items:       items,
 		cursor:      defaultIdx,
 	}
-	ti := textinput.New()
-	ti.Placeholder = models[defaultIdx].Name
+	ti := newInput(models[defaultIdx].Name)
 	ti.Focus()
 	m.modelCustom = ti
 	m.modelIsCustom = false
 }
 
 func (m *WizardModel) advanceFromModelSelect() {
-	if providersWithProfile[m.result.Provider] {
-		m.profileSelect = singleSelectModel{
-			title:       "Performance Profile",
-			description: "Choose a profile that balances cost and capability.",
-			items: []singleSelectItem{
-				{label: "Development  -- Sonnet 4, fastest and most affordable", value: "development"},
-				{label: "Production   -- Sonnet 4 + Sonnet 4.5 supervisor [Recommended]", value: "production"},
-				{label: "Performance  -- Sonnet 4.5, highest quality", value: "performance"},
-				{label: "Max          -- Opus 4.5 supervisor, most capable, expensive", value: "max"},
-			},
-			cursor: 1, // Default to production
-		}
-		m.step = stepProfile
-	} else {
-		m.step = stepAgentPackages
-	}
+	m.step = stepAgentPackages
 }
 
 func (m WizardModel) updateOllamaKey(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -1311,12 +1381,12 @@ func (m WizardModel) viewModelSelect() string {
 		descStyle := lipgloss.NewStyle().Foreground(m.theme.Colors.TextMuted)
 		var sb strings.Builder
 		sb.WriteString(titleStyle.Render(i18n.P("Custom Model ID")) + "\n")
-		sb.WriteString(descStyle.Render(i18n.P("Enter the model ID exactly as your provider expects it.")) + "\n\n")
+		sb.WriteString(descStyle.Width(m.wrapWidth()).Render(i18n.P("Enter the model ID exactly as your provider expects it.")) + "\n\n")
 		sb.WriteString(m.modelCustom.View() + "\n")
 		sb.WriteString("\n" + descStyle.Render(i18n.P("enter: confirm  esc: back")))
 		return sb.String()
 	}
-	return m.modelSelect.View(m.theme)
+	return m.modelSelect.View(m.theme, m.lineWidth())
 }
 
 func (m WizardModel) viewAPIKey() string {
@@ -1341,12 +1411,12 @@ func (m WizardModel) viewAPIKey() string {
 			descStyle := lipgloss.NewStyle().Foreground(m.theme.Colors.TextMuted)
 			var sb strings.Builder
 			sb.WriteString(titleStyle.Render(i18n.P("Custom Ollama Model")) + "\n")
-			sb.WriteString(descStyle.Render(i18n.P("Type the model name exactly as it appears in `ollama list` or `ollama pull`.")) + "\n\n")
+			sb.WriteString(descStyle.Width(m.wrapWidth()).Render(i18n.P("Type the model name exactly as it appears in `ollama list` or `ollama pull`.")) + "\n\n")
 			sb.WriteString(m.ollamaCustom.View() + "\n")
 			sb.WriteString("\n" + descStyle.Render(i18n.P("enter: confirm  esc: back")))
 			return sb.String()
 		}
-		return m.ollamaSelect.View(m.theme)
+		return m.ollamaSelect.View(m.theme, m.lineWidth())
 	}
 
 	titleStyle := lipgloss.NewStyle().Foreground(m.theme.Colors.Primary).Bold(true)
@@ -1357,14 +1427,15 @@ func (m WizardModel) viewAPIKey() string {
 	var sb strings.Builder
 	sb.WriteString(titleStyle.Render(i18n.P("API Keys")) + "\n")
 
+	descStyle = descStyle.Width(m.wrapWidth())
 	if m.result.Provider == providerOmicsOS {
 		sb.WriteString(descStyle.Render(i18n.P("Create an API key at https://app.omics-os.com/account")) + "\n")
-		sb.WriteString(descStyle.Render(i18n.P("Alternative npm Cloud client: npm install -g omics-os && omics-os login --device")) + "\n")
+		sb.WriteString(descStyle.Render(i18n.P("Alternative npm Cloud client: npm install -g @omics-os/cli && omics-os login --device")) + "\n")
 		sb.WriteString(descStyle.Render(i18n.P("Python uses OMICS_OS_API_KEY; configure it separately. The key is saved, not checked.")) + "\n")
-		if m.oauthLastError != "" {
-			warnStyle := lipgloss.NewStyle().Foreground(m.theme.Colors.Warning)
-			sb.WriteString(warnStyle.Render(m.oauthLastError) + "\n")
-		}
+	}
+	if m.oauthLastError != "" {
+		warnStyle := lipgloss.NewStyle().Foreground(m.theme.Colors.Warning).Width(m.wrapWidth())
+		sb.WriteString(warnStyle.Render(m.oauthLastError) + "\n")
 	}
 	sb.WriteString("\n")
 
@@ -1382,33 +1453,7 @@ func (m WizardModel) viewAPIKey() string {
 }
 
 // ---------------------------------------------------------------------------
-// Step 4: Profile (Anthropic / Bedrock only)
-// ---------------------------------------------------------------------------
-
-func (m WizardModel) updateProfile(msg tea.Msg) (tea.Model, tea.Cmd) {
-	var value string
-	var done, cancelled bool
-	m.profileSelect, value, done, cancelled = m.profileSelect.Update(msg)
-	if cancelled {
-		// Go back to model select if provider has a model catalog, else API key.
-		if _, ok := providerModels()[m.result.Provider]; ok {
-			m.step = stepModelSelect
-		} else {
-			m.step = stepAPIKey
-			m.initAPIKeyStep()
-		}
-		return m, textinput.Blink
-	}
-	if done {
-		m.result.Profile = value
-		m.step = stepAgentPackages
-		return m, textinput.Blink
-	}
-	return m, nil
-}
-
-// ---------------------------------------------------------------------------
-// Step 6: Optional keys
+// Step 5: Optional keys
 // ---------------------------------------------------------------------------
 
 func (m *WizardModel) initOptionalKeys() {
@@ -1418,20 +1463,9 @@ func (m *WizardModel) initOptionalKeys() {
 		description: "Add an NCBI API key for enhanced PubMed / literature search? (Recommended for heavy use)",
 		value:       false,
 	}
-	ti := textinput.New()
-	ti.Placeholder = "your-ncbi-api-key"
+	ti := newInput("your-ncbi-api-key")
 	ti.EchoMode = textinput.EchoPassword
 	m.ncbiInput = ti
-
-	m.cloudConfirm = confirmModel{
-		title:       "Omics-OS Cloud API Key",
-		description: "Add an Omics-OS Cloud API key to unlock premium features?",
-		value:       false,
-	}
-	ti2 := textinput.New()
-	ti2.Placeholder = "omics-..."
-	ti2.EchoMode = textinput.EchoPassword
-	m.cloudInput = ti2
 
 	// Smart standardization default depends on selected agents.
 	selectedPackages := m.agentSelect.Selected()
@@ -1446,19 +1480,31 @@ func (m *WizardModel) initOptionalKeys() {
 		description: desc,
 		value:       false,
 	}
-	ti3 := textinput.New()
-	ti3.Placeholder = "sk-..."
+	ti3 := newInput("sk-...")
 	ti3.EchoMode = textinput.EchoPassword
 	m.smartStdInput = ti3
 
+	if v := os.Getenv(typedQuestionsEnv); v == "0" || v == "1" {
+		m.askTyped = true
+		m.typedConfirm = confirmModel{title: typedQuestionsPrompt, description: typedQuestionsText, value: v == "1"}
+	}
 	if v := os.Getenv(laminEnv); v == "0" || v == "1" {
 		m.askLamin = true
 		m.laminConfirm = confirmModel{title: laminTitle, description: laminText, value: v == "1"}
 	}
 }
 
-// afterSmartStd asks the LaminDB question when Python asked for it, else finishes.
+// afterSmartStd asks the typed-questions and LaminDB questions Python asked for,
+// in that order, else finishes.
 func (m WizardModel) afterSmartStd() (tea.Model, tea.Cmd) {
+	if m.askTyped {
+		m.optionalSub = subStepTypedQuestionsConfirm
+		return m, nil
+	}
+	return m.afterTypedQuestions()
+}
+
+func (m WizardModel) afterTypedQuestions() (tea.Model, tea.Cmd) {
 	if m.askLamin {
 		m.optionalSub = subStepLaminConfirm
 		return m, nil
@@ -1482,12 +1528,7 @@ func (m WizardModel) updateOptionalKeys(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.ncbiInput.Focus()
 				return m, textinput.Blink
 			}
-			// Skip cloud key when already authenticated via Omics-OS Cloud.
-			if m.result.Provider == providerOmicsOS {
-				m.optionalSub = subStepSmartStdConfirm
-			} else {
-				m.optionalSub = subStepCloudConfirm
-			}
+			m.optionalSub = subStepSmartStdConfirm
 		}
 		return m, nil
 
@@ -1497,12 +1538,7 @@ func (m WizardModel) updateOptionalKeys(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch km.String() {
 			case "enter":
 				m.result.NCBIKey = m.ncbiInput.Value()
-				// Skip cloud key when already authenticated via Omics-OS Cloud.
-				if m.result.Provider == providerOmicsOS {
-					m.optionalSub = subStepSmartStdConfirm
-				} else {
-					m.optionalSub = subStepCloudConfirm
-				}
+				m.optionalSub = subStepSmartStdConfirm
 				return m, nil
 			case "esc":
 				m.optionalSub = subStepNCBIConfirm
@@ -1513,50 +1549,11 @@ func (m WizardModel) updateOptionalKeys(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.ncbiInput, cmd = m.ncbiInput.Update(msg)
 		return m, cmd
 
-	case subStepCloudConfirm:
-		var done, cancelled bool
-		m.cloudConfirm, done, cancelled = m.cloudConfirm.Update(msg)
-		if cancelled {
-			m.optionalSub = subStepNCBIConfirm
-			return m, nil
-		}
-		if done {
-			if m.cloudConfirm.value {
-				m.optionalSub = subStepCloudKey
-				m.cloudInput.Focus()
-				return m, textinput.Blink
-			}
-			m.optionalSub = subStepSmartStdConfirm
-		}
-		return m, nil
-
-	case subStepCloudKey:
-		km, ok := msg.(tea.KeyPressMsg)
-		if ok {
-			switch km.String() {
-			case "enter":
-				m.result.CloudKey = m.cloudInput.Value()
-				m.optionalSub = subStepSmartStdConfirm
-				return m, nil
-			case "esc":
-				m.optionalSub = subStepCloudConfirm
-				return m, nil
-			}
-		}
-		var cmd tea.Cmd
-		m.cloudInput, cmd = m.cloudInput.Update(msg)
-		return m, cmd
-
 	case subStepSmartStdConfirm:
 		var done, cancelled bool
 		m.smartStdConfirm, done, cancelled = m.smartStdConfirm.Update(msg)
 		if cancelled {
-			// Go back to NCBI when omics-os (cloud step is skipped).
-			if m.result.Provider == providerOmicsOS {
-				m.optionalSub = subStepNCBIConfirm
-			} else {
-				m.optionalSub = subStepCloudConfirm
-			}
+			m.optionalSub = subStepNCBIConfirm
 			return m, nil
 		}
 		if done {
@@ -1600,11 +1597,29 @@ func (m WizardModel) updateOptionalKeys(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.smartStdInput, cmd = m.smartStdInput.Update(msg)
 		return m, cmd
 
+	case subStepTypedQuestionsConfirm:
+		var done, cancelled bool
+		m.typedConfirm, done, cancelled = m.typedConfirm.Update(msg)
+		if cancelled {
+			m.optionalSub = subStepSmartStdConfirm
+			return m, nil
+		}
+		if done {
+			use := m.typedConfirm.value
+			m.result.TypedQuestions = &use
+			return m.afterTypedQuestions()
+		}
+		return m, nil
+
 	case subStepLaminConfirm:
 		var done, cancelled bool
 		m.laminConfirm, done, cancelled = m.laminConfirm.Update(msg)
 		if cancelled {
-			m.optionalSub = subStepSmartStdConfirm
+			if m.askTyped {
+				m.optionalSub = subStepTypedQuestionsConfirm
+			} else {
+				m.optionalSub = subStepSmartStdConfirm
+			}
 			return m, nil
 		}
 		if done {
@@ -1621,19 +1636,17 @@ func (m WizardModel) updateOptionalKeys(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m WizardModel) viewOptionalKeys() string {
 	switch m.optionalSub {
 	case subStepNCBIConfirm:
-		return m.ncbiConfirm.View(m.theme)
+		return m.ncbiConfirm.View(m.theme, m.wrapWidth())
 	case subStepNCBIKey:
 		return m.viewTextInput("NCBI API Key", "Your NCBI API key. Find it at ncbi.nlm.nih.gov/account/settings.", m.ncbiInput)
-	case subStepCloudConfirm:
-		return m.cloudConfirm.View(m.theme)
-	case subStepCloudKey:
-		return m.viewTextInput("Omics-OS Cloud API Key", "Your Omics-OS Cloud key. Find it at app.omics-os.com/settings.", m.cloudInput)
 	case subStepSmartStdConfirm:
-		return m.smartStdConfirm.View(m.theme)
+		return m.smartStdConfirm.View(m.theme, m.wrapWidth())
 	case subStepSmartStdKey:
 		return m.viewTextInput("OpenAI API Key for Embeddings", "Required for Smart Standardization / vector search.", m.smartStdInput)
+	case subStepTypedQuestionsConfirm:
+		return m.typedConfirm.View(m.theme, m.wrapWidth())
 	case subStepLaminConfirm:
-		return m.laminConfirm.View(m.theme)
+		return m.laminConfirm.View(m.theme, m.wrapWidth())
 	}
 	return ""
 }
@@ -1643,7 +1656,7 @@ func (m WizardModel) viewTextInput(title, desc string, ti textinput.Model) strin
 	descStyle := lipgloss.NewStyle().Foreground(m.theme.Colors.TextMuted)
 	var sb strings.Builder
 	sb.WriteString(titleStyle.Render(i18n.P(title)) + "\n")
-	sb.WriteString(descStyle.Render(i18n.P(desc)) + "\n\n")
+	sb.WriteString(descStyle.Width(m.wrapWidth()).Render(i18n.P(desc)) + "\n\n")
 	sb.WriteString(ti.View() + "\n")
 	sb.WriteString("\n" + descStyle.Render(i18n.P("enter: confirm  esc: back")))
 	return sb.String()

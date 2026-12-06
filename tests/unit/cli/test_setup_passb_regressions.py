@@ -21,10 +21,6 @@ KEY = "omk_passb_synthetic"
 def isolated(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(global_config, "CONFIG_DIR", tmp_path / "global")
-    monkeypatch.setattr(credentials, "CREDENTIALS_DIR", tmp_path / "profiles")
-    monkeypatch.setattr(
-        credentials, "CREDENTIALS_FILE", tmp_path / "profiles/credentials.json"
-    )
     monkeypatch.setattr(init_commands, "console", Console(width=2000))
     for name in (
         "OMICS_OS_API_KEY",
@@ -69,7 +65,7 @@ def receipt(monkeypatch, tmp_path):
     prefix.mkdir()
     (prefix / "uv-receipt.toml").write_text(
         '[tool]\nname = "lobster-ai"\nrequirements = [\n'
-        '  { name = "lobster-ai", extras = ["anthropic", "full"] },\n'
+        '  { name = "lobster-ai", extras = ["anthropic"] },\n'
         '  { name = "lobster-proteomics" },\n'
         '  { name = "custom-helper" },\n]\n'
     )
@@ -151,12 +147,12 @@ def test_nonskip_tool_handoff_displays_receipt_preserving_command(
         "anthropic", ["research_agent"], skip_extras=False
     )
     output = printed(capsys)
-    assert "lobster-ai[anthropic,full]>=1.3.0" in output
+    assert "lobster-ai[anthropic]>=1.3.0" in output
     assert "--with custom-helper" in output
     assert "--with lobster-proteomics" in output
     assert "--with 'lobster-research>=1.3.0'" in output
     command = init_commands._build_uv_tool_init_command("anthropic", ["research_agent"])
-    base = "lobster-ai[anthropic,full]>=1.3.0"
+    base = "lobster-ai[anthropic]>=1.3.0"
     assert base in command
     assert set(command[command.index(base) + 1 :]) >= {
         "custom-helper",
@@ -207,7 +203,7 @@ def test_force_uses_credential_priority_and_backs_up_both_artifacts(
     assert expected not in result.output
 
 
-def test_saved_active_python_profile_precedes_local_saved_files(monkeypatch, tmp_path):
+def test_the_key_in_use_precedes_local_saved_files(monkeypatch, tmp_path):
     monkeypatch.setattr(uv_tool_env, "is_uv_tool_env", lambda: False)
     assert invoke("--global", "--omics-os-key", "omk_global").exit_code == 0
     assert invoke("--omics-os-key", "omk_workspace").exit_code == 0
@@ -273,7 +269,7 @@ def test_go_parent_prints_the_handoff_under_skip_without_offering_it(
     assert "Package installation needed" not in output
     assert output.count("Install later:") == 1
     assert "--reinstall" in output
-    assert "lobster-ai[anthropic,full]" in output
+    assert "lobster-ai[anthropic]" in output
     assert KEY not in output
 
 
@@ -282,7 +278,7 @@ def test_receipt_command_builder_retains_argv_extras_and_supplements(
 ):
     receipt(monkeypatch, tmp_path)
     command = init_commands._build_uv_tool_init_command("anthropic", ["research_agent"])
-    assert "lobster-ai[anthropic,full]>=1.3.0" in command
+    assert "lobster-ai[anthropic]>=1.3.0" in command
     assert {"custom-helper", "lobster-proteomics", "lobster-research>=1.3.0"} <= set(
         command
     )

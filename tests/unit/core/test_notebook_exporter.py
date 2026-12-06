@@ -320,7 +320,7 @@ class TestNotebookExporter:
         ):
             assert phrase not in lowered, phrase
 
-        assert "Nothing in this notebook checks these hashes" in source
+        assert "Nothing checks `input_files` when the notebook runs" in source
         assert "activity and entity counts only" in source
         assert "not tamper evidence and not proof of regulatory compliance" in source
         assert "does not show that running this notebook reproduces" in source
@@ -816,6 +816,85 @@ class TestNotebookExporter:
         assert "python" in deps
         assert "pandas" in deps  # Should capture pandas version
         assert isinstance(deps, dict)
+
+    def test_the_dependencies_name_the_core_packages_by_their_installed_version(
+        self, provenance_tracker, data_manager
+    ):
+        """A short list, read from the installed metadata (no import name guess)."""
+        from importlib import metadata
+
+        deps = NotebookExporter(
+            provenance_tracker, data_manager
+        )._snapshot_dependencies()
+
+        assert deps["scikit-learn"] == metadata.version("scikit-learn")
+        assert deps["pandas"] == metadata.version("pandas")
+        assert set(deps) <= {
+            "python",
+            "lobster-ai",
+            "scanpy",
+            "anndata",
+            "pandas",
+            "numpy",
+            "scipy",
+            "scikit-learn",
+        }
+
+    def test_the_metadata_lists_every_installed_distribution(
+        self, provenance_tracker, data_manager
+    ):
+        """By normalized name, sorted; the first of two spellings, as imported."""
+        import re
+        from importlib import metadata
+
+        exporter = NotebookExporter(provenance_tracker, data_manager)
+        listed = exporter._create_metadata(0, 0)["installed_distributions"]
+        names = {
+            re.sub(r"[-_.]+", "-", d.metadata["Name"]).lower()
+            for d in metadata.distributions()
+        }
+
+        assert listed["nbformat"] == metadata.version("nbformat")
+        assert listed["lobster-ai"] == metadata.version("lobster-ai")
+        assert list(listed) == sorted(names)
+
+    def test_an_unreadable_distribution_is_left_out_and_never_fails(
+        self, monkeypatch, provenance_tracker, data_manager
+    ):
+        from importlib import metadata
+
+        class Dist:
+            def __init__(self, name, version="1.0"):
+                self.metadata = {"Name": name}
+                self.version = version
+
+        class Broken:
+            @property
+            def metadata(self):
+                raise OSError("unreadable METADATA")
+
+        dists = [Broken(), Dist(None), Dist("Acme_Tool", "2.0"), Dist("acme-tool")]
+        monkeypatch.setattr(metadata, "distributions", lambda: iter(dists))
+        exporter = NotebookExporter(provenance_tracker, data_manager)
+        assert exporter._installed_distributions() == {"acme-tool": "2.0"}
+
+        def broken_path():
+            yield Dist("first")
+            raise OSError("unreadable site-packages")
+
+        monkeypatch.setattr(metadata, "distributions", broken_path)
+        assert exporter._installed_distributions() == {"first": "1.0"}
+
+    def test_the_record_cell_says_the_notebook_names_every_installed_package(
+        self, provenance_tracker, data_manager
+    ):
+        source = (
+            NotebookExporter(provenance_tracker, data_manager)
+            ._create_integrity_manifest_cell()
+            .source
+        )
+
+        assert "`lobster.installed_distributions`" in source
 
     def test_export_creates_directory(self, provenance_tracker, data_manager):
         """Test export creates .lobster/notebooks/ directory."""
@@ -1505,3 +1584,408 @@ class TestNotebookExportCharacterization:
         assert len(summaries) == 1
         assert "orchestration activities" not in summaries[0].source
         assert "unrecorded_analysis" in summaries[0].source
+
+
+# --- a hash over the content of the step records -----------------------------------
+
+
+class TestStepRecordsHash:
+    """The export record holds a SHA-256 over every recorded step's content, so a
+    changed step record gives a different hash. It is not tamper evidence."""
+
+    @staticmethod
+    def _expected(tracker):
+        """What provenance.jsonl holds for each activity, as sorted compact JSON."""
+        import hashlib
+        import json
+
+        def as_stored(value):
+            return value.to_dict() if hasattr(value, "to_dict") else str(value)
+
+        stored = [
+            json.loads(json.dumps(a, default=as_stored)) for a in tracker.activities
+        ]
+        text = json.dumps(stored, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    def test_a_reopened_session_gives_the_same_hash(self, tmp_path, data_manager):
+        """The hash is of the records as stored, so it holds after a reload."""
+        live = ProvenanceTracker(session_dir=tmp_path / "s")
+        ir = create_sample_ir("test.filter", "filter", "step")
+        ir.parameters = {"genes": {"b", "a", "c"}}  # a set the IR keeps as is
+        live.create_activity(
+            activity_type="filter",
+            agent="test",
+            parameters={"cut": np.array([1.5, 2.0])},
+            ir=ir,
+        )
+        before = NotebookExporter(live, data_manager)._get_step_records_hash()
+        reopened = ProvenanceTracker(session_dir=tmp_path / "s")
+        after = NotebookExporter(reopened, data_manager)._get_step_records_hash()
+
+        assert after == before
+        assert before["sha256"] == self._expected(reopened)
+
+    def test_the_hash_covers_every_step_record(self, provenance_tracker, data_manager):
+        exporter = NotebookExporter(provenance_tracker, data_manager)
+
+        assert exporter._get_step_records_hash() == {
+            "sha256": self._expected(provenance_tracker),
+            "activities": 3,
+        }
+
+    def test_a_changed_step_parameter_changes_the_hash(
+        self, provenance_tracker, data_manager
+    ):
+        exporter = NotebookExporter(provenance_tracker, data_manager)
+        before = exporter._get_step_records_hash()["sha256"]
+        provenance_tracker.activities[1]["parameters"]["min_genes"] = 201
+        after = exporter._get_step_records_hash()["sha256"]
+        provenance_tracker.activities[1]["ir"]["parameters"]["x"] = 1
+
+        assert before != after != exporter._get_step_records_hash()["sha256"]
+
+    def test_the_same_records_give_the_same_hash(
+        self, provenance_tracker, data_manager
+    ):
+        exporter = NotebookExporter(provenance_tracker, data_manager)
+
+        assert exporter._get_step_records_hash() == exporter._get_step_records_hash()
+
+    def test_a_record_that_cannot_be_hashed_never_fails_the_export(
+        self, provenance_tracker, data_manager
+    ):
+        class Unprintable:
+            def __str__(self):
+                raise RuntimeError("no text")
+
+        provenance_tracker.activities[0]["parameters"] = {"x": Unprintable()}
+        exporter = NotebookExporter(provenance_tracker, data_manager)
+
+        assert exporter._get_step_records_hash() == {
+            "sha256": "unavailable",
+            "activities": 3,
+        }
+
+    def test_the_record_cell_holds_and_explains_the_hash(
+        self, provenance_tracker, data_manager
+    ):
+        exporter = NotebookExporter(provenance_tracker, data_manager)
+        source = exporter._create_integrity_manifest_cell().source
+
+        assert self._expected(provenance_tracker) in source
+        assert "`step_records.sha256`" in source
+        assert "It does not cover the content of the provenance record." not in source
+
+
+# --- which Lobster release exported the notebook --------------------------------
+
+
+def _lobster_installed(monkeypatch, tmp_path, direct_url=None, record=b""):
+    """Make metadata.distribution("lobster-ai") a dist-info of version 9.9.9 with
+    ``direct_url`` (a dict; None = no file) and ``record`` as its RECORD (None =
+    no file)."""
+    import hashlib
+    import json
+    from importlib import metadata
+
+    site = tmp_path / "site"
+    info = site / "lobster_ai-9.9.9.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text("Name: lobster-ai\nVersion: 9.9.9\n")
+    if direct_url is not None:
+        (info / "direct_url.json").write_text(json.dumps(direct_url))
+    if record is not None:
+        record = record or (
+            b"lobster/core/x.py,sha256=abc,12\n"
+            b"lobster_ai-9.9.9.dist-info/RECORD,,\n"
+        )
+        (info / "RECORD").write_bytes(record)
+    real = metadata.distribution
+    monkeypatch.setattr(
+        metadata,
+        "distribution",
+        lambda name: (
+            metadata.PathDistribution(info) if name == "lobster-ai" else real(name)
+        ),
+    )
+    if record is None:
+        return None
+    # the hashed rows of the package's own files, sorted, without sizes
+    rows = sorted(
+        f"{path},{digest}"
+        for path, digest, *_ in (line.split(",") for line in record.decode().split())
+        if digest and not path.startswith(("lobster_ai-9.9.9.dist-info/", "../"))
+    )
+    return hashlib.sha256("\n".join(rows).encode()).hexdigest()
+
+
+class TestReleaseIdentity:
+    """The export record names the installed release: its version, how it was
+    installed, and for a wheel the SHA-256 of the RECORD that lists every file."""
+
+    def test_a_wheel_install_names_its_version_and_record_hash(
+        self, monkeypatch, tmp_path, provenance_tracker, data_manager
+    ):
+        digest = _lobster_installed(monkeypatch, tmp_path)
+        info = NotebookExporter(provenance_tracker, data_manager)._get_system_info()
+
+        assert info["lobster_install"] == {
+            "distribution": "lobster-ai",
+            "version": "9.9.9",
+            "kind": "wheel",
+            "record_sha256": digest,
+        }
+
+    def test_a_wheel_from_a_file_or_url_is_a_wheel_too(
+        self, monkeypatch, tmp_path, provenance_tracker, data_manager
+    ):
+        digest = _lobster_installed(
+            monkeypatch,
+            tmp_path,
+            {"url": "file:///w/lobster_ai-9.9.9-py3-none-any.whl", "archive_info": {}},
+        )
+        info = NotebookExporter(provenance_tracker, data_manager)._get_system_info()
+
+        assert info["lobster_install"]["kind"] == "wheel"
+        assert info["lobster_install"]["record_sha256"] == digest
+
+    def test_the_record_hash_is_the_same_whichever_installer_wrote_it(
+        self, monkeypatch, tmp_path, provenance_tracker, data_manager
+    ):
+        """Installer files, compiled files, scripts and row order do not count;
+        a changed package file does."""
+        uv = (
+            b"lobster/core/y.py,sha256=def,20\n"
+            b"lobster/core/x.py,sha256=abc,12\n"
+            b"lobster_ai-9.9.9.dist-info/INSTALLER,sha256=uv0,2\n"
+            b"lobster_ai-9.9.9.dist-info/RECORD,,\n"
+        )
+        pip = (
+            b"../../../bin/lobster,sha256=script,230\n"
+            b"lobster/core/x.py,sha256=abc,12\n"
+            b"lobster/core/__pycache__/x.cpython-312.pyc,,\n"
+            b"lobster/core/y.py,sha256=def,20\n"
+            b"lobster_ai-9.9.9.dist-info/INSTALLER,sha256=pip0,4\n"
+            b"lobster_ai-9.9.9.dist-info/REQUESTED,sha256=e3b0,0\n"
+            b"lobster_ai-9.9.9.dist-info/RECORD,,\n"
+        )
+        changed = uv.replace(b"sha256=def", b"sha256=fed")
+        hashes = []
+        for i, record in enumerate((uv, pip, changed)):
+            _lobster_installed(monkeypatch, tmp_path / str(i), record=record)
+            exporter = NotebookExporter(provenance_tracker, data_manager)
+            hashes.append(
+                exporter._get_system_info()["lobster_install"]["record_sha256"]
+            )
+
+        assert hashes[0] == hashes[1] != hashes[2]
+        assert hashes[0] == _lobster_installed(monkeypatch, tmp_path / "x", record=uv)
+
+    def test_a_source_archive_and_a_legacy_install_are_named_so(
+        self, monkeypatch, tmp_path, provenance_tracker, data_manager
+    ):
+        _lobster_installed(
+            monkeypatch,
+            tmp_path / "a",
+            {"url": "https://x/lobster-ai-9.9.9.tar.gz", "archive_info": {}},
+        )
+        archive = NotebookExporter(provenance_tracker, data_manager)._get_system_info()
+        _lobster_installed(monkeypatch, tmp_path / "b", record=None)
+        legacy = NotebookExporter(provenance_tracker, data_manager)._get_system_info()
+
+        assert archive["lobster_install"]["kind"] == "archive"
+        assert archive["lobster_install"]["record_sha256"] is None
+        # no direct_url.json and no RECORD: not a wheel an installer recorded
+        assert legacy["lobster_install"]["kind"] == "unknown"
+        assert legacy["lobster_install"]["record_sha256"] is None
+
+    @pytest.mark.parametrize(
+        ("direct_url", "kind"),
+        [
+            ({"url": "file:///src", "dir_info": {"editable": True}}, "editable"),
+            ({"url": "file:///src", "dir_info": {}}, "directory"),
+            (
+                {
+                    "url": "https://x/l.git",
+                    "vcs_info": {"vcs": "git", "commit_id": "0" * 40},
+                },
+                "git",
+            ),
+            ({"url": "https://x/l", "vcs_info": {"vcs": "hg"}}, "hg"),
+            ({"url": "https://x/l", "vcs_info": {"vcs": "<odd>"}}, "vcs"),
+            ([], "unknown"),
+        ],
+    )
+    def test_a_source_install_has_no_record_hash(
+        self, monkeypatch, tmp_path, provenance_tracker, data_manager, direct_url, kind
+    ):
+        """Its files can change after the install: a RECORD hash would claim more."""
+        _lobster_installed(monkeypatch, tmp_path, direct_url)
+        info = NotebookExporter(provenance_tracker, data_manager)._get_system_info()
+
+        assert info["lobster_install"] == {
+            "distribution": "lobster-ai",
+            "version": "9.9.9",
+            "kind": kind,
+            "record_sha256": None,
+        }
+
+    def test_a_wheel_without_a_record_says_so(
+        self, monkeypatch, tmp_path, provenance_tracker, data_manager
+    ):
+        _lobster_installed(
+            monkeypatch,
+            tmp_path,
+            {"url": "https://x/lobster_ai-9.9.9-py3-none-any.whl", "archive_info": {}},
+            record=None,
+        )
+        info = NotebookExporter(provenance_tracker, data_manager)._get_system_info()
+
+        assert info["lobster_install"]["kind"] == "wheel"
+        assert info["lobster_install"]["record_sha256"] == "unavailable"
+
+    def test_an_unreadable_install_never_fails_the_export(
+        self, monkeypatch, provenance_tracker, data_manager
+    ):
+        from importlib import metadata
+
+        def broken(name):
+            raise RuntimeError("unreadable site-packages")
+
+        exporter = NotebookExporter(provenance_tracker, data_manager)
+        monkeypatch.setattr(metadata, "distribution", broken)
+
+        assert exporter._get_system_info()["lobster_install"] == {
+            "distribution": "lobster-ai",
+            "version": "unavailable",
+            "kind": "unavailable",
+            "record_sha256": None,
+        }
+
+    def test_the_record_cell_explains_the_release_fields(
+        self, monkeypatch, tmp_path, provenance_tracker, data_manager
+    ):
+        _lobster_installed(monkeypatch, tmp_path)
+        exporter = NotebookExporter(provenance_tracker, data_manager)
+        source = exporter._create_integrity_manifest_cell().source
+
+        assert '"record_sha256"' in source
+        assert "`system.lobster_install`" in source and "`RECORD`" in source
+
+
+# --- the random state each step's record declares -------------------------------
+
+
+class TestRandomStates:
+    """The export record lists each random state a step's record declares."""
+
+    @staticmethod
+    def _tracker(*steps):
+        tracker = ProvenanceTracker()
+        for activity_type, parameters in steps:
+            ir = None
+            if parameters is not None:
+                ir = create_sample_ir(f"test.{activity_type}", activity_type, "step")
+                ir.parameters = parameters
+            tracker.create_activity(activity_type=activity_type, agent="t", ir=ir)
+        return tracker
+
+    def test_each_declared_random_state_is_listed_by_step(self, data_manager):
+        tracker = self._tracker(
+            ("cluster", {"resolution": 1.0, "subsample_seed": 42}),
+            ("no_record", None),
+            ("umap", {"min_dist": 0.5}),
+            ("select_features", {"random_state": 7, "n": 5, "seed": None}),
+            ("split", {"random_seed": "13"}),
+        )
+        exporter = NotebookExporter(tracker, data_manager)
+
+        assert exporter._get_random_states() == [
+            {
+                "activity": 1,
+                "type": "cluster",
+                "parameter": "subsample_seed",
+                "value": 42,
+            },
+            {
+                "activity": 4,
+                "type": "select_features",
+                "parameter": "random_state",
+                "value": 7,
+            },
+            {
+                "activity": 4,
+                "type": "select_features",
+                "parameter": "seed",
+                "value": None,
+            },
+            {"activity": 5, "type": "split", "parameter": "random_seed", "value": "13"},
+        ]
+
+    def test_a_value_that_is_no_number_is_named_by_its_type_only(self, data_manager):
+        """A generator object or a path never reaches a shared notebook as text."""
+        import numpy as np
+
+        class Unprintable:
+            def __str__(self):
+                raise RuntimeError("no text")
+
+        tracker = self._tracker(
+            (
+                "fit",
+                {
+                    "random_state": np.random.RandomState(0),
+                    "run_seed": "/home/someone/private/run_1",
+                    "odd_seed": Unprintable(),
+                },
+            )
+        )
+        values = [
+            e["value"]
+            for e in NotebookExporter(tracker, data_manager)._get_random_states()
+        ]
+
+        assert values == ["<RandomState>", "<str>", "<Unprintable>"]
+
+    def test_nested_parameters_and_steps_without_code_are_searched(self, data_manager):
+        tracker = self._tracker(
+            ("cv", {"random_state": 7, "model_params": {"random_state": 42}}),
+        )
+        tracker.create_activity(
+            activity_type="no_code", agent="t", parameters={"seed": 17}
+        )
+        entries = NotebookExporter(tracker, data_manager)._get_random_states()
+
+        assert [(e["activity"], e["parameter"], e["value"]) for e in entries] == [
+            (1, "random_state", 7),
+            (1, "model_params.random_state", 42),
+            (2, "seed", "17"),  # the activity record holds it as text
+        ]
+
+    def test_a_numpy_integer_is_kept_as_a_number(self, data_manager):
+        import numpy as np
+
+        tracker = self._tracker(("fit", {"random_state": np.int64(3)}))
+        (entry,) = NotebookExporter(tracker, data_manager)._get_random_states()
+
+        assert entry["value"] == 3 and type(entry["value"]) is int
+
+    def test_parameters_that_only_sound_alike_are_not_listed(self, data_manager):
+        tracker = self._tracker(
+            ("x", {"seeds_file": "a.txt", "random_states_used": 3, "n_seeds": 2})
+        )
+
+        assert NotebookExporter(tracker, data_manager)._get_random_states() == []
+
+    def test_the_record_cell_lists_them_and_names_the_limit(self, data_manager):
+        tracker = self._tracker(("cluster", {"subsample_seed": 42}))
+        source = (
+            NotebookExporter(tracker, data_manager)
+            ._create_integrity_manifest_cell()
+            .source
+        )
+
+        assert '"random_states"' in source and '"subsample_seed"' in source
+        assert "`random_states`" in source
+        assert "library's default" in source

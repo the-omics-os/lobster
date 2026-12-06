@@ -1,16 +1,18 @@
-"""Fixtures for CRED_COMPAT_V2 E2E tests.
+"""Fixtures for the Omics-OS Cloud key E2E tests.
+
+Lobster keeps its key as OMICS_OS_API_KEY in its own credentials.env and never
+reads or writes the omics-os CLI's sign-in (~/.config/omics-os/credentials.json).
 
 Provides:
   * ``fake_gateway``    — stdlib recording HTTP server standing in for the cloud.
   * ``attacker_server`` — a SECOND recording server; the exfil gate asserts it
                           receives ZERO requests under poisoned-endpoint variants.
-  * ``cred_factory``    — builds the 5 credential shapes (V1 oauth/apikey,
-                          V2 single/multi, malformed) with PLACEHOLDER tokens.
-  * ``isolated_home``   — a tmp HOME with a ``write(shape)`` helper; running the
-                          real ``lobster`` CLI under it reads/writes the tmp
-                          credentials file, not the developer's real one.
-  * ``run_cli``         — subprocess runner for ``python -m lobster.cli`` under
-                          the isolated env.
+  * ``cred_factory``    — the 5 shapes the omics-os CLI's sign-in has had (V1
+                          oauth/apikey, V2 single/multi, malformed), PLACEHOLDER
+                          tokens; Lobster must ignore every one.
+  * ``isolated_home``   — a tmp HOME: ``write(shape)`` plants an omics-os CLI
+                          sign-in, ``save_lobster_key(key)`` writes Lobster's own
+                          credentials.env, ``run_cli`` runs the real ``lobster``.
 
 NO real tokens. NO live network — the servers are localhost stdlib.
 """
@@ -19,7 +21,7 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
+import subprocess  # nosec B404 # the test runs a child process
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -145,11 +147,13 @@ def fake_gateway():
                 "limits": {"max_tokens_per_request": 4096},
             },
             "/api/v1/gateway/oauth/cli/token": {
-                "cli_token": "omc_ROTATEDxxxxxxxxxxxxxxxxxxxxxxxx",
-                "refresh_token": "omr_ROTATEDxxxxxxxxxxxxxxxxxxxxxx",
+                "cli_token": "omc_ROTATEDxxxxxxxxxxxxxxxxxxxxxxxx",  # nosec B105 # fake credential for the test
+                "refresh_token": "omr_ROTATEDxxxxxxxxxxxxxxxxxxxxxx",  # nosec B105 # fake credential for the test
                 "refresh_expiry": "2099-06-01T00:00:00+00:00",
             },
-            "/api/v1/gateway/token/refresh": {"access_token": "COGNITO_ROTATED"},
+            "/api/v1/gateway/token/refresh": {
+                "access_token": "COGNITO_ROTATED"
+            },  # nosec B105 # fake credential for the test
             "/api/v1/sessions": {"session_id": "00000000-0000-4000-8000-000000000000"},
         }
     )
@@ -183,11 +187,11 @@ class _CredFactory:
     def v1_oauth(endpoint: str = "https://app.omics-os.com") -> dict:
         return {
             "auth_mode": "oauth",
-            "access_token": "COGNITO_ACCESS_TEST",
-            "refresh_token": "COGNITO_REFRESH_TEST",
+            "access_token": "COGNITO_ACCESS_TEST",  # nosec B105 # fake credential for the test
+            "refresh_token": "COGNITO_REFRESH_TEST",  # nosec B105 # fake credential for the test
             "client_id": "cid",
             "endpoint": endpoint,
-            "token_expiry": "2099-01-01T00:00:00+00:00",
+            "token_expiry": "2099-01-01T00:00:00+00:00",  # nosec B105 # expiry date, not a password
         }
 
     @staticmethod
@@ -202,12 +206,12 @@ class _CredFactory:
             "profiles": {
                 "default": {
                     "credential_type": "omics_cli",
-                    "cli_token": "omc_SINGLExxxxxxxxxxxxxxxxxxxxxxxx",
-                    "refresh_token": "omr_SINGLExxxxxxxxxxxxxxxxxxxxxx",
+                    "cli_token": "omc_SINGLExxxxxxxxxxxxxxxxxxxxxxxx",  # nosec B105 # fake credential for the test
+                    "refresh_token": "omr_SINGLExxxxxxxxxxxxxxxxxxxxxx",  # nosec B105 # fake credential for the test
                     "credential_id": "clicred_SINGLE",
                     "endpoint": endpoint,
                     "auth_mode": "oauth",
-                    "token_expiry": "2099-01-01T00:00:00+00:00",
+                    "token_expiry": "2099-01-01T00:00:00+00:00",  # nosec B105 # expiry date, not a password
                     "email": "test@x.com",
                     "label": "default",
                 }
@@ -227,7 +231,7 @@ class _CredFactory:
                 "credential_id": "clicred_SHARED",
                 "endpoint": endpoint,
                 "auth_mode": "oauth",
-                "token_expiry": "2099-01-01T00:00:00+00:00",
+                "token_expiry": "2099-01-01T00:00:00+00:00",  # nosec B105 # expiry date, not a password
                 "email": "test@x.com",
                 "label": label,
             }
@@ -253,11 +257,11 @@ class _CredFactory:
             "profiles": {
                 "default": {
                     "credential_type": "omics_cli",
-                    "cli_token": "omc_FALLBACKxxxxxxxxxxxxxxxxxxxx",
+                    "cli_token": "omc_FALLBACKxxxxxxxxxxxxxxxxxxxx",  # nosec B105 # fake credential for the test
                     "credential_id": "clicred_FB",
                     "endpoint": "https://app.omics-os.com",
                     "auth_mode": "oauth",
-                    "token_expiry": "2099-01-01T00:00:00+00:00",
+                    "token_expiry": "2099-01-01T00:00:00+00:00",  # nosec B105 # expiry date, not a password
                 }
             },
         }
@@ -281,7 +285,17 @@ class _IsolatedHome:
         self.workspace = tmp_path / "workspace"
         for p in (self.home, self.xdg_config, self.xdg_cache, self.workspace):
             p.mkdir(parents=True, exist_ok=True)
+        # The omics-os CLI's sign-in; Lobster must leave it byte-identical.
         self.cred_file = self.home / ".config" / "omics-os" / "credentials.json"
+        # Lobster's own settings (XDG_CONFIG_HOME/lobster on Unix).
+        self.lobster_saved = self.xdg_config / "lobster" / "credentials.env"
+
+    def save_lobster_key(self, key: str, *other_lines: str) -> Path:
+        self.lobster_saved.parent.mkdir(parents=True, exist_ok=True)
+        lines = [*other_lines, f"OMICS_OS_API_KEY={key}"]
+        self.lobster_saved.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        os.chmod(self.lobster_saved, 0o600)
+        return self.lobster_saved
 
     def write(self, shape: dict) -> Path:
         self.cred_file.parent.mkdir(parents=True, exist_ok=True)
@@ -342,7 +356,7 @@ class _IsolatedHome:
         extra_env: dict | None = None,
         timeout: int = 30,
     ) -> subprocess.CompletedProcess:
-        return subprocess.run(
+        return subprocess.run(  # nosec B603 # fixed argv from the test, no shell
             [sys.executable, "-m", "lobster.cli", *args],
             cwd=str(REPO_ROOT),
             env=self.env(endpoint_override=endpoint_override, extra=extra_env),

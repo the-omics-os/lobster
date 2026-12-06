@@ -45,19 +45,15 @@ PLATFORMS = {
         "goarch": "amd64",
         "wheel_plat": "macosx_10_16_x86_64",
     },
-}
-
-# Built and smoke-tested by windows-tui-smoke.yml only. PLATFORMS is the release
-# inventory (scripts/verify_release_artifacts.py, publish-tui.yml matrix); move
-# windows-amd64 there when publish-tui.yml ships it.
-PREVIEW_PLATFORMS = {
     "windows-amd64": {
         "goos": "windows",
         "goarch": "amd64",
         "wheel_plat": "win_amd64",
     },
 }
-TARGETS = {**PLATFORMS, **PREVIEW_PLATFORMS}
+# PLATFORMS is the release inventory (scripts/verify_release_artifacts.py,
+# publish-tui.yml matrix).
+TARGETS = PLATFORMS
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 GO_SOURCE = REPO_ROOT / "lobster-tui"

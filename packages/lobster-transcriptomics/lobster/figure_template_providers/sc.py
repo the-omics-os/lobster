@@ -5,6 +5,11 @@ Means, fractions expressing, scaling and counts are descriptive transforms.
 """
 
 from lobster.figure_templates import figure_template, set_trace_identity
+from lobster.figure_templates._style import (
+    INK,
+    SEQUENTIAL_EXPRESSION,
+    value_scale,
+)
 
 TEMPLATE_MANIFEST = [
     {"name": f"sc.{name}", "version": "1", "purpose": purpose, "callable": name}
@@ -67,6 +72,19 @@ def _embedding(data, basis):
     return coordinates
 
 
+def _scale(values, key):
+    """Colour scale keywords by the values' sign; key "c" (markers) or "z"."""
+    scale, limit = value_scale(values, unsigned=SEQUENTIAL_EXPRESSION)
+    if limit is None:
+        return {"colorscale": scale}
+    return {
+        "colorscale": scale,
+        f"{key}mid": 0,
+        f"{key}min": -limit,
+        f"{key}max": limit,
+    }
+
+
 @figure_template("sc.umap")
 def umap(data, *, color="leiden", basis="X_umap", title="UMAP", marker_size=5):
     import numpy as np
@@ -87,8 +105,9 @@ def umap(data, *, color="leiden", basis="X_umap", title="UMAP", marker_size=5):
             marker={
                 "size": marker_size,
                 "color": labels.to_numpy(),
-                "colorscale": "Viridis",
+                **_scale(labels.to_numpy(), "c"),
                 "showscale": True,
+                "colorbar": {"outlinewidth": 0},
             },
         )
         set_trace_identity(trace, data.obs_names.tolist(), entity_kind="cell")
@@ -108,6 +127,18 @@ def umap(data, *, color="leiden", basis="X_umap", title="UMAP", marker_size=5):
             )
             set_trace_identity(trace, data.obs_names[mask].tolist(), entity_kind="cell")
             figure.add_trace(trace)
+        if 3 <= len(figure.data) <= 30:
+            # Label each category at its median, so a split cluster's label
+            # still sits inside its own points; above 30 labels cover them.
+            for trace in figure.data:
+                figure.add_annotation(
+                    x=float(np.median(trace.x)),
+                    y=float(np.median(trace.y)),
+                    text=trace.name,
+                    showarrow=False,
+                    font={"color": INK, "size": 12},
+                    bgcolor="rgba(255,255,255,0.7)",
+                )
     figure.update_layout(
         title=title, xaxis_title=f"{basis} 1", yaxis_title=f"{basis} 2"
     )
@@ -139,9 +170,12 @@ def feature(
             mode="markers",
             marker={
                 "color": expression[:, index],
-                "colorscale": "Viridis",
+                **_scale(expression[:, index], "c"),
                 "size": marker_size,
+                # Panels are one gene each, not series: no symbol cycle
+                "symbol": "circle",
                 "showscale": True,
+                "colorbar": {"outlinewidth": 0},
             },
         )
         set_trace_identity(trace, data.obs_names.tolist(), entity_kind="cell")
@@ -227,8 +261,10 @@ def dot(
                 "size": fractions.ravel(),
                 "sizemode": "area",
                 "sizeref": 0.25,
-                "colorscale": "Viridis",
+                "symbol": "circle",
                 "showscale": True,
+                "colorbar": {"outlinewidth": 0},
+                **_scale(means, "c"),
             },
             customdata=np.column_stack([means.ravel(), fractions.ravel()]),
             hovertemplate="%{x} / %{y}<br>mean=%{customdata[0]:.3f}<br>% expressing=%{customdata[1]:.1f}<extra></extra>",
@@ -249,7 +285,7 @@ def heatmap(data, *, genes, groupby="leiden", layer=None, title="Mean gene expre
             x=gene_names,
             y=groups,
             uid="matrix:group_expression",
-            colorscale="Viridis",
+            **_scale(means, "z"),
         )
     )
     figure.update_layout(title=title, xaxis_title="Gene", yaxis_title=groupby)
@@ -370,6 +406,8 @@ def qc(data, *, nbins=30, title="Single-cell QC"):
             mode="markers",
             uid=uid,
             name=y,
+            # Each panel is one series: no symbol cycle across panels
+            marker={"symbol": "circle"},
         )
         set_trace_identity(trace, data.obs_names.tolist(), entity_kind="cell")
         figure.add_trace(trace, row=row, col=col)

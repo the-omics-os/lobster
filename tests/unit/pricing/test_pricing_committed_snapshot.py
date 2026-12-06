@@ -140,11 +140,18 @@ def test_file_is_in_the_exact_form_the_generator_writes(
 def test_lookup_serves_every_committed_model_exactly(models, prices_text):
     plain = json.loads(prices_text)["providers"]
     upstream = schema.PROVIDER_MAP
+    overridden = {
+        (o.provider, o.model_id)
+        for o in schema.validate_overrides(schema.loads_json(_read("overrides.json")))
+    }
 
     for engine, model_id, _ in models:
         rates = pricing.get_rates(engine, model_id)
         assert rates is not None, (engine, model_id)
         assert rates.provider == upstream[engine] and rates.model_id == model_id
+        if (engine, model_id) in overridden:  # a reviewed override wins
+            assert rates.source == "override" and rates.manual
+            continue
         assert rates.source == "models.dev" and not rates.manual
         # Verbatim, and keyed per provider (a shared id never crosses providers).
         assert rates.cost == plain[engine]["models"][model_id]["cost"]

@@ -47,7 +47,7 @@ func TestVectorDefaultNoEnterDeclines(t *testing.T) {
 			if m.result.SmartStandardizationEnabled || m.result.SmartStandardizationOpenAIKey != "" {
 				t.Fatal("default decline enabled vector search or returned a key")
 			}
-			if m.result.NCBIKey != "" || m.result.CloudKey != "" {
+			if m.result.NCBIKey != "" {
 				t.Fatal("decline changed unrelated optional keys")
 			}
 			if _, err := os.Stat(m.resultPath); !os.IsNotExist(err) {
@@ -60,8 +60,7 @@ func TestVectorDefaultNoEnterDeclines(t *testing.T) {
 func TestVectorExplicitNoDeclines(t *testing.T) {
 	m := vectorConsentModel(t, "lobster-metadata")
 	m.optionalSub = subStepSmartStdConfirm
-	model, _ := m.Update(makeKeyPress("n"))
-	m = model.(WizardModel)
+	m = keys(m, "n", "enter")
 	if !m.done || m.result.SmartStandardizationEnabled || m.result.SmartStandardizationOpenAIKey != "" {
 		t.Fatal("explicit No must finish with vector search disabled")
 	}
@@ -70,13 +69,12 @@ func TestVectorExplicitNoDeclines(t *testing.T) {
 func TestVectorExplicitYesRequestsKeyAndOptInWorks(t *testing.T) {
 	m := vectorConsentModel(t, "lobster-metadata")
 	m.optionalSub = subStepSmartStdConfirm
-	model, _ := m.Update(makeKeyPress("y"))
-	m = model.(WizardModel)
+	m = keys(m, "y", "enter")
 	if m.done || m.optionalSub != subStepSmartStdKey || !m.result.SmartStandardizationEnabled {
 		t.Fatal("explicit Yes did not request the required embedding key")
 	}
 	m.smartStdInput.SetValue("sk-synthetic-embedding-key")
-	model, _ = m.Update(makeKeyPress("enter"))
+	model, _ := m.Update(makeKeyPress("enter"))
 	m = model.(WizardModel)
 	if !m.done || m.result.SmartStandardizationOpenAIKey != "sk-synthetic-embedding-key" {
 		t.Fatal("explicit opt-in with a key did not complete")

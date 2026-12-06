@@ -38,14 +38,14 @@ NO_REWRITE = (
 )
 # Seconds between two looks at a running run; sent as poll_after_s.
 POLL_AFTER_S = 5
-# Longest lobster_wait, and its default: under the 60 s at which one host ends
-# a tool call, since hosts keep defaults.
+# Longest lobster_wait timer. A wait without one returns only when the run
+# settles; a host that ends tool calls early passes a timer under its limit.
 WAIT_MAX_S = 300
-WAIT_DEFAULT_S = 50
 POLL = (
     "Wait with lobster_wait and the run_id: it returns when the run is "
-    "completed, failed, cancelled or needs_decision, or after timeout_s; then "
-    "call it again. Do not watch the output folder yourself."
+    "completed, failed, cancelled or needs_decision, or after timeout_s if "
+    "you passed one; then call it again. Do not watch the output folder "
+    "yourself."
 )
 PROGRESS = (
     "A running status carries elapsed_s (seconds since the run was accepted, "
@@ -88,11 +88,13 @@ READ_FILES = (
     "result.json also holds the steps and the request. The notebook is "
     "exported from the recorded analysis steps; it has not been executed."
 )
+ASK_THE_USER = (
+    "Show the question to the user and pass their answer with source human; "
+    "use source model only when the user told you to decide for them."
+)
 DECISIONS = (
     "If Lobster needs a decision, lobster_status returns needs_decision with "
-    "the question. Answer it with lobster_answer: source human if the user "
-    "gave the answer in this conversation, source model if you decided. If "
-    "you are not sure what the user wants, ask them."
+    f"the question. Answer it with lobster_answer. {ASK_THE_USER}"
 )
 WAITING = (
     "A needs_decision status carries elapsed_s, phase waiting and the "
@@ -161,6 +163,7 @@ QUESTION = (
 
 _RUN = {
     "name": "lobster_run",
+    "title": "Lobster: run",
     "description": " ".join(
         [
             "Start a Lobster AI run on an experimental question and return at "
@@ -229,6 +232,7 @@ _RUN = {
 
 _STATUS = {
     "name": "lobster_status",
+    "title": "Lobster: status",
     "description": " ".join(
         [
             "Report the state of a Lobster run: running, needs_decision, "
@@ -267,6 +271,7 @@ _STATUS = {
 
 _ANSWER = {
     "name": "lobster_answer",
+    "title": "Lobster: answer",
     "description": " ".join(
         [
             "Answer the question of a run whose status (from lobster_wait or "
@@ -275,9 +280,7 @@ _ANSWER = {
             "answer follows answer_shapes (the option text for a select, a "
             "number for a threshold_slider, true or false for a confirm, text "
             "for a text_input).",
-            "source is required: source human if the user gave the answer in "
-            "this conversation, source model if you decided. If you are not "
-            "sure what the user wants, ask them.",
+            f"source is required. {ASK_THE_USER}",
             "A refused answer changes nothing and the run keeps waiting. After "
             "an accepted answer the run continues under the same run_id: wait "
             "with lobster_wait as before; result.json keeps the run id the "
@@ -309,7 +312,8 @@ _ANSWER = {
                 "type": "string",
                 "enum": list(ANSWER_SOURCES),
                 "description": "human: the user gave this answer in this "
-                "conversation. model: you decided it.",
+                "conversation. model: you decided it, because the user told "
+                "you to decide for them.",
             },
             "comment": {
                 "type": "string",
@@ -331,6 +335,7 @@ _ANSWER = {
 # stops it short of closing the server.
 _CANCEL = {
     "name": "lobster_cancel",
+    "title": "Lobster: cancel",
     "description": " ".join(
         [
             "Stop a running Lobster run. Use only when the user asks to stop.",
@@ -367,6 +372,7 @@ _CANCEL = {
 
 _CONTINUE = {
     "name": "lobster_continue",
+    "title": "Lobster: continue",
     "description": " ".join(
         [
             "Add one more turn to the session of a completed Lobster run, on "
@@ -437,6 +443,7 @@ _CONTINUE = {
 
 _INSPECT = {
     "name": "lobster_inspect",
+    "title": "Lobster: inspect",
     "description": " ".join(
         [
             "Read the structure of an .h5ad file that a Lobster run wrote, "
@@ -494,16 +501,17 @@ _INSPECT = {
 
 _WAIT = {
     "name": "lobster_wait",
+    "title": "Lobster: wait",
     "description": " ".join(
         [
             "Wait until a Lobster run needs you: it returns the status as "
             "lobster_status does when the run is completed, failed, cancelled "
             "or needs_decision.",
-            "Otherwise it returns after timeout_s with a short reply (status, "
-            "last step, elapsed_s, timed_out); then call it again.",
-            f"Leave timeout_s at its default {WAIT_DEFAULT_S}: many hosts end "
-            f"a tool call at 60 s. Pass up to {WAIT_MAX_S} only when your host "
-            "is known to allow longer tool calls.",
+            "Without timeout_s it returns only then, however long the turn " "takes.",
+            "If your host ends tool calls early (many end them at 60 s), pass "
+            "timeout_s under that limit, such as 50: the wait then also "
+            "returns when the timer runs out, with a short reply (status, last "
+            "step, elapsed_s, timed_out); then call it again.",
             "A second lobster_wait on the same run ends the first, which "
             "returns at once with superseded true.",
             "Use lobster_status for a one-off look.",
@@ -521,8 +529,8 @@ _WAIT = {
                 "type": "number",
                 "minimum": 0,
                 "maximum": WAIT_MAX_S,
-                "description": f"Seconds to wait at most (0 to {WAIT_MAX_S}, "
-                f"default {WAIT_DEFAULT_S}).",
+                "description": f"Seconds to wait at most (0 to {WAIT_MAX_S}). "
+                "Omit it to wait until the run ends or needs a decision.",
             },
         },
         "required": ["run_id"],
@@ -536,6 +544,7 @@ _WAIT = {
 
 _OVERVIEW = {
     "name": "lobster_overview",
+    "title": "Lobster: overview",
     "description": " ".join(
         [
             "The live state of the Lobster project this server was started "
@@ -563,6 +572,7 @@ DOCS_QUERY_MAX = 200
 DOCS_RESULTS_MAX = 20  # mcp_docs.MAX_RESULTS; this module imports nothing of it
 _DOCS = {
     "name": "lobster_docs",
+    "title": "Lobster: docs",
     "description": " ".join(
         [
             "Search or read the public Lobster AI and Omics-OS documentation "

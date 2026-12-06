@@ -27,6 +27,7 @@ def _all_irs(service):
         "list_modalities_nofilter": service._create_list_ir(None),
         "get_modality_info": service._create_get_info_ir("pbmc3k_pca"),
         "remove_modality": service._create_remove_ir("pbmc3k_embedded"),
+        "save_modality": service._create_save_ir("pbmc3k_clustered", "it's.h5ad"),
         "validate_compatibility": service._create_validate_ir(["a_mod", "b_mod"]),
         "load_modality": service._create_load_ir(
             "pbmc3k", "/data/pbmc3k.h5ad", "h5ad", "single_cell"
@@ -68,7 +69,7 @@ def test_state_mutating_operations_are_replayable_but_not_exportable(service):
     them. Replayability is therefore independent of exportability.
     """
     irs = _all_irs(service)
-    for name in ("remove_modality", "load_modality"):
+    for name in ("remove_modality", "save_modality", "load_modality"):
         ir = irs[name]
         assert ir.replayable is True, f"{name} must be replayable"
         assert ir.exportable is False, f"{name} is not curated output"

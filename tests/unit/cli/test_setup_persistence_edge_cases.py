@@ -11,7 +11,6 @@ from rich.console import Console
 from typer.testing import CliRunner
 
 from lobster.cli_internal.commands.heavy import init_commands
-from lobster.config import credentials
 from lobster.config.workspace_config import WorkspaceProviderConfig
 
 pytestmark = pytest.mark.no_auto_config
@@ -24,10 +23,6 @@ def isolated_setup(monkeypatch, tmp_path):
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(global_config, "CONFIG_DIR", tmp_path / "global-config")
-    monkeypatch.setattr(credentials, "CREDENTIALS_DIR", tmp_path / "credentials")
-    monkeypatch.setattr(
-        credentials, "CREDENTIALS_FILE", tmp_path / "credentials/credentials.json"
-    )
     for name in (
         "OMICS_OS_API_KEY",
         "OMICS_OS_ENDPOINT",
@@ -288,7 +283,7 @@ def test_uv_tool_deferred_command_preserves_existing_extras_and_with_packages(
 
     info = uv_tool_env.UvToolEnvInfo(
         tool_name="lobster-ai",
-        tool_extras=["full", "anthropic"],
+        tool_extras=["docling", "anthropic"],
         installed_packages=["lobster-ai", "lobster-ml"],
     )
     monkeypatch.setattr(uv_tool_env, "detect_uv_tool_env", lambda: info)
@@ -299,7 +294,7 @@ def test_uv_tool_deferred_command_preserves_existing_extras_and_with_packages(
     argv = shlex.split(command)
     release = uv_tool_env.lobster_release()
     major, minor = release[:2]
-    assert f"lobster-ai[anthropic,full]>={'.'.join(map(str, release))}" in argv
+    assert f"lobster-ai[anthropic,docling]>={'.'.join(map(str, release))}" in argv
     assert "--reinstall" in argv
     assert "lobster-ml" in argv
     # Floored at Lobster's own minor, as init's own install line is.

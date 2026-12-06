@@ -63,6 +63,9 @@ class RecordingDataManager:
     def save_modality(self, name: str, path: Any = None, **_: Any) -> Any:
         return path
 
+    def shown_path(self, path: Any) -> str:
+        return str(path)
+
     def unloaded_name(self, name: str) -> str:
         return name  # nothing was loaded from a file here
 

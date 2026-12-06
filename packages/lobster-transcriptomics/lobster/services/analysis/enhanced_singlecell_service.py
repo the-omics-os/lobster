@@ -5,6 +5,7 @@ This service extends the basic clustering functionality with doublet detection,
 cell type annotation, and advanced visualization capabilities.
 """
 
+import sys
 from typing import Any, Dict, List, Optional, Tuple
 
 import anndata
@@ -433,6 +434,11 @@ adata.obs['predicted_doublet'] = predicted_doublets
             n_batches = len(np.unique(batch_labels))
 
             if method == "harmony":
+                if not HARMONY_AVAILABLE and sys.platform == "win32":
+                    raise SingleCellError(
+                        "Harmony batch integration needs WSL 2 on Windows: the "
+                        "harmonypy package it uses does not install on Windows."
+                    )
                 if not HARMONY_AVAILABLE:
                     raise SingleCellError(
                         "Harmony batch integration requires the harmonypy package.\n"

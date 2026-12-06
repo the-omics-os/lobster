@@ -239,6 +239,9 @@ class TestWaitForSlot:
         # Fill up rate limit
         for _ in range(rate_limiter.rate_limit):
             rate_limiter.check_rate_limit("ncbi_esearch", "user1")
+        # Outlive the 1 s window, so only the delete below frees the slot even
+        # when a slow runner takes most of a second to get here.
+        fake_redis.expire("ratelimit:ncbi_esearch:user1", 30)
 
         # Simulate TTL expiry after 0.5 seconds
         def delayed_delete():
@@ -491,11 +494,8 @@ class TestEdgeCases:
         limiter = NCBIRateLimiter(redis_client=fake_redis)
         limiter.window_seconds = -1  # Invalid
 
-        # Redis will reject negative TTL, should fail gracefully
-        try:
-            limiter.check_rate_limit("ncbi_esearch", "user1")
-        except Exception:
-            pass  # Expected to fail gracefully
+        # Redis rejects a negative TTL; the limiter fails open and never raises.
+        assert limiter.check_rate_limit("ncbi_esearch", "user1") is True
 
     def test_empty_api_name(self, rate_limiter):
         """Test behavior with empty API name."""

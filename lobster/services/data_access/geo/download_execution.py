@@ -524,7 +524,7 @@ class DownloadExecutor:
 
 Modality: '{modality_name}' ({adata.n_obs} obs x {adata.n_vars} vars)
 Adapter: {adapter_name} (predicted: {enhanced_metadata.get("data_type", None)})
-Saved to: {save_path}
+Saved to: {self.service.data_manager.shown_path(save_path)}
 Source: {geo_result.source.value} ({geo_result.processing_info.get("method", "unknown")})
 Ready for quality control and downstream analysis!"""
 
@@ -700,7 +700,7 @@ Multi-Modal Dataset Detected:
         return (
             f"Successfully downloaded and loaded GEO dataset {clean_geo_id}!\n"
             f"Modality: '{modality_name}' ({staged.n_obs} obs x {staged.n_vars} vars)\n"
-            f"Saved to: {save_path}\n"
+            f"Saved to: {manager.shown_path(save_path)}\n"
             "whole-number counts (numeric check); not verification of raw-count provenance."
         )
 

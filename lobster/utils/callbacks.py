@@ -4,6 +4,7 @@ Provides clean, informative display of agent reasoning and execution flow.
 """
 
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -28,6 +29,11 @@ from lobster.i18n import h
 from lobster.utils.error_handlers import ErrorGuidance, get_error_registry
 
 logger = logging.getLogger(__name__)
+
+# A Bedrock model id: an optional inference-profile region, then a vendor and a dot.
+_BEDROCK_ID = re.compile(
+    r"(?:(?:us|eu|apac|global)\.)?(?:anthropic|amazon|meta|mistral|cohere|ai21|deepseek|qwen|openai)\."
+)
 
 
 class EventType(Enum):
@@ -61,6 +67,9 @@ class TerminalCallbackHandler(BaseCallbackHandler):
     Modern Callback handler with Rich terminal display.
     Shows agent reasoning, tool usage, and execution flow in a clean format.
     """
+
+    # The client that runs this callback sets it: its provider, read per call.
+    provider_in_use: Optional[Callable[[], Optional[str]]] = None
 
     def __init__(
         self,
@@ -307,9 +316,13 @@ class TerminalCallbackHandler(BaseCallbackHandler):
         """Called when an LLM errors - now with modular error handling."""
         if isinstance(error, SystemExit):
             return  # the process is exiting (a SIGTERM), not an agent error
-        # Get error guidance from registry
-        registry = get_error_registry()
-        guidance = registry.handle_error(error)
+        provider = None
+        if self.provider_in_use is not None:
+            try:
+                provider = self.provider_in_use()
+            except Exception:  # advice only; never mask the original error
+                provider = None
+        guidance = get_error_registry().handle_error(error, provider=provider)
 
         # Format and display based on guidance
         self._display_error_guidance(guidance)
@@ -928,6 +941,11 @@ class TokenTrackingCallback(BaseCallbackHandler):
         # Bound the buffer so a long session cannot grow it without limit.
         self.max_handoff_returns: int = 50
 
+        # Every tool's output goes to the reply check (AgentClient sets it). Tools
+        # nest (a handoff runs an expert's tools), so names are kept per run.
+        self.reply_facts = None
+        self._tool_names: Dict[Any, str] = {}
+
     # =================================================================
     # AGENT NAME DETECTION (Core Logic)
     # =================================================================
@@ -1152,6 +1170,8 @@ class TokenTrackingCallback(BaseCallbackHandler):
             serialized = {}
         tool_name = serialized.get("name", "unknown_tool")
         self.current_tool = tool_name
+        if self.reply_facts is not None:
+            self._tool_names[kwargs.get("run_id")] = tool_name
 
         # Detect agent handoffs (same pattern as TerminalCallbackHandler)
         if tool_name.startswith("handoff_to_"):
@@ -1208,6 +1228,16 @@ class TokenTrackingCallback(BaseCallbackHandler):
         finished_tool = self.current_tool
         self.current_tool = None
 
+        if self.reply_facts is not None:
+            try:
+                name = self._tool_names.pop(kwargs.get("run_id"), None)
+                text = getattr(output, "content", output)
+                self.reply_facts.add_tool_output(name or finished_tool or "", text)
+            except (
+                Exception
+            ):  # nosec B110 # The reply check must not interrupt tool completion.
+                pass
+
         if self.handoff_returns is not None and finished_tool:
             try:
                 if finished_tool.startswith("handoff_to_"):
@@ -1219,6 +1249,10 @@ class TokenTrackingCallback(BaseCallbackHandler):
                 Exception
             ):  # nosec B110 # Optional manifest capture must not interrupt tool completion.
                 pass  # Fail-open: capture never crashes a tool completion
+
+    def on_tool_error(self, error: BaseException, **kwargs) -> None:
+        """A tool that failed reported nothing."""
+        self._tool_names.pop(kwargs.get("run_id"), None)
 
     def on_llm_end(self, response: LLMResult, **kwargs) -> None:
         """
@@ -1307,8 +1341,11 @@ class TokenTrackingCallback(BaseCallbackHandler):
                 reason = decision.reason or "unknown"
                 seen = self._cache_fallback_counts.get(reason, 0) + 1
                 self._cache_fallback_counts[reason] = seen
+                # A provider other than Bedrock has no cache price identity, so
+                # every cached turn on it takes this fallback: expected, DEBUG.
+                expected = reason == "pricing_identity_unknown"
                 logger.log(
-                    logging.WARNING if seen == 1 else logging.DEBUG,
+                    logging.WARNING if seen == 1 and not expected else logging.DEBUG,
                     "Cache cost fallback: reason=%s; logical_input_type=%s; "
                     "cache_read_type=%s; cache_write_type=%s; occurrence=%d "
                     "(later occurrences with this reason are logged at DEBUG)",
@@ -1645,10 +1682,16 @@ class TokenTrackingCallback(BaseCallbackHandler):
                     "No pricing entry for model %r - recording cost as UNKNOWN (None), "
                     "not $0.00. Session cost totals will be reported as incomplete. "
                     "Add this model to the provider's ModelInfo catalog to enable cost "
-                    "accounting. Note that Bedrock requires 'us.'/'global.'-prefixed "
-                    "cross-region inference profile IDs for on-demand invocation, so a "
-                    "config keyed only on bare model IDs will miss real production calls.",
+                    "accounting.%s",
                     model,
+                    (
+                        " Note that Bedrock requires 'us.'/'global.'-prefixed "
+                        "cross-region inference profile IDs for on-demand invocation, "
+                        "so a config keyed only on bare model IDs will miss real "
+                        "production calls."
+                        if _BEDROCK_ID.match(model)
+                        else ""
+                    ),
                 )
             return None
 

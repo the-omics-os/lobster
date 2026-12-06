@@ -63,11 +63,25 @@ lobster chat
 
 # Use Lobster from your coding agent (MCP)
 
-`lobster mcp --stdio` runs Lobster as an [MCP](https://modelcontextprotocol.io) server. Claude Code, Claude Desktop, Codex, Cursor or OpenCode hands it an experimental question and gets back the result, a notebook and the files. In Claude Code, inside your project folder:
+`lobster mcp --stdio` runs Lobster as an [MCP](https://modelcontextprotocol.io) server. Claude Code, Codex, pi, OpenCode, Cursor or Claude Desktop hands it an experimental question and gets back the result, a notebook and the files. Add it with one command, inside your project folder:
 ```bash
+# Claude Code
 claude mcp add --transport stdio lobster -- lobster mcp --stdio
+
+# Codex
+codex mcp add lobster -- lobster mcp --stdio
+
+# pi, plus short readable rows for Lobster's tools
+pi mcp add lobster --exposure direct -- lobster mcp --stdio
+pi install npm:@omics-os/pi-lobster
 ```
-The configuration for the other hosts, the nine tools and how you approve Lobster's plan are in the [MCP guide](https://docs.omics-os.com/docs/guides/lobster-mcp).
+In Claude Code you can install Lobster as a plugin instead, which also adds Lobster AI's skills: `claude plugin marketplace add the-omics-os/lobster`, then `claude plugin install lobster@omics-os`.
+
+A Lobster run often takes longer than a minute. Codex and pi stop a tool call after 60 seconds unless you raise the limit, and their `mcp add` commands cannot raise it. The agent then has to ask again every minute. To let it wait for a whole run in one call, add `tool_timeout_sec = 3600` to the `lobster` entry in `~/.codex/config.toml`, or `"timeout": 3600` to the `lobster` entry in `~/.pi/agent/mcp.json`.
+
+The configuration for OpenCode, Cursor and Claude Desktop, the nine tools and how you approve Lobster's plan are in the [MCP guide](https://docs.omics-os.com/docs/guides/lobster-mcp) and in [`lobster/integrations/`](lobster/integrations/).
+
+<!-- mcp-name: io.github.the-omics-os/lobster -->
 
 <div align="center">
   <img alt="Claude Code asks Lobster for public PBMC single-cell datasets on GEO" src="https://raw.githubusercontent.com/the-omics-os/lobster/main/docs/assets/recordings/claude-code-mcp.gif" width="720">
@@ -187,6 +201,16 @@ The same skills ship inside the package (`lobster skills list`, `lobster skills 
     </td>
     <td style="border: none; background: transparent; vertical-align: middle;">
       BubbleTea, Lipgloss, Glamour, and huh — the entire terminal UI stack powering <code>lobster chat</code>.
+    </td>
+  </tr>
+  <tr>
+    <td style="border: none; background: transparent;">
+      <a href="https://github.com/laminlabs/lamindb">
+        <img src="https://img.shields.io/badge/laminlabs-lamindb-343a40?style=for-the-badge&logo=github&logoColor=white" alt="laminlabs/lamindb">
+      </a>
+    </td>
+    <td style="border: none; background: transparent; vertical-align: middle;">
+      The optional local data catalog behind <code>lobster init --lamin</code>: sessions, saved datasets with versions and content hashes, and exported notebooks.
     </td>
   </tr>
 </table>

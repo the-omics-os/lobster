@@ -268,7 +268,7 @@ class GlobalProviderConfig(ProviderConfigBase):
 
     # Per-provider default models
     anthropic_default_model: Optional[str] = Field(
-        None, description="Default Anthropic model (e.g., 'claude-sonnet-4-20250514')"
+        None, description="Default Anthropic model (e.g., 'claude-sonnet-5-5')"
     )
 
     bedrock_default_model: Optional[str] = Field(
@@ -281,21 +281,21 @@ class GlobalProviderConfig(ProviderConfigBase):
     )
 
     gemini_default_model: Optional[str] = Field(
-        None, description="Default Gemini model (e.g., 'gemini-3-pro-preview')"
+        None, description="Default Gemini model (e.g., 'gemini-4-neon')"
     )
 
     azure_default_model: Optional[str] = Field(
         None,
-        description="Default Azure AI model (e.g., 'gpt-4o', 'deepseek-r1', 'phi-4')",
+        description="Default Azure AI model (e.g., 'gpt-6.2-sol', 'DeepSeek-V4-Pro', 'phi-4')",
     )
 
     openai_default_model: Optional[str] = Field(
-        None, description="Default OpenAI model (e.g., 'gpt-6.1-sol')"
+        None, description="Default OpenAI model (e.g., 'gpt-6.2-sol')"
     )
 
     openrouter_default_model: Optional[str] = Field(
         None,
-        description="Default OpenRouter model (e.g., 'anthropic/claude-sonnet-4-5', 'openai/gpt-4o')",
+        description="Default OpenRouter model (e.g., 'anthropic/claude-sonnet-5.5', 'openai/gpt-6.2-sol')",
     )
 
     ollama_cloud_default_model: Optional[str] = Field(
@@ -320,6 +320,12 @@ class GlobalProviderConfig(ProviderConfigBase):
         None,
         description="LaminDB catalog for workspaces without their own LOBSTER_LAMIN "
         "(None: off).",
+    )
+
+    typed_questions: Optional[bool] = Field(
+        None,
+        description="Typed questions (the ask_user tool) for workspaces without "
+        "their own setting (None: on).",
     )
 
     @field_validator("lamin_enabled", mode="before")
@@ -447,6 +453,7 @@ class GlobalProviderConfig(ProviderConfigBase):
         self.ollama_cloud_default_model = None
         self.ollama_default_host = "http://localhost:11434"
         self.lamin_enabled = None
+        self.typed_questions = None
         self.model_context_windows = {}
         logger.info("Reset global config to defaults")
 

@@ -399,6 +399,30 @@ def test_loading_a_session_begins_its_run(ws, engine, client_graph, tmp_path):
     assert begins == ["session_20261108_100000", "session_20261101_090000"]
 
 
+def _step_callbacks(client):
+    from lobster.core.catalog.steps import CatalogStepCallback
+
+    return [c for c in client.callbacks if isinstance(c, CatalogStepCallback)]
+
+
+def test_a_new_and_a_restored_session_get_one_step_callback(
+    ws, engine, client_graph, tmp_path
+):
+    """Each tool call that saves or loads a file needs the client's callback."""
+    from lobster.core.client import AgentClient
+
+    saved = tmp_path / "saved_session.json"
+    saved.write_text(
+        json.dumps({"session_id": "session_20261101_090000", "conversation": []})
+    )
+    with patch.object(factory, "get_catalog", return_value=engine):
+        client = AgentClient(workspace_path=ws, session_id="session_20261108_100000")
+        assert len(_step_callbacks(client)) == 1
+        client.load_session(saved)
+    assert len(_step_callbacks(client)) == 1
+    assert client.token_tracker in client.callbacks
+
+
 def test_client_survives_a_broken_catalog(ws, client_graph):
     from lobster.core.client import AgentClient
 
@@ -416,6 +440,7 @@ def test_client_default_is_null(ws, client_graph, monkeypatch):
     )
     client = AgentClient(workspace_path=ws)
     assert isinstance(client.data_manager.catalog, NullCatalog)
+    assert _step_callbacks(client) == []
 
 
 # -- save_modality through an attached modality backend ----------------------------------

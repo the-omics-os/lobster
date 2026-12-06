@@ -357,7 +357,7 @@ class GEOFallbackService:
 
 📊 Modality: '{modality_name}' ({adata.n_obs} samples × {adata.n_vars} genes)
 🔬 Adapter: transcriptomics_bulk
-💾 Saved to: {save_path}
+💾 Saved to: {self.data_manager.shown_path(save_path)}
 📈 Ready for bulk RNA-seq analysis!"""
             else:
                 return f"Failed to download bulk dataset {clean_geo_id}: {result.error_message}"
@@ -449,7 +449,7 @@ class GEOFallbackService:
 
 📊 Modality: '{modality_name}' ({adata.n_obs} cells × {adata.n_vars} genes)
 🔬 Source: TAR supplementary files
-💾 Saved to: {save_path}
+💾 Saved to: {self.data_manager.shown_path(save_path)}
 📈 Ready for single-cell analysis!"""
 
         except Exception as e:

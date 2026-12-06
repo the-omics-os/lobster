@@ -27,12 +27,18 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/glamour"
-	"github.com/muesli/reflow/wordwrap"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/the-omics-os/lobster-tui/internal/biocomp"
 	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/bioselect"
 	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/celltype"
+	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/choice"
+	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/choicelist"
 	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/confirm"
+	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/dashboard"
+	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/ontologyterm"
 	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/qcdash"
+	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/sampleplate"
+	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/sequenceview"
 	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/textinput"
 	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/threshold"
 	"github.com/the-omics-os/lobster-tui/internal/i18n"
@@ -678,9 +684,13 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if cmd != nil {
 		cmds = append(cmds, cmd)
 	}
-	m.input, cmd = m.input.Update(msg)
-	if cmd != nil {
-		cmds = append(cmds, cmd)
+	// Not while a question is on screen: a paste meant for it would also
+	// land in the hidden chat box and be sent with the next message.
+	if m.activeComponent == nil {
+		m.input, cmd = m.input.Update(msg)
+		if cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	}
 
 	return m, tea.Batch(cmds...)
@@ -748,7 +758,7 @@ func (m Model) viewInline() tea.View {
 	}
 
 	// Tool feed (inline renders between viewport and input).
-	tf := renderToolFeed(m.toolFeed, m.styles, m.width, true)
+	tf := renderToolFeed(m.toolFeed, m.styles, m.inlineRowWidth(), true)
 	if tf != "" {
 		b.WriteString(tf)
 		b.WriteByte('\n')
@@ -759,7 +769,7 @@ func (m Model) viewInline() tea.View {
 	// declared mode — there is no overlay layer to composite onto.
 	if m.activeComponent != nil {
 		comp := m.activeComponent.Component
-		inlineView, panicked := safeView(comp, m.width, m.height)
+		inlineView, panicked := m.inlineQuestion(comp, m.inlineComponentHeight())
 		if panicked {
 			m.sendComponentResponse(m.activeComponent.MsgID, "error", map[string]any{"error": "view_panic"})
 			m.activeComponent = nil
@@ -771,7 +781,7 @@ func (m Model) viewInline() tea.View {
 
 	// Progress bar.
 	if m.progressActive {
-		b.WriteString(renderProgressBar(m.progressLabel, m.progressCurrent, m.progressTotal, m.width, m.styles))
+		b.WriteString(renderProgressBar(m.progressLabel, m.progressCurrent, m.progressTotal, m.inlineRowWidth(), m.styles))
 		b.WriteByte('\n')
 	}
 
@@ -781,11 +791,12 @@ func (m Model) viewInline() tea.View {
 		b.WriteByte('\n')
 	}
 
-	// Input / confirm.
+	// Input / confirm. No composer while a question is on screen: keys and
+	// pastes go to the question, so a prompt there would only mislead.
 	if m.pendingConfirm != nil {
 		b.WriteString(renderConfirmPrompt(m.pendingConfirm, m.styles, m.width))
 		b.WriteByte('\n')
-	} else {
+	} else if m.activeComponent == nil {
 		if m.inlineHasPromptSpacer() {
 			b.WriteByte('\n')
 		}
@@ -898,6 +909,13 @@ func (m Model) handleProtocol(msg protocolMsg) (tea.Model, tea.Cmd) {
 	case protocol.TypeDone:
 		var dp protocol.DonePayload
 		_ = protocol.DecodePayload(msg.Message, &dp)
+
+		if dp.Summary != "interrupt" && m.activeComponent != nil {
+			// The turn is over, so nothing reads this screen's reply any
+			// more: never leave it drawn to be answered into the void.
+			m.dropComponent()
+			m.appendMessage(alertMessage("warning", i18n.P(staleComponentNotice)), false)
+		}
 
 		if dp.Summary == "cancelled" {
 			// Cancel: discard the unfinished turn. Its partial stream and any
@@ -1189,6 +1207,17 @@ func (m Model) handleProtocol(msg protocolMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, waitForProtocolMsg(m.handler)
 
+	case protocol.TypeComponentClose:
+		var p protocol.ComponentClosePayload
+		_ = protocol.DecodePayload(msg.Message, &p)
+		if m.activeComponent != nil && (msg.ID == "" || msg.ID == m.activeComponent.MsgID) {
+			m.dropComponent()
+		}
+		if p.Message != "" {
+			m.appendMessage(alertMessage("warning", p.Message), false)
+		}
+		return m, waitForProtocolMsg(m.handler)
+
 	case protocol.TypeComponentSetData:
 		var p protocol.ComponentSetDataPayload
 		if err := protocol.DecodePayload(msg.Message, &p); err == nil {
@@ -1217,13 +1246,14 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Global keys that must ALWAYS work, even with an active component.
+	// ctrl+c on a question cancels only the question: the supervisor gets the
+	// cancel and replies. Cancelling the turn too would drop that cancel from
+	// the conversation. A second ctrl+c (no question now) cancels the turn.
 	if msg.String() == "ctrl+c" && m.activeComponent != nil {
 		m.sendComponentResponse(m.activeComponent.MsgID, "cancel", map[string]any{"reason": "ctrl+c"})
-		m.activeComponent = nil
-		m.pendingChangeEvent = nil
-		m.changeDebounceActive = false
-		m.recalculateViewportHeight()
-		// Fall through to the normal ctrl+c handler below.
+		m.dropComponent()
+		m.appendMessage(alertMessage("warning", i18n.P(questionCancelledNotice)), false)
+		return m, nil
 	}
 
 	// Intercept keys for active BioComp overlay component.
@@ -1334,7 +1364,17 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 
 		if !m.ready {
-			return m, nil // Silently ignore input until backend is ready.
+			// Startup can be slow; /exit and /quit still leave, without the
+			// confirm (nothing has run yet). Other input waits in the box.
+			switch strings.ToLower(strings.TrimSpace(m.input.Value())) {
+			case "/exit", "/quit":
+				if m.handler != nil {
+					_ = m.handler.SendTyped(protocol.TypeQuit, protocol.QuitPayload{}, "")
+				}
+				m.quitting = true
+				return m, tea.Quit
+			}
+			return m, nil
 		}
 		val := strings.TrimSpace(m.input.Value())
 		if val == "" {
@@ -1728,6 +1768,27 @@ func (m *Model) rebuildViewport() {
 	m.rebuildViewportWithMode(false)
 }
 
+// staleComponentNotice is shown when a turn ends with a question still drawn.
+const staleComponentNotice = "This question was closed; nothing was sent."
+
+// questionCancelledNotice is shown when ctrl+c cancels the question on screen.
+const questionCancelledNotice = "Question cancelled"
+
+// dropComponent removes the active component without replying for it.
+func (m *Model) dropComponent() {
+	m.activeComponent = nil
+	m.pendingChangeEvent = nil
+	m.changeDebounceActive = false
+	m.recalculateViewportHeight()
+}
+
+func alertMessage(level, message string) ChatMessage {
+	return ChatMessage{
+		Role:   "alert_" + level,
+		Blocks: []ContentBlock{BlockAlert{Level: level, Message: message}},
+	}
+}
+
 func (m *Model) appendMessage(msg ChatMessage, forceBottom bool) {
 	m.appendMessages([]ChatMessage{msg}, forceBottom)
 }
@@ -1972,6 +2033,11 @@ func lineCount(text string) int {
 	return strings.Count(text, "\n") + 1
 }
 
+// inlineStatusMaxCells caps the inline status line. Most terminals re-wrap long
+// rows when the window narrows; the inline renderer then miscounts the frame and
+// leaves a copy of its top row on every resize step (charmbracelet/bubbletea#1867).
+const inlineStatusMaxCells = 40
+
 func renderInlineStatusLine(text string, styles theme.Styles, width int) string {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
@@ -1981,7 +2047,16 @@ func renderInlineStatusLine(text string, styles theme.Styles, width int) string 
 	if width < 1 {
 		return rendered
 	}
-	return strings.TrimRight(wordwrap.String(rendered, width), "\n")
+	return ansi.Truncate(rendered, max(min(width-1, inlineStatusMaxCells), 1), "…")
+}
+
+// inlineRowWidth is the width inline blocks draw to: one cell short of the
+// window, so no row is exactly full width and none re-wraps first on a resize.
+func (m Model) inlineRowWidth() int {
+	if !m.inline {
+		return m.width
+	}
+	return max(m.width-1, 1)
 }
 
 func (m Model) shouldRenderStreamingTranscript() bool {
@@ -2012,20 +2087,8 @@ func (m Model) currentStatusLine() string {
 	}
 
 	if m.inlineFlowMode() {
-		modelLabel := m.modelLabel()
-		guidance := i18n.P("inline flow via terminal scrollback")
-		if m.isStreaming && m.activeTurn == activeTurnChat {
-			guidance = i18n.P("inline flow: live response + terminal scrollback")
-		}
-		if strings.TrimSpace(statusText) == "" {
-			return joinStatusParts(
-				workerStatus,
-				modelLabel,
-				i18n.P("inline flow: use terminal scrollback"),
-				i18n.P("Ctrl+G optional mouse capture"),
-			)
-		}
-		return joinStatusParts(statusText, workerStatus, modelLabel, guidance)
+		// Kept short (see inlineStatusMaxCells); the guidance is in the intro.
+		return joinStatusParts(statusText, workerStatus, m.modelLabel())
 	}
 
 	mouseLabel := m.mouseModeLabel()
@@ -2229,30 +2292,32 @@ func (m Model) layoutReservedRowsLegacy() int {
 		}
 	}
 
-	if tf := renderToolFeed(m.toolFeed, m.styles, m.width, m.inline); tf != "" {
+	if tf := renderToolFeed(m.toolFeed, m.styles, m.inlineRowWidth(), m.inline); tf != "" {
 		rows += lineCount(tf)
 	}
 	if m.activeComponent != nil {
 		if m.inline {
 			// In inline mode, all components render as inline blocks.
-			inlineView := m.activeComponent.Component.View(m.width, m.height)
+			inlineView, _ := m.inlineQuestion(m.activeComponent.Component, m.inlineComponentHeight())
 			if inlineView != "" {
 				rows += lineCount(inlineView)
 			}
 		} else if m.activeComponent.Component.Mode() == "inline" {
-			inlineView := m.activeComponent.Component.View(m.width, m.height)
+			inlineView, _ := m.inlineQuestion(m.activeComponent.Component, m.height)
 			if inlineView != "" {
 				rows += lineCount(inlineView)
 			}
 		}
 	}
 	if m.progressActive {
-		rows += lineCount(renderProgressBar(m.progressLabel, m.progressCurrent, m.progressTotal, m.width, m.styles))
+		rows += lineCount(renderProgressBar(m.progressLabel, m.progressCurrent, m.progressTotal, m.inlineRowWidth(), m.styles))
 	}
 
 	if m.activeComponent != nil && m.activeComponent.Component.Mode() == "overlay" && !m.inline {
 		_, oh := biocomp.OverlaySize(m.width, m.height, "small")
 		rows += oh
+	} else if m.activeComponent != nil && m.inline {
+		// No composer while a question is on screen (see View).
 	} else if m.pendingConfirm != nil {
 		rows += lineCount(renderConfirmPrompt(m.pendingConfirm, m.styles, m.width))
 	} else {
@@ -2604,6 +2669,22 @@ func safeHandleMsg(comp biocomp.BioComponent, msg tea.Msg) (result *biocomp.Comp
 	}()
 	result, cmd = comp.HandleMsg(msg)
 	return result, cmd, false
+}
+
+// inlineQuestion draws a component inline: its screen, then its guide (a
+// short instruction and the key legend, see biocomp.Guide), all within
+// height. The screen gets the rows the guide doesn't need.
+func (m Model) inlineQuestion(comp biocomp.BioComponent, height int) (string, bool) {
+	guide := biocomp.Guide(comp, m.inlineRowWidth(), height)
+	budget := height
+	if guide != "" {
+		budget = max(height-lineCount(guide), 3)
+	}
+	view, panicked := safeView(comp, m.inlineRowWidth(), budget)
+	if panicked || view == "" || guide == "" {
+		return view, panicked
+	}
+	return view + "\n" + guide, false
 }
 
 // safeView wraps comp.View in a recover boundary. Returns empty string on panic.

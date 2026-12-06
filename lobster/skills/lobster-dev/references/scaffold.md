@@ -103,9 +103,9 @@ boundaries are not collapsed by `__init__.py`. Do not edit installed site-packag
 `lobster validate-plugin` inspects namespace/entry points, config position, factory
 parameters, AQUADIF metadata/provenance, import boundaries and figure-contract
 declarations. Results vary with package contents; do not hardcode a result count.
-It does not execute the science. The static hollow-IR transition may produce a
-warning even though strict AgentContractTestMixin rejects `ir=None`.
+It does not execute the science. Like AgentContractTestMixin, it fails a
+provenance tool whose only `log_tool_usage` call passes `ir=None`.
 
-The skill's bundled `scripts/validate_plugin.py` is superseded by this installed
-command and retained only for compatibility. Use current engine validation plus
-executed contracts and scientific tests, not the older script as a release gate.
+The skill's bundled `scripts/validate_plugin.py` runs this installed command, so
+both give the same result. Use it together with executed contracts and scientific
+tests; structural validation alone is not a release gate.

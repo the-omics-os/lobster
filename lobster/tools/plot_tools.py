@@ -107,6 +107,12 @@ def _create_figure(
     import plotly.express as px
     import plotly.graph_objects as go
 
+    from lobster.figure_templates._style import (
+        DIVERGING,
+        SEQUENTIAL_EXPRESSION,
+        value_scale,
+    )
+
     required = REQUIRED_COLUMNS[plot_type]
     missing = []
     for col_name in required:
@@ -119,6 +125,20 @@ def _create_figure(
     kwargs = {"title": title}
     if color and color in df.columns:
         kwargs["color"] = color
+        if plot_type == "line" or df[color].dtype.kind not in "iufc":
+            # px pins every trace to circle/solid; mapping the same column makes
+            # it cycle the template's symbols and dashes in step with the colours.
+            # px.line draws one line per colour value, numeric ones included.
+            if plot_type == "scatter":
+                kwargs["symbol"] = color
+            elif plot_type == "line":
+                kwargs["line_dash"] = color
+        elif plot_type in ("scatter", "bar"):
+            # Continuous colour on marks: grey start, or diverging when signed
+            scale, limit = value_scale(df[color], unsigned=SEQUENTIAL_EXPRESSION)
+            kwargs["color_continuous_scale"] = scale
+            if limit:
+                kwargs.update(range_color=[-limit, limit], color_continuous_midpoint=0)
 
     try:
         if plot_type == "scatter":
@@ -144,9 +164,17 @@ def _create_figure(
                 if x not in df.columns or y not in df.columns:
                     return f"ERROR: x='{x}' or y='{y}' not found in columns."
                 pivot = df.pivot_table(index=y, columns=x, values=z)
+                # A signed matrix diverges around 0 over a symmetric range.
+                chosen, limit = value_scale(pivot.to_numpy(dtype=float))
+                scale = dict(colorscale=chosen)
+                if limit:
+                    scale.update(zmid=0, zmin=-limit, zmax=limit)
                 fig = go.Figure(
                     data=go.Heatmap(
-                        z=pivot.values, x=list(pivot.columns), y=list(pivot.index)
+                        z=pivot.values,
+                        x=list(pivot.columns),
+                        y=list(pivot.index),
+                        **scale,
                     )
                 )
                 fig.update_layout(title=title)
@@ -154,7 +182,14 @@ def _create_figure(
                 numeric_cols = df.select_dtypes(include="number").columns.tolist()
                 if len(numeric_cols) < 2:
                     return "ERROR: Correlation heatmap requires at least 2 numeric columns."
-                fig = px.imshow(df[numeric_cols].corr(), title=title)
+                fig = px.imshow(
+                    df[numeric_cols].corr(),
+                    title=title,
+                    color_continuous_scale=DIVERGING,
+                    color_continuous_midpoint=0,
+                    zmin=-1,
+                    zmax=1,
+                )
         else:
             return f"ERROR: Unsupported plot_type: {plot_type}"
     except Exception as e:

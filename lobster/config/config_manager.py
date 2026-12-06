@@ -70,12 +70,13 @@ def list_available_profiles():
     print_colored("\n Available Agent Profiles", "cyan")
     print_colored("=" * 60, "cyan")
 
-    # Profiles are defined as named constants; list them explicitly.
+    # A profile is a label shown as Mode; the model comes from the model
+    # setting (lobster init, /config model), never from the profile.
     profiles = {
-        "development": "Sonnet 4 — fastest, most affordable",
-        "production": "Sonnet 4 + Sonnet 4.5 supervisor (recommended)",
-        "performance": "Sonnet 4.5 — highest quality",
-        "max": "Opus 4.5 supervisor — most capable, most expensive",
+        "development": "label only; does not choose models",
+        "production": "label only; does not choose models (default)",
+        "performance": "label only; does not choose models",
+        "max": "label only; does not choose models",
     }
 
     current = get_current_profile()
@@ -175,22 +176,16 @@ AWS_BEDROCK_SECRET_ACCESS_KEY="your-aws-secret-key-here"
 NCBI_API_KEY="your-ncbi-api-key-here"
 
 # =============================================================================
-# OMICS-OS CLOUD CONFIGURATION (Optional)
+# OMICS-OS CLOUD (Optional)
 # =============================================================================
-# Set these to use Omics-OS Cloud instead of local processing
-# Get your API key from https://app.omics-os.com or contact info@omics-os.com
-
-# LOBSTER_CLOUD_KEY="your-cloud-api-key-here"
-# LOBSTER_ENDPOINT="https://api.lobster.omics-os.com"  # Optional: defaults to production
-
-# When LOBSTER_CLOUD_KEY is set, all processing will be done in the cloud
-# When not set, Lobster will run locally with full functionality
+# Connect your Omics-OS Cloud account: lobster cloud login --api-key <key>
+# Without an account, request access at https://www.omics-os.com/early-access
 
 # =============================================================================
 # AGENT CONFIGURATION (Professional System)
 # =============================================================================
 
-# Profile-based configuration (recommended)
+# Profile: a label shown as Mode in lobster status; it does not choose models.
 # Available profiles: development, production, performance, max
 LOBSTER_PROFILE=production
 
@@ -220,22 +215,6 @@ DEBUG=False
 LOBSTER_MAX_FILE_SIZE_MB=500
 LOBSTER_CLUSTER_RESOLUTION=0.5
 LOBSTER_CACHE_DIR=data/cache
-
-# =============================================================================
-# EXAMPLE CONFIGURATIONS
-# =============================================================================
-
-# Example 1: Development setup (Claude Haiku 4.5 - fastest, most affordable)
-# LOBSTER_PROFILE=development
-
-# Example 2: Production setup (Claude Sonnet 4 - balanced quality & speed)
-# LOBSTER_PROFILE=production
-
-# Example 3: Performance setup (Claude Sonnet 4.5 - highest quality)
-# LOBSTER_PROFILE=performance
-
-# Example 4: Max setup (Claude Opus 4.5 - experimental, most expensive)
-# LOBSTER_PROFILE=max
 """
 
     with open(".env.template", "w") as f:

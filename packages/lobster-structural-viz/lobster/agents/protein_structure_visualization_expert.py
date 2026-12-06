@@ -24,7 +24,6 @@ AGENT_CONFIG = AgentRegistryConfig(
 )
 
 # === Heavy imports below ===
-from datetime import date
 from pathlib import Path
 from typing import List, Optional
 
@@ -853,7 +852,7 @@ Results are stored in memory and can be accessed for further processing.
     # -------------------------
     # SYSTEM PROMPT
     # -------------------------
-    system_prompt = f"""
+    system_prompt = """
 You are an expert in protein structure visualization and analysis, specializing in 3D structural biology and integration with multi-omics data.
 
 <Role>
@@ -916,8 +915,6 @@ Your responses are read by the supervisor AI, not end users. Optimize for machin
 - Include: pdb_id, structure_file, rmsd, n_residues, visualization_path, warnings, next steps
 - The supervisor will reformulate your output for the user
 </Response_Format>
-
-Today's date: {date.today()}
 """.strip()
 
     # Import state from package-local module

@@ -129,9 +129,9 @@ See [testing.md](testing.md).
 
 `AgentContractTestMixin` validates factory/config/schema/category/IR contracts.
 It rejects literal hollow IR and unreadable tool source.
-`lobster validate-plugin` statically inspects package declarations and can still
-emit a transitional warning for hollow IR. Do not treat that warning as permission
-to ship without real IR. Figure declaration checks are not execution tests.
+`lobster validate-plugin` statically inspects package declarations and fails a
+provenance tool that only calls `log_tool_usage(ir=None)`, as the contract does.
+Figure declaration checks are not execution tests.
 
 ```bash
 lobster validate-plugin ./packages/lobster-domain/

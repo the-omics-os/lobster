@@ -73,20 +73,19 @@ which init refuses):
 )
 ```
 
-- `--use-omics-os`: select the gateway; resolve a nonblank `OMICS_OS_API_KEY`, then
-  the active saved Python platform profile. If that lookup is missing/blank,
-  workspace-mode init tries CWD `.env`, then global Python `credentials.env`
-  (global paths below). `--global` skips CWD `.env` and uses only the global file
-  for this fallback. Saved files are parsed without exporting their values.
-  An approved saved credential can supply init without the fresh-key ENV guard
-  in the example. A saved OAuth token may refresh; this is not universally offline.
+- `--use-omics-os`: select the gateway; resolve a nonblank `OMICS_OS_API_KEY`.
+  If that lookup is missing/blank, workspace-mode init tries CWD `.env`, then
+  global Python `credentials.env` (global paths below). `--global` skips CWD
+  `.env` and uses only the global file for this fallback. Saved files are parsed
+  without exporting their values. An approved saved credential can supply init
+  without the fresh-key ENV guard in the example.
 - `--omics-os-key <key>`: explicit Cloud key, used before lookup even with
   `--use-omics-os`. Blank explicit input fails rather than falling back. This
   flag can expose the key in process arguments; the environment route is preferred.
 - Don't pass another provider's flags with either Cloud selector: the other
   explicit provider takes priority. No third-party provider key is required for
-  Omics-only setup. `--cloud-key`/`LOBSTER_CLOUD_KEY` is a legacy supplement and
-  does not select the `omics-os` gateway.
+  Omics-only setup. `--cloud-key` and `LOBSTER_CLOUD_KEY` are no longer used:
+  init warns and saves nothing for them, and chat starts with your provider.
 - Init's success message means **saved, not checked**. It does not verify account
   access, format, validity or inference, even if a nonempty key was accepted.
   Do not report authentication verified from init alone.
@@ -116,11 +115,19 @@ A subsequent analysis can still write data and use paid inference.
 
 **Human route:** Python `lobster init` accepts a key in a masked Cloud prompt.
 Bare Python `lobster cloud login` does not start a supported browser flow; it
-returns guidance. Python `lobster cloud login --api-key <key>` is a separate
-manual-key login that can validate/store a platform credential, but the flag
+returns guidance. Python `lobster cloud login --api-key <key>` checks the key and
+saves it as `OMICS_OS_API_KEY` in Lobster's own `credentials.env`, but the flag
 exposes the key in argv and login does not select the local provider. npm device
-login requires human approval and is not a non-interactive setup shortcut;
-configure Python separately rather than assuming shared credentials work.
+login requires human approval and is not a non-interactive setup shortcut; the
+two keep separate sign-ins, and Python Lobster never reads the npm CLI's.
+
+A tenant host is chosen at sign-in, not by the tool: `lobster cloud login
+--api-key <key> --endpoint https://<tenant>.omics-os.com`. For a single command
+or process, `OMICS_OS_ENDPOINT` does the same without a stored value; with
+neither, Lobster uses `https://app.omics-os.com`. Any `*.omics-os.com` host over
+https is accepted, so a tenant is `<tenant>.omics-os.com`; the bare
+`omics-os.com` is rejected, and so is any host outside the domain. The endpoint
+is an origin: a path or a query string is refused.
 
 `--skip-extras` also suppresses the entire end-of-wizard `uv tool` installation
 prompt/handoff, not just provider extras, and skips the `--preset`/`--agents` packages. Agent choices can still be recorded and
@@ -437,6 +444,17 @@ Prompt caching is off unless `LOBSTER_BEDROCK_PROMPT_CACHE=1`. The opt-in is int
 for direct own-AWS Bedrock Anthropic inference; it requests cache points, not a
 promised hit or saving. No Cloud activation follows from this setting.
 
+A session continued in a new process (`lobster query` or `lobster chat` with
+`--session-id`, the terminal UI, or an MCP resume) restores only the questions and final
+answers, unless `LOBSTER_SESSION_TOOL_HISTORY=1` was set when the session was last
+saved. Then the session file in the workspace (mode 0600) also keeps the earlier turns'
+tool calls and results, which can include data values such as file paths, gene names or
+sample ids, and the next turn sends those turns as the model received them. Stored
+results named by `store_key` in that history stay in the process that made them.
+A tool history over about 32,000 estimated tokens is not kept; the session then
+continues from the questions and answers. Unset the variable and the next save writes
+the file without the tool history.
+
 Price lookup uses the packaged offline snapshot and explicit manual overrides.
 Unknown prices remain unknown. Local list-price estimates are neither invoices
 nor Cloud billing tariffs.
@@ -482,7 +500,7 @@ Use this section only for a managed Cloud session. It does not install Python
 These examples use the npm CLI `omics-os`:
 
 ```bash
-npm install -g omics-os  # permission required
+npm install -g @omics-os/cli  # permission required
 omics-os login --device  # human browser authorization, not a Python login
 omics-os status
 omics-os lobster chat

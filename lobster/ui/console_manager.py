@@ -155,6 +155,11 @@ class LobsterConsoleManager:
 
     def _setup_consoles(self):
         """Setup main and error consoles with orange theming."""
+        from lobster.cli_internal.process_group import enable_vt_output
+
+        # Rich writes ANSI with legacy_windows=False. A console that refuses VT
+        # mode gets Rich's own detection, which falls back to the Win32 calls.
+        legacy_windows = False if enable_vt_output() else None
         # Main console with orange theme and advanced input capabilities
         self._console = HistoryConsole(
             history_file="lobster_history",
@@ -162,7 +167,7 @@ class LobsterConsoleManager:
             width=None,  # Auto-detect terminal width
             force_terminal=None,  # Auto-detect terminal capability
             color_system="auto",
-            legacy_windows=False,
+            legacy_windows=legacy_windows,
             safe_box=True,
             get_datetime=True,
             highlight=True,
@@ -178,7 +183,7 @@ class LobsterConsoleManager:
             width=None,
             force_terminal=None,
             color_system="auto",
-            legacy_windows=False,
+            legacy_windows=legacy_windows,
             safe_box=True,
             highlight=True,
             markup=True,
@@ -204,12 +209,15 @@ class LobsterConsoleManager:
         log_level = log_level_map.get(log_level_name, logging.WARNING)
 
         # Configure rich handler for main logging
+        # Logs go to stderr: stdout is the command's output, which hosts and
+        # scripts parse (the --json commands, the init protocol).
         rich_handler = RichHandler(
-            console=self._console,
+            console=self._error_console,
             show_time=True,
             show_level=True,
             show_path=True,
-            markup=True,
+            # Log text is plain: an install command's [extras] is not a style tag.
+            markup=False,
             rich_tracebacks=True,
             tracebacks_show_locals=False,
             tracebacks_max_frames=10,

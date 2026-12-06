@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 import sys
 from collections import defaultdict, deque
+from pathlib import Path
 from types import ModuleType
 from typing import Any
 from unittest.mock import Mock
@@ -205,7 +207,7 @@ def test_three_turns_send_an_append_only_prompt_to_every_agent(session):
     repeated = {m: last.count(m) for m in last if last.count(m) > 1}
     assert not repeated, f"messages sent more than once: {repeated}"
     # (e) the third turn still carries the first question and its answer
-    contents = [json.loads(m)["content"] for m in last]
+    contents = _contents(last)
     assert "first question" in contents and "answer one" in contents, contents
 
     # Each hand-off starts a fresh expert conversation; within it the same rules hold.
@@ -247,7 +249,7 @@ def _assert_supervisor_append_only(requests):
     last = calls[-1]
     repeated = {m: last.count(m) for m in last if last.count(m) > 1}
     assert not repeated, f"messages sent more than once: {repeated}"
-    return [json.loads(m)["content"] for m in last if json.loads(m)["type"] != "system"]
+    return _contents([m for m in last if json.loads(m)["type"] != "system"])
 
 
 @pytest.mark.no_auto_config
@@ -357,7 +359,7 @@ def test_duplicate_left_by_an_earlier_version_does_not_grow(session):
     supervisor = _supervisor_requests(requests)
     for index in range(2, len(supervisor)):
         assert supervisor[index][: len(supervisor[index - 1])] == supervisor[index - 1]
-    last = [json.loads(m)["content"] for m in supervisor[-1]]
+    last = _contents(supervisor[-1])
     assert last.count("answer one") == 2, last
     assert {c: last.count(c) for c in last if c != "answer one"} == {
         c: 1 for c in last if c != "answer one"
@@ -408,7 +410,7 @@ def test_streamed_turns_send_each_earlier_message_once(session):
         assert events and events[-1]["type"] == "complete", events[-1:]
 
     last = _supervisor_requests(requests)[-1]
-    assert [json.loads(m)["content"] for m in last] == [
+    assert _contents(last) == [
         "first question",
         "answer one",
         "second question",
@@ -436,12 +438,12 @@ def test_restored_session_sends_its_history_once(session, tmp_path):
         assert client.query(text).get("success") is True
 
     first, second = _supervisor_requests(requests)
-    assert [json.loads(m)["content"] for m in first] == [
+    assert _contents(first) == [
         "old question",
         "old answer",
         "first question",
     ]
-    assert [json.loads(m)["content"] for m in second] == [
+    assert _contents(second) == [
         "old question",
         "old answer",
         "first question",
@@ -450,8 +452,20 @@ def test_restored_session_sends_its_history_once(session, tmp_path):
     ]
 
 
+_SESSION_CONTEXT = re.compile(r"\A<Session context>\n.*?\n</Session context>\n\n", re.S)
+
+
 def _contents(rendered):
-    return [json.loads(m)["content"] for m in rendered]
+    """Message texts without the <Session context> block Lobster puts before a
+    question (its own tests check the block)."""
+    return [
+        (
+            _SESSION_CONTEXT.sub("", content)
+            if isinstance(content := json.loads(m)["content"], str)
+            else content
+        )
+        for m in rendered
+    ]
 
 
 def _restore(client, tmp_path):
@@ -594,3 +608,380 @@ def test_reset_forgets_the_conversation_for_the_model(session):
         "Command Result: Conversation reset",
         "second question",
     ]
+
+
+@pytest.fixture
+def new_process(tmp_path):
+    """Makes a fresh ``AgentClient`` on one workspace, as each ``lobster query``
+    process does; all of them record into one request list."""
+    from lobster.core.client import AgentClient
+
+    requests: list = []
+    script: dict = defaultdict(deque)
+
+    def create_llm(agent_name, *args, **kwargs):
+        return RecordingModel(agent=agent_name, requests=requests, script=script)
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    with pytest.MonkeyPatch.context() as patches:
+        _route_create_llm(patches, create_llm)
+
+        def make():
+            return AgentClient(
+                workspace_path=workspace, session_id="per-turn", interactive=False
+            )
+
+        yield make, workspace, requests, script
+
+
+def _turn_with_a_tool_call_then_a_new_process(new_process):
+    make, workspace, requests, script = new_process
+    script["supervisor"].extend([_handoff("call-1"), AIMessage("answer one")])
+    script[EXPERT].append(AIMessage("expert result one"))
+    first = make()
+    assert first.query("first question").get("success") is True
+    saved = workspace / "session_per-turn.json"
+    assert saved.exists()
+
+    second = make()
+    second.load_session(saved)
+    script["supervisor"].append(AIMessage("answer two"))
+    assert second.query("second question").get("success") is True
+    return saved, _supervisor_requests(requests)
+
+
+def test_continued_session_extends_the_previous_turn_with_tool_history(
+    new_process, monkeypatch
+):
+    """With the opt-in, a turn run in a new process sends the earlier turn as the
+    model received it, tool call and tool result included, so the provider's
+    prompt cache can reuse it."""
+    monkeypatch.setenv("LOBSTER_SESSION_TOOL_HISTORY", "1")
+    saved, supervisor = _turn_with_a_tool_call_then_a_new_process(new_process)
+
+    turn_one_last, turn_two = supervisor[1], supervisor[2]
+    assert turn_two[: len(turn_one_last)] == turn_one_last, (
+        "the continued turn rewrites the earlier one:\n"
+        f"before: {turn_one_last}\nafter:  {turn_two}"
+    )
+    assert _contents(turn_two[len(turn_one_last) :]) == [
+        "answer one",
+        "second question",
+    ]
+    assert "messages" in json.loads(saved.read_text())
+
+
+def test_without_the_opt_in_the_session_file_keeps_no_tool_results(
+    new_process, monkeypatch
+):
+    """Tool results can hold data values, so they are saved only on request."""
+    monkeypatch.delenv("LOBSTER_SESSION_TOOL_HISTORY", raising=False)
+    saved, supervisor = _turn_with_a_tool_call_then_a_new_process(new_process)
+
+    data = json.loads(saved.read_text())
+    assert "messages" not in data
+    assert "expert result one" not in saved.read_text()
+    assert _contents(supervisor[2]) == [
+        "first question",
+        "answer one",
+        "second question",
+    ]
+
+
+def test_unreadable_tool_history_falls_back_to_the_conversation(
+    new_process, monkeypatch, caplog
+):
+    import logging
+
+    make, workspace, requests, script = new_process
+    saved = workspace / "saved.json"
+    saved.write_text(
+        json.dumps(
+            {
+                "session_id": "restored",
+                "conversation": [
+                    {"role": "user", "content": "old question"},
+                    {"role": "assistant", "content": "old answer"},
+                ],
+                "messages": [{"type": "not-a-message"}],
+            }
+        )
+    )
+    client = make()
+    with caplog.at_level(logging.WARNING, logger="lobster.core.client"):
+        client.load_session(saved)
+    script["supervisor"].append(AIMessage("answer one"))
+    assert client.query("first question").get("success") is True
+
+    (first,) = _supervisor_requests(requests)
+    assert _contents(first) == ["old question", "old answer", "first question"]
+    assert any(
+        "tool history" in r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.WARNING
+    ), caplog.text
+
+
+def test_tool_history_json_cannot_hold_is_left_out_whole(new_process, monkeypatch):
+    """Bytes (a redacted reasoning block) would come back as other text, so the
+    tool history is left out and the next process uses the conversation."""
+    import stat
+
+    from langchain_core.messages import HumanMessage
+
+    make, workspace, _requests, _script = new_process
+    monkeypatch.setenv("LOBSTER_SESSION_TOOL_HISTORY", "1")
+    client = make()
+    client._replace_thread_messages(
+        [
+            HumanMessage("q", id="h1"),
+            AIMessage("a", id="a1", additional_kwargs={"blob": b"\x00\xff"}),
+        ]
+    )
+    client.messages = [HumanMessage("q"), AIMessage("a")]
+
+    saved = client._save_session_json()
+    data = json.loads(saved.read_text())
+    assert "messages" not in data
+    assert [m["content"] for m in data["conversation"]] == ["q", "a"]
+
+    client._replace_thread_messages(
+        [HumanMessage("q", id="h1"), AIMessage("a", id="a1")]
+    )
+    saved = client._save_session_json()
+    assert "messages" in json.loads(saved.read_text())
+    if sys.platform != "win32":
+        assert stat.S_IMODE(saved.stat().st_mode) == 0o600
+
+
+def _over_the_cap():
+    """A tool history larger than the cap: one tool result of ~35k estimated
+    tokens (chars/4), as a large table pasted back by an expert would be."""
+    from langchain_core.messages import HumanMessage, ToolMessage
+
+    return [
+        HumanMessage("q", id="h1"),
+        _handoff("call-big"),
+        ToolMessage("x" * 140_000, tool_call_id="call-big", id="t1"),
+        AIMessage("a", id="a1"),
+    ]
+
+
+def test_tool_history_over_the_cap_is_not_restored(new_process, caplog):
+    """A restored tool history grows with every turn; past the cap the session
+    falls back to the conversation, so what is restored stays bounded."""
+    import logging
+
+    from langchain_core.messages import messages_to_dict
+
+    make, workspace, requests, script = new_process
+    saved = workspace / "saved.json"
+    saved.write_text(
+        json.dumps(
+            {
+                "session_id": "restored",
+                "conversation": [
+                    {"role": "user", "content": "q"},
+                    {"role": "assistant", "content": "a"},
+                ],
+                "messages": messages_to_dict(_over_the_cap()),
+            }
+        )
+    )
+    client = make()
+    with caplog.at_level(logging.WARNING, logger="lobster.core.client"):
+        client.load_session(saved)
+    script["supervisor"].append(AIMessage("answer one"))
+    assert client.query("first question").get("success") is True
+
+    (first,) = _supervisor_requests(requests)
+    assert _contents(first) == ["q", "a", "first question"]
+    assert any(
+        "tool history" in r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.WARNING
+    ), caplog.text
+
+
+def test_tool_history_over_the_cap_is_not_saved(new_process, monkeypatch):
+    from langchain_core.messages import HumanMessage
+
+    make, _workspace, _requests, _script = new_process
+    monkeypatch.setenv("LOBSTER_SESSION_TOOL_HISTORY", "1")
+    client = make()
+    client._replace_thread_messages(_over_the_cap())
+    client.messages = [HumanMessage("q"), AIMessage("a")]
+
+    data = json.loads(client._save_session_json().read_text())
+    assert "messages" not in data
+    assert [m["content"] for m in data["conversation"]] == ["q", "a"]
+
+
+def _human_texts(messages):
+    return [m.content for m in messages if m.type == "human"]
+
+
+def _fixed_day(monkeypatch, day):
+    """Every module that renders a prompt sees ``day`` as today."""
+    import datetime as _datetime
+
+    class FixedDate(_datetime.date):
+        @classmethod
+        def today(cls):
+            return cls(day.year, day.month, day.day)
+
+    for name, module in tuple(sys.modules.items()):
+        if (
+            name.startswith("lobster.")
+            and isinstance(module, ModuleType)
+            and getattr(module, "date", None) is not None
+            and isinstance(getattr(module, "date"), type)
+            and issubclass(getattr(module, "date"), _datetime.date)
+        ):
+            monkeypatch.setattr(module, "date", FixedDate)
+
+
+def test_new_data_and_a_new_day_keep_every_system_prompt_across_processes(
+    new_process, monkeypatch
+):
+    """A new process re-renders every prompt. Data that appeared in the workspace
+    and the date reach the model in the new question, not in the system prompt."""
+    import datetime as _datetime
+
+    make, workspace, requests, script = new_process
+    script["supervisor"].extend([_handoff("call-1"), AIMessage("answer one")])
+    script[EXPERT].append(AIMessage("expert result one"))
+    first = make()
+    _fixed_day(monkeypatch, _datetime.date(2026, 11, 25))
+    assert first.query("first question").get("success") is True
+    saved = workspace / "session_per-turn.json"
+
+    data_dir = Path(str(first.data_manager.workspace_path)) / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "uploaded_counts.csv").write_text("gene,a\nX,1\n")
+    _fixed_day(monkeypatch, _datetime.date(2026, 11, 26))
+    script["supervisor"].extend([_handoff("call-2"), AIMessage("answer two")])
+    script[EXPERT].append(AIMessage("expert result two"))
+    second = make()
+    _fixed_day(monkeypatch, _datetime.date(2026, 11, 26))
+    second.load_session(saved)
+    assert second.query("second question").get("success") is True
+
+    for agent, prompts in _system_prompts(requests).items():
+        assert all(p == prompts[0] for p in prompts), f"{agent} system prompt changed"
+    supervisor = [m for a, m, _ in requests if a == "supervisor"]
+    first_turn, second_turn = _human_texts(supervisor[0]), _human_texts(supervisor[-1])
+    assert "2026-11-25" in first_turn[0] and first_turn[0].endswith("first question")
+    assert "2026-11-26" in second_turn[-1] and "uploaded_counts.csv" in second_turn[-1]
+    assert second_turn[-1].endswith("second question")
+    expert = [m for a, m, _ in requests if a == EXPERT]
+    assert "2026-11-26" in _human_texts(expert[-1])[0]
+
+
+def test_session_context_is_sent_again_only_when_it_changed(session):
+    client, requests, script = session
+    script["supervisor"].extend(
+        [AIMessage("answer one"), AIMessage("answer two"), AIMessage("answer three")]
+    )
+    assert client.query("first question").get("success") is True
+    assert client.query("second question").get("success") is True
+    data_dir = Path(str(client.data_manager.workspace_path)) / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "uploaded_counts.csv").write_text("gene,a\nX,1\n")
+    assert client.query("third question").get("success") is True
+
+    last = _human_texts([m for a, m, _ in requests if a == "supervisor"][-1])
+    assert "<Session context>" in last[0]
+    # The Lobster facts ride in the block, so they too go out only on a change.
+    assert "LaminDB catalog:" in last[0]
+    assert last[1] == "second question"
+    assert "<Session context>" in last[2] and "uploaded_counts.csv" in last[2]
+    assert [m.content for m in client.messages if m.type == "human"] == [
+        "first question",
+        "second question",
+        "third question",
+    ]
+
+
+def test_a_docs_read_keeps_the_prompt_append_only(session):
+    """A question about Lobster reads its docs: the prompt names the tool, the
+    tool list does not change, and the docs text joins the history once."""
+    client, requests, script = session
+    docs_call = AIMessage(
+        content="",
+        tool_calls=[
+            {"name": "read_lobster_docs", "args": {"topic": "lamindb"}, "id": "d1"}
+        ],
+    )
+    script["supervisor"].extend(
+        [docs_call, AIMessage("yes, an optional catalog"), AIMessage("answer two")]
+    )
+    assert client.query("are we supporting laminDB?").get("success") is True
+    assert client.query("second question").get("success") is True
+
+    calls = [(messages, tools) for a, messages, tools in requests if a == "supervisor"]
+    assert len(calls) == 3
+    system, _ = _split(calls[0][0])
+    tools = json.dumps(calls[0][1], sort_keys=True, default=str)
+    assert "read_lobster_docs" in system[0] and '"read_lobster_docs"' in tools
+    for messages, bound in calls[1:]:
+        assert _split(messages)[0] == system
+        assert json.dumps(bound, sort_keys=True, default=str) == tools
+    contents = _assert_supervisor_append_only(requests)
+    docs = [c for c in contents if "## Optional LaminDB catalog" in str(c)]
+    assert len(docs) == 1, contents
+
+
+def test_continued_session_without_the_opt_in_keeps_the_sent_question(
+    new_process, monkeypatch
+):
+    """The question went out with its <Session context>; a new process restores
+    it the same way, so its request still extends the earlier one."""
+    monkeypatch.delenv("LOBSTER_SESSION_TOOL_HISTORY", raising=False)
+    make, workspace, requests, script = new_process
+    script["supervisor"].extend([AIMessage("answer one"), AIMessage("answer two")])
+    first = make()
+    assert first.query("first question").get("success") is True
+    saved = workspace / "session_per-turn.json"
+    conversation = json.loads(saved.read_text())["conversation"]
+    assert conversation[0]["content"] == "first question"
+
+    second = make()
+    second.load_session(saved)
+    assert second.query("second question").get("success") is True
+
+    turn_one, turn_two = _supervisor_requests(requests)
+    assert turn_two[: len(turn_one)] == turn_one
+    assert _contents(turn_two[len(turn_one) :]) == ["answer one", "second question"]
+    # nothing changed, so the second question goes without a block
+    assert "<Session context>" not in json.loads(turn_two[-1])["content"]
+
+
+def _last_human(requests):
+    return [m for a, m, _ in requests if a == "supervisor"][-1][-1].content
+
+
+def test_reset_sends_the_session_context_again(session):
+    client, requests, script = session
+    script["supervisor"].extend([AIMessage("answer one"), AIMessage("answer two")])
+    assert client.query("first question").get("success") is True
+    client.reset()
+    assert client.query("second question").get("success") is True
+    assert _last_human(requests).startswith("<Session context>")
+
+
+def test_cancelled_turn_sends_the_session_context_again(session):
+    from lobster.cli_internal.mcp_stdio import (
+        _forget_cancelled_turn,
+        _Stop,
+        _thread_messages,
+    )
+
+    client, requests, script = session
+    stop = _Stop(len(client.messages), _thread_messages(client))
+    script["supervisor"].extend([AIMessage("answer one"), AIMessage("answer two")])
+    assert client.query("first question").get("success") is True
+    _forget_cancelled_turn(client, stop)  # the turn that carried the block
+    assert client.query("second question").get("success") is True
+    assert _last_human(requests).startswith("<Session context>")

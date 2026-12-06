@@ -40,17 +40,16 @@ from lobster.services.metadata.sample_mapping_service import (
 
 
 @pytest.fixture
-def mock_data_manager(mock_provider_config):
+def mock_data_manager(mock_provider_config, tmp_path):
     """Create mock DataManagerV2 for testing.
 
     Note: This fixture now requires mock_provider_config to ensure LLM
     creation works properly in the refactored provider system.
     """
-    from pathlib import Path
 
     mock_dm = Mock(spec=DataManagerV2)
     mock_dm.log_tool_usage = Mock()
-    mock_dm.workspace_path = Path("/tmp/test_workspace")
+    mock_dm.workspace_path = tmp_path / "test_workspace"
     mock_dm.list_modalities = Mock(return_value=[])
     mock_dm.get_modality = Mock()
     return mock_dm
@@ -1489,9 +1488,8 @@ class TestSystemPrompt:
         call_kwargs = mock_create_agent.call_args[1]
         system_prompt = call_kwargs["prompt"]
 
-        # Verify date formatting (note: system prompt may use ISO format with timestamp)
-        today_date = date.today().isoformat()
-        assert today_date in system_prompt or "todays date:" in system_prompt.lower()
+        # The date comes with each task, so the system prompt is the same every day.
+        assert date.today().isoformat() not in system_prompt
 
         # Verify key prompt sections (updated for new hierarchical agent prompt)
         assert "metadata assistant" in system_prompt.lower()

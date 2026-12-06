@@ -153,14 +153,16 @@ def test_engine_needs_the_extra(monkeypatch):
 
 def test_engine_module_imports_no_lamin():
     """The engine module itself stays importable without the extra."""
-    import subprocess
+    import subprocess  # nosec B404 - runs the test interpreter only
     import sys
 
     code = (
         "import sys; import lobster.core.catalog.lamin; "
         "print(sorted(m for m in sys.modules if m.startswith(('lamindb', 'django'))))"
     )
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    out = subprocess.run(  # nosec B603 - fixed argv, no shell
+        [sys.executable, "-c", code], capture_output=True, text=True
+    )
     assert out.returncode == 0 and out.stdout.strip() == "[]", out.stderr
 
 
@@ -258,3 +260,71 @@ def test_loading_credentials_keeps_the_shell_above_the_workspace(
     config = resolve_catalog_config(ws, global_config_path=tmp_path / "none.json")
     assert (config.enabled, config.source) == (enabled, source)
     assert (config.instance, config.instance_source) == ("lab/ws", "workspace")
+
+
+def _project_layout(tmp_path):
+    from lobster.core.catalog.layout import Layout
+
+    root = tmp_path / "study"
+    root.mkdir()
+    return Layout(
+        workspace=root / ".lobster_workspace",
+        home=root / ".lobster_workspace",
+        root=root,
+        project=root,
+        legacy=False,
+    )
+
+
+def _builds_under_the_lock(layout, made_while_waiting):
+    """Start an engine while another server holds the catalog lock, as servers
+    starting together do; whether the engine was built with the lock held."""
+    import threading
+    import time
+
+    from lobster.core.catalog.thread import _LockBusy, workspace_lock
+
+    lock = layout.home / factory.LOCK_FILE
+    held, release, built = threading.Event(), threading.Event(), []
+
+    class Engine:
+        def __init__(self, workspace, instance=None):
+            try:
+                with workspace_lock(lock, wait=0):
+                    built.append(False)
+            except _LockBusy:
+                built.append(True)
+
+    def other_server():
+        with workspace_lock(lock):
+            held.set()
+            release.wait(5)
+            if made_while_waiting:
+                layout.config_file.parent.mkdir(parents=True, exist_ok=True)
+                layout.config_file.write_text('{"slug": "x/y"}')
+
+    other = threading.Thread(target=other_server)
+    other.start()
+    assert held.wait(5)
+    start = threading.Thread(
+        target=factory._start,
+        args=(Engine, layout.workspace, None, layout, lock),
+    )
+    start.start()
+    time.sleep(0.3)  # it has found no catalog and waits for the lock
+    release.set()
+    other.join(5)
+    start.join(10)
+    return built
+
+
+def test_a_server_that_finds_the_catalog_made_while_it_waited_connects_unlocked(
+    tmp_path,
+):
+    """Only the server that creates the catalog holds the lock while it starts:
+    the others' saves wait for that lock a few seconds at most."""
+    assert _builds_under_the_lock(_project_layout(tmp_path), True) == [False]
+
+
+def test_the_server_that_creates_the_catalog_holds_the_lock(tmp_path):
+    assert _builds_under_the_lock(_project_layout(tmp_path), False) == [True]

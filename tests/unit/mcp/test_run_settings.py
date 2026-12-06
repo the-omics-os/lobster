@@ -18,7 +18,7 @@ from lobster.cli_internal.startup_diagnostics import (
     StartupDiagnostic,
     StartupDiagnosticError,
 )
-from lobster.config import credentials, global_config
+from lobster.config import global_config
 from lobster.config.workspace_config import WorkspaceProviderConfig
 from lobster.core import projects
 from tests.unit.mcp.test_run import (  # noqa: F401
@@ -136,34 +136,18 @@ def test_a_run_from_elsewhere_says_so_and_how_to_fix_it(engine, project, data):
     assert mcp_overview.lobster_command("init", "--global") in message
 
 
-@pytest.mark.parametrize(
-    "provider, saved, said",
-    [
-        ("omics-os", True, True),
-        ("omics-os", False, False),
-        # another provider's missing key: an old omics-os login is not the fix
-        ("anthropic", True, False),
-    ],
-)
-def test_a_run_whose_saved_login_cannot_be_used_says_to_log_in_again(
-    engine, tmp_path, data, monkeypatch, provider, saved, said
+@pytest.mark.parametrize("provider", ["omics-os", "anthropic"])
+def test_a_run_without_a_key_ignores_the_omics_os_cli_sign_in(
+    engine, tmp_path, data, monkeypatch, provider
 ):
     monkeypatch.setenv("LOBSTER_LLM_PROVIDER", provider)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("OMICS_OS_API_KEY", raising=False)
-    login = tmp_path / "home" / "omics-os.json"
-    monkeypatch.setattr(credentials, "CREDENTIALS_FILE", login)
-    if saved:  # expired, no refresh token: the run got no key from it
-        login.parent.mkdir(parents=True, exist_ok=True)
-        login.write_text(
-            json.dumps(
-                {
-                    "auth_mode": "oauth",
-                    "access_token": "omc_expired_000",
-                    "token_expiry": "2026-01-01T00:00:00+00:00",
-                }
-            )
-        )
+    home = tmp_path / "home"
+    sign_in = home / ".config" / "omics-os" / "credentials.json"
+    sign_in.parent.mkdir(parents=True)
+    sign_in.write_text(json.dumps({"auth_mode": "oauth", "access_token": "omc_000"}))  # nosec B105 # test token  # fmt: skip
+    before = sign_in.read_bytes()
     _opened, script = engine
     script["raise"] = StartupDiagnosticError(
         StartupDiagnostic(
@@ -180,9 +164,8 @@ def test_a_run_whose_saved_login_cannot_be_used_says_to_log_in_again(
     message = wait_terminal(server, run["run_id"])["error"]["message"]
     assert message.startswith(f"Missing credentials for provider '{provider}'. ")
     assert mcp_overview.key_fix() in message
-    line = mcp_overview.lobster_command("cloud", "login")
-    assert (line in message) is said
-    assert "omc_expired_000" not in message
+    assert "omc_000" not in message
+    assert sign_in.read_bytes() == before
 
 
 def test_a_run_without_a_provider_in_no_project_gets_the_fix(engine, tmp_path, data):
@@ -243,13 +226,22 @@ def test_a_startup_failure_without_the_key_gives_the_two_fixes(
     assert message.startswith("Startup failed: Set GOOGLE_API_KEY to use Gemini. ")
     names = mcp_overview.key_names("gemini")
     assert f"No {' and '.join(names)} " in message
-    assert mcp_overview.key_fix(names) in message
+    assert mcp_overview.key_fix(names, project.root) in message
 
 
 # start lines, expert names, start text, links, waits
 
 
-def test_a_global_provider_without_a_key_variable_gives_the_plain_line(tmp_path):
+def test_a_global_provider_without_a_key_variable_gives_the_plain_line(
+    monkeypatch, tmp_path
+):
+    from lobster.cli_internal.provider_hint import key_variables
+    from lobster.config.constants import VALID_PROVIDERS
+
+    # A key in the shell would name its provider on the line instead.
+    for provider in VALID_PROVIDERS:
+        for name in key_variables(provider):
+            monkeypatch.delenv(name, raising=False)
     global_config.GlobalProviderConfig(default_provider="ollama").save()
     empty = tmp_path / "empty"
     empty.mkdir()
@@ -418,6 +410,61 @@ def test_a_project_provider_file_that_cannot_be_read_stops_the_run(
     assert error["code"] == "project_settings_not_copied"
     assert str(project.workspace / "provider_config.json") in error["message"]
     assert not (Path(run["output_dir"]) / ".lobster_workspace").exists()
+
+
+def test_a_run_outside_the_project_uses_the_settings_the_overview_shows(
+    engine, project, data, monkeypatch, tmp_path
+):
+    """An output_dir in no project still runs on the provider and model of
+    the server's project, never on the global file's without a word."""
+    global_config.GlobalProviderConfig(
+        default_provider="ollama", ollama_default_model="global-model"
+    ).save()
+    monkeypatch.chdir(project.root)
+    _opened, script = engine
+    script["events"] = [COMPLETE]
+    server = McpServer(ThreadRunner(), start=project.root)
+    seen = call(server, "lobster_overview", {})
+    assert (seen["provider"], seen["model"]) == ("gemini", "gemini-x")
+    out = tmp_path / "outside" / "q1"
+    run = call(
+        server,
+        "lobster_run",
+        {
+            "question": "q",
+            "input_path": str(data),
+            "plan": False,
+            "output_dir": str(out),
+        },
+    )
+    done = wait_terminal(server, run["run_id"])
+    assert done["status"] == "completed"
+    assert (done["provider"], done["model"]) == ("gemini", "gemini-x")
+    copied = WorkspaceProviderConfig.load(out / ".lobster_workspace")
+    assert (copied.global_provider, copied.gemini_model) == ("gemini", "gemini-x")
+    assert not (project.root / "runs" / "q1").exists()
+
+
+def test_a_run_outside_the_project_stops_when_its_provider_file_cannot_be_read(
+    engine, project, data, tmp_path
+):
+    global_config.GlobalProviderConfig(default_provider="ollama").save()
+    (project.workspace / "provider_config.json").write_text('{"global_provider": 7}')
+    server = McpServer(ThreadRunner(), start=project.root)
+    out = tmp_path / "outside" / "q1"
+    run = call(
+        server,
+        "lobster_run",
+        {
+            "question": "q",
+            "input_path": str(data),
+            "plan": False,
+            "output_dir": str(out),
+        },
+    )
+    error = wait_terminal(server, run["run_id"])["error"]
+    assert error["code"] == "project_settings_not_copied"
+    assert not (out / ".lobster_workspace").exists()
 
 
 def test_the_overview_lists_settings_files_a_run_would_refuse(monkeypatch, project):

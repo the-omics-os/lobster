@@ -266,7 +266,7 @@ def query_impl(
         "--model",
         "-m",
         help=h(
-            "Model to use (e.g., claude-4-sonnet, llama3:70b-instruct, mixtral:8x7b). Overrides configuration."
+            "Model to use (e.g., claude-sonnet-5-5, gpt-6.2-sol, glm-5.3). Overrides configuration."
         ),
     ),
     stream: bool = typer.Option(

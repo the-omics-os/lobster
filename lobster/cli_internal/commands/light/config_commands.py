@@ -450,7 +450,9 @@ def _build_agent_composition(
     return config_source, installed_count, total_count
 
 
-def config_show(client: "AgentClient", output: OutputAdapter) -> Optional[str]:
+def config_show(
+    client: "AgentClient", output: OutputAdapter, from_shell: bool = False
+) -> Optional[str]:
     """
     Show current configuration including provider, profile, config files, and agent models.
 
@@ -510,6 +512,7 @@ def config_show(client: "AgentClient", output: OutputAdapter) -> Optional[str]:
         "rows": [
             [h("Provider"), f"[bold]{provider}[/bold]", _source_label(p_source)],
             [h("Profile"), f"[bold]{profile}[/bold]", _source_label(pf_source)],
+            _typed_questions_row(Path(client.workspace_path)),
         ],
     }
 
@@ -698,6 +701,17 @@ def config_show(client: "AgentClient", output: OutputAdapter) -> Optional[str]:
     # ========================================================================
     # Usage hints
     # ========================================================================
+    if from_shell:
+        _render_blocks(
+            output,
+            [
+                hint_block(
+                    h(
+                        "Type these /config commands inside lobster chat. To change the provider or model from the shell, run lobster init --force."
+                    )
+                )
+            ],
+        )
     _print_config_command_reference(output, TABLE_WIDTH)
 
     return f"Displayed configuration (provider: {provider}, profile: {profile})"
@@ -824,9 +838,10 @@ def config_provider_switch(
     if not result["success"]:
         error_msg = result.get("error", h("Unknown error"))
         hint = result.get("hint", "")
-        output.print(f"[red]✗ {error_msg}[/red]")
+        # An install command's [extras] must not read as markup.
+        output.print(f"[red]✗ {escape(error_msg)}[/red]")
         if hint:
-            output.print(f"[dim]{hint}[/dim]")
+            output.print(f"[dim]{escape(hint)}[/dim]")
         return None
 
     # Success message
@@ -870,7 +885,7 @@ def config_provider_switch(
     except Exception as e:
         output.print(
             h("[red]✗ Failed to save workspace config: {error}[/red]").format(
-                error=str(e)
+                error=escape(str(e))
             )
         )
         output.print(h("[dim]Check workspace directory permissions[/dim]"))
@@ -1156,6 +1171,14 @@ def config_model_switch(
     from lobster.config.workspace_config import WorkspaceProviderConfig
     from lobster.core.config_resolver import ConfigResolver
 
+    if not model_name:
+        output.print(
+            h(
+                "[red]Name a model. /config model lists the models. Nothing was changed.[/red]"
+            )
+        )
+        return None
+
     # Get current provider
     workspace_path = Path(client.workspace_path)
     resolver = ConfigResolver(workspace_path=workspace_path)
@@ -1198,60 +1221,62 @@ def config_model_switch(
                     model=model_name, name=current_provider
                 )
             )
-            output.print(f"[dim]{hint}[/dim]")
+            output.print(f"[dim]{escape(hint)}[/dim]")
             return None
 
-        # Always persist to workspace config — env vars are not read by
-        # ConfigResolver and would be lost on next session
-        try:
-            config = WorkspaceProviderConfig.load(workspace_path)
-            config.set_model_for_provider(current_provider, model_name)
-            config.save(workspace_path)
-        except Exception as e:
-            output.print(
-                h("[red]✗ Failed to save model config: {error}[/red]").format(error=e)
-            )
-            return None
+        # Rebuild the running chat first: a model that cannot be created raises
+        # here and changes nothing. The graph is built once per session, so
+        # without this the chat kept the model it started with.
+        if hasattr(client, "switch_model"):
+            client.switch_model(model_name)
+
+        # The running chat now uses the model; only --save keeps it for later
+        # sessions, as the help says.
+        if save:
+            try:
+                config = WorkspaceProviderConfig.load(workspace_path)
+                config.set_model_for_provider(current_provider, model_name)
+                config.save(workspace_path)
+            except Exception as e:
+                output.print(
+                    h("[red]✗ Failed to save model config: {error}[/red]").format(
+                        error=escape(str(e))
+                    )
+                )
+                return None
 
         # Update client's model override so the live TUI footer reflects the change
         if hasattr(client, "model_override"):
             client.model_override = model_name
 
-        output.print(
-            h("[green]✓ Switched to model: {model}[/green]").format(model=model_name)
-        )
-        output.print(h("[dim]Provider: {name}[/dim]").format(name=current_provider))
-
         if not save:
             output.print(
-                h("[dim]Saved to workspace config ({name}_model)[/dim]").format(
-                    name=current_provider
-                )
+                h(
+                    "[green]✓ Using {model} for this session. Add --save to keep it.[/green]"
+                ).format(model=model_name)
             )
+            output.print(h("[dim]Provider: {name}[/dim]").format(name=current_provider))
             return f"Switched to model {model_name}"
 
-        # --save flag: already persisted above, just confirm
         output.print(
-            h("[green]✓ Saved to workspace config ({name}_model)[/green]").format(
-                name=current_provider
+            h("[green]✓ Saved {model} as your default.[/green]").format(
+                model=model_name
             )
         )
+        output.print(h("[dim]Provider: {name}[/dim]").format(name=current_provider))
         output.print(
             h("[dim]Config file: {path}/provider_config.json[/dim]").format(
                 path=workspace_path
             )
-        )
-        output.print(
-            h(
-                "\n[dim]This model will be used for {name} in this workspace[/dim]"
-            ).format(name=current_provider)
         )
 
         return f"Switched to model {model_name} and saved to workspace"
 
     except Exception as e:
         output.print(
-            h("[red]✗ Failed to switch model: {error}[/red]").format(error=str(e))
+            h("[red]✗ Failed to switch model: {error}[/red]").format(
+                error=escape(str(e))
+            )
         )
         output.print(h("[dim]Check provider configuration[/dim]"))
         return None
@@ -1357,8 +1382,10 @@ def config_test_impl(output_json: bool = False):
     log(h("Testing LLM Provider..."), "bold")
     try:
         from lobster.config.llm_factory import LLMFactory
+        from lobster.core.workspace import resolve_workspace
 
-        workspace_path = Path.cwd() / ".lobster_workspace"
+        # The workspace chat would use: LOBSTER_WORKSPACE, else the nearest one.
+        workspace_path = resolve_workspace(explicit_path=None, create=False)
         provider = LLMFactory.get_current_provider(workspace_path=workspace_path)
         if provider is None:
             test_results["checks"]["llm_provider"]["message"] = "No API keys found"
@@ -1416,21 +1443,22 @@ def config_test_impl(output_json: bool = False):
                     test_results["checks"]["llm_provider"][
                         "message"
                     ] = f"Ollama error: {str(e)[:60]}"
-                    log(h("❌ Ollama check failed: {error}").format(error=e), "red")
+                    log(
+                        h("❌ Ollama check failed: {error}").format(
+                            error=escape(str(e))
+                        ),
+                        "red",
+                    )
                     provider = None
 
             # Test LLM connectivity
             if provider is not None:
                 try:
-                    # Use provider's default model for connectivity test
-                    from lobster.config.providers import get_provider
-
-                    provider_obj = get_provider(provider)
-                    default_model = (
-                        provider_obj.get_default_model() if provider_obj else ""
-                    )
+                    user_model = _chat_model(provider, workspace_path)
+                    test_results["checks"]["llm_provider"]["model"] = user_model
+                    log(h("  Model: {model}").format(model=user_model), "yellow")
                     test_config = {
-                        "model_id": default_model,
+                        "model_id": user_model,
                         "temperature": 1.0,
                         "max_tokens": 50,
                     }
@@ -1471,7 +1499,10 @@ def config_test_impl(output_json: bool = False):
                     )
     except Exception as e:
         test_results["checks"]["llm_provider"]["message"] = str(e)[:100]
-        log(h("❌ LLM Provider test failed: {error}").format(error=e), "red")
+        log(
+            h("❌ LLM Provider test failed: {error}").format(error=escape(str(e))),
+            "red",
+        )
 
     if not output_json:
         console.print()
@@ -1524,10 +1555,13 @@ def config_test_impl(output_json: bool = False):
             log(h("❌ Workspace: Permission denied"), "red")
         except Exception as e:
             test_results["checks"]["workspace"]["message"] = str(e)[:60]
-            log(h("❌ Workspace: {error}").format(error=e), "red")
+            log(h("❌ Workspace: {error}").format(error=escape(str(e))), "red")
     except Exception as e:
         test_results["checks"]["workspace"]["message"] = str(e)[:60]
-        log(h("❌ Workspace setup failed: {error}").format(error=e), "red")
+        log(
+            h("❌ Workspace setup failed: {error}").format(error=escape(str(e))),
+            "red",
+        )
 
     # Determine overall validity
     test_results["valid"] = test_results["checks"]["llm_provider"]["status"] == "pass"
@@ -1662,7 +1696,7 @@ def list_profiles_impl():
         console.print(f"   {name}{marker}")
     console.print()
     console.print(
-        h("[dim]Switch profile: lobster config provider --profile <name> --save[/dim]")
+        h("[dim]Set the profile: lobster init --force --profile <name>[/dim]")
     )
 
 
@@ -1756,7 +1790,7 @@ def show_config_impl(workspace=None, show_all: bool = False):
 
     except ConfigurationError as e:
         console.print(h("   [red]✗ No provider configured[/red]"))
-        console.print(h("   [dim]Error: {error}[/dim]").format(error=str(e)))
+        console.print(h("   [dim]Error: {error}[/dim]").format(error=escape(str(e))))
         console.print(
             h("   [yellow]💡 Run 'lobster init' to configure a provider[/yellow]")
         )
@@ -1806,7 +1840,9 @@ def show_config_impl(workspace=None, show_all: bool = False):
                 )
         except Exception as e:
             console.print(
-                h("      [dim]Could not read: {error}[/dim]").format(error=str(e))
+                h("      [dim]Could not read: {error}[/dim]").format(
+                    error=escape(str(e))
+                )
             )
     else:
         console.print(
@@ -1837,7 +1873,9 @@ def show_config_impl(workspace=None, show_all: bool = False):
                 )
         except Exception as e:
             console.print(
-                h("      [dim]Could not read: {error}[/dim]").format(error=str(e))
+                h("      [dim]Could not read: {error}[/dim]").format(
+                    error=escape(str(e))
+                )
             )
     else:
         console.print(
@@ -1936,7 +1974,7 @@ def show_config_impl(workspace=None, show_all: bool = False):
             console.print(
                 h(
                     "   [bold white]{name}[/bold white]: [red]Error - {error}[/red]"
-                ).format(name=agent_cfg.display_name, error=str(e))
+                ).format(name=agent_cfg.display_name, error=escape(str(e)))
             )
             console.print()
 
@@ -1960,10 +1998,19 @@ def show_config_impl(workspace=None, show_all: bool = False):
     console.print()
 
 
+def _chat_model(provider: str, workspace_path) -> Optional[str]:
+    """The model the chat's supervisor uses: workspace, then global config, then
+    the provider default."""
+    from lobster.core.config_resolver import ConfigResolver
+
+    model, _source = ConfigResolver.get_instance(workspace_path).resolve_model(
+        agent_name="supervisor", provider=provider
+    )
+    return model
+
+
 def test_impl(profile=None, agent=None):
     """Test LLM provider connectivity and configuration (extracted from cli.py)."""
-    import os
-
     import typer
     from rich.panel import Panel
 
@@ -2001,15 +2048,12 @@ def test_impl(profile=None, agent=None):
                 console.print(f"[yellow]💡 {t('light.config.run_init')}[/yellow]")
                 raise typer.Exit(1)
 
-            # Check environment variable first
-            import os
+            # The provider and workspace the chat uses.
+            from lobster.config.llm_factory import LLMFactory
+            from lobster.core.workspace import resolve_workspace
 
-            explicit_provider = os.getenv("LOBSTER_LLM_PROVIDER")
-            if explicit_provider and explicit_provider in [p.name for p in configured]:
-                provider = explicit_provider
-            else:
-                # Use first configured provider
-                provider = configured[0].name
+            workspace_path = resolve_workspace(explicit_path=None, create=False)
+            provider = LLMFactory.get_current_provider(workspace_path=workspace_path)
 
             if provider is None:
                 console.print(f"[red]❌ {t('light.config.no_provider')}[/red]")
@@ -2026,7 +2070,7 @@ def test_impl(profile=None, agent=None):
             console.print(h("[yellow]Testing API connectivity...[/yellow]"))
 
             try:
-                # Get provider object and create model directly (bypass ConfigResolver)
+                # Get the provider object; the model is the one the chat uses.
                 from lobster.config.providers import get_provider
 
                 provider_obj = get_provider(provider)
@@ -2034,12 +2078,10 @@ def test_impl(profile=None, agent=None):
                 if not provider_obj:
                     raise Exception(f"Provider '{provider}' not found in registry")
 
-                # Get default model for provider
-                default_model = provider_obj.get_default_model()
-
-                # Create test model directly via provider
+                model = _chat_model(provider, workspace_path)
+                console.print(h("  Model: {model}").format(model=model))
                 test_llm = provider_obj.create_chat_model(
-                    model_id=default_model, temperature=1.0, max_tokens=50
+                    model_id=model, temperature=1.0, max_tokens=50
                 )
 
                 test_llm.invoke("Reply with just 'ok'")
@@ -2070,7 +2112,7 @@ def test_impl(profile=None, agent=None):
                         h("[bold red]❌ Provider Test Failed[/bold red]\n\n")
                         + h("Provider: [cyan]{name}[/cyan]\n").format(name=provider)
                         + h("Error: [red]{error}[/red]\n\n").format(
-                            error=error_msg[:100]
+                            error=escape(error_msg[:100])
                         )
                         + h("[yellow]💡 Check your API keys in .env file[/yellow]\n")
                         + h(
@@ -2083,7 +2125,9 @@ def test_impl(profile=None, agent=None):
                 raise typer.Exit(1)
 
         except Exception as e:
-            console.print(h("[red]❌ Error: {error}[/red]").format(error=str(e)))
+            console.print(
+                h("[red]❌ Error: {error}[/red]").format(error=escape(str(e)))
+            )
             raise typer.Exit(1)
 
     # Profile-based testing: test agent LLM params resolution
@@ -2131,7 +2175,7 @@ def test_impl(profile=None, agent=None):
                 except Exception as e:
                     console.print(
                         h("   [red]{name}: {error}[/red]").format(
-                            name=agent_name, error=str(e)
+                            name=agent_name, error=escape(str(e))
                         )
                     )
                     all_valid = False
@@ -2151,7 +2195,9 @@ def test_impl(profile=None, agent=None):
 
     except Exception as e:
         console.print(
-            h("\n[red]Error testing configuration: {error}[/red]").format(error=str(e))
+            h("\n[red]Error testing configuration: {error}[/red]").format(
+                error=escape(str(e))
+            )
         )
         return False
 
@@ -2167,6 +2213,56 @@ def create_custom_impl():
         )
     )
     console.print(h("[dim]Run: lobster config models[/dim]"))
+
+
+def _typed_questions_row(workspace: Path) -> list:
+    from lobster.config.typed_questions import (
+        FROM_ENV,
+        ENV_VAR,
+        typed_questions_setting,
+    )
+
+    on, source = typed_questions_setting(workspace)
+    where = h(source) + (f" {ENV_VAR}" if source == FROM_ENV else "")
+    where += "; " + h("lobster mcp: always on")
+    return [h("Typed questions"), f"[bold]{h('on') if on else h('off')}[/bold]", where]
+
+
+def config_typed_questions_impl(
+    value: Optional[str], *, global_config: bool, workspace: Optional[str]
+) -> None:
+    """``lobster config typed-questions [on|off]``: show the setting, or save it."""
+    import typer
+
+    from lobster.config.typed_questions import (
+        override_note,
+        save_typed_questions,
+        setting_line,
+    )
+    from lobster.core.catalog.factory import parse_flag
+    from lobster.core.projects import run_workspace
+    from lobster.core.runtime.workspace import resolve_workspace
+
+    ws = resolve_workspace(
+        run_workspace(Path(workspace)) if workspace else None, create=False
+    )
+    if value is not None:
+        flag = parse_flag(value)
+        if flag is None:
+            typer.echo(h("Give on or off."), err=True)
+            raise typer.Exit(2)
+        path = save_typed_questions(
+            flag, None if global_config else ws, global_config=global_config
+        )
+        typer.echo(
+            h("Typed questions: {state} (saved in {path}).").format(
+                state=h("on") if flag else h("off"), path=path
+            )
+        )
+    if value is None:
+        typer.echo(setting_line(ws))
+    elif note := override_note(ws, global_config=global_config):
+        typer.echo(note, err=True)
 
 
 def generate_env_impl():
@@ -2190,7 +2286,7 @@ NCBI_API_KEY="your-ncbi-api-key-here"
 # AGENT CONFIGURATION (Professional System)
 # =============================================================================
 
-# Profile-based configuration (recommended)
+# Profile: a label shown as Mode in lobster status; it does not choose models.
 # Available profiles: development, production, performance, max
 LOBSTER_PROFILE=production
 
@@ -2220,22 +2316,6 @@ DEBUG=False
 LOBSTER_MAX_FILE_SIZE_MB=500
 LOBSTER_CLUSTER_RESOLUTION=0.5
 LOBSTER_CACHE_DIR=data/cache
-
-# =============================================================================
-# EXAMPLE CONFIGURATIONS
-# =============================================================================
-
-# Example 1: Development setup (Claude Sonnet 4 - fastest, most affordable)
-# LOBSTER_PROFILE=development
-
-# Example 2: Production setup (Claude Sonnet 4 + Sonnet 4.5 supervisor)
-# LOBSTER_PROFILE=production
-
-# Example 3: Performance setup (Claude Sonnet 4.5 - highest quality)
-# LOBSTER_PROFILE=performance
-
-# Example 4: Max setup (Claude Opus 4.5 supervisor - most capable, most expensive)
-# LOBSTER_PROFILE=max
 """
 
     with open(".env.template", "w") as f:

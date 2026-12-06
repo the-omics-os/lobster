@@ -112,12 +112,22 @@ var (
 		"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY": true,
 		"AIzaSy...": true,
 	}
+	// keyNames are key labels in the help legends: the user presses these keys, so they stay English.
+	keyNames = map[string]bool{
+		"ctrl+d":    true,
+		"ctrl+s":    true,
+		"shift+tab": true,
+		"pgup/pgdn": true,
+		"b/esc":     true,
+		"esc esc":   true,
+	}
 )
 
 // looksLikeUIText is a heuristic for English words a user reads.
 func looksLikeUIText(text string) bool {
 	trimmed := strings.TrimSpace(text)
-	if trimmed == "" || protocolOK[text] || keepEnglish[trimmed] || !hasWord.MatchString(trimmed) {
+	if trimmed == "" || protocolOK[text] || keepEnglish[trimmed] || keyNames[trimmed] ||
+		!hasWord.MatchString(trimmed) {
 		return false
 	}
 	return !keepAsIs.MatchString(trimmed)

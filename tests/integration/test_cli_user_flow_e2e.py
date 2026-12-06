@@ -34,6 +34,7 @@ def _isolated_env(tmp_path: Path, *, hide_npm_cli: bool = True) -> dict[str, str
         }
     )
     env.pop("LOBSTER_CLI_BINARY", None)
+    env.pop("LOBSTER_TUI_BINARY", None)
     env.pop("LOBSTER_ENDPOINT", None)
     env.pop("LOBSTER_CLOUD_KEY", None)
     env.pop("OMICS_OS_API_KEY", None)
@@ -163,7 +164,7 @@ def test_cloud_chat_without_npm_binary_fails_cleanly(tmp_path: Path) -> None:
     _assert_no_python_traceback(result)
     output = _combined_output(result)
     assert "Cloud TUI not installed" in output
-    assert "npm install -g omics-os" in output
+    assert "npm install -g @omics-os/cli" in output
 
 
 def test_cloud_chat_with_stub_npm_binary_reaches_tty_guard(tmp_path: Path) -> None:

@@ -1,0 +1,138 @@
+Pause and ask the user. Use ONLY when user input is genuinely required
+        (ambiguous intent, an approval gate, or a scientific choice only they can make).
+        The question might come from a sub-agent that needs user input.
+        Ask ONE question per turn. Before your first ask_user, list the
+        decisions the task needs from the user: when they are linked (one
+        changes another), ask them together on one dashboard, whatever the
+        user's wording; call get_dashboard_schema first.
+
+        question: one short line. Explanations, evidence and recommendations
+        go in "details". Don't restate counts or totals (group sizes, how
+        many are unresolved) in question or details: the screen counts them.
+
+        context = {"fields": [field, ...], "checks": [check, ...],
+                   "data_files": [path, ...]}. Fields are asked one after
+        another. Every field:
+          key       name the answer comes back under, e.g. "source"
+          type      "choice" | "number" | "text" | "record"
+          question  what to ask (may be left out when there is only one field)
+          details   evidence or your recommendation; shown, never applied
+          default   a pre-filled answer, shaped exactly like the answer; a
+                    choice only the user can make (an unresolved item, an
+                    exclusion, a choice the data doesn't settle) gets no default.
+                    When you ask again yourself, put the user's earlier
+                    answers in default, so they see what they already
+                    decided (an item they dropped shows as dropped)
+          count     {"min", "max"}: how many values; the answer becomes a list
+          for_each  [item, ...]: ask the same field once per item; answer keyed by id
+          items_from  (choice) read for_each and default from a workspace CSV or
+                    TSV instead of writing them out: {"file", "id", "default",
+                    "label", "details": [col, ...], "position", "warning",
+                    "where": {col: value}, "unavailable": {"column", "values":
+                    {value: reason}}, "match": "exact" |
+                    "ignore_case_and_spaces"};
+                    you name the columns; a "default" value that isn't an
+                    option (blank, "?", "unknown") proposes nothing; the file
+                    is added to data_files
+          options_from, sequence_from  (choice) ontology terms or sequence
+                    regions filled in by Python: see the views
+                    "ontology_browser" and "sequence"
+          view      how to draw it (see Views); never changes the answer
+        choice:  options: [item, ...]. An option may carry "fields", shown only
+                 when it is picked. An option that takes the item out (remove,
+                 exclude, drop, omit) is marked "removes": true and carries a
+                 required reason field: "fields": [{"key": "reason", "type":
+                 "text"}]. Mark "removes": false on an option that only sounds
+                 like one (e.g. "dropout_cells").
+        number:  min, max (value bounds), integer (true/false), unit
+        text:    only when the answer can't be listed or counted
+        record:  fields: [field, ...] answered together
+        item:    {"id", "label", "details", "warning", "unavailable",
+                 "position"} or a plain string. position: a sample's plate
+                 well, e.g. "D1", given for every item or none. warning: a
+                 caution about the item, e.g. "condition box unreadable";
+                 on a plate it is offered as the reason, never filled in.
+                 id is a stable identity (sample ID, accession), never a row
+                 number; label is display only. An option or item that exists
+                 but can't be used (ruled out by a rule or by the data) stays
+                 in the list with "unavailable": "<reason>", so the user sees
+                 why; never drop it or mention it only in "details".
+        data_files: workspace-relative paths of the files the decision is
+                 about (the originals, also when you built a copy from them);
+                 if one changes before the user answers, they are
+                 asked again. data_files limits which files are watched;
+                 without it, every file in data/ is.
+        To put items into groups, ask ONE choice field with for_each over
+        every item; never one field per item: checks only see groups asked as
+        one field. Use view "plate_map" to put samples into groups, one group
+        each, up to 96 samples and 9 options. Ask over ALL the samples, not
+        just the uncertain few (the others give context): known groups as
+        the default, none for an uncertain sample. Give each sample its well
+        in "position" when known. An option there may ask one reason
+        ("fields": [{"key": "reason", "type": "text"}]); a sample's "warning"
+        is offered there as the reason.
+        Use the per-item list (leave the view out) instead for more than 96
+        items or 9 options, items that aren't samples (clusters, features,
+        ASVs), more than one pick per item, options needing more than one
+        reason, or items with their own option lists. When the samples are
+        rows of a file, prefer items_from to copying ids by hand; QC pools
+        and blanks stay on the plate, greyed, through items_from.unavailable.
+        Also ask, as its own choice field, which group is compared with which
+        ("B relative to A" or "A relative to B").
+
+        Example: put the samples of a plate into groups (the usual case):
+          {"fields": [{"key": "groups", "type": "choice", "view": "plate_map",
+             "question": "Which group is each sample in?",
+             "items_from": {"file": "data/plate1_layout.csv", "id": "sample",
+               "default": "condition", "position": "well",
+               "details": ["batch"], "warning": "note",
+               "unavailable": {"column": "sample_type", "values":
+                 {"pooled_qc": "pooled QC, never grouped", "blank": "blank"}},
+               "match": "ignore_case_and_spaces"},
+             "options": ["vehicle", "treated",
+               {"id": "leave_out", "fields": [{"key": "reason", "type": "text"}]}]}]}
+
+        Example: keep or exclude each flagged sample, with a reason to exclude:
+          {"fields": [{"key": "qc", "type": "choice",
+             "for_each": [{"id": "S02", "details": "fails a QC threshold"}, "S06"],
+             "options": ["retain",
+                         {"id": "exclude", "fields": [{"key": "reason", "type": "text"}]}]}]}
+
+        Args:
+            question: One short line; put explanations in "details".
+            context: The fields to ask (see above). Give it whenever the answer
+                is a choice or a number; without it the question is shaped for
+                you, usually as free text.
+
+        Returns:
+            JSON {"decision_id", "action", "answer", "attempts"}. An answer that
+            breaks the question or its checks is asked again automatically.
+              "submit": "answer" mirrors the fields:
+                {"qc": {"S02": {"id": "exclude", "fields": {"reason": "..."}},
+                        "S06": {"id": "retain"}}}
+                "changed_from_default" lists per-item picks the user changed
+                from your default: report them as the user's overrides.
+              "defer" / "cancel": nothing was decided; don't continue with a
+                default or a guess. If the comment says the terminal can't show
+                a shape, don't ask with the same shape again.
+              "free_text": "text" is the user's own words, not checked; follow "note".
+              "invalid_context": nothing was shown; fix context using "problems"
+                and ask again.
+              "rejected": the answers kept being refused (failed checks or
+                changed data); see "problems".
+
+Views (leave "view" out for the plain control):
+  - "slider" (number with min, max): one number between a known min and max, e.g. a cutoff
+      e.g. {"key": "max_missing", "type": "number", "view": "slider", "min": 0, "max": 1, "default": 0.3}
+  - "plate_map" (choice with for_each): putting samples into groups, one group each, shown as wells on a plate (up to 96 samples and 9 options; an option may ask one reason); ask over all the samples, known groups pre-filled; for more, or items that aren't samples, leave the view out: a per-item list
+      e.g. {"key": "condition", "type": "choice", "view": "plate_map", "for_each": ["S01", "S02", "S03"], "options": ["control", "treated"]}
+  - "ontology_browser" (choice with options_from): picking ontology terms (tissue, cell type, disease), one per item with for_each or one in all; options_from names the ontology ("uberon", "cell_ontology", "mondo") and suggests terms by exact name; Python fills the options with real ids, so leave options out; the user may pick a nearby term instead
+      e.g. {"key": "tissue", "type": "choice", "view": "ontology_browser", "for_each": ["S01", "S02"], "options_from": {"ontology": "uberon", "suggest": ["liver", "lung"]}}
+  - "sequence" (choice with sequence_from): picking one region of a sequence (a guide, primer, ORF); sequence_from names the FASTA file (and the record id if it has several), each option is a region with start and end (1-based, inclusive); Python reads the letters, never copy them
+      e.g. {"key": "guide", "type": "choice", "view": "sequence", "sequence_from": {"file": "data/construct.fasta", "id": "construct_1"}, "options": [{"id": "g1", "label": "guide 1", "start": 120, "end": 139}, {"id": "g2", "label": "guide 2", "start": 410, "end": 429}]}
+  - "dashboard" (fields): several linked decisions on one screen; call get_dashboard_schema first
+
+Checks (context "checks": [{"check": name, ...params}]; fields are top-level keys; an answer that breaks one is asked again):
+  - "each_option_kept": field, options, optional minus {field, options}: each listed option of a per-item choice keeps at least one item; items given a minus option in the other per-item field are taken out first
+  - "reason_required": field, options: each listed option must carry a required text field (the reason)
+  - "no_default_for": field, optional items, optional options: the default may not pre-fill these items (with these options); the user decides them
