@@ -66,7 +66,7 @@ jobs:
           import zipfile
           from pathlib import Path
           sys.path.insert(0, 'scripts')
-          from verify_release_artifacts import expected_files, platforms, require
+          from verify_release_artifacts import binary_member, expected_files, platforms, require
           version = os.environ['VERSION']
           require({p.name for p in Path('binaries').iterdir()} ==
                   {f'tui-binary-{p}' for p in platforms()}, 'Unexpected binary inventory')
@@ -74,10 +74,12 @@ jobs:
           output.mkdir()
           for filename, platform in expected_files(version, 'lobster-ai-tui').items():
               binary = Path(f'binaries/tui-binary-{platform}/lobster-tui')
+              member = binary_member(platform)
               with zipfile.ZipFile(Path('tui-wheels') / filename) as wheel:
-                  require(binary.read_bytes() == wheel.read('lobster_ai_tui/bin/lobster-tui'),
+                  require(binary.read_bytes() == wheel.read(member),
                           f'Raw binary/wheel mismatch: {platform}')
-              shutil.copyfile(binary, output / f'lobster-tui-{version}-{platform}')
+              exe = '.exe' if member.endswith('.exe') else ''
+              shutil.copyfile(binary, output / f'lobster-tui-{version}-{platform}{exe}')
           for artifact in Path('dist').iterdir():
               shutil.copyfile(artifact, output / artifact.name)
           PY

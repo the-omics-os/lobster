@@ -659,6 +659,34 @@ test-integration: $(VENV_PATH)
 	@echo "🧪 Running integration tests..."
 	$(VENV_PATH)/bin/pytest tests/integration/ -v
 
+# Contract tests: AQUADIF tool/provenance compliance, run as the Testing
+# Infrastructure workflow runs them: the root tests that carry the `contract`
+# marker, then each package's contract files (test_aquadif_*.py, *contract*.py)
+# in one process per package. A package not installed in the venv is skipped
+# and named; install it with `uv pip install -e packages/<name>`.
+test-contract: $(VENV_PATH)
+	@echo "🧪 Running contract tests (AQUADIF compliance)..."
+	@set -e; \
+	root=$$($(VENV_PATH)/bin/python scripts/discover_contract_tests.py tests); \
+	$(VENV_PATH)/bin/python -m pytest $$root \
+		-m "contract and not slow and not real_api" --import-mode=importlib --no-cov; \
+	skipped=""; \
+	for tests in packages/*/tests; do \
+		files=$$(find $$tests -type f \( -name 'test_aquadif_*.py' -o -name '*contract*.py' \) | sort); \
+		[ -n "$$files" ] || continue; \
+		name=$$(basename $$(dirname $$tests)); \
+		if ! $(VENV_PATH)/bin/python -c "import importlib.metadata, sys; importlib.metadata.distribution(sys.argv[1])" $$name 2>/dev/null; then \
+			skipped="$$skipped $$name"; \
+			continue; \
+		fi; \
+		echo "🧪 $$tests"; \
+		$(VENV_PATH)/bin/python -m pytest $$files \
+			-m "not slow and not real_api" --import-mode=importlib --no-cov; \
+	done; \
+	if [ -n "$$skipped" ]; then \
+		echo "$(YELLOW)⚠️  Not installed, so not run:$$skipped$(NC)"; \
+	fi
+
 # Code quality targets
 format: $(VENV_PATH)
 	@echo "🎨 Formatting code..."

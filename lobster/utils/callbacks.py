@@ -4,6 +4,7 @@ Provides clean, informative display of agent reasoning and execution flow.
 """
 
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -28,6 +29,11 @@ from lobster.i18n import h
 from lobster.utils.error_handlers import ErrorGuidance, get_error_registry
 
 logger = logging.getLogger(__name__)
+
+# A Bedrock model id: an optional inference-profile region, then a vendor and a dot.
+_BEDROCK_ID = re.compile(
+    r"(?:(?:us|eu|apac|global)\.)?(?:anthropic|amazon|meta|mistral|cohere|ai21|deepseek|qwen|openai)\."
+)
 
 
 class EventType(Enum):
@@ -935,6 +941,11 @@ class TokenTrackingCallback(BaseCallbackHandler):
         # Bound the buffer so a long session cannot grow it without limit.
         self.max_handoff_returns: int = 50
 
+        # Every tool's output goes to the reply check (AgentClient sets it). Tools
+        # nest (a handoff runs an expert's tools), so names are kept per run.
+        self.reply_facts = None
+        self._tool_names: Dict[Any, str] = {}
+
     # =================================================================
     # AGENT NAME DETECTION (Core Logic)
     # =================================================================
@@ -1159,6 +1170,8 @@ class TokenTrackingCallback(BaseCallbackHandler):
             serialized = {}
         tool_name = serialized.get("name", "unknown_tool")
         self.current_tool = tool_name
+        if self.reply_facts is not None:
+            self._tool_names[kwargs.get("run_id")] = tool_name
 
         # Detect agent handoffs (same pattern as TerminalCallbackHandler)
         if tool_name.startswith("handoff_to_"):
@@ -1215,6 +1228,16 @@ class TokenTrackingCallback(BaseCallbackHandler):
         finished_tool = self.current_tool
         self.current_tool = None
 
+        if self.reply_facts is not None:
+            try:
+                name = self._tool_names.pop(kwargs.get("run_id"), None)
+                text = getattr(output, "content", output)
+                self.reply_facts.add_tool_output(name or finished_tool or "", text)
+            except (
+                Exception
+            ):  # nosec B110 # The reply check must not interrupt tool completion.
+                pass
+
         if self.handoff_returns is not None and finished_tool:
             try:
                 if finished_tool.startswith("handoff_to_"):
@@ -1226,6 +1249,10 @@ class TokenTrackingCallback(BaseCallbackHandler):
                 Exception
             ):  # nosec B110 # Optional manifest capture must not interrupt tool completion.
                 pass  # Fail-open: capture never crashes a tool completion
+
+    def on_tool_error(self, error: BaseException, **kwargs) -> None:
+        """A tool that failed reported nothing."""
+        self._tool_names.pop(kwargs.get("run_id"), None)
 
     def on_llm_end(self, response: LLMResult, **kwargs) -> None:
         """
@@ -1655,10 +1682,16 @@ class TokenTrackingCallback(BaseCallbackHandler):
                     "No pricing entry for model %r - recording cost as UNKNOWN (None), "
                     "not $0.00. Session cost totals will be reported as incomplete. "
                     "Add this model to the provider's ModelInfo catalog to enable cost "
-                    "accounting. Note that Bedrock requires 'us.'/'global.'-prefixed "
-                    "cross-region inference profile IDs for on-demand invocation, so a "
-                    "config keyed only on bare model IDs will miss real production calls.",
+                    "accounting.%s",
                     model,
+                    (
+                        " Note that Bedrock requires 'us.'/'global.'-prefixed "
+                        "cross-region inference profile IDs for on-demand invocation, "
+                        "so a config keyed only on bare model IDs will miss real "
+                        "production calls."
+                        if _BEDROCK_ID.match(model)
+                        else ""
+                    ),
                 )
             return None
 

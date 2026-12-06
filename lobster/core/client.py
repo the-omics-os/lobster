@@ -38,7 +38,13 @@ _SPECIALIST_SUFFIXES = ("_expert", "_agent", "_assistant")
 
 def _with_truncation_note(content: Any) -> Any:
     """End a reply cut off at the output limit with the plain note."""
-    note = truncation_note()
+    return _with_note(content, truncation_note())
+
+
+def _with_note(content: Any, note: str) -> Any:
+    """End a reply, plain or with reasoning, with a note."""
+    if not note:
+        return content
     if isinstance(content, dict):
         return {
             **content,
@@ -138,7 +144,9 @@ def _get_extraction_cache_manager():
     return _ExtractionCacheManager
 
 
+from lobster.core.governance.reply_facts import ReplyFacts
 from lobster.core.interfaces.base_client import BaseClient
+from lobster.core.runtime.workspace import file_root
 from lobster.core.workspace import resolve_workspace
 from lobster.utils.callbacks import TerminalCallbackHandler, TokenTrackingCallback
 
@@ -179,6 +187,7 @@ class AgentClient(BaseClient):
         interactive: bool = True,
         inference_context: Optional[InferenceContext] = None,
         model_factory: Optional[BoundModelFactory] = None,
+        typed_questions: Optional[bool] = None,
     ):
         """
         Initialize the agent client with DataManagerV2.
@@ -217,6 +226,11 @@ class AgentClient(BaseClient):
         self.workspace_path = resolve_workspace(
             explicit_path=workspace_path, create=True
         )
+        # Read once: a rebuild in this session keeps the tools it started with.
+        if typed_questions is None:
+            from lobster.config.typed_questions import typed_questions_on
+
+            typed_questions = typed_questions_on(self.workspace_path)
 
         # Compute session directory for provenance persistence
         self._session_dir = (
@@ -270,6 +284,8 @@ class AgentClient(BaseClient):
         # This client owns the session identity that notebook exports show; a data
         # manager already bound to another session shows it as unknown.
         bind_client_session(self.data_manager, self.session_id)
+        # Set up callbacks (the catalog adds its own below)
+        self.callbacks = []
         # Optional workspace catalog: one run per session (off unless switched on).
         self._begin_catalog_run()
 
@@ -282,9 +298,6 @@ class AgentClient(BaseClient):
         # Store provider override for runtime switching
         self.provider_override = provider_override
         self.model_override = model_override
-
-        # Set up callbacks
-        self.callbacks = []
 
         # Initialize token tracking (always enabled)
         def _active_provider() -> Optional[str]:
@@ -301,6 +314,12 @@ class AgentClient(BaseClient):
             provider_for_pricing=_active_provider,
         )
         self.callbacks.append(self.token_tracker)
+
+        # Catalog records and saved paths a reply names are checked against what
+        # tools reported; a save reports itself through the data manager.
+        self.reply_facts = ReplyFacts(file_root(self.workspace_path))
+        self.token_tracker.reply_facts = self.reply_facts
+        self.data_manager.reply_facts = self.reply_facts
 
         # AQUADIF runtime monitoring (opt-in, fail-open)
         # Constructed with empty tool_metadata_map; graph.py populates it after tool creation.
@@ -391,6 +410,7 @@ class AgentClient(BaseClient):
             config=agent_config,
             aquadif_monitor=self.aquadif_monitor,
             interactive=self.interactive,
+            typed_questions=typed_questions,
         )
         self.graph, self.graph_metadata = create_bioinformatics_graph(
             **self._graph_options,
@@ -549,6 +569,7 @@ class AgentClient(BaseClient):
             self.token_tracker.handoff_returns is not None
         ):
             self.token_tracker.handoff_returns.clear()
+        self.reply_facts.start_turn(user_input)
 
         if stream:
             return self._stream_query(
@@ -1078,6 +1099,16 @@ class AgentClient(BaseClient):
                     "timestamp": datetime.now().isoformat(),
                 }
 
+            correction = self.reply_facts.correction(accumulated_text)
+            if correction:
+                accumulated_text += correction
+                yield {
+                    "type": "content_delta",
+                    "delta": correction,
+                    "source": "supervisor",
+                    "timestamp": datetime.now().isoformat(),
+                }
+
             # Persist assistant response for multi-turn context (parity with _run_query).
             # Without this, streaming chat mode loses conversation history.
             if accumulated_text:
@@ -1255,7 +1286,12 @@ class AgentClient(BaseClient):
                     if content:
                         if stopped_at_length(getattr(msg, "response_metadata", None)):
                             content = _with_truncation_note(content)
-                        return content
+                        text = (
+                            content.get("text", "")
+                            if isinstance(content, dict)
+                            else content
+                        )
+                        return _with_note(content, self.reply_facts.correction(text))
 
         return "No response generated."
 
@@ -3296,7 +3332,7 @@ class AgentClient(BaseClient):
         try:
             from lobster.core.catalog.factory import begin_session_run
 
-            begin_session_run(
+            catalog = begin_session_run(
                 self.data_manager,
                 self.workspace_path,
                 self.session_id,
@@ -3304,6 +3340,20 @@ class AgentClient(BaseClient):
             )
         except Exception:
             logger.debug("Catalog: session run not started", exc_info=True)
+            return
+        try:
+            from lobster.core.catalog.null import NullCatalog
+
+            if not isinstance(catalog, NullCatalog):
+                # Each tool call that saves or loads a recorded file: a child run.
+                from lobster.core.catalog.steps import CatalogStepCallback
+
+                if not any(isinstance(c, CatalogStepCallback) for c in self.callbacks):
+                    self.callbacks.append(
+                        CatalogStepCallback(lambda: self.data_manager.catalog)
+                    )
+        except Exception:
+            logger.debug("Catalog: tool calls will not be recorded", exc_info=True)
 
     def reset(self):
         """Reset the conversation state; the model no longer sees earlier turns."""
@@ -3583,6 +3633,8 @@ class AgentClient(BaseClient):
             bind_client_session(self.data_manager, self.session_id, replace=True)
             self._begin_catalog_run()
 
+        self.reply_facts.restore(session_data.get("reply_facts"))
+
         # The model reads the conversation from the thread, and a command logged
         # there before the next question would otherwise hide this history. A
         # file saved with the tool history gives the thread exactly what the
@@ -3684,6 +3736,9 @@ class AgentClient(BaseClient):
                     ),
                 },
                 "schema_version": "1.1",
+                # What tools reported, so a later process can check a reply
+                # that restates it (lobster.core.governance.reply_facts).
+                "reply_facts": self.reply_facts.to_dict(),
             }
             # Opt-in: tool calls and results can hold data values, and the
             # conversation alone has none.

@@ -61,7 +61,7 @@ def test_a_ctrl_c_while_init_saves_the_setup_says_how_to_finish(
 ):
     console = _interrupted_after_the_screens(monkeypatch, ui_mode)
 
-    assert _run(dirs / "study", ui_mode) == 1
+    assert _run(dirs / "study", ui_mode) == 130  # interrupted
 
     said = console.export_text()
     assert INTERRUPTED in said
@@ -76,7 +76,7 @@ def test_a_file_rewritten_before_the_ctrl_c_keeps_its_backup(
     (study / ".env").write_bytes(OLD_ENV)
     _interrupted_after_the_screens(monkeypatch, "go", rewrite=study / ".env")
 
-    assert _run(study, "go") == 1
+    assert _run(study, "go") == 130
 
     [backup] = study.glob(".env.backup.*")
     assert backup.read_bytes() == OLD_ENV

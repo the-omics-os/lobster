@@ -34,7 +34,7 @@ OMICS_OS_AUTH_GUIDANCE = (
     "--skip-extras --skip-ssl-test.\n"
     f"Without an account, request access at {ACCESS_REQUEST_URL}\n"
     "To work in Omics-OS Cloud from a terminal instead, use the omics-os CLI: "
-    "npm install -g omics-os && omics-os login --device (it keeps its own "
+    "npm install -g @omics-os/cli && omics-os login --device (it keeps its own "
     "sign-in)."
 )
 

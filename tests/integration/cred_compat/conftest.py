@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
+import subprocess  # nosec B404 # the test runs a child process
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -147,11 +147,13 @@ def fake_gateway():
                 "limits": {"max_tokens_per_request": 4096},
             },
             "/api/v1/gateway/oauth/cli/token": {
-                "cli_token": "omc_ROTATEDxxxxxxxxxxxxxxxxxxxxxxxx",
-                "refresh_token": "omr_ROTATEDxxxxxxxxxxxxxxxxxxxxxx",
+                "cli_token": "omc_ROTATEDxxxxxxxxxxxxxxxxxxxxxxxx",  # nosec B105 # fake credential for the test
+                "refresh_token": "omr_ROTATEDxxxxxxxxxxxxxxxxxxxxxx",  # nosec B105 # fake credential for the test
                 "refresh_expiry": "2099-06-01T00:00:00+00:00",
             },
-            "/api/v1/gateway/token/refresh": {"access_token": "COGNITO_ROTATED"},
+            "/api/v1/gateway/token/refresh": {
+                "access_token": "COGNITO_ROTATED"
+            },  # nosec B105 # fake credential for the test
             "/api/v1/sessions": {"session_id": "00000000-0000-4000-8000-000000000000"},
         }
     )
@@ -185,11 +187,11 @@ class _CredFactory:
     def v1_oauth(endpoint: str = "https://app.omics-os.com") -> dict:
         return {
             "auth_mode": "oauth",
-            "access_token": "COGNITO_ACCESS_TEST",
-            "refresh_token": "COGNITO_REFRESH_TEST",
+            "access_token": "COGNITO_ACCESS_TEST",  # nosec B105 # fake credential for the test
+            "refresh_token": "COGNITO_REFRESH_TEST",  # nosec B105 # fake credential for the test
             "client_id": "cid",
             "endpoint": endpoint,
-            "token_expiry": "2099-01-01T00:00:00+00:00",
+            "token_expiry": "2099-01-01T00:00:00+00:00",  # nosec B105 # expiry date, not a password
         }
 
     @staticmethod
@@ -204,12 +206,12 @@ class _CredFactory:
             "profiles": {
                 "default": {
                     "credential_type": "omics_cli",
-                    "cli_token": "omc_SINGLExxxxxxxxxxxxxxxxxxxxxxxx",
-                    "refresh_token": "omr_SINGLExxxxxxxxxxxxxxxxxxxxxx",
+                    "cli_token": "omc_SINGLExxxxxxxxxxxxxxxxxxxxxxxx",  # nosec B105 # fake credential for the test
+                    "refresh_token": "omr_SINGLExxxxxxxxxxxxxxxxxxxxxx",  # nosec B105 # fake credential for the test
                     "credential_id": "clicred_SINGLE",
                     "endpoint": endpoint,
                     "auth_mode": "oauth",
-                    "token_expiry": "2099-01-01T00:00:00+00:00",
+                    "token_expiry": "2099-01-01T00:00:00+00:00",  # nosec B105 # expiry date, not a password
                     "email": "test@x.com",
                     "label": "default",
                 }
@@ -229,7 +231,7 @@ class _CredFactory:
                 "credential_id": "clicred_SHARED",
                 "endpoint": endpoint,
                 "auth_mode": "oauth",
-                "token_expiry": "2099-01-01T00:00:00+00:00",
+                "token_expiry": "2099-01-01T00:00:00+00:00",  # nosec B105 # expiry date, not a password
                 "email": "test@x.com",
                 "label": label,
             }
@@ -255,11 +257,11 @@ class _CredFactory:
             "profiles": {
                 "default": {
                     "credential_type": "omics_cli",
-                    "cli_token": "omc_FALLBACKxxxxxxxxxxxxxxxxxxxx",
+                    "cli_token": "omc_FALLBACKxxxxxxxxxxxxxxxxxxxx",  # nosec B105 # fake credential for the test
                     "credential_id": "clicred_FB",
                     "endpoint": "https://app.omics-os.com",
                     "auth_mode": "oauth",
-                    "token_expiry": "2099-01-01T00:00:00+00:00",
+                    "token_expiry": "2099-01-01T00:00:00+00:00",  # nosec B105 # expiry date, not a password
                 }
             },
         }
@@ -354,7 +356,7 @@ class _IsolatedHome:
         extra_env: dict | None = None,
         timeout: int = 30,
     ) -> subprocess.CompletedProcess:
-        return subprocess.run(
+        return subprocess.run(  # nosec B603 # fixed argv from the test, no shell
             [sys.executable, "-m", "lobster.cli", *args],
             cwd=str(REPO_ROOT),
             env=self.env(endpoint_override=endpoint_override, extra=extra_env),

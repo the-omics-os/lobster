@@ -1297,6 +1297,28 @@ def _engine_log_level_baseline():
 
 
 @pytest.fixture(autouse=True)
+def _root_log_levels_restored():
+    """Leave the root logger and its handlers at the levels the test found.
+
+    ``lobster.ui.setup_logging`` (run by ``chat_impl`` and the client start-up)
+    sets root and every root handler to the CLI level, WARNING by default.
+    During a test those handlers include pytest's ``caplog`` handler, which
+    pytest keeps for the whole process and never resets. A test that ran the
+    CLI in-process left every later ``caplog`` test in that worker without
+    INFO records.
+    """
+    root = logging.getLogger()
+    level = root.level
+    handler_levels = [(handler, handler.level) for handler in root.handlers]
+    try:
+        yield
+    finally:
+        root.setLevel(level)
+        for handler, handler_level in handler_levels:
+            handler.setLevel(handler_level)
+
+
+@pytest.fixture(autouse=True)
 def _console_files_follow_the_process_streams():
     """Leave the shared Rich consoles following ``sys.stdout`` and ``sys.stderr``.
 

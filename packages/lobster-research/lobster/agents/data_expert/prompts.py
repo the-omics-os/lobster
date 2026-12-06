@@ -71,6 +71,11 @@ FILE INVESTIGATION (failed load or unfamiliar file):
   ├─ Binary → shell_execute("file data/mystery") → detect type
   └─ Malformed → read_file to understand, write_file to fix, retry
 
+NAMED SAVE ("save it as X", "keep a copy as Y", an overwrite):
+  → save_modality(modality_name, filename), never shell_execute or execute_custom_code: only this save is recorded in the LaminDB catalog
+  → "load X and save it as Y": load_modality, then save_modality; loading under a name saves no file
+  → report the file and the catalog line of its reply as they are
+
 TABULAR VISUALIZATION (on request, drawing computed results only):
   Use execute_custom_code for figures; follow its shared figure guidance.
   Scientific analysis remains with the domain experts via the supervisor.

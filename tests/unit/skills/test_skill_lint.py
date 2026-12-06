@@ -15,7 +15,7 @@ SKILL_DIRS = sorted(p for p in SKILLS.iterdir() if (p / "SKILL.md").is_file())
 # The target is 8 KB per SKILL.md body; both skills are under it, so the ceiling is
 # the current size (a ratchet).
 SKILL_MD_TARGET = 8 * 1024
-SKILL_MD_CEILING = {"lobster-dev": 6762, "lobster-use": 7438}
+SKILL_MD_CEILING = {"lobster-dev": 6762, "lobster-use": 7522}
 
 # Phrases the project's claims rule forbids in shipped text. Case-insensitive regexes.
 FORBIDDEN = [

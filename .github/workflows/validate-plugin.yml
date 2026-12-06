@@ -1,0 +1,98 @@
+# Plugin validator over every shipped agent package.
+#
+# Runs `lobster validate-plugin` on each packages/lobster-* whose pyproject.toml declares
+# lobster.agents entry points, and on a package freshly made by `lobster scaffold agent`.
+# The validator only reads files: nothing is installed from the packages, nothing is run.
+#
+# Read-only token, no secrets, no network calls by the validator.
+
+name: Validate plugins
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-plugins:
+    name: lobster validate-plugin (agent packages)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
+
+      - name: Install from the frozen lock
+        run: uv sync --frozen --python 3.12
+
+      - name: Validate a freshly scaffolded package
+        run: |
+          uv run --frozen lobster scaffold agent --name probe_expert \
+            --display-name "Probe Expert" --description "Probe package for CI" \
+            -o "$RUNNER_TEMP"
+          uv run --frozen lobster validate-plugin "$RUNNER_TEMP/lobster-probe"
+
+      - name: Validate every shipped agent package
+        env:
+          # Packages whose tests do not wire FigureContractTestMixin yet. For these only, a
+          # failure of check 9, "Figure contract (D8)", is reported but does not fail the job;
+          # any other failing check does. Remove a package once it passes.
+          KNOWN_D8: >-
+            lobster-drug-discovery lobster-genomics lobster-metabolomics lobster-metadata
+            lobster-ml lobster-proteomics lobster-research lobster-transcriptomics
+        run: |
+          status=0
+          count=0
+          for pyproject in packages/lobster-*/pyproject.toml; do
+            pkg=$(dirname "$pyproject")
+            name=$(basename "$pkg")
+            grep -q '"lobster.agents"' "$pyproject" || continue
+            count=$((count + 1))
+            out=$(uv run --frozen lobster validate-plugin "$pkg" 2>&1) && code=0 || code=$?
+            echo "::group::$name (exit $code)"
+            printf '%s\n' "$out"
+            echo "::endgroup::"
+            other=$(printf '%s\n' "$out" | grep '  ✗ ' | grep -v '\[Figure contract (D8)\]' || true)
+            # D8 only: a D8 ✗ line, no other ✗ line, and a summary of one failed check, so a
+            # crash (non-zero exit, no ✗ lines) is never taken for the known D8 failure.
+            d8_only=false
+            if [ -z "$other" ] \
+              && printf '%s\n' "$out" | grep -q '  ✗ \[Figure contract (D8)\]' \
+              && printf '%s\n' "$out" | grep -Eq '(^|[^0-9])1 check\(s\) failed'; then
+              d8_only=true
+            fi
+            known=false
+            case " $(echo $KNOWN_D8) " in *" $name "*) known=true ;; esac
+            if [ "$code" -eq 0 ]; then
+              if $known; then
+                echo "::warning::$name now passes validate-plugin: remove it from KNOWN_D8"
+              fi
+            elif $known && $d8_only; then
+              echo "::notice::$name fails only the figure contract (D8), a known failure"
+            else
+              echo "::error::$name fails lobster validate-plugin"
+              status=1
+            fi
+          done
+          echo "Validated $count agent package(s)."
+          if [ "$count" -eq 0 ]; then
+            echo "::error::no agent package found under packages/"
+            status=1
+          fi
+          exit $status

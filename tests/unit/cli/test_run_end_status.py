@@ -6,7 +6,7 @@ open (see the ThreadedCatalog tests): it never reads as completed.
 """
 
 import signal
-import subprocess
+import subprocess  # nosec B404 # the test runs a child process
 import sys
 import textwrap
 import threading
@@ -233,7 +233,7 @@ SIGTERM_QUERY_CHILD = textwrap.dedent("""
 def test_sigterm_during_a_query_prints_no_error_and_aborts_the_run(tmp_path):
     """A SIGTERM is not an agent error: no error panel, exit 143, run aborted."""
     pytest.importorskip("langchain_core")
-    child = subprocess.Popen(
+    child = subprocess.Popen(  # nosec B603 # fixed argv from the test, no shell
         [sys.executable, "-c", SIGTERM_QUERY_CHILD],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -256,7 +256,7 @@ def test_sigterm_during_a_query_prints_no_error_and_aborts_the_run(tmp_path):
 @pytest.mark.parametrize("bound", ["catalog", "none"])
 def test_sigterm_ends_the_process_within_the_exit_budget(tmp_path, bound):
     """A tool still running must not hold the process for its whole length."""
-    child = subprocess.Popen(
+    child = subprocess.Popen(  # nosec B603 # fixed argv from the test, no shell
         [sys.executable, "-c", SIGTERM_CHILD, bound],
         stdout=subprocess.PIPE,
         text=True,
@@ -1052,7 +1052,10 @@ def test_the_hard_exit_exits_even_when_ending_the_run_fails(monkeypatch):
 
 
 CTRL_C_CHILD = textwrap.dedent("""
-    import atexit, sys, time
+    import atexit, signal, sys, time
+    # A launcher started in the background (cmd &, nohup) hands its children
+    # SIGINT ignored, and Python then keeps it ignored; start as a terminal does.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     from pathlib import Path
     from types import SimpleNamespace
     from lobster.cli_internal.commands.heavy import query_commands
@@ -1129,7 +1132,7 @@ def _signalled(tmp_path, mode, bound, presses):
     """Run the child; ``presses``: (seconds after ready, signal). Returns the exit
     code and each output line with the seconds since the first signal."""
     pytest.importorskip("langgraph.prebuilt")
-    child = subprocess.Popen(
+    child = subprocess.Popen(  # nosec B603 # fixed argv from the test, no shell
         [sys.executable, "-c", CTRL_C_CHILD, mode, bound],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

@@ -20,6 +20,7 @@ from rich.prompt import Confirm, Prompt
 
 from lobster.cli_internal.agent_packages import AVAILABLE_AGENT_PACKAGES as _CATALOG
 from lobster.cli_internal.agent_packages import DEFAULT_AGENT_PACKAGES
+from lobster.cli_internal.windows_runtime import warn_if_vc_runtime_missing
 from lobster.config import provider_setup
 from lobster.i18n import h
 from lobster.ui import LobsterTheme
@@ -365,9 +366,15 @@ def _prompt_manual_agent_selection(
         header_style="bold",
     )
     table.add_column("#", style="cyan", width=3)
-    table.add_column(h("Package"), style="white")
-    table.add_column(h("Description"), style="dim")
-    table.add_column(h("Agents"), style="yellow")
+    # The user chooses by these names: never cut one. Long words fold.
+    table.add_column(
+        h("Package"),
+        style="white",
+        no_wrap=True,
+        min_width=max(len(name) for name, *_ in AVAILABLE_AGENT_PACKAGES),
+    )
+    table.add_column(h("Description"), style="dim", overflow="fold")
+    table.add_column(h("Agents"), style="yellow", overflow="fold")
     table.add_column(h("Status"), style="green", width=12)
 
     for i, (pkg_name, desc, agents, published, experimental) in enumerate(
@@ -629,7 +636,7 @@ def _check_and_prompt_install_packages(
                 console.print(h("[dim]Installing {pkg}...[/dim]").format(pkg=pkg))
                 success, msg = _uv_pip_install(pkg)
                 if success:
-                    console.print(h("[green]v[/green] {pkg} installed").format(pkg=pkg))
+                    console.print(h("[green]✓[/green] {pkg} installed").format(pkg=pkg))
                     confirmed_names.update(packages_to_install[pkg])
                 else:
                     console.print(
@@ -675,8 +682,7 @@ def _save_agent_config(
         console.print(
             h(
                 "[dim]Installed packages, also ones left unticked, serve every folder that has no experts of its own. To choose the experts of one project, run `lobster init` in its folder.[/dim]"
-            ),
-            soft_wrap=True,
+            )
         )
         return
 
@@ -708,7 +714,7 @@ def _perform_agent_selection_non_interactive(
         expanded = expand_preset(preset_flag)
         expanded = _filter_unpublished_preset_agents(expanded, console, preset_flag)
         console.print(
-            h("[green]v[/green] Using preset: {preset_flag} ({len} agents)").format(
+            h("[green]✓[/green] Using preset: {preset_flag} ({len} agents)").format(
                 preset_flag=preset_flag, len=len(expanded)
             )
         )
@@ -721,7 +727,7 @@ def _perform_agent_selection_non_interactive(
             raise typer.Exit(1)
 
         console.print(
-            h("[green]v[/green] Enabling {len} agent(s): {join}").format(
+            h("[green]✓[/green] Enabling {len} agent(s): {join}").format(
                 len=len(agents), join=", ".join(agents)
             )
         )
@@ -763,7 +769,7 @@ def _perform_agent_selection_non_interactive(
             raise typer.Exit(1)
 
         console.print(
-            h("[green]v[/green] Auto-selected {len} agents: {join}").format(
+            h("[green]✓[/green] Auto-selected {len} agents: {join}").format(
                 len=len(suggested), join=", ".join(suggested)
             )
         )
@@ -818,6 +824,42 @@ def _filter_unpublished_preset_agents(
     return filtered
 
 
+def _extra_packages(extras: list[str]) -> set[str]:
+    """Packages lobster-ai installs through ``extras``, nested extras included.
+
+    The reinstall keeps the tool's extras, so these need no ``--with``.
+    """
+    import importlib.metadata
+
+    from packaging.requirements import InvalidRequirement, Requirement
+    from packaging.utils import canonicalize_name
+
+    try:
+        requirements = []
+        for line in importlib.metadata.requires("lobster-ai") or []:
+            try:
+                requirements.append(Requirement(line))
+            except InvalidRequirement:
+                continue
+    except importlib.metadata.PackageNotFoundError:
+        return set()
+    names: set[str] = set()
+    todo, seen = list(extras), set()
+    while todo:
+        extra = todo.pop()
+        if extra in seen:
+            continue
+        seen.add(extra)
+        for req in requirements:
+            if req.marker is None or not req.marker.evaluate({"extra": extra}):
+                continue
+            if canonicalize_name(req.name) == "lobster-ai":
+                todo.extend(req.extras)
+            else:
+                names.add(canonicalize_name(req.name))
+    return names
+
+
 def _build_uv_tool_init_command(
     provider_name: str | None,
     selected_agents: list[str] | None,
@@ -846,11 +888,8 @@ def _build_uv_tool_init_command(
                     "openai" if provider_name == "ollama-cloud" else provider_name
                 )
 
-    if include_vector_search:
-        try:
-            importlib.import_module("chromadb")
-        except ImportError:
-            extras.append("vector-search")
+    if include_vector_search and not _vector_search_ready():
+        extras.append("vector-search")
 
     if include_lamin and importlib.util.find_spec("lamindb_setup") is None:
         extras.append("lamin")
@@ -863,7 +902,8 @@ def _build_uv_tool_init_command(
     installed_packages = set()
     if info:
         installed_packages = {
-            pkg.lower().replace("-", "_") for pkg in info.installed_packages
+            pkg.lower().replace("-", "_")
+            for pkg in [*info.installed_packages, *_extra_packages(info.tool_extras)]
         }
 
     with_packages: list[str] = []
@@ -933,7 +973,7 @@ def _perform_agent_selection_interactive(
         else:
             selected = _check_and_prompt_install_packages(selected, workspace_path)
         console.print(
-            h("\n[green]v[/green] {len} agent(s) configured").format(len=len(selected))
+            h("\n[green]✓[/green] {len} agent(s) configured").format(len=len(selected))
         )
 
     return _kept_choice(preset, flag_agents, selected)
@@ -969,6 +1009,17 @@ def _is_vector_search_backend_available() -> bool:
     return True
 
 
+def _vector_search_ready() -> bool:
+    """lobster-vector and chromadb are both importable."""
+    if not _is_vector_search_backend_available():
+        return False
+    try:
+        import chromadb  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
 def _print_vector_backend_unavailable() -> None:
     """Explain that Smart Standardization backend is unavailable in this install."""
     console.print(
@@ -979,7 +1030,8 @@ def _print_vector_backend_unavailable() -> None:
     console.print(
         h(
             "  [dim]Install vector dependencies: {_vector_search_install_command}[/dim]"
-        ).format(_vector_search_install_command=_vector_search_install_command())
+        ).format(_vector_search_install_command=_vector_search_install_command()),
+        soft_wrap=True,  # a wrapped command breaks when pasted
     )
 
 
@@ -1142,9 +1194,15 @@ def _create_workspace_config(config_dict: Dict[str, Any], workspace_path: Path) 
                     provider, config_dict["model_id"]
                 )
 
+        # Only an answer changes it; a run that did not ask keeps the saved one.
+        if isinstance(config_dict.get("typed_questions"), bool):
+            workspace_config.typed_questions = config_dict["typed_questions"]
+
         # Ensure workspace directory exists and save config
         workspace_path.mkdir(parents=True, exist_ok=True)
         workspace_config.save(workspace_path)
+        if isinstance(config_dict.get("typed_questions"), bool):
+            _say_typed_questions_override(global_config=False, workspace=workspace_path)
 
         logger.info(
             f"Created workspace config at {workspace_path / 'provider_config.json'}"
@@ -1214,6 +1272,33 @@ def _init_lang(stored: Optional[str]) -> str:
     return stored or current_lang()
 
 
+# What a --global setup saves to credentials.env: keys, the Azure endpoint (half
+# of the Azure pair), SSL settings and the embedding provider.
+_GLOBAL_CREDENTIAL_PARTS = (
+    "API_KEY",
+    "ACCESS_KEY",
+    "SECRET_KEY",
+    "CLOUD_KEY",
+    "CREDENTIAL",
+    "LOBSTER_SSL",
+)
+_GLOBAL_CREDENTIAL_NAMES = {"AZURE_AI_ENDPOINT", "LOBSTER_EMBEDDING_PROVIDER"}
+
+
+def _global_credentials(env_lines: List[str]) -> Dict[str, str]:
+    """The settings in env_lines that a --global setup saves to credentials.env."""
+    credentials = {}
+    for line in env_lines:
+        if "=" in line and not line.startswith("#"):
+            key, _, value = line.partition("=")
+            key = key.strip()
+            if key in _GLOBAL_CREDENTIAL_NAMES or any(
+                part in key for part in _GLOBAL_CREDENTIAL_PARTS
+            ):
+                credentials[key] = value.strip()
+    return credentials
+
+
 def _create_global_config(config_dict: Dict[str, Any]) -> Path:
     """
     Create global user-level provider configuration.
@@ -1241,6 +1326,12 @@ def _create_global_config(config_dict: Dict[str, Any]) -> Path:
         # A setting this run did not ask about survives it.
         global_config.lamin_enabled = config_dict.get(
             "lamin_enabled", GlobalProviderConfig.load().lamin_enabled
+        )
+        typed = config_dict.get("typed_questions")
+        global_config.typed_questions = (
+            typed
+            if isinstance(typed, bool)
+            else GlobalProviderConfig.load().typed_questions
         )
 
         # Set provider (required)
@@ -1338,8 +1429,6 @@ def _uv_tool_env_handoff(
     return; separate commands for the packages and extras would each drop what
     the other adds.
     """
-    import shlex
-
     from rich.prompt import Confirm
 
     from lobster.core.uv_tool_env import (
@@ -1361,7 +1450,8 @@ def _uv_tool_env_handoff(
         include_lamin=include_lamin,
     )
     cmd.insert(3, "--reinstall")
-    cmd_str = shlex.join(cmd)
+    # Plain "uv", as the "Install later" line below shows it.
+    cmd_str = command_line(["uv", *cmd[1:]])
 
     # Skip if the computed command wouldn't add anything new.
     existing_cmd = _build_uv_tool_init_command(None, None)
@@ -1400,7 +1490,7 @@ def _uv_tool_env_handoff(
             "[bold white]Package installation needed[/bold white]\n  Your Lobster is installed via [cyan]uv tool[/cyan], so packages must\n  be added through [cyan]uv tool install[/cyan] rather than pip.\n"
         )
     )
-    console.print(f"  {cmd_str}\n", markup=False)
+    console.print(f"  {cmd_str}\n", markup=False, soft_wrap=True)  # pastes whole
 
     if not confirm or Confirm.ask(h("  Run this now?"), default=True):
         console.print(h("[dim]  Running uv tool install...[/dim]"))
@@ -1738,11 +1828,12 @@ def _prompt_smart_standardization(
         )
         env_lines.append(f"OPENAI_API_KEY={existing_key}")
     else:
-        openai_key = Prompt.ask(
-            h("  [bold white]Enter your OpenAI API key[/bold white]"),
-            password=True,
+        openai_key = _key_answer(
+            Prompt.ask(
+                h("  [bold white]Enter your OpenAI API key[/bold white]"),
+                password=True,
+            )
         )
-        openai_key = openai_key.strip()
         if openai_key:
             env_lines.append(f"OPENAI_API_KEY={openai_key}")
             console.print(h("  [green]✓[/green] OpenAI API key configured"))
@@ -1832,12 +1923,82 @@ def _ask_lamin(global_config: bool) -> bool:
     )
 
 
+def _typed_questions_default(
+    flag: Optional[bool], global_config: bool, workspace: Optional[Path]
+) -> Optional[bool]:
+    """What the typed-questions question starts at; None when a flag answered it."""
+    if flag is not None:
+        return None
+    from lobster.config.typed_questions import init_default
+
+    return init_default(workspace, global_config=global_config)
+
+
+def _say_typed_questions_override(
+    *, global_config: bool, workspace: Optional[Path]
+) -> None:
+    """After init saved an answer: say when the shell or the project overrides it."""
+    from lobster.config.typed_questions import override_note
+
+    note = override_note(workspace, global_config=global_config)
+    if note:
+        console.print(note, markup=False)
+
+
+def _save_typed_questions_flag(
+    flag: Optional[bool], global_config: bool, workspace: Optional[Path]
+) -> None:
+    """An init that keeps the existing setup still saves a typed-questions flag."""
+    if flag is None:
+        return
+    from lobster.config.typed_questions import save_typed_questions
+
+    path = save_typed_questions(flag, workspace, global_config=global_config)
+    console.print(
+        h("Typed questions: {state} (saved in {path}).").format(
+            state=h("on") if flag else h("off"), path=path
+        ),
+        markup=False,
+    )
+    _say_typed_questions_override(global_config=global_config, workspace=workspace)
+
+
+def _ask_typed_questions(global_config: bool, workspace: Optional[Path]) -> bool:
+    """The classic flow's typed-questions question."""
+    from lobster.config.typed_questions import init_prompt, init_question
+
+    title, text = init_question()
+    console.print(f"\n[bold white]{_markup_escape(title)}[/bold white]")
+    console.print(text, markup=False)
+    return Confirm.ask(
+        init_prompt(),
+        default=_typed_questions_default(None, global_config, workspace),
+    )
+
+
 def _save_lamin_choice(
     choice: Optional[bool], workspace_path: Path, *, previous: Dict[str, str]
 ) -> None:
     from lobster.cli_internal.commands.light.lamin_commands import apply_init_choice
 
     apply_init_choice(choice, workspace_path, previous=previous)
+
+
+def _save_lamin_flag(
+    flag: Optional[bool], global_config: bool, workspace: Path
+) -> None:
+    """An init that keeps the existing setup still saves a --lamin/--no-lamin flag."""
+    if flag is None:
+        return
+    if global_config:
+        from lobster.config.global_config import GlobalProviderConfig
+
+        config = GlobalProviderConfig.load()
+        config.lamin_enabled = flag
+        config.save()
+    else:
+        _save_lamin_choice(flag, workspace, previous=_lamin_saved(workspace))
+    _print_lamin_notes(flag, global_config=global_config)
 
 
 def _print_lamin_notes(
@@ -1911,6 +2072,7 @@ def _print_init_summary(
     workspace line and before the closing "next step" line. ``next_step=False``
     leaves that line to the uv tool install that follows.
     """
+    from lobster.config.typed_questions import setting_line
     from lobster.i18n import t
 
     provider = (result.get("provider") or "").strip()
@@ -1925,6 +2087,7 @@ def _print_init_summary(
         console.print(
             f"  {esc(t('cli.init.done_workspace', path=str(workspace_path)))}"
         )
+    console.print(f"  {esc(setting_line(workspace_path))}")
     for line in extra_lines or []:
         console.print(f"  {esc(line)}")
     for line in failed:
@@ -2089,6 +2252,11 @@ class _Cancelled(typer.Exit):
     """The user cancelled the setup screens."""
 
 
+def _cancel_code(result: dict) -> int:
+    """130 for a Ctrl-C, 1 for any other cancel: never 0, so `init && chat` stops."""
+    return 130 if result.get("interrupted") else 1
+
+
 _KEY_FLAG_NAMES = (
     "anthropic_key",
     "bedrock_access_key",
@@ -2154,6 +2322,7 @@ def _init_without_terminal(
     preset: Any,
     auto_agents: Any,
     lamin: Optional[bool] = None,
+    typed_questions: Optional[bool] = None,
 ) -> None:
     """``lobster init <folder>`` with no terminal and no key flag: a host's call.
 
@@ -2161,7 +2330,8 @@ def _init_without_terminal(
     the user already has: nothing secret is read into, copied or written under the
     project. ``--provider``, ``--model`` and ``--agents``/``--preset`` go into the
     project's own settings; ``--lamin``/``--no-lamin`` writes the catalog switch (no
-    secret) into the project's ``.env``. Every check comes before the first write, so
+    secret) into the project's ``.env``, ``--typed-questions``/``--no-typed-questions``
+    the question setting into its provider config. Every check comes before the first write, so
     a refused call changes nothing.
     """
     import shutil
@@ -2200,6 +2370,10 @@ def _init_without_terminal(
         caller_flags += ["--agents", agents]
     if lamin is not None:
         caller_flags.append("--lamin" if lamin else "--no-lamin")
+    if typed_questions is not None:
+        caller_flags.append(
+            "--typed-questions" if typed_questions else "--no-typed-questions"
+        )
 
     def cmd(*args: str) -> str:
         return provider_hint.command_line(*args)
@@ -2322,7 +2496,9 @@ def _init_without_terminal(
         )
 
     pin_provider = bool(flag) or provider.source == "shell" or bool(new_model)
-    if existing is not None and not (pin_provider or written or lamin is not None):
+    if existing is not None and not (
+        pin_provider or written or lamin is not None or typed_questions is not None
+    ):
         say(
             f"Already a project: {existing.name} at {existing.root}. Nothing was changed."
         )
@@ -2406,6 +2582,10 @@ def _init_without_terminal(
                 raise OSError(f"{init_ws / 'config.toml'} does not hold the experts")
         if lamin is not None:
             _save_lamin_choice(lamin, init_ws, previous=lamin_before)
+        if typed_questions is not None:
+            from lobster.config.typed_questions import save_typed_questions
+
+            save_typed_questions(typed_questions, init_ws, global_config=False)
     except ProjectError as exc:
         give_back()
         refuse(2, f"✗ {exc.code}: {exc.message}")
@@ -2461,6 +2641,15 @@ def _init_without_terminal(
 
     for note in init_notes(lamin, global_config=False):
         say(note)
+    if typed_questions is not None:
+        say(
+            f"  typed questions: {'on' if typed_questions else 'off'} (set for this project)"
+        )
+        from lobster.config.typed_questions import override_note
+
+        note = override_note(init_ws, global_config=False)
+        if note:
+            say(f"  {note}")
     if not (pin_provider or written or kept_experts or provider.source == "project"):
         say(
             f"  Run {cmd('init', folder_text)} in a terminal to give this project its own settings."
@@ -2523,6 +2712,31 @@ def _has_omics_os_account() -> bool:
         lambda prompt: Prompt.ask(prompt, default="", show_default=False),
     )
     return False
+
+
+def _key_answer(answer: str) -> Optional[str]:
+    """The answer stripped; None when it holds esc or an arrow key.
+
+    A prompt takes such keys as characters: esc then enter answers "\x1b".
+    """
+    answer = answer.strip()
+    return answer if answer.isprintable() else None
+
+
+def _ask_required(prompt: str, empty: str, password: bool = True, **kwargs) -> str:
+    """Ask until the answer is a key, saying ``empty`` after each blank one.
+
+    Ctrl-C still cancels the wizard.
+    """
+    while True:
+        answer = _key_answer(Prompt.ask(prompt, password=password, **kwargs))
+        if answer:
+            return answer
+        console.print(
+            empty
+            if answer == ""
+            else h("[red]❌ The answer holds esc or an arrow key; type it again.[/red]")
+        )
 
 
 def _creates_project(func):
@@ -2752,6 +2966,7 @@ def init_impl(
     project_name: Optional[str] = None,
     provider_flag: Optional[str] = None,
     lamin: Optional[bool] = None,
+    typed_questions: Optional[bool] = None,
 ):
     """
     Initialize Lobster AI configuration.
@@ -2824,6 +3039,7 @@ def init_impl(
                 ).format(flag=flag),
                 soft_wrap=True,
             )
+    warn_if_vc_runtime_missing(console)
     if ui_mode not in ("auto", "go", "classic"):
         console.print(
             h(
@@ -2972,6 +3188,7 @@ def init_impl(
             preset,
             auto_agents,
             lamin,
+            typed_questions,
         )
     _check_agents_flag(agents, preset)
 
@@ -2996,6 +3213,8 @@ def init_impl(
         env_path = init_root / ".env"
     # The LaminDB catalog answer (--lamin/--no-lamin, else asked when interactive).
     lamin_previous = {} if global_config else _lamin_saved(config_path.parent)
+    # The typed-questions answer (--typed-questions/--no-typed-questions, else asked).
+    typed_workspace = None if global_config else config_path.parent
 
     # Cloud is additive: retain the established priority of explicit providers.
     # Resolve/validate its input before a skipped configuration or force backup
@@ -3122,6 +3341,10 @@ def init_impl(
                         "already configured for Omics-OS Cloud (account access not checked)."
                     )
                 )
+                _save_lamin_flag(lamin, global_config, config_path.parent)
+                _save_typed_questions_flag(
+                    typed_questions, global_config, typed_workspace
+                )
                 raise typer.Exit(0)
             console.print(
                 h(
@@ -3183,6 +3406,8 @@ def init_impl(
                 )
             )
         )
+        _save_lamin_flag(lamin, global_config, config_path.parent)
+        _save_typed_questions_flag(typed_questions, global_config, typed_workspace)
         raise typer.Exit(0)
 
     # If force flag and config exists, create backup and continue.
@@ -3270,6 +3495,8 @@ def init_impl(
 
         # Initialize structured config dict for workspace config
         config_dict = {}
+        if typed_questions is not None:
+            config_dict["typed_questions"] = typed_questions
 
         # Validate provider configuration using provider_setup module
         has_anthropic = anthropic_key is not None
@@ -3646,24 +3873,7 @@ def init_impl(
             try:
                 from lobster.config.global_config import save_global_credentials
 
-                # Extract credentials and settings from env_lines
-                credentials = {}
-                for line in env_lines:
-                    if "=" in line and not line.startswith("#"):
-                        key, _, value = line.partition("=")
-                        key = key.strip()
-                        # Save API keys and SSL settings
-                        if any(
-                            cred_key in key
-                            for cred_key in [
-                                "API_KEY",
-                                "ACCESS_KEY",
-                                "SECRET_KEY",
-                                "CLOUD_KEY",
-                                "LOBSTER_SSL",  # SSL settings (LOBSTER_SSL_VERIFY, LOBSTER_SSL_CERT_PATH)
-                            ]
-                        ):
-                            credentials[key] = value.strip()
+                credentials = _global_credentials(env_lines)
 
                 # Save provider config
                 if lamin is not None:
@@ -3829,24 +4039,31 @@ def init_impl(
                 if _binary:
                     try:
                         from lobster.ui.bridge.go_tui_bridge import run_init_wizard
+                        from lobster.ui.wizard.manifest import model_catalog
 
                         try:
                             _tui_result = run_init_wizard(
                                 _binary,
                                 lamin_default=_lamin_default(lamin, global_config),
+                                typed_questions_default=_typed_questions_default(
+                                    typed_questions, global_config, typed_workspace
+                                ),
                                 agent_packages=_saved_packages,
+                                model_catalog=model_catalog,
                             )
                         except KeyboardInterrupt:
-                            _tui_result = {"cancelled": True}
+                            _tui_result = {"cancelled": True, "interrupted": True}
                         if _tui_result.get("cancelled", False):
                             console.print(f"[yellow]{_cancelled_text()}[/yellow]")
-                            raise _Cancelled(0)
+                            raise _Cancelled(_cancel_code(_tui_result))
                         # An older lobster-tui ignores the question.
                         lamin_skipped = (
                             lamin is None and "lamin_enabled" not in _tui_result
                         )
                         if lamin is not None:
                             _tui_result["lamin_enabled"] = lamin
+                        if typed_questions is not None:
+                            _tui_result["typed_questions"] = typed_questions
                         if _flag_profile:
                             _tui_result["profile"] = _flag_profile
 
@@ -3916,7 +4133,7 @@ def init_impl(
                         raise
                     except KeyboardInterrupt:  # files may already be written
                         console.print(_interrupted_text())
-                        raise typer.Exit(1)
+                        raise typer.Exit(130)
                     except Exception as _go_exc:
                         if ui_mode == "go":
                             console.print(
@@ -3930,7 +4147,7 @@ def init_impl(
                                 "[dim]Go TUI unavailable ({_go_exc}), falling back.[/dim]"
                             ).format(_go_exc=_go_exc)
                         )
-                elif ui_mode == "go" and os.name != "nt":
+                elif ui_mode == "go":
                     # --ui go was explicitly requested but binary not found
                     console.print(
                         h(
@@ -3955,21 +4172,27 @@ def init_impl(
                     _q_lang = _ask_language(use_questionary=True)
                 except KeyboardInterrupt:
                     console.print(f"[yellow]{_cancelled_text()}[/yellow]")
-                    raise _Cancelled(0)
+                    raise _Cancelled(130)
                 _q_result = run_questionary_init(
                     build_init_manifest(),
                     lamin_default=_lamin_default(lamin, global_config),
+                    typed_questions_default=_typed_questions_default(
+                        typed_questions, global_config, typed_workspace
+                    ),
                     agent_packages=_saved_packages,
                 )
                 if lamin is not None:
                     _q_result["lamin_enabled"] = lamin
+                if typed_questions is not None:
+                    _q_result["typed_questions"] = typed_questions
                 if _flag_profile:
                     _q_result["profile"] = _flag_profile
                 if _q_lang:
                     _q_result["lang"] = _q_lang
                 if _q_result.get("cancelled", False):
+                    # questionary answers nothing only for Ctrl-C
                     console.print(f"[yellow]{_cancelled_text()}[/yellow]")
-                    raise _Cancelled(0)
+                    raise _Cancelled(130)
 
                 _ws_path = _resolve_workspace_or_exit(
                     create=not global_config, workspace=init_ws
@@ -4006,7 +4229,7 @@ def init_impl(
                 raise
             except KeyboardInterrupt:  # files may already be written
                 console.print(_interrupted_text())
-                raise typer.Exit(1)
+                raise typer.Exit(130)
             except ImportError:
                 # questionary not installed — fall through to classic Rich prompts silently
                 pass
@@ -4138,10 +4361,11 @@ def init_impl(
             )
 
             console.print(OMICS_OS_AUTH_GUIDANCE, markup=False)
-            api_key = Prompt.ask(
+            api_key = _ask_required(
                 h("[bold white]Enter your Omics-OS API key[/bold white]"),
-                password=True,
+                h("[red]❌ API key cannot be empty[/red]"),
                 default="",
+                show_default=False,
             )
             config = provider_setup.create_omics_os_config(api_key)
             if not config.success:
@@ -4158,12 +4382,10 @@ def init_impl(
                     "Get your API key from: [link]https://console.anthropic.com/[/link]\n"
                 )
             )
-            api_key = Prompt.ask(
-                h("[bold white]Enter your Claude API key[/bold white]"), password=True
+            api_key = _ask_required(
+                h("[bold white]Enter your Claude API key[/bold white]"),
+                h("[red]❌ API key cannot be empty[/red]"),
             )
-            if not api_key.strip():
-                console.print(h("[red]❌ API key cannot be empty[/red]"))
-                raise typer.Exit(1)
             env_lines.append(f"ANTHROPIC_API_KEY={api_key.strip()}")
             config_dict["provider"] = "anthropic"
 
@@ -4174,15 +4396,13 @@ def init_impl(
                     "You'll need AWS access key and secret key with Bedrock permissions.\n"
                 )
             )
-            access_key = Prompt.ask(
-                h("[bold white]Enter your AWS access key[/bold white]"), password=True
+            empty = h("[red]❌ AWS credentials cannot be empty[/red]")
+            access_key = _ask_required(
+                h("[bold white]Enter your AWS access key[/bold white]"), empty
             )
-            secret_key = Prompt.ask(
-                h("[bold white]Enter your AWS secret key[/bold white]"), password=True
+            secret_key = _ask_required(
+                h("[bold white]Enter your AWS secret key[/bold white]"), empty
             )
-            if not access_key.strip() or not secret_key.strip():
-                console.print(h("[red]❌ AWS credentials cannot be empty[/red]"))
-                raise typer.Exit(1)
             env_lines.append(f"AWS_BEDROCK_ACCESS_KEY={access_key.strip()}")
             env_lines.append(f"AWS_BEDROCK_SECRET_ACCESS_KEY={secret_key.strip()}")
             config_dict["provider"] = "bedrock"
@@ -4273,12 +4493,10 @@ def init_impl(
                     "Get your API key from: [link]https://aistudio.google.com/apikey[/link]\n"
                 )
             )
-            api_key = Prompt.ask(
-                h("[bold white]Enter your Google API key[/bold white]"), password=True
+            api_key = _ask_required(
+                h("[bold white]Enter your Google API key[/bold white]"),
+                h("[red]❌ API key cannot be empty[/red]"),
             )
-            if not api_key.strip():
-                console.print(h("[red]❌ API key cannot be empty[/red]"))
-                raise typer.Exit(1)
             config = provider_setup.create_gemini_config(api_key)
             if config.success:
                 for key, value in config.env_vars.items():
@@ -4291,19 +4509,16 @@ def init_impl(
             console.print(
                 h("You'll need Azure AI Foundry endpoint and API credential.\n")
             )
-            endpoint = Prompt.ask(
+            empty = h("[red]❌ Azure endpoint and credential cannot be empty[/red]")
+            endpoint = _ask_required(
                 h("[bold white]Enter your Azure AI endpoint[/bold white]"),
+                empty,
+                password=False,
                 default="https://your-project.inference.ai.azure.com/",
             )
-            credential = Prompt.ask(
-                h("[bold white]Enter your Azure API credential[/bold white]"),
-                password=True,
+            credential = _ask_required(
+                h("[bold white]Enter your Azure API credential[/bold white]"), empty
             )
-            if not endpoint.strip() or not credential.strip():
-                console.print(
-                    h("[red]❌ Azure endpoint and credential cannot be empty[/red]")
-                )
-                raise typer.Exit(1)
             config = provider_setup.create_azure_config(endpoint, credential)
             if config.success:
                 for key, value in config.env_vars.items():
@@ -4325,12 +4540,10 @@ def init_impl(
                     "Get your API key from: [link]https://platform.openai.com/api-keys[/link]\n"
                 )
             )
-            api_key = Prompt.ask(
-                h("[bold white]Enter your OpenAI API key[/bold white]"), password=True
+            api_key = _ask_required(
+                h("[bold white]Enter your OpenAI API key[/bold white]"),
+                h("[red]❌ API key cannot be empty[/red]"),
             )
-            if not api_key.strip():
-                console.print(h("[red]❌ API key cannot be empty[/red]"))
-                raise typer.Exit(1)
             config = provider_setup.create_openai_config(api_key)
             if config.success:
                 for key, value in config.env_vars.items():
@@ -4343,13 +4556,10 @@ def init_impl(
             console.print(
                 h("Get your API key from: [link]https://openrouter.ai/keys[/link]\n")
             )
-            api_key = Prompt.ask(
+            api_key = _ask_required(
                 h("[bold white]Enter your OpenRouter API key[/bold white]"),
-                password=True,
+                h("[red]❌ API key cannot be empty[/red]"),
             )
-            if not api_key.strip():
-                console.print(h("[red]❌ API key cannot be empty[/red]"))
-                raise typer.Exit(1)
             config = provider_setup.create_openrouter_config(api_key)
             if config.success:
                 for key, value in config.env_vars.items():
@@ -4369,12 +4579,10 @@ def init_impl(
                 h("\n[bold white]🧬 Nebius AI Studio Configuration[/bold white]")
             )
             console.print(h("Get your API key from: [link]https://nebius.com[/link]\n"))
-            api_key = Prompt.ask(
-                h("[bold white]Enter your Nebius API key[/bold white]"), password=True
+            api_key = _ask_required(
+                h("[bold white]Enter your Nebius API key[/bold white]"),
+                h("[red]❌ API key cannot be empty[/red]"),
             )
-            if not api_key.strip():
-                console.print(h("[red]❌ API key cannot be empty[/red]"))
-                raise typer.Exit(1)
             config = provider_setup.create_nebius_config(api_key)
             if config.success:
                 for key, value in config.env_vars.items():
@@ -4398,13 +4606,10 @@ def init_impl(
                     "Get your API key from: [link]https://ollama.com/settings/keys[/link]\n"
                 )
             )
-            api_key = Prompt.ask(
+            api_key = _ask_required(
                 h("[bold white]Enter your Ollama Cloud API key[/bold white]"),
-                password=True,
+                h("[red]❌ API key cannot be empty[/red]"),
             )
-            if not api_key.strip():
-                console.print(h("[red]❌ API key cannot be empty[/red]"))
-                raise typer.Exit(1)
             config = provider_setup.create_ollama_cloud_config(api_key)
             if config.success:
                 for key, value in config.env_vars.items():
@@ -4459,12 +4664,15 @@ def init_impl(
         )
 
         if add_ncbi:
-            ncbi_key_val = Prompt.ask(
-                h("[bold white]Enter your NCBI API key[/bold white]"), password=True
+            ncbi_key_val = _key_answer(
+                Prompt.ask(
+                    h("[bold white]Enter your NCBI API key[/bold white]"),
+                    password=True,
+                )
             )
-            if ncbi_key_val.strip():
+            if ncbi_key_val:
                 env_lines.append("\n# NCBI API key for literature search")
-                env_lines.append(f"NCBI_API_KEY={ncbi_key_val.strip()}")
+                env_lines.append(f"NCBI_API_KEY={ncbi_key_val}")
                 console.print(h("[green]✓ NCBI API key configured[/green]"))
 
         # ================================================================== #
@@ -4476,7 +4684,10 @@ def init_impl(
             )
             env_lines.extend(smart_std_lines)
 
-        # Step 7 — LaminDB catalog (default No)
+        # Step 7 — typed questions (default Yes), then the LaminDB catalog (default No)
+        if typed_questions is None:
+            typed_questions = _ask_typed_questions(global_config, typed_workspace)
+        config_dict["typed_questions"] = typed_questions
         if lamin is None:
             lamin = _ask_lamin(global_config)
         if global_config and lamin is not None:
@@ -4490,21 +4701,7 @@ def init_impl(
             try:
                 from lobster.config.global_config import save_global_credentials
 
-                credentials = {}
-                for line in env_lines:
-                    if "=" in line and not line.startswith("#"):
-                        key, _, value = line.partition("=")
-                        key = key.strip()
-                        if any(
-                            tok in key
-                            for tok in [
-                                "API_KEY",
-                                "ACCESS_KEY",
-                                "SECRET_KEY",
-                                "CLOUD_KEY",
-                            ]
-                        ):
-                            credentials[key] = value.strip()
+                credentials = _global_credentials(env_lines)
 
                 global_config_path = _create_global_config(config_dict)
 
@@ -4526,7 +4723,9 @@ def init_impl(
                     success_message += h("Backup: [cyan]{path}[/cyan]\n").format(
                         path=backup_path
                     )
-                success_message += "\n"
+                from lobster.config.typed_questions import setting_line
+
+                success_message += _markup_escape(setting_line(None)) + "\n\n"
             except Exception as e:
                 if config_dict.get("provider") == "omics-os":
                     from lobster.config.cloud_setup import fail_cloud_setup_write
@@ -4562,6 +4761,9 @@ def init_impl(
             success_message += h("Workspace:   [cyan]{path}[/cyan]\n").format(
                 path=workspace_path / "provider_config.json"
             )
+            from lobster.config.typed_questions import setting_line
+
+            success_message += _markup_escape(setting_line(workspace_path)) + "\n"
             if backup_path:
                 success_message += h("Backup: [cyan]{path}[/cyan]\n\n").format(
                     path=backup_path
@@ -4598,20 +4800,16 @@ def init_impl(
         # (with --skip-extras: print it)
         if _in_uv_tool:
             _want_vector_search = False
-            if not skip_extras and _is_vector_search_backend_available():
-                try:
-                    import chromadb  # noqa: F401
-                except ImportError:
-                    _vs_choice = Prompt.ask(
-                        h(
-                            "\n  Include Smart Standardization (ontology matching, OpenAI embeddings)?"
-                        ),
-                        choices=["y", "n"],
-                        default="n",
-                    )
-                    _want_vector_search = _vs_choice == "y"
-            elif not skip_extras:
-                _print_vector_backend_unavailable()
+            # The vector-search extra joins the one reinstall below.
+            if not skip_extras and not _vector_search_ready():
+                _vs_choice = Prompt.ask(
+                    h(
+                        "\n  Include Smart Standardization (ontology matching, OpenAI embeddings)?"
+                    ),
+                    choices=["y", "n"],
+                    default="n",
+                )
+                _want_vector_search = _vs_choice == "y"
 
             _uv_tool_env_handoff(
                 provider_name=provider_name,
@@ -4621,9 +4819,11 @@ def init_impl(
                 include_lamin=bool(lamin),
             )
 
-    except (KeyboardInterrupt, EOFError):  # Ctrl-C or Ctrl-D at a prompt
+    except (KeyboardInterrupt, EOFError) as stop:  # Ctrl-C or Ctrl-D at a prompt
         console.print(h("\n[yellow]⚠️  Configuration cancelled[/yellow]"))
-        raise typer.Exit(1)
+        raise typer.Exit(130 if isinstance(stop, KeyboardInterrupt) else 1)
+    except typer.Exit:  # a step already said why it stopped
+        raise
     except Exception as e:
         console.print(
             h("\n[red]❌ Configuration failed: {str}[/red]").format(

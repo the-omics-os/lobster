@@ -7,95 +7,64 @@
       "sources": [
         "anthropic_provider.py:KNOWN_MODELS"
       ],
-      "engine_models": 8,
-      "priced_by_snapshot": 4,
-      "priced_by_override": 0,
-      "unpriced": [
-        "claude-3-5-haiku-20241022",
-        "claude-3-5-sonnet-20241022",
-        "claude-opus-4-20250514",
-        "claude-sonnet-4-20250514"
-      ]
+      "engine_models": 13,
+      "priced_by_snapshot": 12,
+      "priced_by_override": 1,
+      "unpriced": []
     },
     "azure": {
       "sources": [
         "azure_provider.py:KNOWN_MODELS"
       ],
-      "engine_models": 7,
-      "priced_by_snapshot": 3,
-      "priced_by_override": 0,
-      "unpriced": [
-        "cohere-command-r-plus",
-        "deepseek-r1",
-        "gpt-35-turbo",
-        "mistral-large"
-      ]
+      "engine_models": 13,
+      "priced_by_snapshot": 8,
+      "priced_by_override": 5,
+      "unpriced": []
     },
     "bedrock": {
       "sources": [
         "bedrock_provider.py:KNOWN_MODELS"
       ],
-      "engine_models": 34,
+      "engine_models": 39,
       "priced_by_snapshot": 34,
-      "priced_by_override": 0,
+      "priced_by_override": 5,
       "unpriced": []
     },
     "gemini": {
       "sources": [
         "gemini_provider.py:KNOWN_MODELS"
       ],
-      "engine_models": 2,
-      "priced_by_snapshot": 1,
-      "priced_by_override": 1,
+      "engine_models": 8,
+      "priced_by_snapshot": 3,
+      "priced_by_override": 5,
       "unpriced": []
     },
     "nebius": {
       "sources": [
         "nebius_provider.py:KNOWN_MODELS"
       ],
-      "engine_models": 20,
-      "priced_by_snapshot": 11,
-      "priced_by_override": 0,
-      "unpriced": [
-        "MiniMaxAI/MiniMax-M2.5",
-        "NousResearch/Hermes-4-70B",
-        "Qwen/Qwen3-32B",
-        "Qwen/Qwen3-Next-80B-A3B-Thinking",
-        "moonshotai/Kimi-K2.6",
-        "nvidia/Cosmos3-Super-Reasoner",
-        "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B",
-        "nvidia/Nemotron-3-Nano-Omni",
-        "zai-org/GLM-5.1"
-      ]
+      "engine_models": 8,
+      "priced_by_snapshot": 7,
+      "priced_by_override": 1,
+      "unpriced": []
     },
     "openai": {
       "sources": [
         "openai_provider.py:KNOWN_MODELS"
       ],
       "engine_models": 10,
-      "priced_by_snapshot": 8,
-      "priced_by_override": 0,
-      "unpriced": [
-        "gpt-5.5-2026-04-23",
-        "o1-mini"
-      ]
+      "priced_by_snapshot": 6,
+      "priced_by_override": 4,
+      "unpriced": []
     },
     "openrouter": {
       "sources": [
         "openrouter_provider.py:_FALLBACK_MODELS"
       ],
-      "engine_models": 20,
-      "priced_by_snapshot": 13,
-      "priced_by_override": 0,
-      "unpriced": [
-        "anthropic/claude-3-5-haiku",
-        "anthropic/claude-sonnet-4-5",
-        "cohere/command-r-plus",
-        "deepseek/deepseek-r1",
-        "google/gemini-2.0-flash-001",
-        "nvidia/llama-3.1-nemotron-70b-instruct",
-        "x-ai/grok-2-1212"
-      ]
+      "engine_models": 28,
+      "priced_by_snapshot": 14,
+      "priced_by_override": 14,
+      "unpriced": []
     }
   },
   "excluded_providers": {
@@ -113,12 +82,23 @@
   "unmapped_providers": {},
   "unresolved_catalog_entries": [],
   "overrides": {
-    "count": 1,
-    "shadowing_snapshot": []
+    "count": 36,
+    "shadowing_snapshot": [
+      "gemini/gemini-3.8-flash",
+      "gemini/gemini-4-argon",
+      "openrouter/deepseek/deepseek-chat-v3-0324",
+      "openrouter/deepseek/deepseek-v4-pro",
+      "openrouter/deepseek/deepseek-v4.1-flash",
+      "openrouter/meta-llama/llama-3.3-70b-instruct",
+      "openrouter/meta-llama/llama-4-maverick",
+      "openrouter/mistralai/mistral-large-4-0",
+      "openrouter/moonshotai/kimi-k3.1-pro",
+      "openrouter/z-ai/glm-5.3"
+    ]
   },
   "totals": {
-    "engine_models": 101,
-    "priced": 75,
-    "unpriced": 26
+    "engine_models": 119,
+    "priced": 119,
+    "unpriced": 0
   }
 }

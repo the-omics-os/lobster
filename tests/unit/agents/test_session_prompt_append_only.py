@@ -893,6 +893,8 @@ def test_session_context_is_sent_again_only_when_it_changed(session):
 
     last = _human_texts([m for a, m, _ in requests if a == "supervisor"][-1])
     assert "<Session context>" in last[0]
+    # The Lobster facts ride in the block, so they too go out only on a change.
+    assert "LaminDB catalog:" in last[0]
     assert last[1] == "second question"
     assert "<Session context>" in last[2] and "uploaded_counts.csv" in last[2]
     assert [m.content for m in client.messages if m.type == "human"] == [
@@ -900,6 +902,35 @@ def test_session_context_is_sent_again_only_when_it_changed(session):
         "second question",
         "third question",
     ]
+
+
+def test_a_docs_read_keeps_the_prompt_append_only(session):
+    """A question about Lobster reads its docs: the prompt names the tool, the
+    tool list does not change, and the docs text joins the history once."""
+    client, requests, script = session
+    docs_call = AIMessage(
+        content="",
+        tool_calls=[
+            {"name": "read_lobster_docs", "args": {"topic": "lamindb"}, "id": "d1"}
+        ],
+    )
+    script["supervisor"].extend(
+        [docs_call, AIMessage("yes, an optional catalog"), AIMessage("answer two")]
+    )
+    assert client.query("are we supporting laminDB?").get("success") is True
+    assert client.query("second question").get("success") is True
+
+    calls = [(messages, tools) for a, messages, tools in requests if a == "supervisor"]
+    assert len(calls) == 3
+    system, _ = _split(calls[0][0])
+    tools = json.dumps(calls[0][1], sort_keys=True, default=str)
+    assert "read_lobster_docs" in system[0] and '"read_lobster_docs"' in tools
+    for messages, bound in calls[1:]:
+        assert _split(messages)[0] == system
+        assert json.dumps(bound, sort_keys=True, default=str) == tools
+    contents = _assert_supervisor_append_only(requests)
+    docs = [c for c in contents if "## Optional LaminDB catalog" in str(c)]
+    assert len(docs) == 1, contents
 
 
 def test_continued_session_without_the_opt_in_keeps_the_sent_question(

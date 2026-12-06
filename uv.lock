@@ -994,7 +994,7 @@ name = "coloredlogs"
 version = "15.0.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "humanfriendly" },
+    { name = "humanfriendly", marker = "sys_platform != 'win32'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/cc/c7/eed8f27100517e8c0e6b923d5f0845d0cb99763da6fdee00478f91db7325/coloredlogs-15.0.1.tar.gz", hash = "sha256:7c991aa71a4577af2f82600d8f8f3a89f936baeaf9b50a9c197da014e5bf16b0", size = 278520, upload-time = "2021-06-11T10:22:45.202Z" }
 wheels = [
@@ -1256,9 +1256,9 @@ name = "cyvcf2"
 version = "0.34.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "click" },
-    { name = "coloredlogs" },
-    { name = "numpy" },
+    { name = "click", marker = "sys_platform != 'win32'" },
+    { name = "coloredlogs", marker = "sys_platform != 'win32'" },
+    { name = "numpy", marker = "sys_platform != 'win32'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/e3/ae/9e0632ce297969a985c03e5cf7ddbc92625e5fadfa127458f2e257ca570d/cyvcf2-0.34.0.tar.gz", hash = "sha256:e9dc163719a722ce3057361a055faf0e923cbd778273881fff3ad7c1250f1ac0", size = 954138, upload-time = "2026-06-25T22:26:14.321Z" }
 wheels = [
@@ -1812,11 +1812,11 @@ wheels = [
 
 [[package]]
 name = "filelock"
-version = "4.2.4"
+version = "4.3.3"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/d8/28/3893324bcadf8f89b1616637468d766af3f625008c0735bf704fdfa86617/filelock-4.2.4.tar.gz", hash = "sha256:c6d8663535e1650ee430507b4ffbac7b464dd64b7647ea0112a9f406499d163d", size = 652444, upload-time = "2026-10-19T01:57:51.001Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/40/b8/a74f3f881abc18a1c5a79db682eeaef2913703dc9c1b7abb39b880285f5b/filelock-4.3.3.tar.gz", hash = "sha256:91d2427a74e2a5e78a1c94fc348dc8803b5f3f64dc5d6e6bab10bad29278650f", size = 746439, upload-time = "2026-12-04T18:20:48.789Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e0/1b/5e74289a1878e666bb4b65fe5805a04cafcac2aa5f519ef1ead67ef91c56/filelock-4.2.4-py3-none-any.whl", hash = "sha256:301241438c57936ef93f4243a94f2559022268bfcf9b375a9a72eb0f8db8358e", size = 162475, upload-time = "2026-10-19T01:57:49.419Z" },
+    { url = "https://files.pythonhosted.org/packages/89/27/26e0ff3ad56081f0b33527ca308ff7ca75bbb6783013f63ba4f1f6cfa894/filelock-4.3.3-py3-none-any.whl", hash = "sha256:a03c1dac54ffe24bd0e8478b37aa19d8f89186a9ccc90e2acac88ad809deb3b3", size = 245561, upload-time = "2026-12-04T18:20:47.249Z" },
 ]
 
 [[package]]
@@ -2255,7 +2255,7 @@ name = "harmonypy"
 version = "2.1.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "numpy" },
+    { name = "numpy", marker = "sys_platform != 'win32'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/c5/5c/5824bb681062b5369602e633786233cd6423b5e42793c9d6009b29f0ba36/harmonypy-2.1.0.tar.gz", hash = "sha256:e255c927848564b2198c4b6d09de9402f5ab10e92dcb1be6f8a49164190b4a5c", size = 61069, upload-time = "2026-10-06T00:13:00.886Z" }
 wheels = [
@@ -2442,9 +2442,6 @@ wheels = [
 name = "humanfriendly"
 version = "10.0"
 source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "pyreadline3", marker = "sys_platform == 'win32'" },
-]
 sdist = { url = "https://files.pythonhosted.org/packages/cc/3f/2c29224acb2e2df4d2046e4c73ee2662023c58ff5b113c4c1adac0886c43/humanfriendly-10.0.tar.gz", hash = "sha256:6b0b831ce8f15f7300721aa49829fc4e83921a9a301cc7f606be6686a2288ddc", size = 360702, upload-time = "2021-09-17T21:40:43.31Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f0/0f/310fb31e39e2d734ccaa2c0fb981ee41f7bd5056ce9bc29b2248bd569169/humanfriendly-10.0-py2.py3-none-any.whl", hash = "sha256:1697e1a8a8f550fd43c2865cd84542fc175a61dcb779b6fee18cf6b6ccba1477", size = 86794, upload-time = "2021-09-17T21:40:39.897Z" },
@@ -3535,7 +3532,6 @@ all = [
     { name = "responses" },
     { name = "rispy" },
     { name = "ruff" },
-    { name = "tables" },
     { name = "tabulate" },
     { name = "textual" },
     { name = "twine" },
@@ -3641,7 +3637,6 @@ full = [
     { name = "ollama" },
     { name = "polars" },
     { name = "rispy" },
-    { name = "tables" },
     { name = "textual" },
 ]
 gemini = [
@@ -3700,6 +3695,7 @@ research = [
 ]
 server = [
     { name = "fastapi" },
+    { name = "opentelemetry-api" },
     { name = "python-multipart" },
     { name = "uvicorn" },
 ]
@@ -3772,7 +3768,7 @@ requires-dist = [
     { name = "langfuse", marker = "extra == 'dev'", specifier = ">=2.0.0" },
     { name = "langfuse", marker = "extra == 'observability'", specifier = ">=3.2.6" },
     { name = "langgraph", specifier = ">=1.0.5" },
-    { name = "lobster-ai", extras = ["all-providers", "classic-tui", "docling", "extended-data", "hdf5"], marker = "extra == 'full'", editable = "." },
+    { name = "lobster-ai", extras = ["all-providers", "classic-tui", "docling", "extended-data"], marker = "extra == 'full'", editable = "." },
     { name = "lobster-ai", extras = ["anthropic", "azure", "bedrock", "gemini", "nebius", "ollama", "openai", "openrouter"], marker = "extra == 'all-providers'", editable = "." },
     { name = "lobster-ai", extras = ["anthropic", "classic-tui", "extended-data", "transcriptomics"], marker = "extra == 'recommended'", editable = "." },
     { name = "lobster-ai", extras = ["dev", "full"], marker = "extra == 'all'", editable = "." },
@@ -3804,6 +3800,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=2.2" },
     { name = "ollama", marker = "extra == 'ollama'", specifier = ">=0.6.0" },
     { name = "openpyxl", specifier = ">=3.1.0" },
+    { name = "opentelemetry-api", marker = "extra == 'server'", specifier = "<1.46" },
     { name = "packaging", specifier = ">=25.0" },
     { name = "pandas", specifier = ">=1.5.0" },
     { name = "pandera", marker = "extra == 'lamin'", specifier = ">=0.24.0" },
@@ -3860,12 +3857,12 @@ notebook-replay = [{ name = "ipykernel", specifier = "==7.4.0" }]
 
 [[package]]
 name = "lobster-ai-tui"
-version = "1.3.2"
+version = "1.3.6"
 source = { editable = "packages/lobster-ai-tui" }
 
 [[package]]
 name = "lobster-drug-discovery"
-version = "1.3.2"
+version = "1.3.6"
 source = { editable = "packages/lobster-drug-discovery" }
 dependencies = [
     { name = "anndata" },
@@ -3917,11 +3914,11 @@ provides-extras = ["chemistry", "docking", "plm", "full"]
 
 [[package]]
 name = "lobster-genomics"
-version = "1.3.2"
+version = "1.3.6"
 source = { editable = "packages/lobster-genomics" }
 dependencies = [
     { name = "anndata" },
-    { name = "cyvcf2" },
+    { name = "cyvcf2", marker = "sys_platform != 'win32'" },
     { name = "lobster-ai" },
     { name = "numpy" },
     { name = "pandas" },
@@ -3941,7 +3938,7 @@ genebe = [
 [package.metadata]
 requires-dist = [
     { name = "anndata", specifier = ">=0.12.7" },
-    { name = "cyvcf2", specifier = ">=0.30.0" },
+    { name = "cyvcf2", marker = "sys_platform != 'win32'", specifier = ">=0.30.0" },
     { name = "genebe", marker = "extra == 'genebe'", specifier = ">=0.2.0" },
     { name = "lobster-ai", editable = "." },
     { name = "numpy", specifier = ">=1.23.0" },
@@ -3957,7 +3954,7 @@ provides-extras = ["genebe"]
 
 [[package]]
 name = "lobster-metabolomics"
-version = "1.3.2"
+version = "1.3.6"
 source = { editable = "packages/lobster-metabolomics" }
 dependencies = [
     { name = "anndata" },
@@ -3998,7 +3995,7 @@ wheels = [
 
 [[package]]
 name = "lobster-proteomics"
-version = "1.3.2"
+version = "1.3.6"
 source = { editable = "packages/lobster-proteomics" }
 dependencies = [
     { name = "anndata" },
@@ -4036,7 +4033,7 @@ provides-extras = ["network-analysis"]
 
 [[package]]
 name = "lobster-research"
-version = "1.3.2"
+version = "1.3.6"
 source = { editable = "packages/lobster-research" }
 dependencies = [
     { name = "lobster-ai" },
@@ -4053,7 +4050,7 @@ requires-dist = [
 
 [[package]]
 name = "lobster-transcriptomics"
-version = "1.3.2"
+version = "1.3.6"
 source = { editable = "packages/lobster-transcriptomics" }
 dependencies = [
     { name = "anndata" },
@@ -4070,7 +4067,7 @@ dependencies = [
 
 [package.optional-dependencies]
 batch-integration = [
-    { name = "harmonypy" },
+    { name = "harmonypy", marker = "sys_platform != 'win32'" },
 ]
 doublet-detection = [
     { name = "scrublet" },
@@ -4082,7 +4079,7 @@ seurat-v3 = [
 [package.metadata]
 requires-dist = [
     { name = "anndata", specifier = ">=0.12.7" },
-    { name = "harmonypy", marker = "extra == 'batch-integration'", specifier = ">=0.0.6" },
+    { name = "harmonypy", marker = "sys_platform != 'win32' and extra == 'batch-integration'", specifier = ">=0.0.6" },
     { name = "igraph", specifier = ">=0.10.4" },
     { name = "leidenalg", specifier = ">=0.9.0" },
     { name = "lobster-ai", editable = "." },
@@ -4099,7 +4096,7 @@ provides-extras = ["seurat-v3", "doublet-detection", "batch-integration"]
 
 [[package]]
 name = "lobster-vector"
-version = "1.3.2"
+version = "1.3.6"
 source = { editable = "packages/lobster-vector" }
 dependencies = [
     { name = "lobster-ai" },
@@ -4151,7 +4148,7 @@ provides-extras = ["chromadb", "openai", "local", "cohere", "graph", "full"]
 
 [[package]]
 name = "lobster-visualization"
-version = "1.3.2"
+version = "1.3.6"
 source = { editable = "packages/lobster-visualization" }
 dependencies = [
     { name = "lobster-ai" },
@@ -6465,15 +6462,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/6d/5d/f2ddeef4a855a102aaae5e97826a0260007522ab504421b75addfdb1517c/pyproject_hooks-1.3.3.tar.gz", hash = "sha256:defda19b854fa0d3bd4f76ea4ddcba8abd7dcfcdd585a6690ade050744fc5f43", size = 21013, upload-time = "2026-09-16T08:58:03.999Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/85/11/044d1ae1b4ec0d7af88ee5bc91e081be1022533032b906a7bdabdbb60977/pyproject_hooks-1.3.3-py3-none-any.whl", hash = "sha256:5fc53fdac9f7bd63fbcdc868fb5f90b4784d78a53a3d3388cd738b807441a20b", size = 10724, upload-time = "2026-09-16T08:58:02.96Z" },
-]
-
-[[package]]
-name = "pyreadline3"
-version = "3.5.6"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/b6/6d/f94028646d7bbe6d9d873c47ee7c246f2d29129d253f0d96cb6fcab70733/pyreadline3-3.5.6.tar.gz", hash = "sha256:61e53218b99656091ddb077df9e71f25850e72e030b6183b39c9b7e6e4f4a9bf", size = 100368, upload-time = "2026-05-14T17:55:04.471Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/f7/5e/35c856e186b74678c24927847ad9895a51f1bc02a0c6126477a6c6040064/pyreadline3-3.5.6-py3-none-any.whl", hash = "sha256:8449b734232e42a5dcd74048e39b60db2839a4c38cf3ae2bf7707d58b5389c0d", size = 85243, upload-time = "2026-05-14T17:55:03.262Z" },
 ]
 
 [[package]]

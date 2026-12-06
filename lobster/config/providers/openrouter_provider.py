@@ -15,13 +15,13 @@ Architecture:
     - Curated fallback catalog used when network is unavailable
     - Hardcoded Lobster AI branding headers for OpenRouter leaderboard
 
-Model naming convention: "provider/model-name" (e.g., "anthropic/claude-sonnet-4-5")
+Model naming convention: "provider/model-name" (e.g., "anthropic/claude-sonnet-5.5")
 
 Example:
     >>> provider = OpenRouterProvider()
     >>> if provider.is_configured():
     ...     models = provider.list_models()  # fetches live catalog on first call
-    ...     llm = provider.create_chat_model("anthropic/claude-sonnet-4-5")
+    ...     llm = provider.create_chat_model("anthropic/claude-sonnet-5.5")
 """
 
 import logging
@@ -33,6 +33,7 @@ from lobster.config.providers.request_bounds import (
     chat_openai_kwargs,
     with_request_bounds,
 )
+from lobster.config.providers.retired import refuse_retired
 from lobster.config.providers.stream_usage_hint import with_stream_usage_hint
 
 logger = logging.getLogger(__name__)
@@ -44,214 +45,289 @@ _DEFAULT_HEADERS = {
     "X-Title": "Lobster AI",
 }
 _ENV_VAR = "OPENROUTER_API_KEY"
-_DEFAULT_MODEL = "anthropic/claude-sonnet-4-5"
+_DEFAULT_MODEL = "anthropic/claude-sonnet-5.5"
 _CATALOG_TIMEOUT = 5.0  # seconds
 
 
-# Curated fallback catalog — representative models from major families.
-# Used when live catalog fetch fails or httpx is unavailable.
+# Curated fallback catalog, used when the live catalog fetch fails or httpx is unavailable.
+# IDs, prices and context windows from https://openrouter.ai/api/v1/models, read 2026-11-27.
 _FALLBACK_MODELS: List[ModelInfo] = [
     ModelInfo(
-        name="anthropic/claude-sonnet-4-5",
-        display_name="Claude Sonnet 4.5",
-        description="Anthropic's latest Sonnet — fast, capable, excellent for complex tasks",
+        name="anthropic/claude-sonnet-5.5",
+        display_name="Claude Sonnet 5.5",
+        description="Default - best balance of capability, speed and cost",
         provider="openrouter",
-        context_window=200000,
+        context_window=1000000,
         is_default=True,
-        input_cost_per_million=3.00,
-        output_cost_per_million=15.00,
+        input_cost_per_million=2.0,
+        output_cost_per_million=10.0,
     ),
     ModelInfo(
-        name="anthropic/claude-3-5-haiku",
-        display_name="Claude 3.5 Haiku",
-        description="Anthropic's fastest model — ideal for lightweight tasks",
+        name="anthropic/claude-opus-5.5",
+        display_name="Claude Opus 5.5",
+        description="Via OpenRouter",
         provider="openrouter",
-        context_window=200000,
+        context_window=1000000,
         is_default=False,
-        input_cost_per_million=0.80,
-        output_cost_per_million=4.00,
+        input_cost_per_million=4.0,
+        output_cost_per_million=20.0,
+    ),
+    ModelInfo(
+        name="anthropic/claude-haiku-5.5",
+        display_name="Claude Haiku 5.5",
+        description="Via OpenRouter",
+        provider="openrouter",
+        context_window=1000000,
+        is_default=False,
+        input_cost_per_million=0.1,
+        output_cost_per_million=0.5,
+    ),
+    ModelInfo(
+        name="anthropic/claude-fable-5.2",
+        display_name="Claude Fable 5.2",
+        description="Via OpenRouter",
+        provider="openrouter",
+        context_window=1000000,
+        is_default=False,
+        input_cost_per_million=8.0,
+        output_cost_per_million=40.0,
+    ),
+    ModelInfo(
+        name="openai/gpt-6.2-sol",
+        display_name="GPT-6.2 Sol",
+        description="Via OpenRouter",
+        provider="openrouter",
+        context_window=1050000,
+        is_default=False,
+        input_cost_per_million=2.0,
+        output_cost_per_million=10.0,
+    ),
+    ModelInfo(
+        name="openai/gpt-6.2-astra",
+        display_name="GPT-6.2 Astra",
+        description="Via OpenRouter",
+        provider="openrouter",
+        context_window=1050000,
+        is_default=False,
+        input_cost_per_million=8.0,
+        output_cost_per_million=40.0,
+    ),
+    ModelInfo(
+        name="openai/gpt-6.1-terra",
+        display_name="GPT-6.1 Terra",
+        description="Via OpenRouter",
+        provider="openrouter",
+        context_window=1050000,
+        is_default=False,
+        input_cost_per_million=1.0,
+        output_cost_per_million=5.0,
+    ),
+    ModelInfo(
+        name="openai/gpt-6-luna",
+        display_name="GPT-6 Luna",
+        description="Via OpenRouter",
+        provider="openrouter",
+        context_window=1050000,
+        is_default=False,
+        input_cost_per_million=0.1,
+        output_cost_per_million=0.5,
+    ),
+    ModelInfo(
+        name="google/gemini-4-neon",
+        display_name="Gemini 4 Neon",
+        description="Via OpenRouter",
+        provider="openrouter",
+        context_window=1048576,
+        is_default=False,
+        input_cost_per_million=3.0,
+        output_cost_per_million=15.0,
+    ),
+    ModelInfo(
+        name="google/gemini-4-hydrogen",
+        display_name="Gemini 4 Hydrogen",
+        description="Via OpenRouter",
+        provider="openrouter",
+        context_window=1048576,
+        is_default=False,
+        input_cost_per_million=1.5,
+        output_cost_per_million=7.5,
+    ),
+    ModelInfo(
+        name="deepseek/deepseek-v4.1-flash",
+        display_name="DeepSeek V4.1 Flash",
+        description="Via OpenRouter",
+        provider="openrouter",
+        context_window=1048576,
+        is_default=False,
+        input_cost_per_million=0.0507,
+        output_cost_per_million=0.2028,
+    ),
+    ModelInfo(
+        name="deepseek/deepseek-v4-pro",
+        display_name="DeepSeek V4 Pro 0423",
+        description="Via OpenRouter",
+        provider="openrouter",
+        context_window=1048576,
+        is_default=False,
+        input_cost_per_million=0.74543,
+        output_cost_per_million=1.5007,
+    ),
+    ModelInfo(
+        name="moonshotai/kimi-k3.1-pro",
+        display_name="Kimi K3.1 Pro",
+        description="Via OpenRouter",
+        provider="openrouter",
+        context_window=1048576,
+        is_default=False,
+        input_cost_per_million=0.2403,
+        output_cost_per_million=8.4023,
+    ),
+    ModelInfo(
+        name="z-ai/glm-5.3",
+        display_name="GLM 5.3",
+        description="Via OpenRouter",
+        provider="openrouter",
+        context_window=1048576,
+        is_default=False,
+        input_cost_per_million=0.0699,
+        output_cost_per_million=1.4,
+    ),
+    ModelInfo(
+        name="qwen/qwen3.8-flash",
+        display_name="Qwen3.8 Flash",
+        description="Via OpenRouter",
+        provider="openrouter",
+        context_window=1000000,
+        is_default=False,
+        input_cost_per_million=0.15,
+        output_cost_per_million=0.47,
+    ),
+    ModelInfo(
+        name="mistralai/mistral-large-4-0",
+        display_name="Mistral Large 4",
+        description="Via OpenRouter",
+        provider="openrouter",
+        context_window=1048576,
+        is_default=False,
+        input_cost_per_million=0.7,
+        output_cost_per_million=2.1,
+    ),
+    ModelInfo(
+        name="x-ai/grok-4.7",
+        display_name="Grok 4.7",
+        description="Via OpenRouter",
+        provider="openrouter",
+        context_window=500000,
+        is_default=False,
+        input_cost_per_million=2.0,
+        output_cost_per_million=6.0,
+    ),
+    ModelInfo(
+        name="meta-llama/llama-4-maverick",
+        display_name="Llama 4 Maverick",
+        description="Via OpenRouter",
+        provider="openrouter",
+        context_window=524288,
+        is_default=False,
+        input_cost_per_million=0.35,
+        output_cost_per_million=1.0,
     ),
     ModelInfo(
         name="openai/gpt-4o",
         display_name="GPT-4o",
-        description="OpenAI's flagship multimodal model",
+        description="Via OpenRouter; OpenAI shuts it down 2027-01-14",
         provider="openrouter",
         context_window=128000,
         is_default=False,
-        input_cost_per_million=2.50,
-        output_cost_per_million=10.00,
+        input_cost_per_million=2.5,
+        output_cost_per_million=10.0,
     ),
     ModelInfo(
         name="openai/gpt-4o-mini",
-        display_name="GPT-4o Mini",
-        description="Fast and affordable GPT-4 variant",
+        display_name="GPT-4o-mini",
+        description="Via OpenRouter; OpenAI shuts it down 2027-01-14",
         provider="openrouter",
         context_window=128000,
         is_default=False,
         input_cost_per_million=0.15,
-        output_cost_per_million=0.60,
-    ),
-    ModelInfo(
-        name="openai/o1",
-        display_name="o1 (Reasoning)",
-        description="Advanced reasoning model for complex problem-solving",
-        provider="openrouter",
-        context_window=200000,
-        is_default=False,
-        input_cost_per_million=15.00,
-        output_cost_per_million=60.00,
-    ),
-    ModelInfo(
-        name="openai/o3-mini",
-        display_name="o3 Mini",
-        description="Efficient compact reasoning model",
-        provider="openrouter",
-        context_window=200000,
-        is_default=False,
-        input_cost_per_million=1.10,
-        output_cost_per_million=4.40,
+        output_cost_per_million=0.6,
     ),
     ModelInfo(
         name="meta-llama/llama-3.3-70b-instruct",
         display_name="Llama 3.3 70B Instruct",
-        description="Meta's most capable open-source model",
+        description="Via OpenRouter",
         provider="openrouter",
-        context_window=128000,
+        context_window=131072,
         is_default=False,
-        input_cost_per_million=0.35,
-        output_cost_per_million=0.40,
+        input_cost_per_million=0.59,
+        output_cost_per_million=0.79,
     ),
     ModelInfo(
         name="meta-llama/llama-3.1-8b-instruct",
         display_name="Llama 3.1 8B Instruct",
-        description="Compact, fast open-source model",
+        description="Via OpenRouter",
         provider="openrouter",
         context_window=131072,
         is_default=False,
-        input_cost_per_million=0.06,
-        output_cost_per_million=0.06,
-    ),
-    ModelInfo(
-        name="deepseek/deepseek-r1",
-        display_name="DeepSeek R1",
-        description="Strong reasoning model, open-source",
-        provider="openrouter",
-        context_window=164000,
-        is_default=False,
-        input_cost_per_million=0.55,
-        output_cost_per_million=2.19,
+        input_cost_per_million=0.05,
+        output_cost_per_million=0.08,
     ),
     ModelInfo(
         name="deepseek/deepseek-chat-v3-0324",
-        display_name="DeepSeek Chat V3",
-        description="DeepSeek's top conversational model",
+        display_name="DeepSeek V3 0324",
+        description="Via OpenRouter",
         provider="openrouter",
-        context_window=164000,
+        context_window=163840,
         is_default=False,
-        input_cost_per_million=0.27,
-        output_cost_per_million=1.10,
-    ),
-    ModelInfo(
-        name="google/gemini-2.0-flash-001",
-        display_name="Gemini 2.0 Flash",
-        description="Google's fastest multimodal model",
-        provider="openrouter",
-        context_window=1000000,
-        is_default=False,
-        input_cost_per_million=0.10,
-        output_cost_per_million=0.40,
-    ),
-    ModelInfo(
-        name="google/gemini-2.5-pro-preview",
-        display_name="Gemini 2.5 Pro Preview",
-        description="Google's most capable model with 1M context",
-        provider="openrouter",
-        context_window=1000000,
-        is_default=False,
-        input_cost_per_million=1.25,
-        output_cost_per_million=10.00,
-    ),
-    ModelInfo(
-        name="mistralai/mistral-large",
-        display_name="Mistral Large",
-        description="Mistral's flagship model for complex tasks",
-        provider="openrouter",
-        context_window=128000,
-        is_default=False,
-        input_cost_per_million=2.00,
-        output_cost_per_million=6.00,
+        input_cost_per_million=0.25,
+        output_cost_per_million=1.0,
     ),
     ModelInfo(
         name="mistralai/mistral-nemo",
         display_name="Mistral Nemo",
-        description="Compact Mistral model, great cost/quality ratio",
+        description="Via OpenRouter",
         provider="openrouter",
-        context_window=128000,
+        context_window=131072,
         is_default=False,
-        input_cost_per_million=0.13,
-        output_cost_per_million=0.13,
+        input_cost_per_million=0.029,
+        output_cost_per_million=0.03,
     ),
     ModelInfo(
         name="qwen/qwen-2.5-72b-instruct",
-        display_name="Qwen 2.5 72B Instruct",
-        description="Alibaba's top open model, strong at coding and science",
+        display_name="Qwen2.5 72B Instruct",
+        description="Via OpenRouter",
         provider="openrouter",
-        context_window=131072,
+        context_window=32768,
         is_default=False,
-        input_cost_per_million=0.35,
-        output_cost_per_million=0.40,
-    ),
-    ModelInfo(
-        name="x-ai/grok-2-1212",
-        display_name="Grok 2",
-        description="xAI's flagship model",
-        provider="openrouter",
-        context_window=131072,
-        is_default=False,
-        input_cost_per_million=2.00,
-        output_cost_per_million=10.00,
-    ),
-    ModelInfo(
-        name="cohere/command-r-plus",
-        display_name="Command R+",
-        description="Cohere's enterprise-grade RAG model",
-        provider="openrouter",
-        context_window=128000,
-        is_default=False,
-        input_cost_per_million=2.50,
-        output_cost_per_million=10.00,
-    ),
-    ModelInfo(
-        name="microsoft/phi-4",
-        display_name="Phi-4",
-        description="Microsoft's compact 14B reasoning model",
-        provider="openrouter",
-        context_window=16384,
-        is_default=False,
-        input_cost_per_million=0.07,
-        output_cost_per_million=0.14,
-    ),
-    ModelInfo(
-        name="nvidia/llama-3.1-nemotron-70b-instruct",
-        display_name="Nemotron 70B",
-        description="NVIDIA-tuned Llama with superior instruction following",
-        provider="openrouter",
-        context_window=131072,
-        is_default=False,
-        input_cost_per_million=0.35,
-        output_cost_per_million=0.40,
+        input_cost_per_million=0.36,
+        output_cost_per_million=0.4,
     ),
     ModelInfo(
         name="amazon/nova-pro-v1",
-        display_name="Amazon Nova Pro",
-        description="Amazon's multimodal frontier model",
+        display_name="Nova Pro 1.0",
+        description="Via OpenRouter",
         provider="openrouter",
         context_window=300000,
         is_default=False,
-        input_cost_per_million=0.80,
-        output_cost_per_million=3.20,
+        input_cost_per_million=0.8,
+        output_cost_per_million=3.2,
     ),
 ]
+
+
+# Retired (OpenRouter API, read 2026-12-06): no endpoint serves them. The date is the read.
+_RETIRED_MODELS = {
+    "google/gemini-2.5-pro-preview": (
+        "OpenRouter",
+        "2026-12-06",
+        "google/gemini-4-neon",
+    ),
+    "mistralai/mistral-large": (
+        "OpenRouter",
+        "2026-12-06",
+        "mistralai/mistral-large-4-0",
+    ),
+}
 
 
 class OpenRouterProvider(ILLMProvider):
@@ -263,7 +339,7 @@ class OpenRouterProvider(ILLMProvider):
     models from Anthropic, OpenAI, Meta, Google, Mistral, DeepSeek, and more.
 
     Model names use the "provider/model-name" format:
-        - "anthropic/claude-sonnet-4-5"
+        - "anthropic/claude-sonnet-5.5"
         - "openai/gpt-4o"
         - "meta-llama/llama-3.3-70b-instruct"
 
@@ -278,11 +354,12 @@ class OpenRouterProvider(ILLMProvider):
         >>> if not provider.is_configured():
         ...     print("Set OPENROUTER_API_KEY in .env")
         >>> models = provider.list_models()  # fetches live catalog on first call
-        >>> llm = provider.create_chat_model("anthropic/claude-sonnet-4-5")
+        >>> llm = provider.create_chat_model("anthropic/claude-sonnet-5.5")
     """
 
     # Class-level in-process cache for live model catalog
     _models_cache: ClassVar[Optional[List[ModelInfo]]] = None
+    RETIRED_MODELS: ClassVar[dict] = _RETIRED_MODELS
 
     @property
     def name(self) -> str:
@@ -427,6 +504,7 @@ class OpenRouterProvider(ILLMProvider):
         Uses the OpenAI-compatible API with OpenRouter's base URL and
         hardcoded Lobster AI branding headers.
         """
+        refuse_retired(self.RETIRED_MODELS, model_id)
         try:
             from langchain_openai import ChatOpenAI
         except ImportError:
@@ -523,7 +601,7 @@ class OpenRouterProvider(ILLMProvider):
             "Or add to .env file:\n"
             "   OPENROUTER_API_KEY=sk-or-...\n\n"
             f"Default model: {_DEFAULT_MODEL}\n"
-            "Model format: provider/model-name (e.g., anthropic/claude-sonnet-4-5)\n"
+            "Model format: provider/model-name (e.g., anthropic/claude-sonnet-5.5)\n"
             f"Popular models: {fallback_names} (and 600+ more)\n"
             "Browse all models at: https://openrouter.ai/models\n"
         )

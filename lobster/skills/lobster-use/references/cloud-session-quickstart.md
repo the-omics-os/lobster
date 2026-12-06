@@ -5,7 +5,7 @@ Lobster AI using a Cloud account. These examples use the npm CLI `omics-os`,
 not Python's binary:
 
 ```bash
-npm install -g omics-os  # only with permission
+npm install -g @omics-os/cli  # only with permission
 omics-os login --device  # user authorizes the displayed URL/code
 omics-os status
 omics-os lobster chat

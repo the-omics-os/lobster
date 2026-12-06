@@ -455,7 +455,10 @@ class BioRxivMedRxivProvider(BasePublicationProvider):
 
                 # Check for HTTP errors (requests exceptions)
                 if isinstance(e, requests.exceptions.HTTPError):
-                    status_code = e.response.status_code if e.response else None
+                    # A Response is falsy for 4xx/5xx, so test identity, not truth.
+                    status_code = (
+                        e.response.status_code if e.response is not None else None
+                    )
 
                     if status_code == 404:  # Not found (don't retry)
                         logger.error(f"bioRxiv/medRxiv 404: Preprint not found: {url}")
@@ -553,7 +556,7 @@ class BioRxivMedRxivProvider(BasePublicationProvider):
         if attempt < self.config.max_retry:
             # Progressive backoff with jitter for rate limits
             base_delay = self.config.backoff_delay * (2**attempt)
-            jitter = random.uniform(0, base_delay * 0.1)
+            jitter = random.uniform(0, base_delay * 0.1)  # nosec B311
             delay = base_delay + jitter
 
             logger.debug(
@@ -576,7 +579,7 @@ class BioRxivMedRxivProvider(BasePublicationProvider):
     def _apply_backoff_delay(self, attempt: int) -> None:
         """Apply exponential backoff delay."""
         delay = self.config.backoff_delay * (2**attempt)
-        jitter = random.uniform(0, delay * 0.1)
+        jitter = random.uniform(0, delay * 0.1)  # nosec B311
         total_delay = delay + jitter
         logger.debug(f"Applying backoff delay: {total_delay:.2f}s")
         time.sleep(total_delay)

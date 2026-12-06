@@ -161,9 +161,10 @@ class PublicationQueue:
     @contextmanager
     def _locked(self):
         # Every queue write (lock file, backup, temp file, replace, clear) is made
-        # under this lock: checked first.
-        self._assert_writable()
-        with queue_file_lock(self._lock, self._file_lock_path):
+        # under this lock: checked first, with the thread lock held.
+        with queue_file_lock(
+            self._lock, self._file_lock_path, check=self._assert_writable
+        ):
             yield
 
     def add_entry(self, entry: PublicationQueueEntry) -> str:

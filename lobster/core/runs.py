@@ -17,8 +17,10 @@ Event vocabulary is the client stream (``AgentClient._stream_query``) plus:
   buffer once answered. A cancelled run carries ``reason``: ``cancel``,
   ``decision_abandoned`` or ``decision_unsupported``.
 * ``decision_required``  ``{decision_id, request_version, data, origin_run_id}``
-  replaces the client's ``interrupt`` event. Lobster mints ``decision_id``
-  once per question; LangGraph's ``interrupt_id`` stays inside the engine.
+  replaces the client's ``interrupt`` event. The engine mints ``decision_id``
+  once per question: a typed ``lobster.ask/1`` request brings its own
+  ``decision_id`` and ``request_version``, which are kept; any other payload
+  gets one here. LangGraph's ``interrupt_id`` stays inside the engine.
 
 The decision contract is engine-owned and frozen: a question
 that surfaces again keeps its ``decision_id`` and gets the next
@@ -57,6 +59,9 @@ ANSWER_SOURCES = frozenset({"human", "model"})
 CANCEL_REASONS = frozenset({"cancel", "decision_abandoned", "decision_unsupported"})
 # Key of the resume value ``ask_user`` unwraps (answer plus who gave it).
 DECISION_ENVELOPE = "__lobster_decision__"
+# The typed decision request of ask_user (``component_schemas.DecisionRequest``).
+ASK_SCHEMA = "lobster.ask/1"
+ASK_COMPONENT = "ask/1"
 
 
 @dataclass
@@ -73,6 +78,8 @@ class Decision:
     def summary(self) -> Dict[str, Any]:
         """The ``decision`` object of ``run_state needs_decision``."""
         data = self.data if isinstance(self.data, dict) else {}
+        if data.get("schema") == ASK_SCHEMA:
+            return self._ask_summary(data)
         payload = data.get("data") if isinstance(data.get("data"), dict) else {}
         question = (
             payload.get("question")
@@ -94,6 +101,37 @@ class Decision:
                 }
             ],
         }
+
+    def _ask_summary(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """A typed request as one ``ask/1`` component: a surface that shows text
+        only (an MCP host) gets the fields as ``fallback_prompt`` and answers
+        in words, which ask_user takes as a ``free_text`` answer."""
+        question = str(request.get("question") or "")
+        return {
+            "decision_id": self.decision_id,
+            "request_version": self.request_version,
+            "question": question,
+            "components": [
+                {
+                    "n": 1,
+                    "component": ASK_COMPONENT,
+                    "data": request,
+                    "fallback_prompt": _ask_text(request, question),
+                }
+            ],
+        }
+
+
+def _ask_text(request: Dict[str, Any], question: str) -> str:
+    """The whole typed request in plain words (the text the TUI shows when it
+    cannot draw the fields); *question* when the request does not parse, so a
+    bad payload never breaks a status."""
+    from lobster.cli_internal.decision_screens import fallback_prompt
+
+    try:
+        return fallback_prompt(request)
+    except ValueError:  # pydantic's ValidationError is a ValueError
+        return question
 
 
 @dataclass
@@ -433,22 +471,36 @@ class RunManager:
         if isinstance(data, dict) and "ask_id" in data:
             data = dict(data)
             ask_id = data.pop("ask_id")
+        typed = isinstance(data, dict) and data.get("schema") == ASK_SCHEMA
         with self._lock:
             decision = self._by_ask_id.get(ask_id) if ask_id else None
+            if decision is None and typed:
+                decision = self.decisions.get(data.get("decision_id"))
             if decision is not None:
-                # The same question surfaced again: keep its id, bump the version.
-                decision.request_version += 1
+                # The same question surfaced again: keep its id, bump the
+                # version (a typed request says which version it is).
+                decision.request_version = (
+                    _ask_version(data, decision.request_version + 1)
+                    if typed
+                    else decision.request_version + 1
+                )
                 decision.interrupt_id = event.get("interrupt_id")
                 decision.origin_run_id = run.run_id
                 decision.data = data
                 decision.state = "pending"
                 decision.resumed_by = None
             else:
+                minted = data.get("decision_id") if typed else None
                 decision = Decision(
-                    decision_id=f"dec_{uuid.uuid4().hex}",
+                    decision_id=(
+                        minted
+                        if isinstance(minted, str) and minted
+                        else f"dec_{uuid.uuid4().hex}"
+                    ),
                     interrupt_id=event.get("interrupt_id"),
                     origin_run_id=run.run_id,
                     data=data,
+                    request_version=_ask_version(data, 1) if typed else 1,
                     ask_id=ask_id,
                 )
                 self.decisions[decision.decision_id] = decision
@@ -473,6 +525,14 @@ class RunManager:
             started_at=started_at,
             usage_mark=run.usage_mark,
         )
+
+
+def _ask_version(request: Dict[str, Any], fallback: int) -> int:
+    """The ``request_version`` a typed request carries, else *fallback*."""
+    version = request.get("request_version")
+    if isinstance(version, int) and not isinstance(version, bool) and version >= 1:
+        return version
+    return fallback
 
 
 def new_run_id() -> str:

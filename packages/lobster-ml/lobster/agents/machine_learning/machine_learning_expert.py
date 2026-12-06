@@ -477,7 +477,7 @@ def machine_learning_expert(
 **New modality created**: '{ml_modality_name}'"""
 
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             response += (
                 "\n\nNext steps: create train/test splits or export for ML frameworks."

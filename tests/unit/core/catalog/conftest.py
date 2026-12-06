@@ -18,6 +18,9 @@ class RecordingCatalog:
         self.instance = instance
         self.calls: List[Tuple[str, Any]] = []
         self.end_reasons: List[Optional[str]] = []
+        # The step each registration and input link was given (None: no tool).
+        self.artifact_steps: List[Any] = []
+        self.input_steps: List[Any] = []
         self.threads: List[int] = []
         self.next_keep_path: Any = None
         self.existing_ref: Optional[ArtifactRef] = None
@@ -42,7 +45,9 @@ class RecordingCatalog:
         self._enter("keep_path", path)
         return self.next_keep_path
 
-    def register_artifact(self, path, *, key, kind, otype, description, meta):
+    def register_artifact(
+        self, path, *, key, kind, otype, description, meta, step=None
+    ):
         self._enter(
             "register_artifact",
             {
@@ -54,6 +59,7 @@ class RecordingCatalog:
                 "meta": meta,
             },
         )
+        self.artifact_steps.append(step)
         if self.existing_ref is not None:
             return self.existing_ref
         return ArtifactRef(uid="u1", key=key, path=Path(path), version="1")
@@ -61,9 +67,16 @@ class RecordingCatalog:
     def note_unrecorded(self, path):
         self._enter("note_unrecorded", Path(path))
 
-    def link_input(self, path):
+    def link_input(self, path, step=None):
         self._enter("link_input", Path(path))
+        self.input_steps.append(step)
         return None
+
+    def end_step(self, step_id, status, reason=None):
+        self._enter("end_step", (step_id, status, reason))
+
+    def abort_open_steps(self):
+        self._enter("abort_open_steps", None)
 
     def register_transform(self, *, key, kind, source, description):
         self._enter(

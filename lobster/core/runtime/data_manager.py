@@ -31,7 +31,7 @@ from lobster.core import session_inputs
 from lobster.core.adapters.base import BaseAdapter
 from lobster.core.adapters.factory import create_default_adapters
 from lobster.core.catalog.null import NullCatalog
-from lobster.core.catalog.port import Catalog, plain_save_section
+from lobster.core.catalog.port import ArtifactRef, Catalog, plain_save_section
 from lobster.core.exceptions import HdfReadRefusal
 from lobster.core.export_scope import (
     assert_inside_workspace,
@@ -77,7 +77,7 @@ from lobster.core.runtime.buffer_sharing import (
     sharing_enabled as buffer_sharing_enabled,
 )
 from lobster.core.runtime.buffer_sharing import unique_resident_bytes
-from lobster.core.runtime.workspace import resolve_workspace
+from lobster.core.runtime.workspace import file_root, resolve_workspace
 from lobster.core.session_identity import (
     display_client_session_id as _display_client_session_id,
 )
@@ -846,6 +846,10 @@ class DataManagerV2:
     multi-modal biological data with complete provenance tracking.
     """
 
+    # The session's reply check (lobster.core.governance.reply_facts), set by the
+    # client; saves report themselves to it.
+    reply_facts = None
+
     def __init__(
         self,
         default_backend: str = "h5ad",
@@ -992,6 +996,10 @@ class DataManagerV2:
         # Optional workspace catalog (off by default): records explicit saves, loaded
         # files, data packages and exported notebooks. The owning client attaches it.
         self._catalog: Catalog = NullCatalog()
+        # What the catalog did with the last save_modality, for the tool that asked
+        # for it to report: (key, the record or None when the catalog gave no
+        # answer), or None when that save was not recorded at all.
+        self.last_catalog_save: Optional[Tuple[str, Optional[ArtifactRef]]] = None
 
         # Optional callback for modality loaded events: fn(name, adata)
         self.on_modality_loaded = None
@@ -1180,7 +1188,7 @@ class DataManagerV2:
                 if isinstance(session_id, str):
                     reason = "invalid_format"
             except Exception:
-                pass
+                logger.debug("client session id: type check failed", exc_info=True)
         try:
             with self._client_session_lock:
                 try:
@@ -1210,7 +1218,7 @@ class DataManagerV2:
                 self._client_session_unknown = True
                 self._client_session_id = None
             except Exception:
-                pass
+                logger.debug("client session id: clearing failed", exc_info=True)
         if reason:
             logger.warning(
                 "Notebook export: client session identity is unknown (%s)", reason
@@ -1293,7 +1301,10 @@ class DataManagerV2:
                 try:
                     fields = self._catalog_fields(name, adata, path)
                     if fields is not None:
-                        save.register(**fields)
+                        self.last_catalog_save = (
+                            fields["key"],
+                            save.register(**fields),
+                        )
                 except Exception:
                     logger.debug("Catalog: register_artifact failed", exc_info=True)
 
@@ -2401,6 +2412,7 @@ class DataManagerV2:
         # auto_save_state: a modality's own *_autosave.h5ad snapshot (the session's
         # working state) is the one loaded file it may update.
         own_snapshot = kwargs.pop("own_snapshot", False)
+        self.last_catalog_save = None
         with self._measure_step("dm:save_modality"):
             if name not in self.modalities:
                 raise ValueError(f"Modality '{name}' not loaded")
@@ -3188,6 +3200,20 @@ class DataManagerV2:
             assert_inside_workspace(self.workspace_path, target)
         # Not checked against the session's inputs: a save writes where it is told.
         assert_export_allowed(self.workspace_path, target, inputs=False)
+
+    def shown_path(self, path: Union[str, Path]) -> str:
+        """A file Lobster wrote, as the user finds it: a relative path is in
+        ``data_dir`` (as ``save_modality`` reads it), shown relative to the folder
+        the user works in (``file_root``), else absolute. Tools report saved files
+        with it: a bare name reads as the project's data/ folder."""
+        written = Path(path)
+        if not written.is_absolute():
+            written = self.data_dir / written
+        written = written.resolve()
+        try:
+            return written.relative_to(file_root(self.workspace_path)).as_posix()
+        except ValueError:
+            return str(written)
 
     def _backend_path(self, resolved_path: Path) -> Union[str, Path]:
         """The path handed to a backend: relative to data_dir, else to the

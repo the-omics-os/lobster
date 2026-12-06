@@ -27,7 +27,7 @@ _MINOR = "{}.{}.0".format(*lobster_release()[:2])
 pytestmark = pytest.mark.no_auto_config
 KEY = "omk_local_setup_test"
 API_KEYS_URL = "https://app.omics-os.com/account"
-NPM_INSTALL = "npm install -g omics-os"
+NPM_INSTALL = "npm install -g @omics-os/cli"
 
 
 @pytest.fixture(autouse=True)
@@ -900,9 +900,11 @@ def test_classic_cancel_on_the_question_returns_to_the_providers(
     assert saved_provider(tmp_path) == "anthropic"
 
 
-@pytest.mark.parametrize("abort", [EOFError(), KeyboardInterrupt()])
-def test_classic_end_of_input_at_the_providers_cancels(monkeypatch, capsys, abort):
-    _, out = run_classic(monkeypatch, capsys, ["1", abort], exit_code=1)
+@pytest.mark.parametrize("abort,code", [(EOFError(), 1), (KeyboardInterrupt(), 130)])
+def test_classic_end_of_input_at_the_providers_cancels(
+    monkeypatch, capsys, abort, code
+):
+    _, out = run_classic(monkeypatch, capsys, ["1", abort], exit_code=code)
 
     assert "Configuration cancelled" in out
     assert "Configuration failed" not in out
@@ -1033,9 +1035,9 @@ def test_classic_no_runs_through_the_real_prompts(
 def test_classic_yes_runs_through_the_real_prompts(
     monkeypatch, capsys, tmp_path, opened
 ):
-    # language, Omics-OS, Yes, the key, no NCBI key, no catalog
+    # language, Omics-OS, Yes, the key, no NCBI key, typed questions, no catalog
     code, out = run_classic_for_real(
-        monkeypatch, capsys, ["1", "1", "1", KEY, "n", "n"]
+        monkeypatch, capsys, ["1", "1", "1", KEY, "n", "y", "n"]
     )
 
     assert code == 0, out

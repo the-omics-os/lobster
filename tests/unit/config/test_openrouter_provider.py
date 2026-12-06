@@ -58,7 +58,7 @@ class TestProviderIdentity:
     def test_default_model(self, provider):
         model = provider.get_default_model()
         assert "/" in model  # OpenRouter models use provider/model-name format
-        assert model == "anthropic/claude-sonnet-4-5"
+        assert model == "anthropic/claude-sonnet-5.5"
 
 
 class TestListModels:
@@ -72,7 +72,7 @@ class TestListModels:
 
         assert len(models) >= 10  # Fallback has at least 10 models
         names = [m.name for m in models]
-        assert "anthropic/claude-sonnet-4-5" in names
+        assert "anthropic/claude-sonnet-5.5" in names
         assert "openai/gpt-4o" in names
 
     def test_list_models_parses_live_catalog(self, provider, monkeypatch):
@@ -372,7 +372,7 @@ class TestGetConfigurationHelp:
         help_text = provider.get_configuration_help()
         assert "OPENROUTER_API_KEY" in help_text
         assert "openrouter.ai/keys" in help_text
-        assert "anthropic/claude-sonnet-4-5" in help_text
+        assert "anthropic/claude-sonnet-5.5" in help_text
 
     def test_configuration_help_lists_models(self, provider):
         help_text = provider.get_configuration_help()

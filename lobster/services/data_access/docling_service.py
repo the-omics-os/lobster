@@ -1211,7 +1211,8 @@ class DoclingService:
 
     def _cache_path_for(self, source: str) -> Path:
         """Return cache file path for a source string."""
-        cache_key = hashlib.md5(source.encode()).hexdigest()
+        # A cache file name, not a security use; the digest is unchanged.
+        cache_key = hashlib.md5(source.encode(), usedforsecurity=False).hexdigest()
         return self.cache_dir / f"{cache_key}.json"
 
     def _normalize_publisher_url(self, url: str) -> str:

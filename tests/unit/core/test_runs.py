@@ -4,6 +4,7 @@ import threading
 
 import pytest
 
+from lobster.cli_internal.decision_screens import fallback_prompt
 from lobster.core.runs import (
     DecisionError,
     RunManager,
@@ -117,6 +118,111 @@ def test_cancel_paused_run_rejects_later_answer():
     with pytest.raises(DecisionError) as refused:
         manager.answer(decision_id, "x", source="human")
     assert refused.value.code == "rejected_cancelled"
+
+
+def ask1(version=1, problems=(), interrupt_id="i1"):
+    """An interrupt carrying a typed ``lobster.ask/1`` request, as ask_user
+    sends it: ``to_wire()`` plus the ``ask_id`` that keys a resurfacing."""
+    return {
+        "type": "interrupt",
+        "interrupt_id": interrupt_id,
+        "data": {
+            "schema": "lobster.ask/1",
+            "decision_id": "dec-call_1-0a1b2c3d",
+            "request_version": version,
+            "actions": ["submit", "defer", "cancel"],
+            "question": "How should QC run?",
+            "view": "default",
+            "fields": [
+                {
+                    "key": "method",
+                    "type": "choice",
+                    "question": "Which normalization?",
+                    "options": [
+                        {"id": "cpm", "label": "CPM"},
+                        {"id": "tmm", "label": "TMM"},
+                    ],
+                    "default": "tmm",
+                },
+                {
+                    "key": "max_mito",
+                    "type": "number",
+                    "question": "Highest mitochondrial share?",
+                    "min": 0,
+                    "max": 100,
+                    "unit": "%",
+                },
+            ],
+            "problems": [{"path": "answer.max_mito", "message": m} for m in problems],
+            "prefilled_from_answer": False,
+            "ask_id": "call_1",
+        },
+    }
+
+
+def test_a_typed_request_keeps_its_own_id_and_version():
+    client = FakeClient([ask1(version=3)], [COMPLETE])
+    manager = RunManager(client)
+    events = list(manager.start("qc").stream())
+    decision = next(e for e in events if e["type"] == "decision_required")
+    assert decision["decision_id"] == "dec-call_1-0a1b2c3d"
+    assert decision["request_version"] == 3
+    assert "ask_id" not in decision["data"]
+    summary = manager.decisions[decision["decision_id"]].summary()
+    assert summary["question"] == "How should QC run?"
+    (component,) = summary["components"]
+    assert component["component"] == "ask/1"
+    assert component["data"]["fields"][0]["key"] == "method"
+    assert component["fallback_prompt"] == fallback_prompt(decision["data"])
+    assert "Which normalization?" in component["fallback_prompt"]
+    manager.answer(
+        decision["decision_id"], "TMM, 20%", source="human", request_version=3
+    )
+    envelope = client.resumed_with[0]["i1"]["__lobster_decision__"]
+    assert envelope["decision_id"] == "dec-call_1-0a1b2c3d"
+    assert envelope["request_version"] == 3
+
+
+def test_a_typed_re_ask_takes_the_requests_version_and_refuses_the_old_one():
+    again = ask1(version=2, problems=["20 is above 15"], interrupt_id="i2")
+    client = FakeClient([ask1()], [again], [COMPLETE])
+    manager = RunManager(client)
+    events = list(manager.start("qc").stream())
+    decision_id = next(e for e in events if e["type"] == "decision_required")[
+        "decision_id"
+    ]
+    second = manager.answer(decision_id, "TMM, 20%", source="human")
+    events = list(second.stream())
+    resurfaced = next(e for e in events if e["type"] == "decision_required")
+    assert resurfaced["decision_id"] == decision_id
+    assert resurfaced["request_version"] == 2
+    prompt = manager.decisions[decision_id].summary()["components"][0]
+    assert "20 is above 15" in prompt["fallback_prompt"]
+    with pytest.raises(DecisionError) as stale:
+        manager.answer(decision_id, "TMM, 20%", source="human", request_version=1)
+    assert stale.value.code == "rejected_stale"
+    manager.answer(decision_id, "TMM, 10%", source="human", request_version=2)
+    assert list(client.resumed_with[1]) == ["i2"]
+
+
+def test_a_typed_request_that_does_not_parse_shows_its_question():
+    broken = ask1()
+    broken["data"]["fields"] = [{"key": "x", "type": "no-such-type"}]
+    manager = RunManager(FakeClient([broken]))
+    events = list(manager.start("qc").stream())
+    decision = next(e for e in events if e["type"] == "decision_required")
+    summary = manager.decisions[decision["decision_id"]].summary()
+    assert summary["components"][0]["fallback_prompt"] == "How should QC run?"
+
+
+def test_a_plain_payload_still_gets_a_minted_id():
+    manager = RunManager(FakeClient([INTERRUPT]))
+    events = list(manager.start("qc").stream())
+    decision = next(e for e in events if e["type"] == "decision_required")
+    assert decision["decision_id"].startswith("dec_")
+    assert decision["request_version"] == 1
+    summary = manager.decisions[decision["decision_id"]].summary()
+    assert summary["components"][0]["component"] == "confirm"
 
 
 def test_stream_that_stops_after_cancel_is_cancelled():

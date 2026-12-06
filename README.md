@@ -73,7 +73,7 @@ codex mcp add lobster -- lobster mcp --stdio
 
 # pi, plus short readable rows for Lobster's tools
 pi mcp add lobster --exposure direct -- lobster mcp --stdio
-pi install npm:@omicsos/pi-lobster
+pi install npm:@omics-os/pi-lobster
 ```
 In Claude Code you can install Lobster as a plugin instead, which also adds Lobster AI's skills: `claude plugin marketplace add the-omics-os/lobster`, then `claude plugin install lobster@omics-os`.
 

@@ -140,7 +140,7 @@ lobster validate-plugin ./lobster-domain/
 ```
 
 See [scaffold.md](scaffold.md). Static checks do not execute the scientific
-workflow. The skill's bundled validator script is superseded by the installed
+workflow. The skill's bundled `scripts/validate_plugin.py` runs this installed
 command. Use contract/scientific tests in addition to static validation.
 
 ## Sessions, Outputs and Figures

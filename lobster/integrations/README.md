@@ -6,7 +6,7 @@ Three hosts add the server with one command, run in your project folder:
 claude mcp add --transport stdio lobster -- lobster mcp --stdio   # Claude Code
 codex mcp add lobster -- lobster mcp --stdio                      # Codex
 pi mcp add lobster --exposure direct -- lobster mcp --stdio       # pi
-pi install npm:@omicsos/pi-lobster                                # pi: short rows for Lobster's tools
+pi install npm:@omics-os/pi-lobster                               # pi: short rows for Lobster's tools
 ```
 
 The files below are the full configurations, including the longer time limit
@@ -48,7 +48,7 @@ their own names (`directTools`, `toolPrefix: "none"`), so the model calls
 `lobster_run` rather than going through the `mcp` proxy tool; `timeout` is pi's
 built-in MCP limit in seconds and `requestTimeoutMs` the adapter's;
 `exposure: "direct"` declares the tools to the model in pi's built-in MCP. Each
-ignores the other's keys. With the `@omicsos/pi-lobster` package, pi shows each
+ignores the other's keys. With the `@omics-os/pi-lobster` package, pi shows each
 call as one short row.
 
 Desktop apps do not start from your shell and may not find `lobster` on PATH:

@@ -38,7 +38,7 @@ _PROBE = textwrap.dedent("""
         "attempts": attempts,
         "creations": creations,
         "pricing_models": len(settings.MODEL_PRICING),
-        "openrouter_priced": "anthropic/claude-sonnet-4-5" in settings.MODEL_PRICING,
+        "openrouter_priced": "anthropic/claude-sonnet-5.5" in settings.MODEL_PRICING,
     }))
     """)
 
@@ -71,8 +71,8 @@ def test_pricing_collection_does_not_call_live_catalog(monkeypatch):
 
     pricing = ProviderRegistry.get_all_models_with_pricing()
 
-    assert "anthropic/claude-sonnet-4-5" in pricing
-    assert pricing["anthropic/claude-sonnet-4-5"]["input_per_million"] == 3.0
+    assert "anthropic/claude-sonnet-5.5" in pricing
+    assert pricing["anthropic/claude-sonnet-5.5"]["input_per_million"] == 2.0
 
 
 def test_openrouter_static_models_is_network_free_and_priced(monkeypatch):
@@ -184,11 +184,11 @@ def test_live_merge_keeps_curated_prices():
     from lobster.config import settings as cfg
     from lobster.config.providers.base_provider import ModelInfo
 
-    before = dict(cfg.MODEL_PRICING["anthropic/claude-sonnet-4-5"])
+    before = dict(cfg.MODEL_PRICING["anthropic/claude-sonnet-5.5"])
     cfg.register_model_pricing(
         [
             ModelInfo(
-                name="anthropic/claude-sonnet-4-5",
+                name="anthropic/claude-sonnet-5.5",
                 display_name="x",
                 description="x",
                 provider="openrouter",
@@ -198,4 +198,4 @@ def test_live_merge_keeps_curated_prices():
             )
         ]
     )
-    assert cfg.MODEL_PRICING["anthropic/claude-sonnet-4-5"] == before
+    assert cfg.MODEL_PRICING["anthropic/claude-sonnet-5.5"] == before

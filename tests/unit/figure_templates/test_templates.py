@@ -3,7 +3,7 @@
 import copy
 import json
 import numbers
-import subprocess
+import subprocess  # nosec B404 # the test runs a child process
 import sys
 from importlib.util import find_spec
 
@@ -154,7 +154,9 @@ def test_template_fixture_purity_style_and_recipe(name, cells):
 
 def test_core_discovery_is_cheap_and_on_demand():
     code = "from lobster.figure_templates import list_templates; import sys; assert list_templates(); assert not {'numpy', 'pandas', 'plotly'} & sys.modules.keys()"
-    subprocess.run([sys.executable, "-c", code], check=True)
+    subprocess.run(
+        [sys.executable, "-c", code], check=True
+    )  # nosec B603 # fixed argv from the test, no shell
     assert {"generic.scatter", "generic.line", "generic.heatmap"} <= set(TEMPLATES)
     for item in list_templates():
         assert item["purpose"] and item["arguments"]

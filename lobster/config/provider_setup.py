@@ -57,8 +57,8 @@ def check_ollama_installation() -> Tuple[bool, Optional[str]]:
         )
         if result.returncode == 0:
             # Parse version from output (e.g., "ollama version 0.1.23")
-            version = result.stdout.strip().split()[-1] if result.stdout else None
-            return True, version
+            words = (result.stdout or "").split()
+            return True, words[-1] if words else None
         return False, None
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return False, None

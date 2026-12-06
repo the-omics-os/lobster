@@ -45,7 +45,8 @@ def test_go_language_package_runs_with_tui_suites(workflow):
     job = "go-tui-verify" if workflow == "ci-basic.yml" else "go-tui-validation"
     command = shlex.split(_step(document, job, "Run Go tests")["run"])
     assert command[:2] == ["go", "test"]
-    assert "./internal/i18n" in command
+    # Every package, so the i18n package and any new one run without a list to keep.
+    assert "./..." in command
 
 
 @pytest.mark.parametrize(
@@ -57,6 +58,11 @@ def test_go_language_package_runs_with_tui_suites(workflow):
         ("lobster-tui/internal/i18n/i18n.go", "true"),
         ("lobster/cli_internal/go_tui_launcher.py", "true"),
         ("lobster/ui/bridge/init_adapter.py", "true"),
+        ("lobster/services/interaction/view_sources.py", "true"),
+        ("lobster/tools/user_interaction.py", "true"),
+        ("lobster/cli_internal/decision_screens.py", "true"),
+        ("tests/integration/decision_components/conftest.py", "true"),
+        ("lobster/cli_internal/commands/heavy/chat_commands.py", "false"),
         ("README.md", "false"),
         ("", "false"),
     ],
@@ -88,3 +94,32 @@ def test_pr_go_filter_handles_catalog_only_and_unrelated_changes(
     )
     assert result.returncode == 0, result.stderr
     assert output.read_text().strip() == f"has_changes={expected}"
+
+
+def test_pr_tui_job_runs_the_decision_component_e2e_tests():
+    step = _step(
+        _workflow("pr-validation-basic.yml"),
+        "go-tui-validation",
+        "Decision components end to end (real binary on a pty)",
+    )
+    assert step["if"] == "steps.detect.outputs.has_changes == 'true'"
+    assert step["env"]["LOBSTER_TUI_BINARY"].endswith("/lobster-tui/lobster-tui")
+    pytest_cmd, check_cmd = (
+        shlex.split(line)
+        for line in step["run"].replace("\\\n", " ").strip().splitlines()
+    )
+    assert pytest_cmd[:4] == [
+        "python",
+        "-m",
+        "pytest",
+        "tests/integration/decision_components",
+    ]
+    # The tests skip themselves unless -m names e2e_tui.
+    assert pytest_cmd[4:6] == ["-m", "e2e_tui"]
+    assert "--junit-xml=e2e-tui-results.xml" in pytest_cmd
+    # Fails an all-skipped run.
+    assert check_cmd == [
+        "python",
+        "scripts/check_test_results.py",
+        "e2e-tui-results.xml",
+    ]

@@ -246,7 +246,8 @@ class NotebookExecutor:
         # Prepare parameters. An override the notebook does not define would be
         # injected and then never read, so refuse it instead of ignoring it.
         params = dict(parameters or {})
-        unknown = sorted(set(params) - self.notebook_parameters(notebook_path))
+        defined = self.notebook_parameters(notebook_path)
+        unknown = sorted(set(params) - defined)
         if unknown:
             return {
                 "status": "validation_failed",
@@ -258,6 +259,11 @@ class NotebookExecutor:
                 "warnings": validation.warnings,
             }
         params["input_data"] = str(input_data)
+        if "lobster_check_input" in defined:
+            # The notebook's own input check is for running it elsewhere: here the
+            # caller chose the input (replay checks it after the run; /pipeline
+            # run is for new data). A caller can still turn it on.
+            params.setdefault("lobster_check_input", False)
 
         # Output path
         if output_path is None:

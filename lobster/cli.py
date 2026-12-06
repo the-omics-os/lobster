@@ -328,6 +328,14 @@ app.command(
 app.add_typer(init_protocol_app)
 
 
+def _end_catalog_run() -> None:
+    """End the command's catalog run before Python's exit begins (see
+    ``end_run_before_shutdown``); only a command that used the catalog loaded it."""
+    factory = sys.modules.get("lobster.core.catalog.factory")
+    if factory is not None:
+        factory.end_run_before_shutdown()
+
+
 # App callback to show help when no subcommand is provided
 @app.callback(invoke_without_command=True)
 def default_callback(
@@ -347,6 +355,7 @@ def default_callback(
     Show friendly help guide when lobster is invoked without subcommands.
     Also checks for updates on every invocation.
     """
+    ctx.call_on_close(_end_catalog_run)
     # Handle --version flag (fast path - no heavy imports)
     if version:
         console.print(f"lobster version {__version__}")
@@ -917,6 +926,14 @@ def init(
     lamin: Optional[bool] = typer.Option(
         None, "--lamin/--no-lamin", help=h("Keep a LaminDB catalog (default: ask; No)")
     ),
+    typed_questions: Optional[bool] = typer.Option(
+        None,
+        "--typed-questions/--no-typed-questions",
+        help=h(
+            "Ask decisions with forms in the terminal (experimental; default: "
+            "ask; Yes); lobster mcp always keeps them"
+        ),
+    ),
 ):
     """
     Initialize Lobster AI configuration.
@@ -1077,7 +1094,7 @@ def _resolve_go_chat_binary(ui_mode: str) -> Optional[str]:
     from lobster.core.component_registry import get_install_command
 
     binary = find_tui_binary_fast()
-    if binary or ui_mode != "go" or os.name == "nt":
+    if binary or ui_mode != "go":
         return binary
     _raise_cli_error(
         f"Error: Go TUI binary not found. Install with: {get_install_command('lobster-ai-tui')}"
@@ -1135,7 +1152,7 @@ def _maybe_launch_go_chat_ui(
 
     binary = _resolve_go_chat_binary(ui_mode)
     if not binary:
-        if ui_mode == "auto" and os.name != "nt":
+        if ui_mode == "auto":
             import sys
 
             from lobster.core.component_registry import get_install_command
@@ -1229,7 +1246,7 @@ def chat(
         "--model",
         "-m",
         help=h(
-            "Model to use (e.g., claude-4-sonnet, llama3:70b-instruct, mixtral:8x7b). Overrides configuration."
+            "Model to use (e.g., claude-sonnet-5-5, gpt-6.2-sol, glm-5.3). Overrides configuration."
         ),
     ),
     no_intro: bool = typer.Option(
@@ -1706,6 +1723,38 @@ def config_models(
     from lobster.cli_internal.commands.light.config_commands import config_models_impl
 
     config_models_impl(workspace=workspace)
+
+
+@config_app.command(
+    name="typed-questions",
+    help=h(
+        "Show or set whether Lobster asks for decisions with forms in the "
+        "terminal (experimental); lobster mcp always keeps them."
+    ),
+)
+def config_typed_questions(
+    value: Optional[str] = typer.Argument(
+        None, help=h("on or off; leave it out to show the setting")
+    ),
+    global_config: bool = typer.Option(
+        False,
+        "--global",
+        "-g",
+        help=h("Set it for every workspace without its own setting"),
+    ),
+    workspace: Optional[str] = typer.Option(
+        None,
+        "--workspace",
+        "-w",
+        help=h("Workspace path (default: current directory)"),
+    ),
+):
+    """Show or set whether Lobster asks for decisions with forms in the terminal."""
+    from lobster.cli_internal.commands.light.config_commands import (
+        config_typed_questions_impl,
+    )
+
+    config_typed_questions_impl(value, global_config=global_config, workspace=workspace)
 
 
 @config_app.command(

@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 
 # Execute repository workflow fixtures with isolated tools and no host credentials.
@@ -313,6 +314,24 @@ def test_complete_suite_is_required_before_release():
         assert command in scripts
 
 
+def test_validation_refuses_a_version_below_pypi_newest(publisher):
+    # PyPI accepts a lower version than its newest, and pip then keeps users on the
+    # higher one (1.3.7 sorts below 1.3.601): stop before anything is built.
+    steps = validation(publisher)["steps"]
+    position = [s.get("id") for s in steps].index("version")
+    check = steps[position + 1]
+    assert check["env"] == {"VERSION": "${{ steps.version.outputs.version }}"}
+    assert check["run"].split() == [
+        "python",
+        "scripts/verify_release_artifacts.py",
+        "ordering",
+        '"$VERSION"',
+        "--index",
+        "pypi",
+    ]
+    assert "if" not in check and "continue-on-error" not in check
+
+
 def test_build_and_promotion_are_mutually_exclusive(publisher):
     document = workflow(publisher)
     key = "validate-version" if publisher == "publish-packages" else "validate"
@@ -535,6 +554,17 @@ def test_uv_validation_does_not_enable_an_unused_pip_cache(job_name):
     assert step(job, name="Set up uv")["uses"].startswith("astral-sh/setup-uv@")
 
 
+def test_pr_bandit_scans_only_files_the_pr_changes():
+    # Two dots would also list files main changed since the branch was cut,
+    # and Bandit would scan their old form from the PR head.
+    job = workflow("pr-validation-basic")["jobs"]["security-check"]
+    assert step(job, name="Checkout PR")["with"]["fetch-depth"] == "0"
+    scan = step(job, name="Scan changed Python files with Bandit")["run"]
+    base = "'origin/${{ github.event.pull_request.base.ref }}"
+    assert scan.count(base) == 1
+    assert base + "...HEAD'" in scan
+
+
 def test_verification_artifact_names_are_retry_safe():
     upload = step(
         SUITE["jobs"]["verify-installation"],
@@ -581,6 +611,8 @@ def test_single_release_owner_and_scoped_permissions():
                     "testpypi-" in job["environment"]["name"]
                     and "'pypi-" in job["environment"]["name"]
                 )
+            elif key == "mcp-registry":
+                assert job["permissions"] == {"contents": "read", "id-token": "write"}
             elif key != "github-release":
                 assert not any(
                     value == "write" for value in job.get("permissions", {}).values()
@@ -592,7 +624,13 @@ def test_single_release_owner_and_scoped_permissions():
             assert "release" not in action.get("uses", "").lower()
     assert {
         row["platform"] for row in TUI["jobs"]["build"]["strategy"]["matrix"]["include"]
-    } == {"linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64"}
+    } == {
+        "linux-amd64",
+        "linux-arm64",
+        "darwin-amd64",
+        "darwin-arm64",
+        "windows-amd64",
+    }
 
 
 @pytest.mark.parametrize(
@@ -608,7 +646,7 @@ def test_waiter_requires_inventory_and_successful_tui_run(
     job = SUITE["jobs"]["wait-for-tui"]
     assert 0 < int(job["timeout-minutes"]) <= 20
     result = shell.run(
-        step(job, name="Require all four TUI wheels")["run"],
+        step(job, name="Require every TUI wheel")["run"],
         config={
             "waiter": True,
             "inventory_status": inventory_status,
@@ -631,6 +669,7 @@ def test_summary_reports_actual_outcomes(shell, is_test, result):
     outcomes = {name: {"result": "success"} for name in job["needs"]}
     if is_test:
         outcomes["github-release"]["result"] = "skipped"
+        outcomes["mcp-registry"]["result"] = "skipped"
     outcomes["verify-installation"]["result"] = result
     completed = shell.run(
         step(job, name="Generate truthful release summary")["run"],
@@ -659,6 +698,61 @@ def test_summary_rejects_any_skipped_production_dependency(shell, job_name):
     assert f"| {job_name} | skipped |" in shell.summary.read_text()
 
 
+def test_mcp_registry_publication_follows_the_production_tag():
+    jobs = SUITE["jobs"]
+    job = jobs["mcp-registry"]
+    assert set(job["needs"]) == {"validate-version", "verify-installation"}
+    assert job["if"] == "needs.validate-version.outputs.is_test == 'false'"
+    assert job["permissions"] == {"contents": "read", "id-token": "write"}
+    assert job["env"]["VERSION"] == "${{ needs.validate-version.outputs.version }}"
+    assert re.fullmatch(r"v\d+\.\d+\.\d+", job["env"]["MCP_PUBLISHER_VERSION"])
+    assert re.fullmatch(r"[0-9a-f]{64}", job["env"]["MCP_PUBLISHER_SHA256"])
+    assert 'mcp-entry "$VERSION" --index pypi' in step(job, id="entry")["run"]
+    # Registry versions are immutable: only a version it does not hold is published.
+    absent = "steps.entry.outputs.state == 'absent'"
+    cosign = step(job, name="Install cosign")
+    assert re.fullmatch(r"sigstore/cosign-installer@[0-9a-f]{40}", cosign["uses"])
+    download = step(job, name="Download and verify mcp-publisher")
+    publish = step(job, name="Publish server.json")
+    assert cosign["if"] == download["if"] == publish["if"] == absent
+    script = download["run"]
+    assert "releases/latest" not in script
+    assert "sha256sum --check --strict" in script
+    assert "cosign verify-blob" in script
+    assert "release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" in script
+    assert "https://token.actions.githubusercontent.com" in script
+    assert publish["run"].split() == [
+        "./mcp-publisher",
+        "login",
+        "github-oidc",
+        "./mcp-publisher",
+        "publish",
+    ]
+    latest = step(job, name="Require the registry's latest version to be this release")
+    assert "if" not in latest and 'mcp-latest "$VERSION"' in latest["run"]
+    # A failed registry entry shows in the summary; it never holds back the release.
+    assert "mcp-registry" in jobs["summary"]["needs"]
+    assert "mcp-registry" not in jobs["github-release"]["needs"]
+    publishers = [
+        path.name
+        for path in WORKFLOWS.glob("*.yml")
+        if "mcp-publisher" in path.read_text(encoding="utf-8")
+    ]
+    assert publishers == ["publish-packages.yml"]
+
+
+def test_published_versions_are_compared_daily_on_the_public_repository():
+    document = workflow("version-drift")
+    assert set(document["on"]) == {"schedule", "workflow_dispatch"}
+    assert document["permissions"] == {"contents": "read"}
+    (job,) = document["jobs"].values()
+    # The private workshop shares the files; only the public repository is checked.
+    assert job["if"] == "github.repository == 'the-omics-os/lobster'"
+    assert "permissions" not in job
+    runs = [s["run"] for s in job["steps"] if "run" in s]
+    assert runs == ["python scripts/verify_release_artifacts.py drift --index pypi"]
+
+
 def test_publish_workflows_never_allow_a_tester_label():
     # A labelled (1.2.3+c<sha8>) build is for testers only: the publisher workflows must call the
     # verifier without the tester flag and must not mention the label form.
@@ -667,3 +761,25 @@ def test_publish_workflows_never_allow_a_tester_label():
         if "verify_release_artifacts" in text:
             assert "--tester-build" not in text, path.name
             assert "tester_label" not in text, path.name
+
+
+def test_testing_ci_runs_the_protocol_and_equivalence_suites():
+    document = workflow("ci-testing")
+    job = document["jobs"]["protocol-tests"]
+    assert job["if"] == "${{ !cancelled() }}"
+    assert "needs" not in job and "continue-on-error" not in job
+    run = step(job, name="Run protocol and equivalence tests")
+    assert run["env"]["PYTHONPATH"] == "${{ github.workspace }}"
+    command = " ".join(run["run"].replace("\\\n", " ").split())
+    assert "python -m pytest tests/protocol tests/equivalence" in command
+    assert '-m "not slow and not real_api"' in command
+    assert "--deselect" not in command and "--ignore" not in command
+    assert (
+        "scripts/check_test_results.py --require-no-skips results-protocol.xml"
+        in command
+    )
+    summary = document["jobs"]["test-summary"]
+    assert "protocol-tests" in summary["needs"]
+    check = step(summary, name="Check job results")["run"]
+    assert 'PROTOCOL_RESULT="${{ needs.protocol-tests.result }}"' in check
+    assert '[ "$PROTOCOL_RESULT" != "success" ]' in check

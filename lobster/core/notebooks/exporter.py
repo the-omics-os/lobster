@@ -9,7 +9,9 @@ generate code without manual mapping registries, achieving 95%+ executable noteb
 """
 
 import ast
+import csv
 import hashlib
+import io
 import json
 import logging
 import re
@@ -55,6 +57,25 @@ MIGRATED_RECORD_LINE = (
 
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")
+# A step parameter that names a random state: random_state, seed, random_seed,
+# subsample_seed and the like.
+_RANDOM_STATE_PARAMETER = re.compile(r"(?:^|[_.])(?:random_state|seed)$")
+
+
+def _random_state_value(value: Any) -> Any:
+    """A seed as recorded: None, a bool or a number (a numpy scalar as a number),
+    text only if it is an integer; else ``"<type name>"``. A generator object's
+    text does not hold its state, and other text can be a private path."""
+    try:
+        if getattr(value, "ndim", None) == 0 and hasattr(value, "item"):
+            value = value.item()  # a numpy scalar
+        if value is None or isinstance(value, (bool, int, float)):
+            return value
+        if isinstance(value, str) and re.fullmatch(r"[+-]?\d+", value.strip()):
+            return value
+    except Exception as e:  # named by its type
+        logger.debug(f"Random state not read: {type(e).__name__}")
+    return f"<{type(value).__name__}>"
 
 
 def _installed_commit() -> str:
@@ -73,6 +94,72 @@ def _installed_commit() -> str:
     if isinstance(commit, str) and _COMMIT.fullmatch(commit):
         return commit[:8]
     return "unavailable"
+
+
+def _installed_release() -> Dict[str, Any]:
+    """Which lobster-ai is installed: version, kind of install, and for a wheel a
+    SHA-256 of the files its RECORD lists.
+
+    Only a wheel's: the files of a git, folder or editable install can change after
+    it. ``kind``: "wheel" (installed from an index, or a ``.whl`` file or URL),
+    "archive" (a source archive), the version control system ("git", ...),
+    "editable", "directory", else "unknown". Never raises: an export must not fail
+    on this.
+    """
+    release: Dict[str, Any] = {
+        "distribution": "lobster-ai",
+        "version": "unavailable",
+        "kind": "unavailable",
+        "record_sha256": None,
+    }
+    try:
+        dist = metadata.distribution("lobster-ai")
+        release["version"] = dist.version
+        text = dist.read_text("direct_url.json")
+        direct = None if text is None else json.loads(text)
+        record = dist.read_text("RECORD")
+    except Exception as e:
+        logger.debug(f"lobster-ai install not read: {e}")
+        return release
+    archive = isinstance(direct, dict) and isinstance(direct.get("archive_info"), dict)
+    vcs = direct.get("vcs_info") if isinstance(direct, dict) else None
+    if direct is None:
+        # from an index, if an installer recorded it (a legacy install has no RECORD)
+        release["kind"] = "unknown" if record is None else "wheel"
+    elif archive:
+        url = direct.get("url")
+        wheel = isinstance(url, str) and url.split("?")[0].endswith(".whl")
+        release["kind"] = "wheel" if wheel else "archive"
+    elif isinstance(vcs, dict):
+        name = vcs.get("vcs")
+        release["kind"] = name if name in ("git", "hg", "svn", "bzr") else "vcs"
+    elif isinstance(direct, dict) and isinstance(direct.get("dir_info"), dict):
+        editable = direct["dir_info"].get("editable") is True
+        release["kind"] = "editable" if editable else "directory"
+    else:
+        release["kind"] = "unknown"
+    if release["kind"] == "wheel":
+        release["record_sha256"] = (
+            "unavailable" if record is None else _record_files_sha256(record)
+        )
+    return release
+
+
+def _record_files_sha256(record: str) -> str:
+    """SHA-256 of a RECORD's rows for the package's own files: ``path,hash`` for
+    each row with a hash, sorted, one per line. Rows the installer writes (the
+    ``.dist-info`` folder, scripts outside site-packages, compiled files without a
+    hash) are left out, so the same wheel gives the same hash whichever installer
+    or Python installed it."""
+    rows = []
+    for row in csv.reader(io.StringIO(record)):
+        if len(row) < 2 or not row[1]:
+            continue
+        path = row[0]
+        if path.startswith("../") or path.split("/")[0].endswith(".dist-info"):
+            continue
+        rows.append(f"{path},{row[1]}")
+    return hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
 
 
 def _inside(path: Path, folder: Path) -> bool:
@@ -405,6 +492,24 @@ OUTDATED_STEPS_KEY = "outdated_steps"
 # {"step": <step number>, "tool": <step label>}; the code cell of each carries
 # the same entry under this key (under "lobster"). Replay refuses either.
 NOT_REPLAYED_STEPS_KEY = "not_replayed_steps"
+# Cell metadata (under "lobster") on the markdown cell a replay export puts where
+# a recorded step it leaves out ran: {"activity": <position among the recorded
+# activities>, "type": <fixed label>, "reason": <one of SKIPPED_STEP_REASONS>}.
+# Informational: the step was never in the replay, so replay does not refuse it.
+SKIPPED_STEP_KEY = "skipped_step"
+SKIPPED_STEP_REASONS = {
+    "marked_not_replayable": "its record marks it as not replayable",
+    "no_code_recorded": "no code was recorded for it",
+    "unreadable_record": "its record could not be read",
+    "uses_attempt_figure_helpers": "it uses figure helpers that exist only in a session",
+    "excluded": "its record excludes it from replay",
+    "not_the_rendered_load": "the notebook renders only the load it starts from",
+}
+# Cell metadata (under "lobster") on the cell that checks the notebook's input
+# against the files the session loaded; the error it raises starts with this.
+INPUT_CHECK_KEY = "input_check"
+INPUT_CHECK_ERROR = "input_data is not a file the session loaded"
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 UNRECORDED_INPUT_NOTE = (
     "*Input not recorded: this step runs on the result of the cells above.*"
 )
@@ -506,6 +611,51 @@ class NotebookExporter:
             "(it may use paths of the machine it ran on)"
         ).format(source=self._source_words(origin))
         return new_markdown_cell(f"**{label}**\n\n{fence}python\n{code}\n{fence}\n")
+
+    @classmethod
+    def _skipped_cell(
+        cls, activity: Dict[str, Any], position: int, reason: Optional[str] = None
+    ) -> NotebookNode:
+        """Where a recorded step a replay leaves out ran: what it was and why it is
+        not replayed; for manual review. The step's label (``_step_label``) and a
+        fixed reason, never other metadata."""
+        reason = reason or cls._skip_reason(activity)
+        label = cls._step_label(activity)
+        text = h(
+            "Not replayed, for manual review: `{tool}` (recorded activity "
+            "{position}) ran here; {reason}. Check its effect before relying on the "
+            "cells below."
+        ).format(tool=label, position=position, reason=h(SKIPPED_STEP_REASONS[reason]))
+        cell = new_markdown_cell(f"**{text}**\n")
+        cell.metadata["lobster"] = {
+            SKIPPED_STEP_KEY: {"activity": position, "type": label, "reason": reason}
+        }
+        return cell
+
+    @classmethod
+    def _skip_reason(cls, activity: Dict[str, Any]) -> str:
+        """Why a step its record keeps out of a replay is left out."""
+        ir = activity.get("ir")
+        if ir is None:
+            return "no_code_recorded"
+        if not cls._ir_readable(ir):
+            return "unreadable_record"
+        if "replay_excluded" in cls._ir_context(activity):
+            known = cls._ir_context(activity).get("replay_excluded")
+            if isinstance(known, str) and known in cls._EXCLUSION_REASONS:
+                return known
+            return "excluded"
+        return "marked_not_replayable"
+
+    @staticmethod
+    def _ir_readable(ir: Any) -> bool:
+        if isinstance(ir, AnalysisStep):
+            return True
+        try:
+            AnalysisStep.from_dict(ir)
+        except Exception:
+            return False
+        return True
 
     @staticmethod
     def _outdated_cell(tool: str, step: int) -> NotebookNode:
@@ -709,10 +859,15 @@ class NotebookExporter:
 
         # Initialize ML bindings once per run, on mutually exclusive input paths.
         # Self-loading roots supply their own load but still need a run boundary.
+        self._loader_activity = None
         if self._has_download_activity(exportable_pairs):
             notebook.cells.append(self._create_ml_run_reset_cell())
         else:
+            check = self._create_input_check_cell()
+            if check is not None:
+                notebook.cells.append(check)
             notebook.cells.append(self._create_data_loading_cell())
+        loader_index = len(notebook.cells) - 1
 
         # Convert exportable (activity, IR) pairs to code cells
         # This iterates over ONLY exportable IRs, not all activities
@@ -731,6 +886,28 @@ class NotebookExporter:
             and isinstance(ir.parameters.get("code"), str)  # else rendered as recorded
         }
         step_activities = [activity for _, activity, _ in steps]
+        # A replay marks each recorded step it leaves out where it ran: before the
+        # next step it keeps, else after the last.
+        skipped_before: Dict[int, List[NotebookNode]] = {}
+        skipped_after: List[NotebookNode] = []
+        if filter_strategy == "replay":
+            step_ids = {id(activity) for activity in step_activities}
+            for position, activity in enumerate(activities, start=1):
+                if id(activity) in step_ids:
+                    skipped_before[id(activity)] = skipped_after
+                    skipped_after = []
+                elif activity is self._loader_activity:
+                    # the loading cell renders it: steps before it, before that cell
+                    notebook.cells[loader_index:loader_index] = skipped_after
+                    skipped_after = []
+                elif id(activity) not in exportable_activity_ids:
+                    skipped_after.append(self._skipped_cell(activity, position))
+                elif activity.get("type", "") == "load_dataset":
+                    # the notebook loads one input: a later load, or any load in
+                    # a notebook that starts from a download, is not in it
+                    skipped_after.append(
+                        self._skipped_cell(activity, position, "not_the_rendered_load")
+                    )
         keep, rebind, save_at, read_plans, keep_vars = self._lineage(
             step_activities,
             list(saves),
@@ -774,6 +951,7 @@ class NotebookExporter:
 
         after(-1)
         for position, (idx, activity, ir) in enumerate(steps):
+            notebook.cells.extend(skipped_before.get(id(activity), []))
             # Add documentation cell
             doc_cell = self._create_doc_cell(activity, idx)
             if (keep or rebind) and self._reads_data_unnamed(activity, ir):
@@ -833,6 +1011,7 @@ class NotebookExporter:
             notebook.cells.append(code_cell)
 
             after(position)
+        notebook.cells.extend(skipped_after)
 
         # The closing save cell, unless its modality was written where it was
         # made. A save the steps never made stays unwritten unless it is this
@@ -1170,7 +1349,8 @@ class NotebookExporter:
         if mode == "replay":
             mode_text = (
                 "`replay`: the recorded steps marked replayable; "
-                "steps that cannot be replayed are listed below"
+                "steps that cannot be replayed are marked where they ran "
+                "and listed below"
             )
         else:
             mode_text = (
@@ -1278,9 +1458,9 @@ code recorded for it.
 
         The record is informational. Nothing in the notebook checks it when the
         notebook runs, the provenance hash covers only the session ID, the
-        provenance namespace and the activity/entity counts, and the record is
-        not tamper evidence or proof of regulatory compliance. The wording must
-        say so.
+        provenance namespace and the activity/entity counts (the step-records
+        hash covers the steps' content), and the record is not tamper evidence or
+        proof of regulatory compliance. The wording must say so.
 
         Returns:
             Markdown cell with the export record
@@ -1290,6 +1470,8 @@ code recorded for it.
             "data_integrity_manifest": {
                 "generated_at": datetime.now().isoformat(),
                 "provenance": self._get_provenance_hash(session_identity),
+                "step_records": self._get_step_records_hash(),
+                "random_states": self._get_random_states(),
                 "input_files": input_files,
                 "input_file_paths": self._get_input_file_paths(),
                 "input_roles": self._get_input_roles(input_files),
@@ -1324,11 +1506,15 @@ Recorded when this notebook was exported, for your own checks.
 **What is recorded**
 - `input_files`: SHA-256 of each modality's saved `.h5ad` file at export time: the file Lobster last saved it to, else `data/<name>.h5ad`, else its auto-save `data/<name>_autosave.h5ad`, else `data/<name>_raw.h5ad`, else `<name>.h5ad` in the workspace folder. `input_file_paths` names the file that was hashed, relative to the workspace. `not_saved`: the session never saved that modality; `file_not_found`: it saved it and the file is gone.
 - `input_roles`: `loaded` lists the name, SHA-256 and size of each file a modality was loaded from, read when it was loaded (no path); `saved` repeats `input_files`.
-- `provenance.sha256`: SHA-256 of the session ID (`null` when the client session identity was unavailable or ambiguous at export time), the provenance namespace and the activity and entity counts only. It does not cover the content of the provenance record.
+- `provenance.sha256`: SHA-256 of the session ID (`null` when the client session identity was unavailable or ambiguous at export time), the provenance namespace and the activity and entity counts only.
+- `step_records.sha256`: SHA-256 of every recorded step (activity) of the session, in order, each as the session's `provenance.jsonl` stores it, as JSON with sorted keys, so a changed step record gives a different hash and a reopened session the same one. Values stored as text (such as large arrays) count as their text. `activities` is how many it covers.
+- `random_states`: each random state (a `random_state` or seed parameter, also one level into a parameter that holds a dict) a step's record declares, by the step's position among the recorded activities. A value that is not a number is named by its type only, such as `<RandomState>`. A step that passes none and relies on its library's default (for example scanpy's UMAP and Leiden, default 0) has no entry.
 {MIGRATED_RECORD_LINE if origin is not None else ""}- `system`: Lobster and Python versions, the platform, and the short Git commit of the directory the export ran in (if any), as plain text.
+- `system.lobster_install`: the installed `lobster-ai` release: its version, how it was installed (`wheel`, `archive`, `git`, `editable`, `directory`, ...), and for a wheel `record_sha256`: the SHA-256 of the package files its `RECORD` lists, as sorted `path,hash` rows without the installer's own rows, so the same wheel gives the same value whichever installer or Python installed it. It does not detect a file edited after installing. `null` for other installs, whose files can change after installing.
+- In the notebook's metadata, `lobster.installed_distributions` names every installed distribution and its version, private plugins and local builds included: remove it before sharing if those names are private.
 
 **Limits**
-- Nothing in this notebook checks these hashes when it runs, so changed input files are not detected automatically. Compare the hashes yourself if you need to.
+- When the notebook starts by loading `input_data` and the session loaded a file, the cell after the parameters stops the notebook unless `input_data` has the SHA-256 of a file the session loaded (`input_roles.loaded`), any of them. Set `lobster_check_input` to `False` to run on another file; Lobster's own runner does so unless told otherwise (`lobster replay` checks the input itself after the run). A notebook that starts with a download or a step that reads its own file has no such check. Nothing checks `input_files` when the notebook runs: compare those hashes yourself if you need to.
 - This record is not tamper evidence and not proof of regulatory compliance.
 - It does not show that running this notebook reproduces the original session.
 
@@ -1367,6 +1553,64 @@ Recorded when this notebook was exported, for your own checks.
                 "namespace": namespace,
                 "sha256": "unavailable",
             }
+
+    def _get_step_records_hash(self) -> Dict[str, Any]:
+        """SHA-256 over the content of every step record, in order.
+
+        Each record as ``provenance.jsonl`` stores it (a value JSON cannot hold, as
+        its text), then all as compact JSON with sorted keys: the same session
+        gives the same hash live and after it is reopened. Values stored as text
+        are hashed as their text, so two values with the same text hash alike.
+        Not tamper evidence: whoever can change a record can recompute this.
+        "unavailable" if a record cannot be written out; never raises.
+        """
+        activities = list(self.provenance.activities)
+
+        def as_stored(value: Any) -> Any:
+            # a reopened session holds each IR as an AnalysisStep, stored as a dict
+            return value.to_dict() if isinstance(value, AnalysisStep) else str(value)
+
+        try:
+            stored = [json.loads(json.dumps(a, default=as_stored)) for a in activities]
+            text = json.dumps(stored, sort_keys=True, separators=(",", ":"))
+            digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        except Exception as e:
+            logger.warning(f"Failed to hash the step records: {e}")
+            digest = "unavailable"
+        return {"sha256": digest, "activities": len(activities)}
+
+    def _get_random_states(self) -> List[Dict[str, Any]]:
+        """Each random state a step's record declares, in step order.
+
+        From the parameters of each activity's IR (else of the activity itself)
+        whose name is ``random_state`` or ``seed`` or ends in ``_random_state`` or
+        ``_seed``, at the top level and one level into a dict-valued parameter
+        (as ``outer.inner``). A library default the step never passes is not in
+        its record, so not here.
+        """
+        found: List[Dict[str, Any]] = []
+        for position, activity in enumerate(self.provenance.activities, start=1):
+            parameters = self._ir_field(activity, "parameters")
+            if not isinstance(parameters, dict):
+                parameters = activity.get("parameters")
+            if not isinstance(parameters, dict):
+                continue
+            named = list(parameters.items())
+            for outer, inner in list(named):
+                if isinstance(outer, str) and isinstance(inner, dict):
+                    named += [(f"{outer}.{k}", v) for k, v in inner.items()]
+            for name, value in named:
+                if not (isinstance(name, str) and _RANDOM_STATE_PARAMETER.search(name)):
+                    continue
+                found.append(
+                    {
+                        "activity": position,
+                        "type": self._step_label(activity),
+                        "parameter": name,
+                        "value": _random_state_value(value),
+                    }
+                )
+        return found
 
     def _get_input_roles(self, saved: Dict[str, str]) -> Dict[str, Any]:
         """Which files the session loaded and which it saved, for a later check.
@@ -1525,6 +1769,7 @@ Recorded when this notebook was exported, for your own checks.
             "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
             "platform": sys.platform,
             "git_commit": _installed_commit(),
+            "lobster_install": _installed_release(),
         }
         return system_info
 
@@ -1640,6 +1885,12 @@ Recorded when this notebook was exported, for your own checks.
                 if ok:
                     offered.setdefault(param_name, literal)
 
+        if "lobster_check_input" in read_names:
+            code += (
+                "lobster_check_input = True  # Stop unless input_data is a file the session "
+                "loaded (by SHA-256)\n"
+            )
+
         if offered:
             code += "\n# Analysis parameters read by the code below\n"
             for param_name, literal in sorted(offered.items()):
@@ -1650,6 +1901,52 @@ Recorded when this notebook was exported, for your own checks.
 
         logger.debug(f"Generated parameters cell with {len(offered)} IR parameters")
 
+        return cell
+
+    def _create_input_check_cell(self) -> Optional[NotebookNode]:
+        """The cell that stops the notebook unless ``input_data`` is a file the
+        session loaded, by SHA-256; None when the record names no loaded file
+        (a download, an object handed over in memory, a migrated session).
+
+        ``lobster_check_input = False`` turns it off, as Lobster's own runner does
+        unless told otherwise (``lobster replay`` checks the input itself after the
+        run and refuses a wrong one).
+        """
+        try:
+            loaded = self._get_input_roles({})["loaded"]
+        except Exception:
+            loaded = []
+        hashes = sorted(
+            {
+                entry["sha256"]
+                for entry in loaded
+                if isinstance(entry.get("sha256"), str)
+                and _SHA256_HEX.fullmatch(entry["sha256"])
+            }
+        )
+        if not hashes:
+            return None
+        cell = new_code_cell(
+            "# Input check: stop unless input_data is a file the session loaded.\n"
+            "# Its SHA-256 must be one in the export record (input_roles.loaded).\n"
+            "# Set lobster_check_input = False to run on another file.\n"
+            "if lobster_check_input:\n"
+            "    import hashlib as _lobster_hashlib\n"
+            "\n"
+            f"    _lobster_loaded = {hashes!r}\n"
+            "    _lobster_digest = _lobster_hashlib.sha256()\n"
+            "    with open(input_data, 'rb') as _lobster_file:\n"
+            "        for _lobster_block in iter(lambda: _lobster_file.read(1 << 20), b''):\n"
+            "            _lobster_digest.update(_lobster_block)\n"
+            "    if _lobster_digest.hexdigest() not in _lobster_loaded:\n"
+            "        raise RuntimeError(\n"
+            f"            {INPUT_CHECK_ERROR!r} + ' (SHA-256 '\n"
+            "            + _lobster_digest.hexdigest()\n"
+            "            + '). Pass the file the session loaded, or set lobster_check_input = False.'\n"
+            "        )\n"
+            "    print('Input checked: input_data is a file the session loaded (SHA-256).')\n"
+        )
+        cell.metadata["lobster"] = {INPUT_CHECK_KEY: True}
         return cell
 
     def _create_ml_run_reset_cell(self) -> NotebookNode:
@@ -1691,6 +1988,7 @@ Recorded when this notebook was exported, for your own checks.
                     # any analysis step: the stock loader would not be this load.
                     code = self._ir_to_code_cell(ir, validate=False).source
                     logger.debug("Using IR for data loading cell")
+                    self._loader_activity = activity
                     return new_code_cell(code + ml_reset)
 
         # Fallback to hardcoded cell if no IR found
@@ -2403,6 +2701,7 @@ IR coverage alone does not show that running it gives the same results.
             "created_at": datetime.now().isoformat(),
             "lobster_version": self._get_lobster_version(),
             "dependencies": self._snapshot_dependencies(),
+            "installed_distributions": self._installed_distributions(),
             "source_provenance_summary": {
                 "n_activities": len(self.provenance.activities),
                 "n_entities": len(self.provenance.entities),
@@ -2418,30 +2717,47 @@ IR coverage alone does not show that running it gives the same results.
         }
 
     def _snapshot_dependencies(self) -> Dict[str, str]:
-        """
-        Snapshot current package versions.
-
-        Returns:
-            Dictionary of package versions
-        """
+        """The versions of the core analysis packages installed, then Python."""
         versions = {}
-
-        # Core bioinformatics packages
-        packages = ["scanpy", "anndata", "pandas", "numpy", "scipy", "scikit-learn"]
-
-        for package in packages:
+        for package in [
+            "scanpy",
+            "anndata",
+            "pandas",
+            "numpy",
+            "scipy",
+            "scikit-learn",
+        ]:
             try:
-                module = __import__(package)
-                versions[package] = getattr(module, "__version__", "unknown")
-            except ImportError:
-                pass
-
-        # Add Python version
+                versions[package] = metadata.version(package)
+            except Exception as e:  # not installed
+                logger.debug(f"{package} version not read: {e}")
         versions["python"] = (
             f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
         )
-
         return versions
+
+    @staticmethod
+    def _installed_distributions() -> Dict[str, str]:
+        """Every installed distribution by normalized name and version, sorted.
+
+        Where a name is installed twice, the first on the path (the one imported).
+        A distribution whose metadata cannot be read is left out, and a failure
+        while listing them keeps those listed so far. A record of what was
+        installed, not a lock file: nothing installs from it.
+        """
+        found: Dict[str, str] = {}
+        try:
+            for dist in metadata.distributions():
+                try:
+                    name, version = dist.metadata["Name"], dist.version
+                except Exception as e:  # left out of the list
+                    logger.debug(f"Installed distribution not read: {e}")
+                    continue
+                if isinstance(name, str) and name:
+                    found.setdefault(re.sub(r"[-_.]+", "-", name).lower(), str(version))
+        except Exception as e:
+            logger.debug(f"Installed distributions not all listed: {e}")
+        return dict(sorted(found.items()))
 
     def _get_lobster_version(self) -> str:
         """Get Lobster version."""

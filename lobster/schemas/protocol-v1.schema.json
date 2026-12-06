@@ -37,6 +37,7 @@
         "completion_response",
         "component_render",
         "component_set_data",
+        "component_close",
         "run_state",
         "input",
         "form_response",
@@ -452,6 +453,11 @@
       "type": "component_set_data",
       "direction": "engine_to_ui",
       "emitted_by": "none (declared in Go, reserved)"
+    },
+    {
+      "type": "component_close",
+      "direction": "engine_to_ui",
+      "emitted_by": "engine, to the Go TUI only: closes a question screen the engine stopped waiting for"
     },
     {
       "type": "run_state",

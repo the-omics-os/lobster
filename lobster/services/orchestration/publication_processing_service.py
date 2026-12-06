@@ -1812,6 +1812,18 @@ class PublicationProcessingService:
         finally:
             executor.shutdown(wait=True, cancel_futures=True)
 
+        return self._parallel_result(results, start_time)
+
+    def _provider_log_context(self):
+        if self._suppress_provider_logs:
+            return _suppress_logs(logging.WARNING)
+        return nullcontext()
+
+    @staticmethod
+    def _parallel_result(
+        results: List[EntryProcessingResult], start_time: float
+    ) -> "ParallelProcessingResult":
+        """Aggregate a parallel run's entry results."""
         total_time = time.time() - start_time
         # Count by actual PublicationStatus values
         successful = sum(
@@ -1820,10 +1832,11 @@ class PublicationProcessingService:
             if r.status in ("metadata_enriched", "handoff_ready", "completed")
         )
         failed = sum(1 for r in results if r.status in ("failed", "error"))
+        entries_per_minute = len(results) / total_time * 60 if total_time > 0 else 0
 
         logger.debug(
             f"Parallel processing complete: {successful}/{len(results)} successful "
-            f"in {total_time:.1f}s ({len(results) / total_time * 60:.1f} entries/min)"
+            f"in {total_time:.1f}s ({entries_per_minute:.1f} entries/min)"
         )
 
         return ParallelProcessingResult(
@@ -1832,13 +1845,8 @@ class PublicationProcessingService:
             successful=successful,
             failed=failed,
             total_time=total_time,
-            entries_per_minute=len(results) / total_time * 60 if total_time > 0 else 0,
+            entries_per_minute=entries_per_minute,
         )
-
-    def _provider_log_context(self):
-        if self._suppress_provider_logs:
-            return _suppress_logs(logging.WARNING)
-        return nullcontext()
 
     def _process_parallel_with_progress(
         self,
@@ -1970,28 +1978,7 @@ class PublicationProcessingService:
                 finally:
                     executor.shutdown(wait=True, cancel_futures=True)
 
-        total_time = time.time() - start_time
-        # Count by actual PublicationStatus values
-        successful = sum(
-            1
-            for r in results
-            if r.status in ("metadata_enriched", "handoff_ready", "completed")
-        )
-        failed = sum(1 for r in results if r.status in ("failed", "error"))
-
-        logger.debug(
-            f"Parallel processing complete: {successful}/{len(results)} successful "
-            f"in {total_time:.1f}s ({len(results) / total_time * 60:.1f} entries/min)"
-        )
-
-        return ParallelProcessingResult(
-            entry_results=results,
-            total_entries=len(results),
-            successful=successful,
-            failed=failed,
-            total_time=total_time,
-            entries_per_minute=len(results) / total_time * 60 if total_time > 0 else 0,
-        )
+        return self._parallel_result(results, start_time)
 
 
 ENTRY_ID_REFUSED = (

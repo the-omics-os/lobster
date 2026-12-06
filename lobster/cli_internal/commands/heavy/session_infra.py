@@ -763,6 +763,7 @@ def _create_local_agent_client(
     provider_override: Optional[str],
     model_override: Optional[str],
     interactive: bool = True,
+    typed_questions: Optional[bool] = None,
 ) -> "AgentClient":
     from lobster.core.client import AgentClient
 
@@ -775,6 +776,7 @@ def _create_local_agent_client(
         provider_override=provider_override,
         model_override=model_override,
         interactive=interactive,
+        typed_questions=typed_questions,
     )
 
 
@@ -789,6 +791,7 @@ def init_client_or_raise_startup_diagnostic(
     session_id: Optional[str] = None,
     interactive: bool = True,
     credentials_from: Optional[Path] = None,
+    typed_questions: Optional[bool] = None,
 ) -> "AgentClient":
     """Initialize the local client, raising structured diagnostics."""
     from lobster.core.config_resolver import ConfigurationError
@@ -867,6 +870,7 @@ def init_client_or_raise_startup_diagnostic(
             provider_override=provider_override,
             model_override=model_override,
             interactive=interactive,
+            typed_questions=typed_questions,
         )
     except (ImportError, ValueError, ConfigurationError) as exc:
         raise_startup_diagnostic(

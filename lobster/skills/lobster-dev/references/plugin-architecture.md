@@ -114,7 +114,7 @@ not save a plot or qualify the science.
 
 The scaffold generates `lobster-ai~=1.3`. Keep the plugin's dependency range aligned with the engine version used for validation and execution.
 
-Use the installed engine's canonical validator, not the superseded bundled script:
+Validate with the installed engine (the skill's bundled `scripts/validate_plugin.py` runs the same command):
 
 ```bash
 lobster validate-plugin ./lobster-domain/

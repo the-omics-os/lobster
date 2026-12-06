@@ -57,7 +57,11 @@ Note on factory contract:
 
 import importlib.metadata
 import logging
+import re
+import signal
 import sys
+import threading
+from contextlib import contextmanager
 from typing import Any, Callable, Dict, Optional, Tuple, Type, Union
 
 logger = logging.getLogger(__name__)
@@ -235,9 +239,12 @@ def diagnose_missing_agent(agent_name: str) -> str:
 def check_plugin_compatibility(package_name: str) -> tuple[bool, str]:
     """Check if a plugin package is compatible with current lobster-ai.
 
-    Validates that the plugin's declared minimum lobster-ai version requirement
-    is satisfied by the currently installed version. Uses semantic versioning
-    for comparison (e.g., 0.4.10 > 0.4.3).
+    Validates that the plugin's lobster-ai requirement (``~=1.3``, ``>=1.3.5,<2``,
+    ...) is satisfied by the currently installed version, as pip evaluates it; a
+    development or pre-release build is compared like any version (pip's --pre).
+    A requirement that applies only under an extra is passed over. A lobster-ai
+    requirement that cannot be parsed is named, in the answer and a warning, and
+    does not block.
 
     Args:
         package_name: Name of the plugin package (e.g., "lobster-transcriptomics")
@@ -248,7 +255,8 @@ def check_plugin_compatibility(package_name: str) -> tuple[bool, str]:
         - message: Human-readable description of compatibility status
     """
     try:
-        from packaging import version
+        from packaging.requirements import InvalidRequirement, Requirement
+        from packaging.utils import canonicalize_name
 
         from lobster.version import __version__ as current_version
 
@@ -256,15 +264,25 @@ def check_plugin_compatibility(package_name: str) -> tuple[bool, str]:
         requires = importlib.metadata.requires(package_name) or []
 
         for req in requires:
-            if req.startswith("lobster-ai"):
-                # Parse version constraint (supports >=, ==, ~=)
-                if ">=" in req:
-                    min_version = req.split(">=")[1].split(",")[0].split(";")[0].strip()
-                    if version.parse(current_version) < version.parse(min_version):
-                        return (
-                            False,
-                            f"Requires lobster-ai>={min_version}, found {current_version}",
-                        )
+            try:
+                parsed = Requirement(req)
+            except InvalidRequirement:
+                name = re.match(r"\s*([A-Za-z0-9._-]+)", req)
+                if name and canonicalize_name(name.group(1)) == "lobster-ai":
+                    # Named but not blocking: a metadata quirk must not stop a load.
+                    message = f"the lobster-ai requirement cannot be parsed: {req!r}"
+                    logger.warning(f"{package_name}: {message}; loading it anyway")
+                    return True, message
+                continue
+            if canonicalize_name(parsed.name) != "lobster-ai":
+                continue
+            if parsed.marker is not None and not parsed.marker.evaluate({"extra": ""}):
+                continue  # only under an extra
+            if not parsed.specifier.contains(current_version, prereleases=True):
+                return (
+                    False,
+                    f"Requires lobster-ai{parsed.specifier}, found {current_version}",
+                )
 
         return True, "Compatible"
 
@@ -279,6 +297,30 @@ class ComponentConflictError(Exception):
     """Raised when a custom component conflicts with a core component."""
 
     pass
+
+
+@contextmanager
+def _python_keeps_ctrl_c():
+    """Put Python's Ctrl-C handler back after loading components.
+
+    Agent modules import libraries that install a SIGINT handler of their own in
+    C (polars, through statsmodels, with SA_RESTART); a prompt blocked on input
+    then never sees Ctrl-C. Only the main thread can set a handler.
+
+    shortcut: covers libraries first imported while components load; one first
+    imported elsewhere sets its handler again (wrap that import too if it shows).
+    """
+    handler = None
+    if threading.current_thread() is threading.main_thread():
+        handler = signal.getsignal(signal.SIGINT)
+    try:
+        yield
+    finally:
+        if handler is not None:  # None: not set from Python; leave it
+            try:
+                signal.signal(signal.SIGINT, handler)
+            except (ValueError, OSError):
+                logger.debug("Ctrl-C handler not restored", exc_info=True)
 
 
 class ComponentRegistry:
@@ -349,7 +391,8 @@ class ComponentRegistry:
         if group in self._loaded_groups:
             return
 
-        self._load_entry_point_group(group, self._target_dict_for_group(group))
+        with _python_keeps_ctrl_c():
+            self._load_entry_point_group(group, self._target_dict_for_group(group))
         self._loaded_groups.add(group)
         self._loaded = True
 
@@ -431,8 +474,13 @@ class ComponentRegistry:
                     f"Loaded {group.split('.')[-1]} '{entry.name}' from {entry.value}"
                 )
             except Exception as e:
+                from lobster.cli_internal.windows_runtime import runtime_failure_line
+
                 self._failed_entries[(group, entry.name)] = str(e)
-                logger.warning(f"Failed to load {group} '{entry.name}': {e}")
+                reason = runtime_failure_line(e)
+                if reason:  # the whole Numba block is for --debug only
+                    logger.debug(f"Failed to load {group} '{entry.name}': {e}")
+                logger.warning(f"Failed to load {group} '{entry.name}': {reason or e}")
 
     def _annotate_agent_package(
         self, entry_name: str, config: Any, dist_name: Optional[str]

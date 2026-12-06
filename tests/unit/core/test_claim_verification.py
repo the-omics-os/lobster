@@ -562,6 +562,7 @@ class TestClientCompletedClaimGuard:
         from unittest.mock import Mock
 
         from lobster.core.client import AgentClient
+        from lobster.core.governance.reply_facts import ReplyFacts
 
         client = AgentClient.__new__(AgentClient)
         client.messages = []
@@ -569,6 +570,7 @@ class TestClientCompletedClaimGuard:
         client.callbacks = []
         client.token_tracker = SimpleNamespace(handoff_returns=[])
         client.routing_telemetry = None
+        client.reply_facts = ReplyFacts(".")
         client.claim_verification = Mock() if enabled else None
         if enabled:
             client.claim_verification.record.return_value = SimpleNamespace(

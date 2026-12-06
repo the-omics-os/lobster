@@ -6,13 +6,21 @@ import json
 import logging
 import os
 import queue
+import shutil
 import subprocess  # nosec B404 # used only to launch the terminal UI binary with an argv list
 import tempfile
 import threading
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence
 
-from lobster.cli_internal.process_group import new_group_popen_kwargs, signal_group
+from lobster.cli_internal.process_group import (
+    forward_resizes,
+    new_group_popen_kwargs,
+    protocol_pipe_args,
+    restore_console_modes,
+    save_console_modes,
+    signal_group,
+)
 from lobster.ui.bridge.protocol import (
     PROTOCOL_VERSION,
     MessageType,
@@ -53,6 +61,7 @@ class GoTUIBridge:
         self._pending_lock = threading.Lock()
         self._write_lock = threading.Lock()
         self._running = False
+        self._stop_resize_forward: Callable[[], None] = lambda: None
 
     def start(self) -> None:
         """Start the Go TUI process and protocol loops."""
@@ -62,13 +71,14 @@ class GoTUIBridge:
         p2g_r, p2g_w = os.pipe()
         g2p_r, g2p_w = os.pipe()
 
+        (proto_in, proto_out), pipe_kwargs = protocol_pipe_args((p2g_r, g2p_w))
         cmd = [
             self.binary_path,
             self.mode,
             "--proto-fd-in",
-            str(p2g_r),
+            proto_in,
             "--proto-fd-out",
-            str(g2p_w),
+            proto_out,
         ]
         if self.theme:
             cmd.extend(["--theme", self.theme])
@@ -77,10 +87,10 @@ class GoTUIBridge:
         try:
             self._process = subprocess.Popen(  # nosec B603 # argv list for the bundled TUI binary; no shell
                 cmd,
-                pass_fds=(p2g_r, g2p_w),
                 stdout=subprocess.DEVNULL,
                 stderr=stderr_pipe,
                 text=False,
+                **pipe_kwargs,
                 **new_group_popen_kwargs(),
             )
         except OSError as e:
@@ -89,6 +99,8 @@ class GoTUIBridge:
             # Child owns these now.
             os.close(p2g_r)
             os.close(g2p_w)
+        # The UI runs in its own session: resizes reach it only through this forward.
+        self._stop_resize_forward = forward_resizes(self._process)
 
         self._writer = os.fdopen(p2g_w, "w", encoding="utf-8", buffering=1)
         self._reader = os.fdopen(g2p_r, "r", encoding="utf-8", buffering=1)
@@ -149,6 +161,8 @@ class GoTUIBridge:
                 except Exception:
                     proc.kill()
 
+        self._stop_resize_forward()
+        self._stop_resize_forward = lambda: None
         self._process = None
 
     def send(
@@ -249,19 +263,60 @@ class GoTUIBridge:
                 logger.debug("lobster-tui: %s", decoded)
 
 
+class _NotFromThread(logging.Filter):
+    """Drops the records one thread logs."""
+
+    def __init__(self, ident: int) -> None:
+        super().__init__()
+        self.ident = ident
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.thread != self.ident
+
+
+def _write_model_catalog(path: Path, model_catalog: Callable[[], dict]) -> None:
+    """Write model_catalog() to path in one step; on any failure write nothing.
+
+    It runs while the wizard owns the terminal, so what it logs is dropped: a
+    provider's warning (Ollama Cloud offline) printed over the wizard.
+    """
+    quiet = _NotFromThread(threading.get_ident())
+    handlers = [*logging.getLogger().handlers, *logging.getLogger("lobster").handlers]
+    for handler in handlers:
+        handler.addFilter(quiet)
+    try:
+        staged = path.with_suffix(".tmp")
+        staged.write_text(json.dumps(model_catalog()), encoding="utf-8")
+        os.replace(staged, path)  # the wizard never reads half a file
+        error = None
+    except Exception as caught:  # the wizard keeps its own lists
+        error = caught
+    finally:
+        for handler in handlers:
+            handler.removeFilter(quiet)
+    if error is not None:
+        logger.debug("init model catalog not written: %s", error)
+
+
 def run_init_wizard(
     binary_path: str,
     *,
     theme: str = "",
     timeout: Optional[int] = None,
     lamin_default: Optional[bool] = None,
+    typed_questions_default: Optional[bool] = None,
     agent_packages: Optional[Sequence[str]] = None,
+    model_catalog: Optional[Callable[[], dict]] = None,
 ) -> dict:
     """Run one-shot Go init wizard and parse its JSON result file.
 
     Interactive setup has no deadline by default: obtaining a key can take
-    longer than five minutes. POSIX terminal attributes are restored before
-    returning control to Python, including timeout and interrupt exits.
+    longer than five minutes. POSIX terminal attributes and Windows console
+    modes are restored before returning control to Python, including timeout
+    and interrupt exits.
+
+    model_catalog returns each provider's models for the model step; it runs in
+    the background while the wizard starts.
     """
     import sys
 
@@ -302,11 +357,32 @@ def run_init_wizard(
     child_env.pop("LOBSTER_INIT_LAMIN", None)
     if lamin_default is not None:
         child_env["LOBSTER_INIT_LAMIN"] = "1" if lamin_default else "0"
+    # The same for typed questions.
+    child_env.pop("LOBSTER_INIT_TYPED_QUESTIONS", None)
+    if typed_questions_default is not None:
+        child_env["LOBSTER_INIT_TYPED_QUESTIONS"] = (
+            "1" if typed_questions_default else "0"
+        )
     # The agent packages ticked at the start (default: the wizard's own). Older
     # binaries ignore it.
     child_env.pop("LOBSTER_INIT_PACKAGES", None)
     if agent_packages is not None:
         child_env["LOBSTER_INIT_PACKAGES"] = ",".join(agent_packages)
+    # The models offered at the model step. The wizard keeps its own list until
+    # the file is there, and older binaries ignore it.
+    child_env.pop("LOBSTER_INIT_MODELS_FILE", None)
+    models_dir = None
+    if model_catalog is not None:
+        models_dir = tempfile.mkdtemp(prefix="lobster-init-models-")
+        models_path = Path(models_dir) / "models.json"
+        child_env["LOBSTER_INIT_MODELS_FILE"] = str(models_path)
+        threading.Thread(
+            target=_write_model_catalog,
+            args=(models_path, model_catalog),
+            daemon=True,
+        ).start()
+    # Windows has no termios: the console modes come back the same way.
+    console_modes = save_console_modes()
     try:
         proc = subprocess.run(  # nosec B603 # argv list for the bundled TUI binary; no shell
             cmd,
@@ -329,6 +405,7 @@ def run_init_wizard(
             payload = None
     finally:
         try:
+            restore_console_modes(console_modes)
             if terminal_state is not None:
                 terminal_fd, attributes = terminal_state
                 termios.tcsetattr(terminal_fd, termios.TCSANOW, attributes)
@@ -337,12 +414,15 @@ def run_init_wizard(
                 Path(result_path).unlink()
             except FileNotFoundError:
                 pass
+            if models_dir is not None:
+                # A writer still running then fails to write and leaves nothing.
+                shutil.rmtree(models_dir, ignore_errors=True)
 
     if payload is None:
         from signal import SIGINT  # local: this path must not rely on a module import
 
         if proc.returncode in (130, -SIGINT):  # Ctrl+C, no result written
-            return {"cancelled": True}
+            return {"cancelled": True, "interrupted": True}
         if proc.returncode != 0:
             raise BridgeError(f"lobster-tui init failed (exit code {proc.returncode})")
         raise BridgeError("lobster-tui init returned empty output")

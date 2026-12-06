@@ -12,7 +12,7 @@ import ast
 import json
 import queue
 import re
-import subprocess
+import subprocess  # nosec B404 # the test runs a child process
 import sys
 import threading
 import time
@@ -42,7 +42,7 @@ class Host:
     """A minimal MCP client: newline-delimited JSON-RPC over the child's pipes."""
 
     def __init__(self, argv=(sys.executable, "-c", _SERVER)):
-        self.proc = subprocess.Popen(
+        self.proc = subprocess.Popen(  # nosec B603 # fixed argv from the test, no shell
             list(argv),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -651,7 +651,7 @@ def test_lobster_mcp_stdio_command_answers_initialize():
 
 
 def test_lobster_mcp_without_stdio_exits_non_zero():
-    result = subprocess.run(
+    result = subprocess.run(  # nosec B603 # fixed argv from the test, no shell
         [sys.executable, "-m", "lobster", "mcp"],
         capture_output=True,
         text=True,
@@ -667,3 +667,27 @@ def test_mcp_without_stdio_exits_non_zero():
     app.command(name="noop")(lambda: None)  # keep "mcp" a named subcommand
     result = CliRunner().invoke(app, ["mcp"])
     assert result.exit_code != 0
+
+
+_PROBE_LOG = (
+    "import logging, sys\n"
+    # A handler on the real stdout, set up before the claim: the worst case.
+    "logging.basicConfig(level=logging.DEBUG, stream=sys.stdout)\n"
+    "from lobster.cli_internal import mcp_stdio\n"
+    "from lobster.cli_internal.agent_stdio import _claim_stdout\n"
+    "out = _claim_stdout()\n"
+    "progress = mcp_stdio.RunProgress()\n"
+    "progress.begin(lambda: 1 / 0)\n"
+    "assert progress.snapshot()['phase'] == 'running'\n"
+    "out.write('{\"jsonrpc\": \"2.0\", \"id\": 1, \"result\": {}}\\n')\n"
+)
+
+
+def test_a_failed_status_probe_is_logged_on_stderr_never_on_stdout():
+    host = Host(argv=(sys.executable, "-c", _PROBE_LOG))
+    assert host.read() == {"jsonrpc": "2.0", "id": 1, "result": {}}
+    code, err = host.close()
+    assert code == 0, err
+    assert "status probe failed" in err and "ZeroDivisionError" in err
+    with pytest.raises(queue.Empty):  # stdout carried the protocol line only
+        host._lines.get(timeout=2)

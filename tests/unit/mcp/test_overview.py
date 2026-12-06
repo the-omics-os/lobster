@@ -8,7 +8,7 @@ does not do. Read again on every call; nothing of the engine is imported.
 from __future__ import annotations
 
 import json
-import subprocess
+import subprocess  # nosec B404 # the test runs a child process
 import sys
 
 import pytest
@@ -27,7 +27,7 @@ pytestmark = pytest.mark.no_auto_config
 EXE = "/opt/lobster env/bin/lobster"  # a path with a space: printed quoted
 SHOWN = "'/opt/lobster env/bin/lobster'"
 KEY = "OLLAMA_API_KEY"
-SECRET = "sk-overview-0123456789"
+SECRET = "sk-overview-0123456789"  # nosec B105 # fake key for the test
 INSTALLED = {"research_agent", "data_expert_agent", "transcriptomics_expert"}
 
 
@@ -226,7 +226,8 @@ def test_a_server_started_elsewhere_says_the_projects_key_is_not_used(
     monkeypatch.chdir(elsewhere)
     seen = overview(project.root)
     assert seen["provider"] == "ollama-cloud"
-    assert seen["key"]["present"] is True  # from the .env of the server's folder
+    # the next run reads the project's keys, not the .env of the server's folder
+    assert seen["key"]["present"] is False
     assert str(elsewhere) in seen["project_settings_not_applied"]
     assert SECRET not in json.dumps(seen)
 
@@ -310,7 +311,7 @@ def test_the_overview_imports_nothing_of_the_engine(project):
         " 'lobster.core.component_registry', 'lobster.cli_internal.commands.heavy')))\n"
         "print(','.join(heavy))\n"
     )
-    done = subprocess.run(
+    done = subprocess.run(  # nosec B603 # fixed argv from the test, no shell
         [sys.executable, "-c", code], capture_output=True, text=True, timeout=120
     )
     assert done.returncode == 0, done.stderr
@@ -483,16 +484,120 @@ def test_a_missing_key_says_where_to_put_it(project):
     seen = overview(project.root)
     key = seen["key"]
     assert key["present"] is False
-    assert key["fix"] == mcp_overview.key_fix([KEY])
-    assert KEY in key["fix"] and "env block" in key["fix"]
-    assert "MCP config" in key["fix"]
-    assert mcp_overview.lobster_command("init", "--global") in key["fix"]
+    fix = key["fix"]
+    assert fix == mcp_overview.key_fix([KEY], project.root)
+    # the project's .env first, the terminal second; never the host's config
+    env = str(project.root / ".env")
+    terminal = mcp_overview.lobster_command("init", "--global")
+    assert f"{KEY}=" in fix and env in fix and terminal in fix
+    assert fix.index(env) < fix.index(terminal)
+    assert "env block" not in fix and "MCP config" not in fix
+    assert "never write" in fix
     assert SECRET not in json.dumps(seen)
+
+
+def test_the_key_is_read_from_the_project_env_when_started_in_a_subfolder(
+    monkeypatch, project
+):
+    (project.root / ".env").write_text(f"{KEY}={SECRET}\n")
+    sub = project.root / "data"
+    sub.mkdir()
+    monkeypatch.chdir(sub)
+    seen = overview(sub)
+    assert seen["key"]["present"] is True
+    assert seen["key"]["found_in"] == str(project.root / ".env")
+    assert SECRET not in json.dumps(seen)
+
+
+def test_the_fixes_without_a_project_name_the_project_env_not_the_host_config():
+    for fix in (mcp_overview.key_fix([KEY]), mcp_overview.provider_fix()):
+        assert ".env" in fix
+        assert "env block" not in fix and "MCP config" not in fix
+
+
+def test_the_provider_fix_gives_the_line_that_needs_no_terminal(project):
+    fix = mcp_overview.provider_fix(project.root)
+    no_terminal = mcp_overview.lobster_command(
+        "init", str(project.root), "--provider", "<provider>"
+    )
+    assert no_terminal in fix and str(project.root / ".env") in fix
+    assert fix.index(no_terminal) < fix.index(
+        mcp_overview.lobster_command("init", "--global")
+    )
 
 
 def test_a_present_key_needs_no_fix(monkeypatch, project):
     monkeypatch.setenv(KEY, SECRET)
     assert "fix" not in overview(project.root)["key"]
+
+
+@pytest.mark.parametrize(
+    "store",
+    [
+        pytest.param("_start_applied", id="the-servers-folder-env-at-its-start"),
+        pytest.param("_project_applied", id="the-env-an-earlier-run-loaded"),
+    ],
+)
+def test_a_key_only_a_dotenv_load_gave_the_server_is_not_the_runs(
+    project, monkeypatch, store
+):
+    """A project run first puts back what this process's own .env loads set, so a
+    key that only such a load gave the server is not reported present."""
+    from lobster.config.settings import settings
+
+    monkeypatch.setenv(KEY, SECRET)
+    monkeypatch.setitem(settings.__dict__, store, {KEY: (SECRET, None)})
+    key = overview(project.root)["key"]
+    assert key["present"] is False
+    assert "fix" in key
+    assert mcp_overview.os.environ[KEY] == SECRET  # read, never changed
+
+
+def test_the_env_of_the_folder_the_server_started_in_is_not_the_projects(
+    project, monkeypatch, tmp_path
+):
+    """The real load at the server's start, in another folder whose .env holds
+    the key: a run in the project undoes it, so the overview does not count it."""
+    from lobster.config.settings import settings
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / ".env").write_text(f"{KEY}={SECRET}\n")
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setitem(settings.__dict__, "_start_applied", {})
+    monkeypatch.setitem(settings.__dict__, "_project_applied", {})
+    try:
+        settings._load_credentials()  # what importing settings does in that folder
+        assert mcp_overview.os.environ.get(KEY) == SECRET
+        key = overview(project.root)["key"]
+    finally:
+        mcp_overview.os.environ.pop(KEY, None)
+    assert key["present"] is False
+    assert "fix" in key
+
+
+def test_a_shell_key_a_dotenv_load_replaced_is_the_runs(project, monkeypatch):
+    from lobster.config.settings import settings
+
+    monkeypatch.setenv(KEY, "sk-from-a-dotenv")
+    monkeypatch.setitem(
+        settings.__dict__, "_start_applied", {KEY: ("sk-from-a-dotenv", SECRET)}
+    )
+    key = overview(project.root)["key"]
+    assert key["present"] is True
+    assert key["found_in"] == "environment"
+
+
+def test_a_key_changed_since_the_dotenv_load_is_the_runs(project, monkeypatch):
+    from lobster.config.settings import settings
+
+    monkeypatch.setenv(KEY, SECRET)
+    monkeypatch.setitem(
+        settings.__dict__, "_start_applied", {KEY: ("sk-loaded-earlier", None)}
+    )
+    key = overview(project.root)["key"]
+    assert key["present"] is True
+    assert key["found_in"] == "environment"
 
 
 def test_key_limit_names_only_sign_ins_lobster_reads():
@@ -521,3 +626,35 @@ def test_key_presence_reads_the_project_env_beside_a_lamin_workspace_env(
 
     assert key["present"] is True
     assert key["found_in"] == str(tmp_path / "p" / ".env")
+
+
+# A first install (`uv tool install lobster-ai`) has no expert; a run with a file
+# is then refused with data_expert_needed. `next` says so before anything else.
+INSTALL_RESEARCH = f"{SHOWN} agents install lobster-research"
+
+
+def test_with_no_expert_installed_next_leads_with_the_install_line(
+    monkeypatch, project
+):
+    monkeypatch.setattr(mcp_overview, "installed_experts", lambda: set())
+    text = overview(project.root)["next"]
+    assert "No Lobster expert is installed" in text
+    assert INSTALL_RESEARCH in text
+    assert text.index(INSTALL_RESEARCH) < text.index("Ask lobster_run")
+
+
+def test_without_the_data_expert_next_names_it_and_its_package(monkeypatch, project):
+    monkeypatch.setattr(
+        mcp_overview, "installed_experts", lambda: {"transcriptomics_expert"}
+    )
+    text = overview(project.root)["next"]
+    assert "data_expert_agent" in text and "input_path" in text
+    assert INSTALL_RESEARCH in text
+    assert text.index(INSTALL_RESEARCH) < text.index("Ask lobster_run")
+
+
+def test_with_the_data_expert_installed_next_says_nothing_about_it(project):
+    text = overview(project.root)["next"]
+    assert "No Lobster expert is installed" not in text
+    assert "data_expert_agent" not in text
+    assert INSTALL_RESEARCH not in text

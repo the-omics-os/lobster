@@ -43,6 +43,9 @@ ANSWER_SHAPES: Dict[str, list] = {
         '{"assignments": {"<cluster id>": "<cell type>"}}',
         '{"<cluster id>": "<cell type>"}',
     ],
+    # A typed request (lobster.ask/1): answered in words, which the run reads
+    # as the user's free-text reply; fallback_prompt lists the fields.
+    "ask/1": ["the answer in words, covering every field in fallback_prompt"],
 }
 ANY_JSON = ["any string, number, boolean or object"]
 _YES, _NO = {"yes", "y", "true"}, {"no", "n", "false"}
@@ -142,6 +145,7 @@ def check_answer(decision: Dict[str, Any], answer: Any) -> Any:
         "text_input": _text,
         "threshold_slider": _threshold,
         "cell_type_selector": _assignments,
+        "ask/1": _words,
     }
     check = checks.get(decision.get("kind"))
     return answer if check is None else check(decision, answer)
@@ -211,6 +215,12 @@ def _text(decision: Dict[str, Any], answer: Any) -> Dict[str, str]:
     if not isinstance(answer, str) or not answer.strip():
         raise BadAnswer("answer must be non-empty text.")
     return {"answer": answer}
+
+
+def _words(decision: Dict[str, Any], answer: Any) -> str:
+    if not isinstance(answer, str) or not answer.strip():
+        raise BadAnswer("answer must be non-empty text that answers every field.")
+    return answer.strip()
 
 
 def _threshold(decision: Dict[str, Any], answer: Any) -> Dict[str, float]:

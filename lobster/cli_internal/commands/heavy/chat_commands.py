@@ -6,20 +6,14 @@ supporting functions (input, display, welcome/goodbye, handle_command).
 """
 
 import logging
-import os
-import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 import typer
-from rich import box
 from rich.console import Console
 from rich.live import Live
 from rich.markdown import Markdown
-from rich.panel import Panel
 from rich.prompt import Confirm
-from rich.syntax import Syntax
-from rich.table import Table
 from rich.text import Text
 
 from lobster.cli_internal.classic_interaction import handle_interrupt_classic
@@ -37,17 +31,18 @@ from lobster.cli_internal.commands.heavy.session_infra import (
 from lobster.cli_internal.commands.heavy.slash_commands import (
     _execute_command,
     check_for_missing_slash_command,
+    execute_shell_command,
 )
 from lobster.cli_internal.startup_diagnostics import (
     StartupDiagnosticError,
     render_startup_diagnostic_rich,
 )
+from lobster.cli_internal.windows_runtime import warn_if_vc_runtime_missing
 from lobster.core.catalog.factory import ctrl_c_ends_the_turn, note_run_status
 from lobster.i18n import h
 from lobster.ui import setup_logging
 from lobster.ui.console_manager import get_console_manager
 from lobster.utils.callbacks import TerminalCallbackHandler
-from lobster.utils.system import open_path
 from lobster.version import __version__
 
 try:
@@ -70,7 +65,6 @@ console_manager = get_console_manager()
 console = console_manager.console
 
 # Global state shared across functions in this module
-current_directory = Path.cwd()
 client = None
 
 
@@ -181,444 +175,6 @@ def get_user_input_with_editing(prompt_text: str, client=None) -> str:
             return user_input.strip()
         except (KeyboardInterrupt, EOFError):
             raise KeyboardInterrupt
-
-
-def execute_shell_command(command: str) -> bool:
-    """Execute shell commands and return True if successful."""
-    global current_directory
-
-    parts = command.strip().split()
-    if not parts:
-        return False
-
-    cmd = parts[0].lower()
-
-    try:
-        if cmd == "cd":
-            # Handle cd command
-            if len(parts) == 1:
-                # cd with no arguments goes to home
-                new_dir = Path.home()
-            else:
-                target = " ".join(parts[1:])  # Handle paths with spaces
-                if target == "~":
-                    new_dir = Path.home()
-                elif target.startswith("~/"):
-                    new_dir = Path.home() / target[2:]
-                else:
-                    new_dir = (
-                        current_directory / target
-                        if not Path(target).is_absolute()
-                        else Path(target)
-                    )
-
-                new_dir = new_dir.resolve()
-
-            if new_dir.exists() and new_dir.is_dir():
-                current_directory = new_dir
-                os.chdir(current_directory)
-                console.print(f"[grey74]{current_directory}[/grey74]")
-                return True
-            else:
-                console.print(
-                    h("[red]cd: no such file or directory: {target}[/red]").format(
-                        target=target
-                    )
-                )
-                return True  # We handled it, even if it failed
-
-        elif cmd == "pwd":
-            # Print working directory
-            console.print(f"[grey74]{current_directory}[/grey74]")
-            return True
-
-        elif cmd == "ls":
-            # List directory contents with structured output
-            target_dir = current_directory
-            show_path = ""
-            if len(parts) > 1:
-                target_path = parts[1]
-                show_path = target_path
-                if target_path.startswith("~/"):
-                    target_dir = Path.home() / target_path[2:]
-                else:
-                    target_dir = (
-                        current_directory / target_path
-                        if not Path(target_path).is_absolute()
-                        else Path(target_path)
-                    )
-
-            if target_dir.exists() and target_dir.is_dir():
-                items = list(target_dir.iterdir())
-                if not items:
-                    console.print(
-                        h("[grey50]Empty directory: {path}[/grey50]").format(
-                            path=show_path or str(target_dir)
-                        )
-                    )
-                    return True
-
-                # Create a structured table for ls output
-                table = Table(
-                    title=h("📁 Directory Contents: {path}").format(
-                        path=show_path or target_dir.name
-                    ),
-                    box=box.SIMPLE,
-                    border_style="blue",
-                    show_header=True,
-                    title_style="bold blue",
-                )
-                table.add_column(h("Name"), style="white", min_width=20)
-                table.add_column(h("Type"), style="cyan", width=10)
-                table.add_column(h("Size"), style="grey74", width=10)
-                table.add_column(h("Modified"), style="grey50", width=16)
-
-                # Sort: directories first, then files
-                dirs = [item for item in items if item.is_dir()]
-                files = [item for item in items if item.is_file()]
-                sorted_items = sorted(dirs, key=lambda x: x.name.lower()) + sorted(
-                    files, key=lambda x: x.name.lower()
-                )
-
-                for item in sorted_items:
-                    try:
-                        stat = item.stat()
-                        if item.is_dir():
-                            name = f"[bold blue]{item.name}/[/bold blue]"
-                            type_str = "📁 DIR"
-                            size_str = "-"
-                        else:
-                            name = f"[white]{item.name}[/white]"
-                            type_str = "📄 FILE"
-                            size = stat.st_size
-                            if size < 1024:
-                                size_str = f"{size}B"
-                            elif size < 1024**2:
-                                size_str = f"{size / 1024:.1f}KB"
-                            elif size < 1024**3:
-                                size_str = f"{size / 1024**2:.1f}MB"
-                            else:
-                                size_str = f"{size / 1024**3:.1f}GB"
-
-                        # Format modification time
-                        from datetime import datetime
-
-                        mod_time = datetime.fromtimestamp(stat.st_mtime)
-                        mod_str = mod_time.strftime("%Y-%m-%d %H:%M")
-
-                        table.add_row(name, type_str, size_str, mod_str)
-                    except (OSError, PermissionError):
-                        # If we can't get stats, just show the name
-                        name = (
-                            f"[bold blue]{item.name}/[/bold blue]"
-                            if item.is_dir()
-                            else f"[white]{item.name}[/white]"
-                        )
-                        table.add_row(name, "?", "?", "?")
-
-                console.print(table)
-                console.print(
-                    h(
-                        "\n[grey50]Total: {dirs} directories, {files} files[/grey50]"
-                    ).format(dirs=len(dirs), files=len(files))
-                )
-                return True
-            else:
-                console.print(
-                    h(
-                        "[red]ls: cannot access '{path}': No such file or directory[/red]"
-                    ).format(path=parts[1] if len(parts) > 1 else target_dir)
-                )
-                return True
-
-        elif cmd == "cat":
-            # Enhanced cat command with syntax highlighting
-            if len(parts) < 2:
-                console.print(h("[red]cat: missing file argument[/red]"))
-                return True
-
-            file_path = " ".join(parts[1:])  # Handle paths with spaces
-            if not file_path.startswith("/") and not file_path.startswith("~/"):
-                file_path = current_directory / file_path
-            else:
-                file_path = Path(file_path).expanduser()
-
-            try:
-                if file_path.exists() and file_path.is_file():
-                    content = file_path.read_text(encoding="utf-8", errors="replace")
-
-                    # Try to guess syntax from extension for highlighting
-
-                    ext = file_path.suffix.lower()
-
-                    # Map common extensions to syntax highlighting
-                    language_map = {
-                        ".py": "python",
-                        ".js": "javascript",
-                        ".ts": "typescript",
-                        ".html": "html",
-                        ".css": "css",
-                        ".json": "json",
-                        ".xml": "xml",
-                        ".yaml": "yaml",
-                        ".yml": "yaml",
-                        ".sh": "bash",
-                        ".bash": "bash",
-                        ".zsh": "bash",
-                        ".sql": "sql",
-                        ".md": "markdown",
-                        ".txt": "text",
-                        ".log": "text",
-                        ".conf": "text",
-                        ".cfg": "text",
-                    }
-
-                    language = language_map.get(ext, "text")
-
-                    if content.strip():
-                        syntax = Syntax(
-                            content, language, theme="monokai", line_numbers=True
-                        )
-                        console.print(
-                            Panel(
-                                syntax,
-                                title=f"[bold blue]📄 {file_path.name}[/bold blue]",
-                                border_style="blue",
-                                box=box.ROUNDED,
-                            )
-                        )
-                    else:
-                        console.print(
-                            h("[grey50]📄 {name} (empty file)[/grey50]").format(
-                                name=file_path.name
-                            )
-                        )
-                else:
-                    console.print(
-                        h("[red]cat: {path}: No such file or directory[/red]").format(
-                            path=file_path
-                        )
-                    )
-            except PermissionError:
-                console.print(
-                    h("[red]cat: {path}: Permission denied[/red]").format(
-                        path=file_path
-                    )
-                )
-            except UnicodeDecodeError:
-                console.print(
-                    h("[red]cat: {path}: Binary file (cannot display)[/red]").format(
-                        path=file_path
-                    )
-                )
-            except Exception as e:
-                console.print(
-                    h("[red]cat: {path}: {error}[/red]").format(path=file_path, error=e)
-                )
-
-            return True
-
-        elif cmd == "open":
-            # Handle open command to open files or folders
-            if len(parts) < 2:
-                console.print(h("[red]open: missing file or folder argument[/red]"))
-                return True
-
-            file_or_folder = " ".join(parts[1:])  # Handle paths with spaces
-
-            # Resolve path relative to current directory if not absolute
-            if not file_or_folder.startswith("/") and not file_or_folder.startswith(
-                "~/"
-            ):
-                target_path = current_directory / file_or_folder
-            else:
-                target_path = Path(file_or_folder).expanduser()
-
-            if not target_path.exists():
-                console.print(
-                    h("[red]open: '{path}': No such file or directory[/red]").format(
-                        path=file_or_folder
-                    )
-                )
-                return True
-
-            # Open file or folder using centralized system utility
-            success, message = open_path(target_path)
-
-            if success:
-                # Format success message with appropriate icon
-                if target_path.is_dir():
-                    console.print(f"[green]📁 {message}[/green]")
-                else:
-                    console.print(f"[green]📄 {message}[/green]")
-            else:
-                console.print(h("[red]open: {message}[/red]").format(message=message))
-
-            return True
-
-        elif cmd == "mkdir":
-            # Create directory using pathlib (safe, no shell injection)
-            if len(parts) < 2:
-                console.print(h("[red]mkdir: missing operand[/red]"))
-                return True
-
-            dir_path = " ".join(parts[1:])  # Handle paths with spaces
-            target_dir = (
-                current_directory / dir_path
-                if not Path(dir_path).is_absolute()
-                else Path(dir_path)
-            )
-
-            try:
-                target_dir.mkdir(parents=True, exist_ok=False)
-                console.print(
-                    h("[green]📁 Created directory: {name}[/green]").format(
-                        name=parts[1]
-                    )
-                )
-            except FileExistsError:
-                console.print(
-                    h(
-                        "[red]mkdir: cannot create directory '{name}': File exists[/red]"
-                    ).format(name=parts[1])
-                )
-            except Exception as e:
-                console.print(h("[red]mkdir: {error}[/red]").format(error=e))
-
-            return True
-
-        elif cmd == "touch":
-            # Create file using pathlib (safe, no shell injection)
-            if len(parts) < 2:
-                console.print(h("[red]touch: missing file operand[/red]"))
-                return True
-
-            file_path = " ".join(parts[1:])  # Handle paths with spaces
-            target_file = (
-                current_directory / file_path
-                if not Path(file_path).is_absolute()
-                else Path(file_path)
-            )
-
-            try:
-                target_file.touch()
-                console.print(
-                    h("[green]📄 Created file: {name}[/green]").format(name=parts[1])
-                )
-            except Exception as e:
-                console.print(h("[red]touch: {error}[/red]").format(error=e))
-
-            return True
-
-        elif cmd == "cp":
-            # Copy file using shutil (safe, no shell injection)
-            if len(parts) < 3:
-                console.print(h("[red]cp: missing file operand[/red]"))
-                return True
-
-            src = parts[1]
-            dst = parts[2]
-            src_path = (
-                current_directory / src if not Path(src).is_absolute() else Path(src)
-            )
-            dst_path = (
-                current_directory / dst if not Path(dst).is_absolute() else Path(dst)
-            )
-
-            try:
-                if src_path.is_dir():
-                    shutil.copytree(src_path, dst_path)
-                else:
-                    shutil.copy2(src_path, dst_path)
-                console.print(
-                    h("[green]📋 Copied: {src} → {dst}[/green]").format(
-                        src=parts[1], dst=parts[2]
-                    )
-                )
-            except Exception as e:
-                console.print(h("[red]cp: {error}[/red]").format(error=e))
-
-            return True
-
-        elif cmd == "mv":
-            # Move file using shutil (safe, no shell injection)
-            if len(parts) < 3:
-                console.print(h("[red]mv: missing file operand[/red]"))
-                return True
-
-            src = parts[1]
-            dst = parts[2]
-            src_path = (
-                current_directory / src if not Path(src).is_absolute() else Path(src)
-            )
-            dst_path = (
-                current_directory / dst if not Path(dst).is_absolute() else Path(dst)
-            )
-
-            try:
-                shutil.move(str(src_path), str(dst_path))
-                console.print(
-                    h("[green]📦 Moved: {src} → {dst}[/green]").format(
-                        src=parts[1], dst=parts[2]
-                    )
-                )
-            except Exception as e:
-                console.print(h("[red]mv: {error}[/red]").format(error=e))
-
-            return True
-
-        elif cmd == "rm":
-            # Remove file using pathlib (safe, no shell injection)
-            if len(parts) < 2:
-                console.print(h("[red]rm: missing operand[/red]"))
-                return True
-
-            file_path = " ".join(parts[1:])  # Handle paths with spaces
-            target_path = (
-                current_directory / file_path
-                if not Path(file_path).is_absolute()
-                else Path(file_path)
-            )
-
-            try:
-                if target_path.is_dir():
-                    # For directories, require explicit -r flag
-                    if "-r" in parts or "-rf" in parts:
-                        shutil.rmtree(target_path)
-                        console.print(
-                            h("[green]🗑️  Removed directory: {name}[/green]").format(
-                                name=parts[1]
-                            )
-                        )
-                    else:
-                        console.print(
-                            h(
-                                "[red]rm: cannot remove '{name}': Is a directory (use -r to remove directories)[/red]"
-                            ).format(name=parts[1])
-                        )
-                else:
-                    target_path.unlink()
-                    console.print(
-                        h("[green]🗑️  Removed: {name}[/green]").format(name=parts[1])
-                    )
-            except FileNotFoundError:
-                console.print(
-                    h(
-                        "[red]rm: cannot remove '{name}': No such file or directory[/red]"
-                    ).format(name=parts[1])
-                )
-            except Exception as e:
-                console.print(h("[red]rm: {error}[/red]").format(error=e))
-
-            return True
-
-        else:
-            # Not a recognized shell command
-            return False
-
-    except Exception as e:
-        console.print(h("[red]Error executing command: {error}[/red]").format(error=e))
-        return True  # We handled it, even if it failed
 
 
 def get_current_agent_name() -> str:
@@ -956,7 +512,7 @@ def chat_impl(
         "--model",
         "-m",
         help=h(
-            "Model to use (e.g., claude-4-sonnet, llama3:70b-instruct, mixtral:8x7b). Overrides configuration."
+            "Model to use (e.g., claude-sonnet-5-5, gpt-6.2-sol, glm-5.3). Overrides configuration."
         ),
     ),
     stream: bool = typer.Option(
@@ -999,6 +555,7 @@ def chat_impl(
     else:
         setup_logging(logging.WARNING)  # Suppress INFO logs
 
+    warn_if_vc_runtime_missing(console)
     try:
         validate_startup_or_raise_startup_diagnostic(
             workspace=workspace,

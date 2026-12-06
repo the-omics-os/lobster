@@ -40,17 +40,16 @@ from lobster.services.metadata.sample_mapping_service import (
 
 
 @pytest.fixture
-def mock_data_manager(mock_provider_config):
+def mock_data_manager(mock_provider_config, tmp_path):
     """Create mock DataManagerV2 for testing.
 
     Note: This fixture now requires mock_provider_config to ensure LLM
     creation works properly in the refactored provider system.
     """
-    from pathlib import Path
 
     mock_dm = Mock(spec=DataManagerV2)
     mock_dm.log_tool_usage = Mock()
-    mock_dm.workspace_path = Path("/tmp/test_workspace")
+    mock_dm.workspace_path = tmp_path / "test_workspace"
     mock_dm.list_modalities = Mock(return_value=[])
     mock_dm.get_modality = Mock()
     return mock_dm

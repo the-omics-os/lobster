@@ -283,7 +283,7 @@ def test_uv_tool_deferred_command_preserves_existing_extras_and_with_packages(
 
     info = uv_tool_env.UvToolEnvInfo(
         tool_name="lobster-ai",
-        tool_extras=["full", "anthropic"],
+        tool_extras=["docling", "anthropic"],
         installed_packages=["lobster-ai", "lobster-ml"],
     )
     monkeypatch.setattr(uv_tool_env, "detect_uv_tool_env", lambda: info)
@@ -294,7 +294,7 @@ def test_uv_tool_deferred_command_preserves_existing_extras_and_with_packages(
     argv = shlex.split(command)
     release = uv_tool_env.lobster_release()
     major, minor = release[:2]
-    assert f"lobster-ai[anthropic,full]>={'.'.join(map(str, release))}" in argv
+    assert f"lobster-ai[anthropic,docling]>={'.'.join(map(str, release))}" in argv
     assert "--reinstall" in argv
     assert "lobster-ml" in argv
     # Floored at Lobster's own minor, as init's own install line is.

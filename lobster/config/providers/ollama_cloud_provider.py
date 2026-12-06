@@ -3,6 +3,7 @@
 import logging
 import os
 import threading
+import time
 from dataclasses import replace
 from typing import Any, ClassVar, Optional
 
@@ -15,15 +16,101 @@ from lobster.config.providers.stream_usage_hint import with_stream_usage_hint
 
 logger = logging.getLogger(__name__)
 _BASE_URL = "https://ollama.com/v1"
-_DEFAULT_MODEL = "glm-5.2"
-# USD / million tokens, standard input/output rates verified 2026-11-05.
-# https://ollama.com/pricing ; cached-input/off-peak discounts are not estimated.
+_SHOW_URL = "https://ollama.com/api/show"
+# One budget, in seconds, for all context lookups of a discovery run.
+_SHOW_DEADLINE = 5.0
+_DEFAULT_MODEL = "glm-5.3"
+# USD / million tokens, standard (peak) input/output rates read 2026-11-27 from
+# https://ollama.com/pricing ; cached-input and off-peak discounts are not estimated.
+# Tag variants (:0813, :1017, :31b) take the price row of their library model.
 _PRICING = {
-    "glm-5.2": (1.40, 4.40),
-    "gpt-oss:120b": (0.15, 0.60),
-    "gpt-oss:20b": (0.07, 0.30),
+    "beam": (0.125, 0.4),
+    "deepseek-v4-pro:0813": (1.32, 3.96),
+    "deepseek-v4.1-flash": (0.3, 1.2),
+    "deepseek-v4.1-flash:1017": (0.3, 1.2),
+    "gemma4:31b": (0.14, 0.4),
+    "glm-5.2": (1.4, 4.4),
+    "glm-5.3": (1.4, 4.4),
+    "glm-5.3-flash": (0.15, 0.5),
+    "gpt-oss:120b": (0.15, 0.6),
+    "gpt-oss:20b": (0.07, 0.3),
+    "hy4": (0.834, 2.501),
+    "inkling-2-small": (0.3, 1.0),
+    "kimi-k2.6": (0.95, 4.0),
+    "kimi-k2.7-code": (0.95, 4.0),
+    "kimi-k3": (3.0, 15.0),
+    "kimi-k3.1-pro": (2.0, 10.0),
+    "mimo-v2.6-flash": (0.14, 0.28),
+    "mimo-v2.6-pro": (0.435, 0.87),
+    "minimax-m3": (0.6, 2.4),
+    "minimax-m3.1-flash": (0.15, 0.6),
+    "mistral-large-4": (0.7, 2.1),
+    "muse-spark-open": (1.25, 4.25),
+    "nemotron-3-super": (0.015, 0.6),
+    "nemotron-3-ultra": (0.1, 3.0),
 }
-_CONTEXT = {"glm-5.2": 1_000_000, "gpt-oss:120b": 131_072, "gpt-oss:20b": 131_072}
+# Context windows: POST https://ollama.com/api/show, model_info.*.context_length.
+_CONTEXT = {
+    "beam": 1_048_576,
+    "deepseek-v4-pro:0813": 1_048_576,
+    "deepseek-v4.1-flash": 1_048_576,
+    "deepseek-v4.1-flash:1017": 1_048_576,
+    "gemma4:31b": 262_144,
+    "glm-5.2": 1_048_576,
+    "glm-5.3": 1_048_576,
+    "glm-5.3-flash": 1_048_576,
+    "gpt-oss:120b": 131_072,
+    "gpt-oss:20b": 131_072,
+    "hy4": 1_048_576,
+    "inkling-2-small": 1_048_576,
+    "kimi-k2.6": 262_144,
+    "kimi-k2.7-code": 262_144,
+    "kimi-k3": 1_048_576,
+    "kimi-k3.1-pro": 1_048_576,
+    "mimo-v2.6-flash": 1_048_576,
+    "mimo-v2.6-pro": 1_048_576,
+    "minimax-m3": 512_000,
+    "minimax-m3.1-flash": 1_000_000,
+    "mistral-large-4": 1_048_576,
+    "muse-spark-open": 1_048_576,
+    "nemotron-3-super": 262_144,
+    "nemotron-3-ultra": 262_144,
+}
+
+
+def _default_first(names) -> list[str]:
+    return sorted(names, key=lambda n: (n != _DEFAULT_MODEL, n))
+
+
+def _show_contexts(names) -> dict[str, int]:
+    """Context windows that /api/show reports; a model it cannot answer for is left out."""
+    import requests
+
+    contexts = {}
+    deadline = time.monotonic() + _SHOW_DEADLINE
+    for name in sorted(names):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            response = requests.post(
+                _SHOW_URL,
+                json={"model": name},
+                timeout=remaining,
+                allow_redirects=False,
+            )
+            info = response.json() if response.status_code == 200 else None
+        except (requests.RequestException, ValueError):
+            continue
+        info = info.get("model_info") if isinstance(info, dict) else None
+        if not isinstance(info, dict):
+            continue
+        for key, ctx in info.items():
+            if key.endswith(".context_length") and type(ctx) is int:
+                if 0 < ctx <= 10_000_000:
+                    contexts[name] = ctx
+                break
+    return contexts
 
 
 class OllamaCloudProvider(ILLMProvider):
@@ -79,7 +166,7 @@ class OllamaCloudProvider(ILLMProvider):
     @classmethod
     def static_models(cls) -> list[ModelInfo]:
         """Pricing initialization must not trigger discovery or network requests."""
-        return [cls._model_info(name) for name in _PRICING]
+        return [cls._model_info(name) for name in _default_first(_PRICING)]
 
     def _fetch_models(self) -> list[ModelInfo]:
         import requests
@@ -109,30 +196,9 @@ class OllamaCloudProvider(ILLMProvider):
                 names.add(name)
         if not names:
             raise ValueError("No usable hosted models")
-        contexts = {}
-        try:
-            metadata = requests.get(
-                f"{_BASE_URL}/models", timeout=5, allow_redirects=False
-            )
-            if metadata.status_code == 200:
-                data = metadata.json()
-                rows = data.get("models", []) if isinstance(data, dict) else []
-                if isinstance(rows, list):
-                    for item in rows:
-                        if not isinstance(item, dict):
-                            continue
-                        name, ctx = item.get("slug"), item.get("context_window")
-                        if (
-                            isinstance(name, str)
-                            and type(ctx) is int
-                            and 0 < ctx <= 10_000_000
-                        ):
-                            contexts[name] = ctx
-        except (requests.RequestException, ValueError):
-            logger.debug("Ollama Cloud context metadata unavailable")
+        contexts = _show_contexts(names - set(_CONTEXT))
         return [
-            self._model_info(name, contexts.get(name))
-            for name in sorted(names, key=lambda n: (n != _DEFAULT_MODEL, n))
+            self._model_info(name, contexts.get(name)) for name in _default_first(names)
         ]
 
     def list_models(self) -> list[ModelInfo]:
@@ -144,7 +210,7 @@ class OllamaCloudProvider(ILLMProvider):
                     logger.warning(
                         "Ollama Cloud discovery unavailable; using fallback catalog"
                     )
-                    models = [self._model_info(name) for name in _PRICING]
+                    models = self.static_models()
                 self.__class__._models_cache = models
             return [replace(model) for model in self.__class__._models_cache]
 
@@ -175,7 +241,7 @@ class OllamaCloudProvider(ILLMProvider):
         return with_stream_usage_hint(with_request_bounds(llm))
 
     def get_configuration_help(self) -> str:
-        return "Get an API key at https://ollama.com/settings/keys and set OLLAMA_API_KEY. Default model: glm-5.2. No local Ollama installation required."
+        return "Get an API key at https://ollama.com/settings/keys and set OLLAMA_API_KEY. Default model: glm-5.3. No local Ollama installation required."
 
 
 from lobster.config.providers.registry import ProviderRegistry

@@ -9,7 +9,7 @@ import importlib.util
 import json
 import os
 import re
-import subprocess
+import subprocess  # nosec B404 # the scenarios run as child processes
 import sys
 import textwrap
 from pathlib import Path
@@ -77,7 +77,7 @@ def _run(
     env = _isolated_env(tmp_path, env_extra, drop_enable)
     cwd = Path(cwd or tmp_path / "cwd")
     cwd.mkdir(exist_ok=True)
-    proc = subprocess.run(
+    proc = subprocess.run(  # nosec B603 # fixed interpreter and test code, no shell
         [sys.executable, "-c", PRELUDE + textwrap.dedent(code)],
         cwd=cwd,
         env=env,
@@ -2048,7 +2048,7 @@ def test_stdout_clean_with_catalog(tmp_path):
     env = _isolated_env(tmp_path, {}, False)
     cwd = tmp_path / "cwd"
     cwd.mkdir()
-    proc = subprocess.run(
+    proc = subprocess.run(  # nosec B603 # fixed interpreter and test code, no shell
         [
             sys.executable,
             "-c",
@@ -2702,17 +2702,17 @@ SECRET_LOGS = {
     "openrouter": "sk-" + "or-v1-abcdefghijklmnopqrstuvwx",
     "aws_sts": "ASIA" + "ABCDEFGHIJKLMNOP",
     "slack": "xox" + "b-1234567890-abcdefghij",
-    "aws_secret_name": "AWS_SECRET_ACCESS_KEY=abcdefghijklmnopqrstuvwx",
-    "secret_key": 'secret_key: "abcdefghijklmnop"',
+    "aws_secret_name": "AWS_SECRET_ACCESS_KEY=abcdefghijklmnopqrstuvwx",  # nosec B105 # fake secret for the scan test
+    "secret_key": 'secret_key: "abcdefghijklmnop"',  # nosec B105 # fake secret for the scan test
     "header_name": "x-api-key: abcdefghijklmnop",
-    "access_token": '"access_token": "abcdefghijklmnop"',
+    "access_token": '"access_token": "abcdefghijklmnop"',  # nosec B105 # fake secret for the scan test
     "plural_tokens": "tokens=abcdefghijklmnop",
     "upper_case": "API_KEY=abcdefghijklmnop and PASSWORD=hunter2hunter2hunter2",
 }
 CLEAN_LOGS = {
     "hash": "sha256 " + "0123456789abcdef" * 4,  # a 64-hex hash alone is no secret
-    "token_counts": 'max_tokens: 4096 and "tokens": 4096 and token_count: 123',
-    "password_column": "password_column: user_password_col",
+    "token_counts": 'max_tokens: 4096 and "tokens": 4096 and token_count: 123',  # nosec B105 # harmless text for the scan test
+    "password_column": "password_column: user_password_col",  # nosec B105 # harmless text for the scan test
     # One benign string per newer pattern: the name or prefix without a token.
     "asia_in_prose": "the ASIA region and ASIAN markets; ASIA-PACIFIC",
     "xox_in_words": "xox and xoxo, a boxoxen, xoxb-123 is too short",
@@ -2720,7 +2720,7 @@ CLEAN_LOGS = {
     # ``sk-`` inside a word is no key: slugs of papers, tasks and disks.
     "sk_inside_words": "risk-adjusted-return-series-v2, task-based-workflow-model-v3, "
     "disk-backed-store-of-large-matrices, task-ant-colony",
-    "secret_key_in_prose": "pass secret_key as an argument; secret_key: see docs",
+    "secret_key_in_prose": "pass secret_key as an argument; secret_key: see docs",  # nosec B105 # harmless text for the scan test
     "header_name_only": "send the x-api-key header; x-api-key: required",
     "name_without_value": "set AWS_SECRET_ACCESS_KEY in the environment; tokens: none",
     # Short or spaced passwords stay out: a deliberate limit of the scan.
@@ -2853,7 +2853,7 @@ def test_a_notebook_that_looks_like_it_holds_a_secret_is_not_registered(tmp_path
     """
     clean = {
         **CLEAN_LOGS,
-        "token_in_prose": "A token is one unit of text; the model reads tokens: "
+        "token_in_prose": "A token is one unit of text; the model reads tokens: "  # nosec B105 # harmless text for the scan test
         "words and pieces of words.",
     }
     texts = {**SECRET_LOGS, **clean}
@@ -3087,7 +3087,7 @@ def test_two_workspaces_on_one_instance_share_one_environment_file(tmp_path):
 
 
 def test_a_run_is_created_in_one_place():
-    """Decision (Nov 2026): the single place a per-tool Run policy would plug in."""
+    """Runs are made in three places: the session's, a replay's, a tool call's."""
     import ast
     import inspect
 
@@ -3118,8 +3118,8 @@ def test_a_run_is_created_in_one_place():
         for node in ast.walk(fn)
         if creates_a_run(node)
     ]
-    # a replay is the other creator: a Run of a notebook, never a session Run
-    assert owners == ["_new_run", "begin_replay"]
+    # a replay: a Run of a notebook; a tool call: a child Run of the session's
+    assert sorted(owners) == ["_new_run", "_run_for", "begin_replay"]
     assert "_new_run(" in inspect.getsource(lamin.LaminCatalog.begin_run)
 
 
@@ -3197,8 +3197,8 @@ def test_an_instance_not_set_up_here_says_so_offline(tmp_path):
     assert r["net"] == []
 
 
-def test_a_named_instance_with_remote_storage_is_refused(tmp_path):
-    """Only local instance storage is supported: a remote one is refused, offline."""
+def test_a_named_instance_on_storage_lobster_cannot_write_is_refused(tmp_path):
+    """Local, S3 and GCS storage are recorded into; another kind is refused, offline."""
     inst = tmp_path / "inst"
     _run(
         f"""
@@ -3215,10 +3215,10 @@ def test_a_named_instance_with_remote_storage_is_refused(tmp_path):
         from lobster.core.catalog import factory
         connect = lamindb_setup.connect
 
-        def connect_remote(*args, **kwargs):  # connected: storage reads as s3://
+        def connect_remote(*args, **kwargs):  # connected: storage reads as hf://
             connect(*args, **kwargs)
-            StorageSettings.type = property(lambda self: "s3")
-            StorageSettings.root = property(lambda self: "s3://lobster-test/inst")
+            StorageSettings.type = property(lambda self: "hf")
+            StorageSettings.root = property(lambda self: "hf://datasets/lobster/inst")
 
         lamindb_setup.connect = connect_remote
         ws = Path(os.environ["WS"]).resolve()
@@ -3244,8 +3244,10 @@ def test_a_named_instance_with_remote_storage_is_refused(tmp_path):
         },
     )
     assert r["degraded"]
-    assert "records only into local storage; the LaminDB instance " in r["reason"]
-    assert "anonymous/remote is remote (s3://lobster-test/inst)" in r["reason"]
+    assert (
+        "the LaminDB instance anonymous/remote keeps its files on hf://, which "
+        "Lobster does not record into" in r["reason"]
+    )
     assert r["stray"] == [] and r["net"] == []
 
 
@@ -3260,10 +3262,10 @@ def test_an_instance_whose_settings_name_remote_storage_is_refused_offline(tmp_p
         settings = Path(os.environ["HOME"]) / ".lamin" / "instance--anonymous--cloudy.env"
         text = settings.read_text().replace(
             "lamindb_instance_storage_root={inst.resolve()}",
-            "lamindb_instance_storage_root=s3://lobster-test/inst",
+            "lamindb_instance_storage_root=hf://datasets/lobster/inst",
         )
         settings.write_text(text)
-        emit(edited="s3://lobster-test/inst" in settings.read_text())
+        emit(edited="hf://datasets/lobster/inst" in settings.read_text())
         """,
         tmp_path,
     )
@@ -3294,8 +3296,10 @@ def test_an_instance_whose_settings_name_remote_storage_is_refused_offline(tmp_p
         },
     )
     assert r["degraded"] and r["ref"]
-    assert "records only into local storage; the LaminDB instance " in r["reason"]
-    assert "anonymous/cloudy is remote (s3://lobster-test/inst)" in r["reason"]
+    assert (
+        "the LaminDB instance anonymous/cloudy keeps its files on hf://, which "
+        "Lobster does not record into" in r["reason"]
+    )
     assert r["stray"] == [] and r["net"] == []
 
 
@@ -3352,11 +3356,19 @@ def test_ls_and_status_follow_lamin_use_and_clear(tmp_path):
         env_extra={**env, "SESSION": "session_workspace"},
         drop_enable=True,
     )
-    _run(  # a session in the instance, after `lamin use`
+    # `lamin use` in its own process, as on the command line: its check loads
+    # LaminDB, whose log handler would keep CliRunner's closed stream.
+    _run(
         "from typer.testing import CliRunner\n"
         "from lobster.cli_internal.commands.light.lamin_commands import lamin_app\n"
         "assert CliRunner().invoke(lamin_app, ['use', os.environ['SLUG'], '-w', "
-        "os.environ['WS']]).exit_code == 0\n" + textwrap.dedent(record),
+        "os.environ['WS']]).exit_code == 0\nemit(done=True)",
+        tmp_path,
+        env_extra=env,
+        drop_enable=True,
+    )
+    _run(  # a session in the instance, after `lamin use`
+        record,
         tmp_path,
         env_extra={**env, "SESSION": "session_instance"},
         drop_enable=True,
@@ -3422,3 +3434,503 @@ def test_an_instance_not_set_up_here_is_refused_by_ls_status_and_prune(tmp_path)
     for name, (exit_code, text) in r["out"].items():
         assert exit_code == 1, (name, text)
         assert "not set up on this machine" in text, (name, text)
+
+
+NAMED_SAVE = """
+    from pathlib import Path
+    from unittest.mock import MagicMock, patch
+    import anndata as ad, numpy as np
+    from lobster.core.catalog import factory
+    from lobster.core.runtime.data_manager import DataManagerV2
+
+    ws = Path(os.environ["WS"])
+    def adata(seed):
+        rng = np.random.default_rng(seed)
+        return ad.AnnData(rng.poisson(1.0, size=(30, 8)).astype(np.float32))
+
+    dm = DataManagerV2(workspace_path=ws)
+    catalog = factory.begin_session_run(dm, ws, "session_20260101_100000")
+    captured = {}
+    settings = MagicMock()
+    settings.get_agent_llm_params.return_value = {}
+    llm = MagicMock()
+    llm.with_config.return_value = llm
+    module = "lobster.agents.data_expert.data_expert"
+    with patch(module + ".get_settings", return_value=settings), patch(
+        module + ".create_llm", return_value=llm
+    ), patch(
+        module + ".create_react_agent",
+        side_effect=lambda **kw: captured.update(kw) or MagicMock(),
+    ):
+        from lobster.agents.data_expert.data_expert import data_expert
+        data_expert(data_manager=dm, workspace_path=ws)
+    save = {t.name: t for t in captured["tools"]}["save_modality"]
+    # "Save it as pbmc_clustered", then the same again after more work.
+    dm.store_modality("pbmc_clustered", adata(1), step_summary="first version")
+    first = save.invoke({"modality_name": "pbmc_clustered", "filename": "pbmc_clustered"})
+    dm.store_modality("pbmc_clustered", adata(2), step_summary="second version")
+    second = save.invoke({"modality_name": "pbmc_clustered", "filename": "pbmc_clustered.h5ad"})
+    # Nothing changed since: no new version. The same bytes under another name.
+    again = save.invoke({"modality_name": "pbmc_clustered", "filename": "data/pbmc_clustered.h5ad"})
+    copy = save.invoke({"modality_name": "pbmc_clustered", "filename": "copy.h5ad"})
+    catalog.close("completed")
+
+    os.environ["LAMIN_SETTINGS_DIR"] = str(ws / ".lamindb" / "settings")
+    import lamindb_setup as lns
+    slug = json.loads((ws / ".lamindb" / "lobster.json").read_text())["slug"]
+    lns.connect(slug, _write_settings=False)
+    import lamindb as ln
+    fam = list(ln.Artifact.filter(key="data/pbmc_clustered.h5ad").order_by("created_at"))
+    run = ln.Run.get(name="session_20260101_100000")
+    emit(first=first, second=second, again=again, copy=copy,
+         versions=[[a.version, a.is_latest, a._real_key] for a in fam],
+         outputs=sorted({a.key for a in run.output_artifacts.all()}))
+"""
+
+
+def test_a_named_save_by_data_expert_is_recorded_and_versioned(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    r = _run(NAMED_SAVE, tmp_path, env_extra={"WS": str(ws)})
+    assert r["net"] == []
+    for reply in (r["first"], r["second"], r["again"], r["copy"]):
+        assert reply.startswith("## Saved Modality"), reply
+    # The reply says what the catalog did with this save (a reply once said
+    # "recorded" for a save the catalog had not recorded).
+    assert (
+        "**Catalog**: recorded as `data/pbmc_clustered.h5ad`, version 0000."
+        in r["first"]
+    )
+    assert (
+        "**Catalog**: recorded as `data/pbmc_clustered.h5ad`, version 0001."
+        in r["second"]
+    )
+    assert (
+        "**Catalog**: `data/pbmc_clustered.h5ad` is unchanged since its recorded "
+        "version 0001, so no new version was made." in r["again"]
+    )
+    assert (
+        "**Catalog**: these bytes are already recorded as "
+        "`data/pbmc_clustered.h5ad`. The catalog keeps one record for the same "
+        "bytes, so `data/copy.h5ad` has no record of its own." in r["copy"]
+    )
+    assert r["versions"] == [
+        ["0000", False, ".lamindb/versions/data/pbmc_clustered.h5ad/v0000.h5ad"],
+        ["0001", True, None],
+    ]
+    assert r["outputs"] == ["data/pbmc_clustered.h5ad"]
+
+
+def test_a_named_save_into_a_named_instance_says_what_the_catalog_did(tmp_path):
+    """The same replies when the workspace records into a LaminDB instance (S3 for
+    a cloud user; a local instance here): its copies are found by bytes."""
+    store = tmp_path / "store"
+    store.mkdir()
+    created = _run(
+        """
+        import lamindb_setup as lns
+        lns.init(storage=os.environ["STORE"], name="shared")
+        emit(slug=lns.settings.instance.slug)
+        """,
+        tmp_path,
+        env_extra={"STORE": str(store)},
+    )
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    env = {"WS": str(ws), "SLUG": created["slug"]}
+    _run(
+        "from typer.testing import CliRunner\n"
+        "from lobster.cli_internal.commands.light.lamin_commands import lamin_app\n"
+        "cli = CliRunner()\n"
+        "assert cli.invoke(lamin_app, ['init', '-w', os.environ['WS']]).exit_code == 0\n"
+        "assert cli.invoke(lamin_app, ['use', os.environ['SLUG'], '-w', "
+        "os.environ['WS']]).exit_code == 0\nemit(done=True)",
+        tmp_path,
+        env_extra=env,
+        drop_enable=True,
+    )
+    script = NAMED_SAVE.split("    catalog.close(")[0] + (
+        "    catalog.close('completed')\n"
+        "    emit(mode=type(catalog).__name__, first=first, second=second, "
+        "again=again, copy=copy)\n"
+    )
+    r = _run(script, tmp_path, env_extra=env, drop_enable=True)
+    assert r["mode"] != "NullCatalog", r
+    assert "recorded as `data/pbmc_clustered.h5ad`, version" in r["first"], r
+    assert "recorded as `data/pbmc_clustered.h5ad`, version" in r["second"], r
+    assert "is unchanged since its recorded version" in r["again"], r
+    assert "these bytes are already recorded as `data/pbmc_clustered.h5ad`" in r["copy"]
+
+
+HANDOFF_SAVE = """
+    import asyncio
+    from pathlib import Path
+    from unittest.mock import MagicMock, patch
+    import anndata as ad, numpy as np
+    from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+    from langchain_core.messages import AIMessage
+    from langgraph.prebuilt import create_react_agent
+    from lobster.agents.graph import PLAN_LOADER, _create_agent_tool
+    from lobster.core.catalog import factory
+    from lobster.core.runtime.data_manager import DataManagerV2
+
+    class Fake(FakeMessagesListChatModel):
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+    ws = Path(os.environ["WS"])
+    dm = DataManagerV2(workspace_path=ws)
+    dm.data_dir.mkdir(parents=True, exist_ok=True)
+    ad.AnnData(np.arange(12, dtype=np.float32).reshape(4, 3)).write_h5ad(
+        dm.data_dir / "pbmc_raw.h5ad"
+    )
+    catalog = factory.begin_session_run(dm, ws, "session_20260101_210000")
+    captured = {}
+    settings = MagicMock()
+    settings.get_agent_llm_params.return_value = {}
+    llm = MagicMock()
+    llm.with_config.return_value = llm
+    module = "lobster.agents.data_expert.data_expert"
+    with patch(module + ".get_settings", return_value=settings), patch(
+        module + ".create_llm", return_value=llm
+    ), patch(
+        module + ".create_react_agent",
+        side_effect=lambda **kw: captured.update(kw) or MagicMock(),
+    ):
+        from lobster.agents.data_expert.data_expert import data_expert
+        data_expert(data_manager=dm, workspace_path=ws)
+    load = {t.name: t for t in captured["tools"]}["load_modality"]
+    expert = create_react_agent(
+        Fake(responses=[
+            AIMessage(content="", tool_calls=[{"name": "load_modality", "id": "l1", "args": {
+                "modality_name": "pbmc_qc", "file_path": "data/pbmc_raw.h5ad",
+                "adapter": "transcriptomics_single_cell"}}]),
+            AIMessage(content="Loaded the file as modality pbmc_qc."),
+        ]),
+        [load],
+    )
+    handoff = _create_agent_tool(
+        PLAN_LOADER, expert, "handoff_to_data_expert_agent", "d",
+        data_manager=dm, save_as=True,
+    )
+    reply = asyncio.run(handoff.ainvoke({
+        "task_description": "Load the file and save it as a modality named pbmc_qc.",
+        "save_as": "pbmc_qc",
+    }))
+    catalog.close("completed")
+
+    os.environ["LAMIN_SETTINGS_DIR"] = str(ws / ".lamindb" / "settings")
+    import lamindb_setup as lns
+    slug = json.loads((ws / ".lamindb" / "lobster.json").read_text())["slug"]
+    lns.connect(slug, _write_settings=False)
+    import lamindb as ln
+    keys = sorted(a.key for a in ln.Artifact.filter(key__startswith="data/"))
+    emit(reply=reply, keys=keys, mode=type(catalog).__name__)
+"""
+
+
+def test_a_load_and_save_handoff_is_recorded(tmp_path):
+    """A user's "load X and save it as pbmc_qc" ended with only a load. With the
+    handoff's save_as the file is written and recorded."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    env = {"WS": str(ws)}
+    _run(
+        "from typer.testing import CliRunner\n"
+        "from lobster.cli_internal.commands.light.lamin_commands import lamin_app\n"
+        "assert CliRunner().invoke(lamin_app, ['init', '-w', os.environ['WS']])"
+        ".exit_code == 0\nemit(done=True)",
+        tmp_path,
+        env_extra=env,
+        drop_enable=True,
+    )
+    r = _run(HANDOFF_SAVE, tmp_path, env_extra=env, drop_enable=True)
+    assert r["mode"] != "NullCatalog", r
+    assert "data/pbmc_qc.h5ad" in r["keys"], r
+    assert "Saved modality 'pbmc_qc' to data/pbmc_qc.h5ad, as asked." in r["reply"]
+    assert "recorded as `data/pbmc_qc.h5ad`" in r["reply"], r["reply"]
+
+
+# -- one child Run per tool call that saves or loads a recorded file ---------------
+
+CHILD_RUNS = """
+    from datetime import datetime, timezone
+    from pathlib import Path
+    from lobster.core.catalog.lamin import LaminCatalog
+    from lobster.core.catalog.port import SessionInfo, StepInfo
+    ws = Path(os.environ["WS"]).resolve()
+    (ws / "data").mkdir(parents=True)
+    def f(name, text):
+        p = ws / "data" / name
+        p.write_text(text)
+        return p
+    kw = dict(kind="dataset", otype=None, description="", meta={})
+    t0 = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    def step(sid, tool, session="s1", **extra):
+        return StepInfo(step_id=sid, tool=tool, started_at=t0, session_id=session, **extra)
+    eng = LaminCatalog(ws)
+    ln = eng.ln
+    eng.begin_run(SessionInfo("s1", ws, "9.9.9"))
+    session = eng._run
+    save = step("r-save", "save_x", description="Save x.", params={"name": "x"},
+                agent="data_expert")
+    a = eng.register_artifact(f("a.csv", "x\\n1\\n"), key="data/a.csv", step=save, **kw)
+    b = eng.register_artifact(f("b.csv", "x\\n2\\n"), key="data/b.csv", step=save, **kw)
+    eng.end_step("r-save", "completed")
+    eng.link_input(ws / "data" / "a.csv", step=step("r-load", "load_x"))
+    eng.end_step("r-load", "errored", "ValueError")
+    c = eng.register_artifact(f("c.csv", "x\\n3\\n"), key="data/c.csv", **kw)
+    d = eng.register_artifact(f("d.csv", "x\\n4\\n"), key="data/d.csv",
+                              step=step("r-open", "slow_tool"), **kw)
+    e = eng.register_artifact(f("e.csv", "x\\n5\\n"), key="data/e.csv",
+                              step=step("r-stale", "stale_tool", session="s0"), **kw)
+    # A child that cannot be made costs the child, never the record.
+    real = eng._tool_transform
+    eng._tool_transform = lambda s: (_ for _ in ()).throw(RuntimeError("no"))
+    g = eng.register_artifact(f("g.csv", "x\\n7\\n"), key="data/g.csv",
+                              step=step("r-broken", "broken_tool"), **kw)
+    eng._tool_transform = real
+    left_open = sorted(eng._child_runs)
+    # A replay of the session is initiated by it, and is never closed by its end.
+    nbt = ln.Transform(key="notebooks/n.ipynb", kind="notebook", source_code="{}").save()
+    replay = ln.Run(nbt, name="replay:n", initiated_by_run=session, status="started")
+    replay.extra_data = {"kind": "replay"}
+    replay = replay.save()
+    # A tracked function of the user's own, run inside the session: not a tool call.
+    fnt = ln.Transform(key="user_fn", kind="function").save()
+    own = ln.Run(fnt, name="user_fn", initiated_by_run=session, status="started").save()
+    ln.Artifact(f("h.csv", "x\\n8\\n"), key="data/h.csv", run=own).save()
+    eng.end_run("completed")
+    session = ln.Run.get(session.id)
+    children = list(ln.Run.filter(initiated_by_run=session,
+                                  reference_type="lobster_tool_call").order_by("id"))
+    def run_name(ref):
+        return ln.Artifact.get(ref.uid).run.name
+    rows = {row["name"]: row for row in eng.list_runs()}
+    emit(
+        children=[dict(name=r.name, entrypoint=r.entrypoint, transform=r.transform.key,
+                       kind=r.transform.kind, version=r.transform.version,
+                       description=r.transform.description, params=r.params,
+                       status=r.status, finished=r.finished_at is not None,
+                       started=r.started_at.isoformat(), reference=r.reference,
+                       reference_type=r.reference_type, extra=r.extra_data)
+                  for r in children],
+        runs={k: run_name(v) for k, v in dict(a=a, b=b, c=c, d=d, e=e, g=g).items()},
+        a_inputs_of=sorted(r.name for r in ln.Artifact.get(a.uid).input_of_runs.all()),
+        left_open=left_open, after_end=sorted(eng._child_runs),
+        session_status=session.status,
+        session_finished_first=all(
+            session.finished_at <= r.finished_at for r in children if r.status == "aborted"
+        ),
+        replay_status=ln.Run.get(replay.id).status,
+        own_status=ln.Run.get(own.id).status,
+        listed=sorted(rows), session_outputs=rows["s1"]["outputs"],
+        session_inputs=rows["s1"]["inputs"], overview_runs=eng.overview()["runs"],
+        artifacts={x["key"]: [x["run"], x["tool"]] for x in eng.list_artifacts()},
+    )
+"""
+
+
+@pytest.fixture(scope="module")
+def child_runs(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("lamin_child_runs")
+    return _run(CHILD_RUNS, tmp, env_extra={"WS": str(tmp / "ws")})
+
+
+def test_each_data_tool_call_is_one_child_run_of_the_session(child_runs):
+    names = [c["name"] for c in child_runs["children"]]
+    assert names == ["save_x", "load_x", "slow_tool"]
+    save, load, slow = child_runs["children"]
+    assert save["entrypoint"] == "save_x"
+    assert (save["transform"], save["kind"]) == ("lobster-ai/save_x", "function")
+    assert save["version"] == "0000"  # LaminDB's; the Lobster version is the session's
+    assert save["description"] == "Save x."
+    assert save["params"] == {"name": "x"}
+    assert save["started"].startswith("2026-01-02T03:04:05")
+    assert (save["reference"], save["reference_type"]) == (
+        "r-save",
+        "lobster_tool_call",
+    )
+    assert save["extra"]["kind"] == "tool" and save["extra"]["agent"] == "data_expert"
+    assert save["extra"]["lobster_version"] == "9.9.9"
+    assert child_runs["net"] == []
+
+
+def test_a_child_run_holds_what_its_tool_saved_and_loaded(child_runs):
+    runs = child_runs["runs"]
+    assert runs["a"] == runs["b"] == "save_x"  # one Run for the whole call
+    assert runs["d"] == "slow_tool"
+    assert runs["c"] == "s1"  # saved outside any tool: the session's own
+    assert child_runs["a_inputs_of"] == ["load_x", "s1"]
+
+
+def test_a_child_run_ends_with_its_tool(child_runs):
+    save, load, slow = child_runs["children"]
+    assert (save["status"], save["finished"]) == ("completed", True)
+    assert (load["status"], load["extra"]["end_reason"]) == ("errored", "ValueError")
+    # Still running when the session ended: aborted after the session finished.
+    assert (slow["status"], slow["finished"]) == ("aborted", True)
+    assert "end_reason" not in slow["extra"]
+    assert child_runs["session_status"] == "completed"
+    assert child_runs["session_finished_first"]
+    assert child_runs["left_open"] == ["r-open"] and child_runs["after_end"] == []
+
+
+def test_no_child_run_for_a_step_of_another_session_or_one_that_cannot_be_made(
+    child_runs,
+):
+    assert child_runs["runs"]["e"] == "s1"
+    assert child_runs["runs"]["g"] == "s1"
+
+
+def test_the_session_end_leaves_a_replay_of_it_open(child_runs):
+    assert child_runs["replay_status"] == "started"
+
+
+def test_a_function_run_that_is_no_tool_call_is_left_alone(child_runs):
+    """A LaminDB-tracked function run inside the session is not a child of ours."""
+    assert child_runs["own_status"] == "started"
+    assert child_runs["artifacts"]["data/h.csv"] == ["user_fn", None]
+    assert child_runs["session_outputs"] == 6
+
+
+def test_session_listings_count_children_as_part_of_their_session(child_runs):
+    assert child_runs["listed"] == ["replay:n", "s1"]
+    assert child_runs["overview_runs"] == 1
+    assert child_runs["session_outputs"] == 6
+    assert child_runs["session_inputs"] == 1
+    artifacts = child_runs["artifacts"]
+    assert artifacts["data/a.csv"] == ["s1", "save_x"]
+    assert artifacts["data/c.csv"] == ["s1", None]
+
+
+def test_a_session_switch_aborts_open_children_and_a_late_save_goes_to_the_new_session(
+    tmp_path,
+):
+    code = """
+        from datetime import datetime, timezone
+        from pathlib import Path
+        from lobster.core.catalog.lamin import LaminCatalog
+        from lobster.core.catalog.port import SessionInfo, StepInfo
+        ws = Path(os.environ["WS"]).resolve()
+        (ws / "data").mkdir(parents=True)
+        kw = dict(kind="dataset", otype=None, description="", meta={})
+        now = datetime.now(timezone.utc)
+        eng = LaminCatalog(ws)
+        ln = eng.ln
+        eng.begin_run(SessionInfo("s1", ws, "9.9.9"))
+        first = eng._run
+        old = StepInfo(step_id="r1", tool="long_tool", started_at=now, session_id="s1")
+        (ws / "data" / "a.csv").write_text("1")
+        eng.register_artifact(ws / "data" / "a.csv", key="data/a.csv", step=old, **kw)
+        eng.begin_run(SessionInfo("s2", ws, "9.9.9"))  # the old run left open
+        (ws / "data" / "b.csv").write_text("2")
+        late = eng.register_artifact(ws / "data" / "b.csv", key="data/b.csv", step=old, **kw)
+        eng.end_step("r1", "completed")
+        child = ln.Run.get(initiated_by_run=first)
+        emit(child_status=child.status, late_run=ln.Artifact.get(late.uid).run.name,
+             open=sorted(eng._child_runs))
+    """
+    r = _run(code, tmp_path, env_extra={"WS": str(tmp_path / "ws")})
+    assert r["child_status"] == "aborted"
+    assert r["late_run"] == "s2"
+    assert r["open"] == []
+
+
+def test_open_children_are_aborted_when_the_session_cannot_say_how_it_ended(tmp_path):
+    code = """
+        from datetime import datetime, timezone
+        from pathlib import Path
+        from lobster.core.catalog.lamin import LaminCatalog
+        from lobster.core.catalog.port import SessionInfo, StepInfo
+        ws = Path(os.environ["WS"]).resolve()
+        (ws / "data").mkdir(parents=True)
+        eng = LaminCatalog(ws)
+        eng.begin_run(SessionInfo("s1", ws, "9.9.9"))
+        s = StepInfo(step_id="r1", tool="t", started_at=datetime.now(timezone.utc),
+                     session_id="s1")
+        (ws / "data" / "a.csv").write_text("1")
+        eng.register_artifact(ws / "data" / "a.csv", key="data/a.csv", kind="dataset",
+                              otype=None, description="", meta={}, step=s)
+        session = eng._run
+        eng.abort_open_steps()
+        child = eng.ln.Run.get(initiated_by_run=session)
+        emit(child=child.status, session=eng.ln.Run.get(session.id).status)
+    """
+    r = _run(code, tmp_path, env_extra={"WS": str(tmp_path / "ws")})
+    assert r["child"] == "aborted" and r["session"] == "started"
+
+
+TOOL_SESSION = """
+    from pathlib import Path
+    import anndata as ad, numpy as np
+    from langchain_core.tools import tool
+    from lobster.core.catalog import factory
+    from lobster.core.catalog.steps import CatalogStepCallback
+    from lobster.core.runtime.data_manager import DataManagerV2
+    ws = Path(os.environ["WS"])
+    def adata(seed):
+        a = ad.AnnData(np.random.default_rng(seed).poisson(1.0, (20, 5)).astype(np.float32))
+        a.obs_names = [f"c{i}" for i in range(20)]
+        a.var_names = [f"g{i}" for i in range(5)]
+        return a
+    dm = DataManagerV2(workspace_path=ws)
+    catalog = factory.begin_session_run(dm, ws, "session_20261108_100000")
+    callbacks = {"callbacks": [CatalogStepCallback(lambda: dm.catalog)]}
+
+    @tool
+    def make_and_save(name: str) -> str:
+        \"\"\"Make a modality and save it.\"\"\"
+        dm.store_modality(name, adata(1))
+        dm.save_modality(name, f"{name}.h5ad")
+        return "saved"
+
+    @tool
+    def look(name: str) -> str:
+        \"\"\"Read nothing, save nothing.\"\"\"
+        return "fine"
+
+    @tool
+    def save_then_fail(name: str) -> str:
+        \"\"\"Save, then fail.\"\"\"
+        dm.store_modality(name, adata(2))
+        dm.save_modality(name, f"{name}.h5ad")
+        raise ValueError("boom")
+
+    make_and_save.invoke({"name": "x"}, config=callbacks)
+    look.invoke({"name": "x"}, config=callbacks)
+    try:
+        save_then_fail.invoke({"name": "y"}, config=callbacks)
+    except ValueError:
+        pass
+    factory.note_run_status(dm, "completed")
+    catalog.close("completed")
+    emit(degraded=catalog.status().degraded)
+"""
+
+TOOL_READBACK = """
+    from pathlib import Path
+    ws = Path(os.environ["WS"])
+    os.environ["LAMIN_SETTINGS_DIR"] = str(ws / ".lamindb" / "settings")
+    import lamindb_setup as lns
+    lns.connect(json.loads((ws / ".lamindb" / "lobster.json").read_text())["slug"],
+                _write_settings=False)
+    import lamindb as ln
+    session = ln.Run.get(name="session_20261108_100000")
+    emit(children={r.name: [r.status, sorted(a.key for a in r.output_artifacts.all()),
+                            r.params, r.initiated_by_run_id == session.id]
+                   for r in ln.Run.filter(initiated_by_run=session)},
+         session_outputs=sorted(a.key for a in session.output_artifacts.all()))
+"""
+
+
+def test_tool_calls_through_langchain_become_child_runs(tmp_path):
+    env = {"WS": str(tmp_path / "ws")}
+    first = _run(TOOL_SESSION, tmp_path, env_extra=env)
+    assert not first["degraded"] and first["net"] == []
+    back = _run(TOOL_READBACK, tmp_path, env_extra=env)
+    assert back["children"] == {
+        "make_and_save": ["completed", ["data/x.h5ad"], {"name": "x"}, True],
+        "save_then_fail": ["errored", ["data/y.h5ad"], {"name": "y"}, True],
+    }
+    assert back["session_outputs"] == []
