@@ -7,6 +7,7 @@ load can show the missing case.
 
 from __future__ import annotations
 
+import importlib.metadata
 import os
 
 import pytest
@@ -24,6 +25,15 @@ class FakeConsole:
         self.lines.append(args[0])
 
 
+def _installed(*names):
+    def version(name):
+        if name in names:
+            return "1.4.0"
+        raise importlib.metadata.PackageNotFoundError(name)
+
+    return version
+
+
 @pytest.fixture
 def no_runtime(monkeypatch):
     def load(name):
@@ -31,24 +41,40 @@ def no_runtime(monkeypatch):
         raise OSError("[WinError 126] The specified module could not be found")
 
     monkeypatch.setattr(wr.sys, "platform", "win32")
+    monkeypatch.setattr(wr.platform, "machine", lambda: "AMD64")
     monkeypatch.setattr(wr.ctypes, "CDLL", load)
+    monkeypatch.setattr(
+        wr.importlib.metadata, "version", _installed("lobster-transcriptomics")
+    )
 
 
 def test_a_missing_runtime_prints_one_line_with_the_link(no_runtime):
     console = FakeConsole()
     wr.warn_if_vc_runtime_missing(console)
     assert console.lines == [
-        "The Microsoft Visual C++ Redistributable (x64) is not installed, so the"
+        "The Microsoft Visual C++ Redistributable is not installed, so the"
         " single-cell agents cannot load. Install it from"
         " https://aka.ms/vc14/vc_redist.x64.exe and start Lobster again."
     ]
+
+
+def test_arm64_python_gets_the_arm64_package(no_runtime, monkeypatch):
+    monkeypatch.setattr(wr.platform, "machine", lambda: "ARM64")
+    assert "https://aka.ms/vc14/vc_redist.arm64.exe" in wr.vc_runtime_message()
+
+
+def test_no_line_without_the_single_cell_agents(no_runtime, monkeypatch):
+    monkeypatch.setattr(wr.importlib.metadata, "version", _installed())
+    console = FakeConsole()
+    wr.warn_if_vc_runtime_missing(console)
+    assert console.lines == []
 
 
 def test_the_line_has_a_chinese_version(no_runtime):
     with use_lang("zh"):
         message = wr.vc_runtime_message()
     assert "Visual C++" in message
-    assert wr.VC_REDIST_URL in message
+    assert "https://aka.ms/vc14/vc_redist.x64.exe" in message
     assert "单细胞" in message
 
 
