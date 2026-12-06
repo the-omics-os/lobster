@@ -584,6 +584,11 @@ def create_shared_tools(
                 f"- Upregulated (log2FC > {cut:.3g}): {fc_stats['n_upregulated']}\n"
             )
             response += f"- Downregulated (log2FC < -{cut:.3g}): {fc_stats['n_downregulated']}\n"
+            if fc_stats["groups_not_compared"]:
+                response += (
+                    f"- Groups not compared with {fc_stats['reference']}: "
+                    f"{', '.join(map(str, fc_stats['groups_not_compared']))}\n"
+                )
 
             response += f"\n**New modality created**: '{result_name}'"
             return response
