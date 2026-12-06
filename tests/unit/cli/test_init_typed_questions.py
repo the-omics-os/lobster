@@ -417,3 +417,41 @@ def test_the_config_row_and_help_say_mcp_keeps_them_and_experimental(project):
         flat = " ".join(plain.replace("│", " ").split())  # help wraps in a box
         assert "lobster mcp always keeps them" in flat, flat[-400:]
         assert "experimental" in flat, flat[-400:]
+
+
+@pytest.mark.parametrize(
+    "global_config,where", [(False, "workspace config"), (True, "global user config")]
+)
+def test_classic_summary_says_whether_typed_questions_are_on(
+    project, monkeypatch, global_config, where
+):
+    def prompt(text, *args, **kwargs):
+        if "provider" in str(text):
+            return "2"  # Claude API (Anthropic)
+        if "Claude API key" in str(text):
+            return "sk-ant-unit"
+        return kwargs.get("default", "1")
+
+    monkeypatch.delenv("LOBSTER_WORKSPACE", raising=False)
+    monkeypatch.setattr("lobster.core.uv_tool_env.is_uv_tool_env", lambda: False)
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(init_commands.Prompt, "ask", prompt)
+    monkeypatch.setattr(init_commands.Confirm, "ask", lambda *a, **k: False)
+    monkeypatch.setattr(
+        init_commands,
+        "_perform_agent_selection_interactive",
+        lambda *args, **kwargs: ([], None),
+    )
+    kwargs = _init_kwargs(
+        non_interactive=False,
+        ui_mode="classic",
+        global_config=global_config,
+        nebius_key=None,
+    )
+    try:
+        init_impl(**kwargs)  # the classic wizard returns without typer.Exit
+    except typer.Exit as error:
+        assert error.exit_code == 0
+    out = " ".join(init_commands.console.file.getvalue().split())
+    summary = out[out.index("onfiguration saved!") :]  # "Global c…" too
+    assert f"Typed questions: off ({where})." in summary
