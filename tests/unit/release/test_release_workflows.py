@@ -554,6 +554,17 @@ def test_uv_validation_does_not_enable_an_unused_pip_cache(job_name):
     assert step(job, name="Set up uv")["uses"].startswith("astral-sh/setup-uv@")
 
 
+def test_pr_bandit_scans_only_files_the_pr_changes():
+    # Two dots would also list files main changed since the branch was cut,
+    # and Bandit would scan their old form from the PR head.
+    job = workflow("pr-validation-basic")["jobs"]["security-check"]
+    assert step(job, name="Checkout PR")["with"]["fetch-depth"] == "0"
+    scan = step(job, name="Scan changed Python files with Bandit")["run"]
+    base = "'origin/${{ github.event.pull_request.base.ref }}"
+    assert scan.count(base) == 1
+    assert base + "...HEAD'" in scan
+
+
 def test_verification_artifact_names_are_retry_safe():
     upload = step(
         SUITE["jobs"]["verify-installation"],
