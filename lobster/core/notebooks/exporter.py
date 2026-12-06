@@ -55,6 +55,9 @@ MIGRATED_RECORD_LINE = (
 
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")
+# A step parameter that names a random state: random_state, seed, random_seed,
+# subsample_seed and the like.
+_RANDOM_STATE_PARAMETER = re.compile(r"(?:^|_)(?:random_state|seed)$")
 
 
 def _installed_commit() -> str:
@@ -1290,6 +1293,7 @@ code recorded for it.
             "data_integrity_manifest": {
                 "generated_at": datetime.now().isoformat(),
                 "provenance": self._get_provenance_hash(session_identity),
+                "random_states": self._get_random_states(),
                 "input_files": input_files,
                 "input_file_paths": self._get_input_file_paths(),
                 "input_roles": self._get_input_roles(input_files),
@@ -1325,6 +1329,7 @@ Recorded when this notebook was exported, for your own checks.
 - `input_files`: SHA-256 of each modality's saved `.h5ad` file at export time: the file Lobster last saved it to, else `data/<name>.h5ad`, else its auto-save `data/<name>_autosave.h5ad`, else `data/<name>_raw.h5ad`, else `<name>.h5ad` in the workspace folder. `input_file_paths` names the file that was hashed, relative to the workspace. `not_saved`: the session never saved that modality; `file_not_found`: it saved it and the file is gone.
 - `input_roles`: `loaded` lists the name, SHA-256 and size of each file a modality was loaded from, read when it was loaded (no path); `saved` repeats `input_files`.
 - `provenance.sha256`: SHA-256 of the session ID (`null` when the client session identity was unavailable or ambiguous at export time), the provenance namespace and the activity and entity counts only. It does not cover the content of the provenance record.
+- `random_states`: each random state (a `random_state` or seed parameter) a step's record declares, by the step's position among the recorded activities. A step that passes none and relies on its library's default (for example scanpy's UMAP and Leiden, default 0) has no entry.
 {MIGRATED_RECORD_LINE if origin is not None else ""}- `system`: Lobster and Python versions, the platform, and the short Git commit of the directory the export ran in (if any), as plain text.
 
 **Limits**
@@ -1367,6 +1372,36 @@ Recorded when this notebook was exported, for your own checks.
                 "namespace": namespace,
                 "sha256": "unavailable",
             }
+
+    def _get_random_states(self) -> List[Dict[str, Any]]:
+        """Each random state a step's record declares, in step order.
+
+        From the parameters of each activity's IR whose name is ``random_state``
+        or ``seed`` or ends in ``_random_state`` or ``_seed``. A value JSON cannot
+        hold is kept as text. A library default the step never passes is not in
+        its record, so not here.
+        """
+        found: List[Dict[str, Any]] = []
+        for position, activity in enumerate(self.provenance.activities, start=1):
+            parameters = self._ir_field(activity, "parameters")
+            if not isinstance(parameters, dict):
+                continue
+            for name, value in parameters.items():
+                if not (isinstance(name, str) and _RANDOM_STATE_PARAMETER.search(name)):
+                    continue
+                if getattr(value, "ndim", None) == 0 and hasattr(value, "item"):
+                    value = value.item()  # a numpy scalar
+                if not (value is None or isinstance(value, (bool, int, float, str))):
+                    value = str(value)
+                found.append(
+                    {
+                        "activity": position,
+                        "type": self._step_label(activity),
+                        "parameter": name,
+                        "value": value,
+                    }
+                )
+        return found
 
     def _get_input_roles(self, saved: Dict[str, str]) -> Dict[str, Any]:
         """Which files the session loaded and which it saved, for a later check.
