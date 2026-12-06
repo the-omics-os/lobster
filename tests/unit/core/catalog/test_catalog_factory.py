@@ -153,14 +153,16 @@ def test_engine_needs_the_extra(monkeypatch):
 
 def test_engine_module_imports_no_lamin():
     """The engine module itself stays importable without the extra."""
-    import subprocess
+    import subprocess  # nosec B404 - runs the test interpreter only
     import sys
 
     code = (
         "import sys; import lobster.core.catalog.lamin; "
         "print(sorted(m for m in sys.modules if m.startswith(('lamindb', 'django'))))"
     )
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    out = subprocess.run(  # nosec B603 - fixed argv, no shell
+        [sys.executable, "-c", code], capture_output=True, text=True
+    )
     assert out.returncode == 0 and out.stdout.strip() == "[]", out.stderr
 
 
