@@ -74,7 +74,6 @@ RESERVED = "reserved"
 PLOTS_CHILD = "plots_child"
 INSIDE = "inside"
 _WRITER_REFUSED = frozenset({ANCESTOR, ROOT, RESERVED, INSIDE})
-_UNDER_PLOTS = frozenset({ROOT, RESERVED, PLOTS_CHILD, INSIDE})
 
 
 class PathClass(NamedTuple):
