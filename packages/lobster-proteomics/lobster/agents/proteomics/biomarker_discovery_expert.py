@@ -669,6 +669,10 @@ def biomarker_discovery_expert(
 
             # pandas 3 text columns have a string dtype numpy cannot interpret
             y_raw = adata_copy.obs[target_column]
+            # A sample without a label belongs to no group: fit without it
+            labelled = y_raw.notna().to_numpy()
+            n_unlabelled = int((~labelled).sum())
+            X, y_raw = X[labelled], y_raw[labelled]
             if pd.api.types.is_numeric_dtype(y_raw) and not pd.api.types.is_bool_dtype(
                 y_raw
             ):
@@ -862,8 +866,10 @@ from sklearn.linear_model import LassoCV
 from sklearn.preprocessing import LabelEncoder, StandardScaler
 import numpy as np
 
-X = adata.X.copy()
-y = LabelEncoder().fit_transform(adata.obs[{{ target_column | tojson }}])
+labels = adata.obs[{{ target_column | tojson }}]
+labelled = labels.notna().to_numpy()  # samples without a label are left out
+X = adata.X[labelled].copy()
+y = LabelEncoder().fit_transform(labels[labelled])
 X_scaled = StandardScaler().fit_transform(X)
 
 # LASSO selection
@@ -947,7 +953,13 @@ stability_selected = stability_freq > 0.6""",
             )
             response += "**Multi-Method Biomarker Panel Selection Results:**\n"
             response += f"- Methods used: {', '.join(method_list)}\n"
-            response += f"- Target: {target_column}\n\n"
+            response += f"- Target: {target_column}\n"
+            if n_unlabelled:
+                response += (
+                    f"- {n_unlabelled} samples without a '{target_column}' label "
+                    "were left out\n"
+                )
+            response += "\n"
 
             for method_name, result in method_results.items():
                 response += f"**{method_name.upper()}**: {result['n_selected']} proteins selected"
@@ -1072,6 +1084,10 @@ stability_selected = stability_freq > 0.6""",
 
             # pandas 3 text columns have a string dtype numpy cannot interpret
             y_raw = adata_copy.obs[target_column]
+            # A sample without a label belongs to no group: fit without it
+            labelled = y_raw.notna().to_numpy()
+            n_unlabelled = int((~labelled).sum())
+            X, y_raw = X[labelled], y_raw[labelled]
             if pd.api.types.is_numeric_dtype(y_raw) and not pd.api.types.is_bool_dtype(
                 y_raw
             ):
@@ -1230,8 +1246,10 @@ import numpy as np
 
 # Extract panel proteins
 proteins = {{ proteins | tojson }}
-X = adata[:, proteins].X.copy()
-y = LabelEncoder().fit_transform(adata.obs[{{ target_column | tojson }}])
+labels = adata.obs[{{ target_column | tojson }}]
+labelled = labels.notna().to_numpy()  # samples without a label are left out
+X = adata[labelled, proteins].X.copy()
+y = LabelEncoder().fit_transform(labels[labelled])
 
 # Nested CV
 outer_cv = StratifiedKFold(n_splits={{ n_outer_folds }}, shuffle=True, random_state={{ random_state }})
@@ -1312,6 +1330,11 @@ print(f"AUC: {np.mean(aucs):.3f} +/- {np.std(aucs):.3f}")""",
             response += "**Nested Cross-Validation Results:**\n"
             response += f"- Classifier: {classifier}\n"
             response += f"- Panel size: {len(valid_proteins)} proteins\n"
+            if n_unlabelled:
+                response += (
+                    f"- {n_unlabelled} samples without a '{target_column}' label "
+                    "were left out\n"
+                )
             response += (
                 f"- Outer folds: {n_outer_folds}, Inner folds: {n_inner_folds}\n\n"
             )
