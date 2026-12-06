@@ -129,3 +129,33 @@ def test_an_agent_on_a_retired_model_stops_the_start_instead_of_vanishing(monkey
         graph._create_agents_single_pass(
             {"data_expert": config}, {}, None, None, None, "free", None, None, None
         )
+
+
+@pytest.mark.parametrize("region", ["eu.", "apac."])
+def test_a_regional_profile_warns_that_global_is_not_pinned_to_a_region(region):
+    with pytest.raises(RetiredModelError) as caught:
+        ProviderRegistry.get("bedrock").create_chat_model(
+            f"{region}anthropic.claude-sonnet-4-20250514-v1:0"
+        )
+    message = str(caught.value)
+    assert f"no {region} profile" in message
+    assert "global. is not pinned to a region" in message
+
+
+def test_a_us_profile_has_no_region_warning():
+    with pytest.raises(RetiredModelError) as caught:
+        ProviderRegistry.get("bedrock").create_chat_model(
+            "us.anthropic.claude-sonnet-4-20250514-v1:0"
+        )
+    assert "pinned" not in str(caught.value)
+
+
+def test_the_region_warning_has_a_chinese_line(monkeypatch):
+    import lobster.i18n as i18n
+
+    monkeypatch.setattr(i18n, "_LANG", "zh")
+    with pytest.raises(RetiredModelError) as caught:
+        ProviderRegistry.get("bedrock").create_chat_model(
+            "eu.anthropic.claude-sonnet-4-20250514-v1:0"
+        )
+    assert "global." in str(caught.value) and "数据驻留" in str(caught.value)
