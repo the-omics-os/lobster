@@ -633,6 +633,8 @@ class _ToolDefinition:
     identified: bool = True  # False: metadata on a name not known to be a tool
     builder: str = ""  # the function that defines and returns it, if any
     holds: str = ""  # unidentified: the function whose result the name holds
+    # (line, value) of each .metadata another function assigns to this tool
+    assigned_elsewhere: tuple = ()
 
 
 def _python_files(root: Path, skip_tests: bool = False) -> List[Path]:
@@ -1458,7 +1460,7 @@ def _module_tools(
         if len(aliases) + len(ambiguous) + len(called) == before:
             break
 
-    elsewhere = {}  # a tool -> the line another function assigns its .metadata
+    elsewhere = {}  # a tool -> (line, value) of .metadata other functions assign
     for scope, node in nodes:
         line = getattr(node, "lineno", 0)
 
@@ -1474,7 +1476,7 @@ def _module_tools(
                 far = owner_key(scope, owner, line, follow=True)
                 if far != key and (far in functions or far in built):
                     # a tool of an enclosing scope, given .metadata from here
-                    elsewhere.setdefault(far, line)
+                    elsewhere.setdefault(far, []).append((line, value))
                     continue
                 metadata.setdefault(key, []).append(value)
                 if key in called:
@@ -1501,7 +1503,7 @@ def _module_tools(
     def changed_after(key, tool=True):
         if key in elsewhere:
             return (
-                f"its .metadata is assigned at line {elsewhere[key]} in another "
+                f"its .metadata is assigned at line {elsewhere[key][0][0]} in another "
                 "function, so the static reader cannot pair "
                 + ("them" if key not in metadata else "it with the one set here")
             )
@@ -1563,6 +1565,7 @@ def _module_tools(
                     )
                     else ""
                 ),
+                assigned_elsewhere=tuple(elsewhere.get((scope, name), ())),
             )
         )
     for (scope, name), call in built.items():
@@ -1580,6 +1583,7 @@ def _module_tools(
                     None,
                     f"built by {_shown(call.func)}(...) at line {call.lineno}, "
                     "not as an @tool function, and given no .metadata in its scope",
+                    assigned_elsewhere=tuple(elsewhere.get((scope, name), ())),
                 )
             )
             continue
@@ -1588,7 +1592,16 @@ def _module_tools(
             if len(values) > 1
             else changed_after((scope, name))
         )
-        tools.append(_ToolDefinition(name, module, None, values[0], problem))
+        tools.append(
+            _ToolDefinition(
+                name,
+                module,
+                None,
+                values[0],
+                problem,
+                assigned_elsewhere=tuple(elsewhere.get((scope, name), ())),
+            )
+        )
     for scope, call in unnamed:
         tools.append(
             _ToolDefinition(
@@ -1784,6 +1797,31 @@ def _metadata_findings(metadata: dict) -> List[str]:
     return findings
 
 
+def _elsewhere_literals(tool: _ToolDefinition):
+    """``(line, value)`` for each literal another function assigns as the
+    tool's ``.metadata``; values the reader cannot evaluate are left out."""
+    for line, node in tool.assigned_elsewhere:
+        try:
+            yield line, ast.literal_eval(node)
+        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+            continue
+
+
+def _wrong_elsewhere(tool: _ToolDefinition) -> List[str]:
+    """What is wrong, not only missing, in a literal another function assigns
+    as the tool's ``.metadata``: whenever it runs, the tool gets it."""
+    wrong = []
+    for line, value in _elsewhere_literals(tool):
+        where = f"its .metadata assigned at line {line} in another function"
+        if not isinstance(value, dict):
+            wrong.append(f"{where} is {_repr(value)}, not a dict")
+        elif (findings := _metadata_findings(value)) and not _only_incomplete(
+            value, findings
+        ):
+            wrong.append(f"{where}: " + "; ".join(findings))
+    return wrong
+
+
 def _literal_metadata(tool: _ToolDefinition):
     """``(dict, None, None)``, ``(None, why it was not read, None)`` or
     ``(None, None, why it is wrong)``; ``(None, None, None)`` when there is none."""
@@ -1894,7 +1932,13 @@ def _check_aquadif_metadata(plugin_dir: Path) -> List[ValidationResult]:
     complete = {}
     for tool in tools:
         metadata, unread, wrong = _literal_metadata(tool)
-        if unread:
+        if elsewhere := _wrong_elsewhere(tool):
+            results.append(
+                ValidationResult(
+                    check, False, f"{tool.module}: {tool.name}: " + "; ".join(elsewhere)
+                )
+            )
+        elif unread:
             results.append(
                 ValidationResult(
                     check,
@@ -1990,6 +2034,17 @@ def _check_provenance_calls(plugin_dir: Path) -> List[ValidationResult]:
     tools = _tool_definitions(plugin_dir, [])
     for tool in tools:
         metadata, unread, wrong = _literal_metadata(tool)
+        if unread and tool.node is not None:
+            # a literal another function assigns still declares what it declares
+            metadata = next(
+                (
+                    v
+                    for _, v in _elsewhere_literals(tool)
+                    if isinstance(v, dict) and v.get("provenance")
+                ),
+                None,
+            )
+            unread = None if metadata else unread
         if unread or wrong or not metadata or not metadata.get("provenance"):
             continue  # reported by check 5, or no provenance declared
         where = f"{tool.module}: {tool.name}"
