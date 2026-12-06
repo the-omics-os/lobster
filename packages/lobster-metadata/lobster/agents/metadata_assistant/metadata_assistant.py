@@ -33,11 +33,11 @@ from lobster.config.inference_runtime import capture_inference_binding
 from lobster.config.llm_factory import create_llm
 from lobster.config.settings import get_settings
 from lobster.core.exceptions import InferenceRefused
+from lobster.core.figures.errors import ManagedPathError
+from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
 from lobster.core.interfaces.validator import ValidationResult
 from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.core.runtime.data_manager import DataManagerV2
-from lobster.core.figures.errors import ManagedPathError
-from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
 
 # Graceful fallback: Import premium DiseaseOntologyService if available
 # Public version (lobster-local) will use hardcoded fallback
@@ -1783,6 +1783,34 @@ Which approach would you prefer?"""
     process_metadata_entry.metadata = {"categories": ["UTILITY"], "provenance": False}
     process_metadata_entry.tags = ["UTILITY"]
 
+    def _sum_flag_counts(quality_stats_list):
+        """Quality flag counts summed over an entry's sample files."""
+        counts = {}
+        for qs in quality_stats_list:
+            for flag, count in qs.get("flag_counts", {}).items():
+                counts[flag] = counts.get(flag, 0) + count
+        return counts
+
+    def _flag_summary(flag_counts):
+        """The report's quality flag section; "" when no sample was flagged."""
+        if not flag_counts:
+            return ""
+        lines = "".join(
+            f"- {flag}: {count} samples\n"
+            for flag, count in sorted(flag_counts.items(), key=lambda x: -x[1])
+        )
+        return "\n### Quality Flag Summary\n" + lines
+
+    def _disease_hint(errors):
+        """A pointer to disease enrichment when an entry failed for disease data."""
+        if not any("Insufficient disease data" in error for error in errors):
+            return ""
+        return (
+            "\nEntries with too little disease data failed. "
+            "`enrich_samples_with_disease` can add it from the publications; "
+            "then process them again.\n"
+        )
+
     def _process_single_entry_for_queue(
         entry, filter_criteria, min_disease_coverage, strict_disease_validation
     ):
@@ -1892,6 +1920,7 @@ Which approach would you prefer?"""
                 "validation_warnings": sum(
                     len(vr.warnings) for vr in entry_validation_results
                 ),
+                "flag_counts": _sum_flag_counts(entry_quality_stats),
             }
 
             return entry_samples, entry_stats, None
@@ -2085,6 +2114,10 @@ Which approach would you prefer?"""
             total_after_filter = len(all_samples)
             successful = sum(1 for r in results if r["status"] == "completed")
             failed = sum(1 for r in results if r["status"] == "failed")
+            flag_counts = {}
+            for r in results:
+                for flag, count in r["stats"].get("flag_counts", {}).items():
+                    flag_counts[flag] = flag_counts.get(flag, 0) + count
 
             # Store aggregated results
             if all_samples:
@@ -2134,9 +2167,10 @@ Which approach would you prefer?"""
 **Retention Rate**: {retention:.1f}%
 **Processing Time**: {total_time:.1f}s ({len(results) / total_time * 60:.1f} entries/min)
 **Output Key**: {output_key}
-
-Use `write_to_workspace(identifier="{output_key}", workspace="metadata", output_format="csv")` to export as CSV.
 """
+        response += _flag_summary(flag_counts)
+        response += _disease_hint(r["error"] for r in results if r["error"])
+        response += f'\nUse `write_to_workspace(identifier="{output_key}", workspace="metadata", output_format="csv")` to export as CSV.\n'
         return response
 
     @tool
@@ -2332,17 +2366,13 @@ Use `write_to_workspace(identifier="{output_key}", workspace="metadata", output_
 
                     # Aggregate quality stats for this entry
                     entry_unique_individuals = set()
-                    entry_flag_counts = {}
                     for qs in entry_quality_stats:
                         # Extract individual_id strings (not the full sample dicts)
                         for s in entry_samples:
                             ind_id = s.get("_individual_id")
                             if ind_id:
                                 entry_unique_individuals.add(ind_id)
-                        for flag, count in qs.get("flag_counts", {}).items():
-                            entry_flag_counts[flag] = (
-                                entry_flag_counts.get(flag, 0) + count
-                            )
+                    entry_flag_counts = _sum_flag_counts(entry_quality_stats)
 
                     # Check for complete validation failure
                     if samples_extracted > 0 and samples_valid == 0:
@@ -2401,37 +2431,20 @@ Use `write_to_workspace(identifier="{output_key}", workspace="metadata", output_
                             )
                         except ValueError as e:
                             if "Insufficient disease data" in str(e):
-                                # Extract coverage percentage from error message
-                                coverage_match = re.search(
-                                    r"(\d+\.\d+)% coverage", str(e)
+                                # The same as the parallel path: this entry
+                                # fails, the run goes on with the others.
+                                error_msg = f"Disease validation failed: {str(e)}"
+                                logger.error(f"Entry {entry.entry_id}: {error_msg}")
+                                queue.update_status(
+                                    entry.entry_id,
+                                    entry.status,
+                                    handoff_status=HandoffStatus.METADATA_FAILED,
+                                    error=error_msg,
                                 )
-                                coverage = (
-                                    float(coverage_match.group(1))
-                                    if coverage_match
-                                    else 0.0
-                                )
-
-                                # Count cached publications (for cost/time estimate)
-                                pub_groups = defaultdict(set)
-                                for sample in entry_samples:
-                                    pub_id = sample.get("publication_entry_id")
-                                    if pub_id:
-                                        pub_groups[pub_id].add(pub_id)
-
-                                num_pubs = len(pub_groups)
-                                estimated_cost = num_pubs * 0.003
-                                estimated_time = num_pubs * 2
-
-                                # Return to supervisor with suggestion (DON'T auto-enrich)
-                                return f"""❌ Disease validation failed: {coverage:.1f}% coverage < 50% threshold
-
-I can attempt automatic enrichment to extract disease from publication abstracts/methods.
-
-**Estimated improvement**: +30-60% coverage (based on {num_pubs} cached publications)
-**Cost**: ~${estimated_cost:.2f} (LLM calls)
-**Time**: ~{estimated_time}s
-
-Should I proceed with automatic enrichment?"""
+                                failed_entries.append((entry.entry_id, error_msg))
+                                stats["failed"] += 1
+                                stats["processed"] += 1
+                                continue
                             else:
                                 raise
 
@@ -2704,12 +2717,8 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
                     response += f"- ... and {len(samples_needing_review) - 10} more\n"
                 response += "\n**Recommended action**: Check the original publication methods section or SRA metadata for sample type information (fecal, tissue, oral, etc.).\n"
 
-            # Add quality flag summary if present
-            flag_counts = stats.get("flag_counts", {})
-            if flag_counts:
-                response += "\n### Quality Flag Summary\n"
-                for flag, count in sorted(flag_counts.items(), key=lambda x: -x[1]):
-                    response += f"- {flag}: {count} samples\n"
+            response += _flag_summary(stats.get("flag_counts", {}))
+            response += _disease_hint(error for _, error in failed_entries)
 
             response += f'\nUse `write_to_workspace(identifier="{output_key}", workspace="metadata", output_format="csv")` to export as CSV.\n'
 

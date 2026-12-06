@@ -167,4 +167,4 @@ def test_one_and_two_workers_report_the_same_run(tmp_path):
         )
         low = queue.get_entry("entry_2")
         assert low.handoff_status == HandoffStatus.METADATA_FAILED
-        assert "Insufficient disease data" in (low.error or "")
+        assert any("Insufficient disease data" in e for e in low.error_log)
