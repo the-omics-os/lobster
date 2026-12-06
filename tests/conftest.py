@@ -471,11 +471,12 @@ def mock_provider_config(auto_mock_provider_config) -> Dict[str, Any]:
 
 @pytest.fixture(scope="session", autouse=True)
 def configure_ssl_for_tests():
-    """Disable SSL verification for real-API tests, then restore it.
+    """Disable SSL verification for the whole test session, then restore it.
 
-    Session-scoped and automatic, test-only: tests marked ``@pytest.mark.real_api``
-    reach NCBI, PubMed and GEO without CERTIFICATE_VERIFY_FAILED. Production code
-    keeps normal validation through certifi or the system store.
+    Session-scoped and automatic, test-only: every test in the run loses certificate
+    checking, which is what lets the tests marked ``@pytest.mark.real_api`` reach NCBI,
+    PubMed and GEO without CERTIFICATE_VERIFY_FAILED. Production code keeps normal
+    validation through certifi or the system store.
     """
     import ssl
 
