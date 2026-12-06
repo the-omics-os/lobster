@@ -87,7 +87,7 @@ class MicrobiomeFilteringService:
     Follows Lobster service pattern:
     - Stateless operations
     - Returns (data, stats, ir) tuples
-    - W3C-PROV compliant IR generation
+    - PROV-inspired IR generation
     """
 
     # 16S amplicon detection keywords (case-insensitive)
@@ -1152,7 +1152,7 @@ else:
         return region_str  # Return as-is if can't normalize
 
     # -------------------------------------------------------------------------
-    # IR Generation (W3C-PROV Compliance)
+    # IR Generation (PROV-inspired)
     # -------------------------------------------------------------------------
 
     def _create_16s_ir(

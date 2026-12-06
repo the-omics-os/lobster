@@ -1,7 +1,7 @@
 """
 Step 6: Provenance Chain Validation
 
-Verify that multi-step workflows produce complete, valid W3C-PROV chains.
+Verify that multi-step workflows produce complete, valid PROV-inspired provenance chains.
 Every service method must return a valid AnalysisStep with populated fields.
 """
 

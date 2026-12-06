@@ -3,7 +3,7 @@ Modality Management Service for centralized modality CRUD operations.
 
 This service provides a unified interface for managing modalities in DataManagerV2,
 including listing, inspection, removal, compatibility validation, and loading.
-All operations include W3C-PROV compliant provenance tracking.
+All operations include PROV-inspired provenance tracking.
 """
 
 from datetime import datetime

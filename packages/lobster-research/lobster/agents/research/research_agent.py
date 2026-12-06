@@ -2310,7 +2310,7 @@ Could not extract content for: {identifier}
                     processed_by="research_agent",
                 )
 
-                # Log to W3C-PROV for reproducibility (orchestration operation - no IR)
+                # Log provenance (PROV-inspired; orchestration operation - no IR)
                 data_manager.log_tool_usage(
                     tool_name="process_publication_entry",
                     parameters={

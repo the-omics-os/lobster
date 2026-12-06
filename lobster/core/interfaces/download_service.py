@@ -230,7 +230,7 @@ class IDownloadService(ABC):
             - Implementations should prefer queue_entry.recommended_strategy unless
               strategy_override is explicitly provided
             - All downloaded files should be cached in data_manager workspace
-            - The AnalysisStep IR must be fully reproducible with only standard libraries
+            - The AnalysisStep IR must re-run with only standard libraries
             - Long-running downloads should log progress for user feedback
             - Failed downloads should be retryable (preserve idempotency)
         """

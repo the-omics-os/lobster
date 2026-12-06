@@ -333,7 +333,7 @@ class MetabolomicsSchema:
                     "pathway_analysis",  # MSEA/pathway enrichment
                     "statistical_tests",  # t-test, ANOVA, etc.
                     # Provenance
-                    "provenance",  # W3C-PROV tracking
+                    "provenance",  # PROV-inspired tracking
                     "processing_date",  # ISO 8601 timestamp
                     "lobster_version",  # Lobster version
                     # Ontology mappings (embedding service results)
