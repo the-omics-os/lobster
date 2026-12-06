@@ -1450,8 +1450,13 @@ Recorded when this notebook was exported, for your own checks.
         "unavailable" if a record cannot be written out; never raises.
         """
         activities = list(self.provenance.activities)
+
+        def as_stored(value: Any) -> Any:
+            # a reopened session holds each IR as an AnalysisStep, stored as a dict
+            return value.to_dict() if isinstance(value, AnalysisStep) else str(value)
+
         try:
-            stored = [json.loads(json.dumps(a, default=str)) for a in activities]
+            stored = [json.loads(json.dumps(a, default=as_stored)) for a in activities]
             text = json.dumps(stored, sort_keys=True, separators=(",", ":"))
             digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
         except Exception as e:
