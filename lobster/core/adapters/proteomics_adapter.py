@@ -31,6 +31,8 @@ class ProteomicsAdapter(BaseAdapter):
     peptide-to-protein mapping support.
     """
 
+    _missing_feature_label = "proteins"
+
     def __init__(
         self,
         data_type: str = "mass_spectrometry",
@@ -470,63 +472,6 @@ class ProteomicsAdapter(BaseAdapter):
                 renamed_df = renamed_df.rename(columns={matching_cols[0]: new_name})
 
         return renamed_df
-
-    def _handle_missing_values(self, adata: anndata.AnnData) -> anndata.AnnData:
-        """Handle missing values according to the specified strategy."""
-
-        if self.handle_missing_values == "keep":
-            # Keep missing values as NaN
-            pass
-        elif self.handle_missing_values == "fill_zero":
-            # Replace NaN with zeros
-            if hasattr(adata.X, "isnan"):
-                adata.X = np.nan_to_num(adata.X, nan=0.0)
-        elif self.handle_missing_values == "drop":
-            # Remove observations/variables with too many missing values
-            adata = self._drop_high_missing_features(adata)
-
-        return adata
-
-    def _drop_high_missing_features(
-        self,
-        adata: anndata.AnnData,
-        max_missing_obs: float = 0.8,
-        max_missing_vars: float = 0.9,
-    ) -> anndata.AnnData:
-        """Drop observations and variables with high missing value rates."""
-
-        if not hasattr(adata.X, "isnan"):
-            return adata
-
-        original_shape = adata.shape
-
-        # Calculate missing rates
-        obs_missing_rate = (
-            np.array(np.isnan(adata.X).sum(axis=1)).flatten() / adata.n_vars
-        )
-        vars_missing_rate = (
-            np.array(np.isnan(adata.X).sum(axis=0)).flatten() / adata.n_obs
-        )
-
-        # Filter observations
-        obs_keep = obs_missing_rate <= max_missing_obs
-        if obs_keep.sum() < adata.n_obs:
-            adata = adata[obs_keep, :].copy()
-            self.logger.info(
-                f"Removed {(~obs_keep).sum()} observations with >{max_missing_obs * 100}% missing values"
-            )
-
-        # Filter variables
-        vars_keep = vars_missing_rate <= max_missing_vars
-        if vars_keep.sum() < adata.n_vars:
-            adata = adata[:, vars_keep].copy()
-            self.logger.info(
-                f"Removed {(~vars_keep).sum()} proteins with >{max_missing_vars * 100}% missing values"
-            )
-
-        self.logger.info(f"Shape after filtering: {adata.shape} (was {original_shape})")
-
-        return adata
 
     def validate(self, adata: anndata.AnnData, strict: bool = None) -> ValidationResult:
         """
