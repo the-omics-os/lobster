@@ -298,10 +298,14 @@ def _start(
     lock_path: Path,
 ) -> Catalog:
     """Build the engine. The first start creates the catalog under the lock, so two
-    processes starting together (two servers on one project) do not both create it."""
+    processes starting together (two servers on one project) do not both create it.
+    Only the creator starts under the lock: one that finds the catalog made while it
+    waited connects without it, so starts are not queued behind each other where
+    saves wait for the lock."""
     if instance is None and not layout.config_file.is_file():
         with workspace_lock(lock_path, CREATE_WAIT_S):
-            return engine_class(workspace, instance=instance)
+            if not layout.config_file.is_file():
+                return engine_class(workspace, instance=instance)
     return engine_class(workspace, instance=instance)
 
 
