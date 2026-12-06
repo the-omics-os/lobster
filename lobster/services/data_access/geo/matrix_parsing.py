@@ -13,7 +13,6 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-import anndata
 import numpy as np
 import pandas as pd
 
@@ -29,6 +28,57 @@ from lobster.utils.logger import get_logger
 from lobster.utils.safe_paths import safe_download_path
 
 logger = get_logger(__name__)
+
+
+def is_valid_expression_matrix(matrix: pd.DataFrame) -> bool:
+    """Optimized check if a matrix is a valid expression matrix.
+
+    A numeric DataFrame is valid. Large matrices are validated on a sample of
+    up to 100,000 values; negative or very large values only log.
+    """
+    try:
+        if not isinstance(matrix, pd.DataFrame):
+            return False
+
+        numeric_dtypes = set(
+            ["int16", "int32", "int64", "float16", "float32", "float64"]
+        )
+        has_numeric = any(str(dtype) in numeric_dtypes for dtype in matrix.dtypes)
+
+        if not has_numeric:
+            return False
+
+        if matrix.size > 1_000_000:
+            sample_size = min(100_000, int(matrix.size * 0.1))
+            flat_sample = matrix.select_dtypes(include=[np.number]).values.flatten()
+            if len(flat_sample) > sample_size:
+                indices = np.random.choice(len(flat_sample), sample_size, replace=False)
+                sample_data = flat_sample[indices]
+            else:
+                sample_data = flat_sample
+
+            if np.any(sample_data < 0):
+                logger.warning("Matrix contains negative values (detected in sample)")
+
+            max_val = np.max(sample_data)
+            if max_val > 1e6:
+                logger.info("Matrix contains very large values (possibly raw counts)")
+        else:
+            numeric_data = matrix.select_dtypes(include=[np.number])
+            values = numeric_data.values
+
+            if np.any(values < 0):
+                logger.warning("Matrix contains negative values")
+
+            max_val = np.max(values)
+            if max_val > 1e6:
+                logger.info("Matrix contains very large values (possibly raw counts)")
+
+        return True
+
+    except Exception as e:
+        logger.error(f"Error validating matrix: {e}")
+        return False
 
 
 class MatrixParser:
@@ -518,18 +568,6 @@ class MatrixParser:
             logger.error(f"Error downloading and combining files for {gsm_id}: {e}")
             return None
 
-    def _detect_features_format(self, features_path: Path) -> str:
-        """Detect 10X features file format by inspecting column count."""
-        return self.service.tenx_loader.detect_features_format(features_path)
-
-    def _load_10x_manual(
-        self, temp_dir: Path, features_format: str, gse_id: str
-    ) -> anndata.AnnData:
-        """Manually load 10X MTX when features file is non-standard."""
-        return self.service.tenx_loader.load_10x_manual(
-            temp_dir, features_format, gse_id
-        )
-
     def _validate_matrices(
         self,
         sample_matrices: Dict[str, Optional[pd.DataFrame]],
@@ -691,57 +729,7 @@ class MatrixParser:
 
     def _is_valid_expression_matrix(self, matrix: pd.DataFrame) -> bool:
         """Optimized check if a matrix is a valid expression matrix."""
-        try:
-            if not isinstance(matrix, pd.DataFrame):
-                return False
-
-            numeric_dtypes = set(
-                ["int16", "int32", "int64", "float16", "float32", "float64"]
-            )
-            has_numeric = any(str(dtype) in numeric_dtypes for dtype in matrix.dtypes)
-
-            if not has_numeric:
-                return False
-
-            if matrix.size > 1_000_000:
-                sample_size = min(100_000, int(matrix.size * 0.1))
-                flat_sample = matrix.select_dtypes(include=[np.number]).values.flatten()
-                if len(flat_sample) > sample_size:
-                    indices = np.random.choice(
-                        len(flat_sample), sample_size, replace=False
-                    )
-                    sample_data = flat_sample[indices]
-                else:
-                    sample_data = flat_sample
-
-                if np.any(sample_data < 0):
-                    logger.warning(
-                        "Matrix contains negative values (detected in sample)"
-                    )
-
-                max_val = np.max(sample_data)
-                if max_val > 1e6:
-                    logger.info(
-                        "Matrix contains very large values (possibly raw counts)"
-                    )
-            else:
-                numeric_data = matrix.select_dtypes(include=[np.number])
-                values = numeric_data.values
-
-                if np.any(values < 0):
-                    logger.warning("Matrix contains negative values")
-
-                max_val = np.max(values)
-                if max_val > 1e6:
-                    logger.info(
-                        "Matrix contains very large values (possibly raw counts)"
-                    )
-
-            return True
-
-        except Exception as e:
-            logger.error(f"Error validating matrix: {e}")
-            return False
+        return is_valid_expression_matrix(matrix)
 
     def _determine_transpose_biologically(
         self,
@@ -888,138 +876,3 @@ class MatrixParser:
         except Exception as e:
             logger.warning(f"Error determining data type: {e}")
             return "single_cell_rna_seq"
-
-    def _format_metadata_summary(
-        self,
-        geo_id: str,
-        metadata: Dict[str, Any],
-        validation_result: Dict[str, Any] = None,
-    ) -> str:
-        """Format comprehensive metadata summary for user review."""
-        try:
-            title = str(metadata.get("title", "N/A")).strip()
-            summary = str(metadata.get("summary", "N/A")).strip()
-            overall_design = str(metadata.get("overall_design", "N/A")).strip()
-
-            samples = metadata.get("samples", {})
-            if not isinstance(samples, dict):
-                samples = {}
-            sample_count = len(samples)
-
-            platforms = metadata.get("platforms", {})
-            if not isinstance(platforms, dict):
-                platforms = {}
-            platform_info = []
-            for platform_id, platform_data in platforms.items():
-                if isinstance(platform_data, dict):
-                    title_info = platform_data.get("title", "N/A")
-                    platform_info.append(f"{platform_id}: {title_info}")
-                else:
-                    platform_info.append(f"{platform_id}: N/A")
-
-            contact_name = str(metadata.get("contact_name", "N/A")).strip()
-            contact_institute = str(metadata.get("contact_institute", "N/A")).strip()
-            pubmed_id = str(metadata.get("pubmed_id", "Not available")).strip()
-            submission_date = str(metadata.get("submission_date", "N/A")).strip()
-            last_update = str(metadata.get("last_update_date", "N/A")).strip()
-
-            sample_preview = []
-            for i, (sample_id, sample_data) in enumerate(samples.items()):
-                if i < 3:
-                    if isinstance(sample_data, dict):
-                        chars = sample_data.get("characteristics_ch1", [])
-                        if isinstance(chars, list) and chars:
-                            sample_preview.append(
-                                f"  - {sample_id}: {str(chars[0]).strip()}"
-                            )
-                        else:
-                            title_info = sample_data.get("title", "No title")
-                            sample_preview.append(
-                                f"  - {sample_id}: {str(title_info).strip()}"
-                            )
-                    else:
-                        sample_preview.append(f"  - {sample_id}: No title")
-
-            if sample_count > 3:
-                sample_preview.append(f"  ... and {sample_count - 3} more samples")
-
-            validation_status = "UNKNOWN"
-            alignment_pct_formatted = "UNKNOWN"
-            predicted_type = "UNKNOWN"
-            aligned_fields = "UNKNOWN"
-            missing_fields = "UNKNOWN"
-
-            if validation_result and isinstance(validation_result, dict):
-                validation_status = str(
-                    validation_result.get("validation_status", "UNKNOWN")
-                ).strip()
-
-                alignment_raw = validation_result.get("alignment_percentage", None)
-                if alignment_raw is not None:
-                    try:
-                        alignment_float = float(alignment_raw)
-                        alignment_pct_formatted = f"{alignment_float:.1f}"
-                    except (ValueError, TypeError):
-                        alignment_pct_formatted = str(alignment_raw)
-
-                predicted_type_raw = validation_result.get(
-                    "predicted_data_type", "unknown"
-                )
-                if predicted_type_raw:
-                    predicted_type = str(predicted_type_raw).replace("_", " ").title()
-
-                aligned_raw = validation_result.get("schema_aligned_fields", None)
-                if aligned_raw is not None:
-                    try:
-                        aligned_fields = int(aligned_raw)
-                    except (ValueError, TypeError):
-                        aligned_fields = str(aligned_raw)
-
-                missing_raw = validation_result.get("schema_missing_fields", None)
-                if missing_raw is not None:
-                    try:
-                        missing_fields = int(missing_raw)
-                    except (ValueError, TypeError):
-                        missing_fields = str(missing_raw)
-
-            summary_text = f"""GEO Dataset Metadata Summary: {geo_id}
-
-Study Information:
-- Title: {title}
-- Summary: {summary}
-- Design: {overall_design}
-- Predicted Type: {predicted_type}
-
-Research Details:
-- Contact: {contact_name} ({contact_institute})
-- PubMed ID: {pubmed_id}
-- Submission: {submission_date}
-- Last Update: {last_update}
-
-Platform Information:
-{chr(10).join(platform_info) if platform_info else "- No platform information available"}
-
-Sample Information ({sample_count} samples):
-{chr(10).join(sample_preview) if sample_preview else "- No sample information available"}
-
-Schema Validation:
-- Status: {validation_status}
-- Schema Alignment: {alignment_pct_formatted}% of expected fields present
-- Aligned Fields: {aligned_fields}
-- Missing Fields: {missing_fields}
-
-Next Steps:
-1. Review this metadata to ensure it matches your research needs
-2. Confirm the predicted data type is correct for your analysis
-3. Proceed to download the full dataset if satisfied
-4. Use: download_geo_dataset('{geo_id}') to download expression data
-
-Note: This metadata has been cached and validated against our transcriptomics schema.
-The actual expression data download will be much faster now that metadata is prepared."""
-
-            return summary_text
-
-        except Exception as e:
-            logger.error(f"Error formatting metadata summary: {e}")
-            logger.exception("Full traceback for metadata formatting error:")
-            return f"Error formatting metadata summary for {geo_id}: {str(e)}"
