@@ -74,8 +74,9 @@ def _top_highly_variable(var: pd.DataFrame, n_features: int) -> Tuple[np.ndarray
     tied genes were dropped to get there.
 
     scanpy keeps every gene tied at its dispersion cutoff, so it can flag more
-    genes than asked for. The extras go by normalised dispersion, then by gene
-    name, so the choice does not depend on gene order.
+    genes than asked for. Ties among the genes scanpy flags are broken by
+    normalised dispersion, then gene name; scanpy's own cutoff can depend on
+    input order.
     """
     positions = np.where(var["highly_variable"].to_numpy())[0]
     n_trimmed = max(len(positions) - n_features, 0)

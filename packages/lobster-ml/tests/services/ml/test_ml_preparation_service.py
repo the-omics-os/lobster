@@ -866,7 +866,8 @@ def test_prepare_ml_features_returns_exactly_the_requested_count(
     assert stats["n_tied_features_trimmed"] == 1
     assert any("tied" in step for step in stats["processing_steps"])
 
-    # The trim does not depend on the order of the genes in the input
+    # For this fixture scanpy flags the same genes in either order, so the trim
+    # picks the same set
     shuffled = sample_adata[:, sample_adata.var_names[::-1]].copy()
     again, _, _ = ml_service.prepare_ml_features(
         shuffled, "test_modality", n_features=15, normalization="none"
