@@ -149,11 +149,6 @@ def _handoff_tool_response(tool_call_id: str = "tc-h", namespace: tuple = ()) ->
     return (namespace, "messages", (msg, metadata))
 
 
-def _updates_event(node: str, payload: dict) -> tuple:
-    """Build an updates stream tuple."""
-    return ("", "updates", {node: payload})
-
-
 def _events_of_type(events, event_type):
     return [e for e in events if e.get("type") == event_type]
 

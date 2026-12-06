@@ -212,50 +212,6 @@ def mock_vector_service():
     return service, backend
 
 
-def _get_semantic_tool(mock_data_manager, mock_singlecell_service, mock_vector_service):
-    """Extract the annotate_cell_types_semantic tool function from the agent.
-
-    Patches the factory's service construction and VectorSearchService to use mocks.
-    Returns the tool's invoke function.
-    """
-    vs, _ = mock_vector_service
-
-    with (
-        patch(
-            "lobster.agents.transcriptomics.annotation_expert.EnhancedSingleCellService",
-            return_value=mock_singlecell_service,
-        ),
-        patch(
-            "lobster.agents.transcriptomics.annotation_expert.ManualAnnotationService",
-        ),
-        patch(
-            "lobster.agents.transcriptomics.annotation_expert.AnnotationTemplateService",
-        ),
-    ):
-        from lobster.agents.transcriptomics.annotation_expert import annotation_expert
-
-        # We need to patch VectorSearchService inside the factory closure
-        with patch(
-            "lobster.vector.service.VectorSearchService",
-            return_value=vs,
-        ):
-            agent = annotation_expert(mock_data_manager)
-
-    # Extract the semantic tool from the agent's tools
-    tools = agent.get_graph().nodes.get("agent", {}).get("metadata", {})
-
-    # Search for the tool in the agent's tool list
-    tool_func = None
-    for node_name, node_data in agent.get_graph().nodes.items():
-        if "annotate_cell_types_semantic" in node_name:
-            tool_func = node_name
-            break
-
-    # Alternative: find the tool directly from the factory's base_tools
-    # by re-calling with inspection
-    return agent, vs
-
-
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------

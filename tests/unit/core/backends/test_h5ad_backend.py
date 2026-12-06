@@ -7,12 +7,11 @@ performance, and S3-ready functionality.
 """
 
 import collections
-import gc
 import shutil
 import tempfile
 import time
 from pathlib import Path
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import patch
 
 import anndata
 import numpy as np

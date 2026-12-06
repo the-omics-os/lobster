@@ -10,10 +10,6 @@ Tests cover:
 - Priority resolution: runtime > workspace > global > env > auto-detect > default
 """
 
-import json
-import os
-from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import pytest
 from pydantic import ValidationError
