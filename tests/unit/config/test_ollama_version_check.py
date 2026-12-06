@@ -1,6 +1,5 @@
 """The Ollama install check returns a status for any `ollama --version` output."""
 
-import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +17,8 @@ from lobster.config import provider_setup
 )
 def test_installed_ollama_with_any_version_output(monkeypatch, stdout, expected):
     monkeypatch.setattr(
-        subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout=stdout)
+        provider_setup.subprocess,
+        "run",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout=stdout),
     )
     assert provider_setup.check_ollama_installation() == expected
