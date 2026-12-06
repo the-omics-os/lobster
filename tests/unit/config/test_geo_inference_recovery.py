@@ -108,22 +108,23 @@ def test_sample_worker_future_does_not_turn_native_refusal_into_missing_matrix(
     manager.metadata_store["GSE1"] = {"data_type": "bulk_rna_seq"}
     capture_inference_binding(manager, context, Factory())
 
-    class PartialRemoteSample:
-        """Synthetic SOFT object with a transient metadata-read failure."""
+    def helper_in_worker(self, suppl_files, gsm_id):
+        """The worker's file step consults the actual research helper."""
+        from lobster.agents.data_expert.assistant import DataExpertAssistant
 
-        table = pd.DataFrame([[1, 2], [3, 4]])
-        reads = 0
+        DataExpertAssistant(data_manager=manager).detect_modality(
+            manager.metadata_store["GSE1"], gsm_id
+        )
 
-        @property
-        def metadata(self):
-            self.reads += 1
-            if self.reads == 1:
-                raise ValueError("Synthetic partial SOFT metadata")
-            return {"title": "synthetic sample"}
-
+    sample = SimpleNamespace(
+        metadata={"title": ["synthetic sample"]}, table=pd.DataFrame([[1, 2]])
+    )
     monkeypatch.setattr(matrix_parsing, "pre_download_soft_file", lambda *a, **k: None)
+    monkeypatch.setattr(matrix_parsing.GEOparse, "get_GEO", lambda **k: sample)
     monkeypatch.setattr(
-        matrix_parsing.GEOparse, "get_GEO", lambda **k: PartialRemoteSample()
+        matrix_parsing.MatrixParser,
+        "_download_and_combine_single_cell_files",
+        helper_in_worker,
     )
     service = GEOService(manager)
     with pytest.raises(InferenceRefused) as caught:
