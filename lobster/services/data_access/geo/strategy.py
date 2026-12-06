@@ -208,7 +208,8 @@ class SingleCellWithRawDataRule(PipelineRule):
 
     def evaluate(self, context: PipelineContext) -> Optional[PipelineType]:
         is_single_cell = "single_cell" in context.data_type
-        raw_available = context.strategy_config.get("raw_data_available", False)
+        raw_val = context.strategy_config.get("raw_data_available", False)
+        raw_available = bool(raw_val) and not _is_null_value(raw_val)
 
         if (
             is_single_cell
