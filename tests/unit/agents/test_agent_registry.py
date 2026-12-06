@@ -8,7 +8,6 @@ and metadata handling for the multi-agent bioinformatics platform.
 Test coverage target: 95%+ with meaningful tests for agent orchestration.
 """
 
-from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 from unittest.mock import MagicMock, Mock, patch
 
