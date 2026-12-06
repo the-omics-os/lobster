@@ -1,12 +1,17 @@
 """Static provider catalogs: current defaults, no retired IDs, a price for every default.
 
-Vendor facts (read 2026-11-27) come from each vendor's own pages; the catalog modules
-cite them. These tests pin only what a stale catalog gets wrong: a default that the
-vendor shut down, a retired model still offered, a missing price or context.
+Vendor facts (read 2026-11-27, and 2026-12-06 for the retirements below) come from each
+vendor's own pages; the catalog modules cite them. These tests pin only what a stale
+catalog gets wrong: a default that the vendor shut down, a retired model still offered,
+a shutdown date the user is not told, a missing price or context.
 """
+
+import json
+from pathlib import Path
 
 import pytest
 
+import lobster.i18n as i18n
 from lobster.config.providers import ollama_cloud_provider
 from lobster.config.providers.registry import ProviderRegistry
 from lobster.pricing import get_rates
@@ -59,6 +64,32 @@ RETIRED = {
         "moonshotai/Kimi-K2.6",
         "moonshotai/Kimi-K2.7-Code",
     },
+}
+
+# Shut down by 2026-12-06, or before the end of December 2026 (vendor pages read 2026-12-06).
+# Each provider names a replacement for them in RETIRED_MODELS.
+REMOVED_DEC_2026 = {
+    "bedrock": {"us.anthropic.claude-sonnet-4-20250514-v1:0"},
+    "gemini": {"gemini-4-argon"},
+    "nebius": {
+        "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B",
+        "nvidia/nemotron-3-super-120b-a12b",
+    },
+    "openrouter": {"google/gemini-2.5-pro-preview", "mistralai/mistral-large"},
+}
+
+# Shutdowns announced for 2027: the catalog tells the user the date (read 2026-12-06).
+SHUTDOWN_DATES = {
+    ("openai", "gpt-4o"): "2027-01-14",
+    ("openai", "gpt-4o-mini"): "2027-01-14",
+    ("openrouter", "openai/gpt-4o"): "2027-01-14",
+    ("openrouter", "openai/gpt-4o-mini"): "2027-01-14",
+    ("azure", "gpt-4o"): "2027-01-14",
+    ("azure", "phi-4"): "2027-01-17",
+    ("bedrock", "us.anthropic.claude-sonnet-4-5-20250929-v1:0"): "2027-04-08",
+    ("bedrock", "global.anthropic.claude-sonnet-4-5-20250929-v1:0"): "2027-04-08",
+    ("bedrock", "us.anthropic.claude-opus-4-5-20251101-v1:0"): "2027-05-23",
+    ("bedrock", "global.anthropic.claude-opus-4-5-20251101-v1:0"): "2027-05-23",
 }
 
 # Listed without tool calling, which Lobster's agents need (OpenRouter model list, 2026-11-27).
@@ -121,6 +152,42 @@ def test_default_is_the_current_vendor_model(name, expected):
 def test_no_retired_model_is_offered(name):
     _, models = _static(name)
     assert not RETIRED[name] & {m.name for m in models}
+
+
+@pytest.mark.parametrize("name", sorted(REMOVED_DEC_2026))
+def test_no_model_shut_down_by_december_2026_is_offered(name):
+    _, models = _static(name)
+    assert not REMOVED_DEC_2026[name] & {m.name for m in models}
+
+
+@pytest.mark.parametrize("name", sorted(REMOVED_DEC_2026))
+def test_each_removed_model_names_an_offered_replacement(name):
+    provider, models = _static(name)
+    retired = getattr(provider, "RETIRED_MODELS", {})
+    assert set(retired) == REMOVED_DEC_2026[name]
+    offered = {m.name for m in models}
+    for model, (_vendor, _date, replacement) in retired.items():
+        assert replacement in offered, (model, replacement)
+
+
+@pytest.mark.parametrize("key", sorted(SHUTDOWN_DATES))
+def test_an_announced_shutdown_is_in_the_description(key):
+    name, model_id = key
+    _, models = _static(name)
+    assert SHUTDOWN_DATES[key] in {m.name: m.description for m in models}[model_id]
+
+
+def test_each_shutdown_description_has_a_chinese_line():
+    phrases = json.loads(
+        (Path(i18n.__file__).parent / "phrases.zh.json").read_text(encoding="utf-8")
+    )
+    descriptions = {
+        m.description
+        for name, model_id in SHUTDOWN_DATES
+        for m in _static(name)[1]
+        if m.name == model_id
+    }
+    assert sorted(d for d in descriptions if d not in phrases) == []
 
 
 @pytest.mark.parametrize("name", sorted(WITHOUT_TOOLS))

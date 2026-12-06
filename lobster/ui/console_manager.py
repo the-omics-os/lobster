@@ -155,6 +155,11 @@ class LobsterConsoleManager:
 
     def _setup_consoles(self):
         """Setup main and error consoles with orange theming."""
+        from lobster.cli_internal.process_group import enable_vt_output
+
+        # Rich writes ANSI with legacy_windows=False. A console that refuses VT
+        # mode gets Rich's own detection, which falls back to the Win32 calls.
+        legacy_windows = False if enable_vt_output() else None
         # Main console with orange theme and advanced input capabilities
         self._console = HistoryConsole(
             history_file="lobster_history",
@@ -162,7 +167,7 @@ class LobsterConsoleManager:
             width=None,  # Auto-detect terminal width
             force_terminal=None,  # Auto-detect terminal capability
             color_system="auto",
-            legacy_windows=False,
+            legacy_windows=legacy_windows,
             safe_box=True,
             get_datetime=True,
             highlight=True,
@@ -178,7 +183,7 @@ class LobsterConsoleManager:
             width=None,
             force_terminal=None,
             color_system="auto",
-            legacy_windows=False,
+            legacy_windows=legacy_windows,
             safe_box=True,
             highlight=True,
             markup=True,

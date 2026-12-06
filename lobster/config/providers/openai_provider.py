@@ -57,6 +57,7 @@ class OpenAIProvider(ILLMProvider):
     _default_context_window = 128_000
 
     # Models and prices, read 2026-11-27: https://developers.openai.com/api/docs/pricing
+    # Shutdown dates in descriptions: OpenAI deprecations page, read 2026-12-06.
     # and /api/docs/models/<id>.
     # Prices are for prompts up to 272K tokens; the window is 1,050,000 tokens.
     # Shut-down IDs: https://developers.openai.com/api/docs/deprecations
@@ -144,7 +145,7 @@ class OpenAIProvider(ILLMProvider):
         ModelInfo(
             name="gpt-4o",
             display_name="GPT-4o",
-            description="Deprecated by the vendor; move to a newer model",
+            description="Deprecated by the vendor; shuts down 2027-01-14",
             provider="openai",
             context_window=128000,
             is_default=False,
@@ -154,7 +155,7 @@ class OpenAIProvider(ILLMProvider):
         ModelInfo(
             name="gpt-4o-mini",
             display_name="GPT-4o Mini",
-            description="Deprecated by the vendor; move to a newer model",
+            description="Deprecated by the vendor; shuts down 2027-01-14",
             provider="openai",
             context_window=128000,
             is_default=False,
