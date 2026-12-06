@@ -164,7 +164,7 @@ def test_no_model_shut_down_by_december_2026_is_offered(name):
 def test_each_removed_model_names_an_offered_replacement(name):
     provider, models = _static(name)
     retired = getattr(provider, "RETIRED_MODELS", {})
-    assert set(retired) == REMOVED_DEC_2026[name]
+    assert REMOVED_DEC_2026[name] <= set(retired)
     offered = {m.name for m in models}
     for model, (_vendor, _date, replacement) in retired.items():
         assert replacement in offered, (model, replacement)

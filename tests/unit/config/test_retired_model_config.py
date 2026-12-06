@@ -29,6 +29,33 @@ CASES = [
 ]
 
 
+# AWS retires a model with all of its inference profiles (model-lifecycle page, read
+# 2026-12-06). The catalog offers Sonnet 5.5 only as us. and global.
+SONNET_4_PROFILES = [
+    ("anthropic.claude-sonnet-4-20250514-v1:0", "global.anthropic.claude-sonnet-5-5"),
+    ("us.anthropic.claude-sonnet-4-20250514-v1:0", "us.anthropic.claude-sonnet-5-5"),
+    (
+        "global.anthropic.claude-sonnet-4-20250514-v1:0",
+        "global.anthropic.claude-sonnet-5-5",
+    ),
+    (
+        "eu.anthropic.claude-sonnet-4-20250514-v1:0",
+        "global.anthropic.claude-sonnet-5-5",
+    ),
+    (
+        "apac.anthropic.claude-sonnet-4-20250514-v1:0",
+        "global.anthropic.claude-sonnet-5-5",
+    ),
+]
+
+
+@pytest.mark.parametrize("model,replacement", SONNET_4_PROFILES)
+def test_every_bedrock_profile_of_sonnet_4_is_refused(model, replacement):
+    with pytest.raises(RetiredModelError) as caught:
+        ProviderRegistry.get("bedrock").create_chat_model(model)
+    assert f"lobster chat --model {replacement}" in str(caught.value)
+
+
 @pytest.mark.parametrize("provider,model,replacement", CASES)
 def test_creating_a_retired_model_names_its_replacement(provider, model, replacement):
     with pytest.raises(RetiredModelError) as caught:
