@@ -894,7 +894,7 @@ class TestNotebookExporter:
             .source
         )
 
-        assert "`installed_distributions`" in source
+        assert "`lobster.installed_distributions`" in source
 
     def test_export_creates_directory(self, provenance_tracker, data_manager):
         """Test export creates .lobster/notebooks/ directory."""
