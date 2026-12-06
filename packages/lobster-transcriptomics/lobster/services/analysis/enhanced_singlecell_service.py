@@ -14,9 +14,6 @@ import pandas as pd
 import plotly.graph_objects as go
 import scanpy as sc
 from scipy import sparse
-from scipy.stats import (
-    pearsonr,  # patched by tests/unit/tools/test_annotation_confidence_vectorized.py
-)
 
 from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.core.utils.cluster_keys import ClusterKeyError, resolve_cluster_key

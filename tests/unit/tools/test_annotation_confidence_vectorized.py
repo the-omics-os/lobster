@@ -394,10 +394,13 @@ class TestPerformance:
 
         monkeypatch.setattr(anndata.AnnData, "__getitem__", counted_getitem)
         monkeypatch.setattr(sys.modules[__name__], "pearsonr", counted_pearsonr)
+        # raising=False: the module need not import pearsonr itself; any reimport
+        # would hit this patched name and be counted.
         monkeypatch.setattr(
             sys.modules[EnhancedSingleCellService.__module__],
             "pearsonr",
             counted_pearsonr,
+            raising=False,
         )
 
         def input_data(n_cells):
