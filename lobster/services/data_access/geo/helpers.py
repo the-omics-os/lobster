@@ -265,7 +265,8 @@ def _retry_with_backoff(
 
         except requests.exceptions.HTTPError as e:
             # Special handling for rate limiting
-            if e.response and e.response.status_code == 429:
+            # A Response is falsy for 4xx/5xx, so test identity, not truth.
+            if e.response is not None and e.response.status_code == 429:
                 delay = base_delay * 10  # Much longer backoff for rate limits
                 retry_count += 1
                 logger.warning(
