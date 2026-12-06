@@ -101,6 +101,7 @@ def test_provider_switch_reloads_the_agent_config(builds, workspace):
     result = client.switch_provider("anthropic")
 
     assert result["success"], result
+    assert len(builds) == 2  # construction and the switch
     config = builds[-1]["config"]
     assert config is not None
     assert config.enabled_agents == ["research_agent"]
