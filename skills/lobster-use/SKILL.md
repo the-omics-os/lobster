@@ -102,6 +102,7 @@ and provider policy before analyzing sensitive material.
 
 | Task | Reference |
 |---|---|
+| Ask for a decision with fields, views and checks (typed questions, the off switch) | [typed-questions.md](references/typed-questions.md) |
 | Local Python setup with an Omics-OS Cloud account (`init --use-omics-os`, key handling, status checks) | [local-setup-omics-os.md](references/local-setup-omics-os.md) |
 | Local analysis example, session history vs. data saves, query-mode saves | [local-analysis-and-saves.md](references/local-analysis-and-saves.md) |
 | Managed Cloud session quick start (npm only) | [cloud-session-quickstart.md](references/cloud-session-quickstart.md) |

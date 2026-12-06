@@ -121,6 +121,14 @@ exposes the key in argv and login does not select the local provider. npm device
 login requires human approval and is not a non-interactive setup shortcut; the
 two keep separate sign-ins, and Python Lobster never reads the npm CLI's.
 
+A tenant host is chosen at sign-in, not by the tool: `lobster cloud login
+--api-key <key> --endpoint https://<tenant>.omics-os.com`. For a single command
+or process, `OMICS_OS_ENDPOINT` does the same without a stored value; with
+neither, Lobster uses `https://app.omics-os.com`. Any `*.omics-os.com` host over
+https is accepted, so a tenant is `<tenant>.omics-os.com`; the bare
+`omics-os.com` is rejected, and so is any host outside the domain. The endpoint
+is an origin: a path or a query string is refused.
+
 `--skip-extras` also suppresses the entire end-of-wizard `uv tool` installation
 prompt/handoff, not just provider extras, and skips the `--preset`/`--agents` packages. Agent choices can still be recorded and
 an optional manual install command printed. Without it, tool-install offers retain
