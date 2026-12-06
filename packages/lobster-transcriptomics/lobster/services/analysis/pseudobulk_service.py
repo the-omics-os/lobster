@@ -180,6 +180,11 @@ class PseudobulkService:
                 pseudobulk_adata = self._filter_low_gene_samples(
                     pseudobulk_adata, min_genes
                 )
+                if pseudobulk_adata.n_obs == 0:
+                    raise PseudobulkError(
+                        f"No pseudobulk samples have ≥{min_genes} detected genes; "
+                        f"lower min_genes"
+                    )
 
             # Validate output using adapter
             pseudobulk_adata = self.adapter.from_source(
