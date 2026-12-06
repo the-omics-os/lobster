@@ -30,11 +30,16 @@ def _store_h5ad(dm, monkeypatch):
     a.write_h5ad(dm.workspace_path / "mini.h5ad")
 
 
-def _reply(text):
+def _check(marker):
+    """A success marker is present and no failure text appears in the reply."""
+
     def check(reply, dm):
-        assert (
-            text.lower() in str(reply).lower()
-        ), f"expected {text!r}: {str(reply)[:500]}"
+        text = str(reply)
+        low = text.lower()
+        for bad in ("not found", "unavailable", "traceback", "failed to"):
+            assert bad not in low, f"reply carries {bad!r}: {text[:400]}"
+        assert not low.lstrip().startswith("error"), f"reply is an error: {text[:400]}"
+        assert marker.lower() in low, f"expected {marker!r}: {text[:400]}"
 
     return check
 
@@ -58,18 +63,18 @@ class TestDataExpertFigureContract(FigureContractTestMixin):
                     "modality_name": "loaded",
                 },
                 _store_h5ad,
-                _reply("loaded"),
+                _check("loaded"),
             ),
             FigureToolCase(
                 "concatenate_samples",
                 {"sample_modalities": [MOD_A, MOD_B]},
                 _store_two,
-                _reply("concatenat"),
+                _check("concatenat"),
             ),
             FigureToolCase(
                 "validate_modality_compatibility",
                 {"modality_names": [MOD_A, MOD_B]},
                 _store_two,
-                _reply("compatib"),
+                _check("compatib"),
             ),
         ]
