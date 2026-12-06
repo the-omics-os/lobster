@@ -9,7 +9,9 @@ generate code without manual mapping registries, achieving 95%+ executable noteb
 """
 
 import ast
+import csv
 import hashlib
+import io
 import json
 import logging
 import re
@@ -76,14 +78,14 @@ def _installed_commit() -> str:
 
 
 def _installed_release() -> Dict[str, Any]:
-    """Which lobster-ai is installed: version, kind of install, and for a wheel the
-    SHA-256 of its RECORD.
+    """Which lobster-ai is installed: version, kind of install, and for a wheel a
+    SHA-256 of the files its RECORD lists.
 
-    RECORD lists every installed file with its own hash, so its hash names the
-    installed files. Only a wheel's: the files of a git, folder or editable install
-    can change after it. ``kind``: "wheel" (no ``direct_url.json``, as from PyPI, or
-    an ``archive_info`` one), "git", "editable", "directory", else "unknown". Never
-    raises: an export must not fail on this.
+    Only a wheel's: the files of a git, folder or editable install can change after
+    it. ``kind``: "wheel" (installed from an index, or a ``.whl`` file or URL),
+    "archive" (a source archive), the version control system ("git", ...),
+    "editable", "directory", else "unknown". Never raises: an export must not fail
+    on this.
     """
     release: Dict[str, Any] = {
         "distribution": "lobster-ai",
@@ -96,32 +98,49 @@ def _installed_release() -> Dict[str, Any]:
         release["version"] = dist.version
         text = dist.read_text("direct_url.json")
         direct = None if text is None else json.loads(text)
-    except Exception:
+        record = dist.read_text("RECORD")
+    except Exception as e:
+        logger.debug(f"lobster-ai install not read: {e}")
         return release
-    if direct is None or (
-        isinstance(direct, dict) and isinstance(direct.get("archive_info"), dict)
-    ):
-        release["kind"] = "wheel"
-    elif isinstance(direct, dict) and isinstance(direct.get("vcs_info"), dict):
-        release["kind"] = "git"
+    archive = isinstance(direct, dict) and isinstance(direct.get("archive_info"), dict)
+    vcs = direct.get("vcs_info") if isinstance(direct, dict) else None
+    if direct is None:
+        # from an index, if an installer recorded it (a legacy install has no RECORD)
+        release["kind"] = "unknown" if record is None else "wheel"
+    elif archive:
+        url = direct.get("url")
+        wheel = isinstance(url, str) and url.split("?")[0].endswith(".whl")
+        release["kind"] = "wheel" if wheel else "archive"
+    elif isinstance(vcs, dict):
+        name = vcs.get("vcs")
+        release["kind"] = name if name in ("git", "hg", "svn", "bzr") else "vcs"
     elif isinstance(direct, dict) and isinstance(direct.get("dir_info"), dict):
         editable = direct["dir_info"].get("editable") is True
         release["kind"] = "editable" if editable else "directory"
     else:
         release["kind"] = "unknown"
     if release["kind"] == "wheel":
-        release["record_sha256"] = "unavailable"
-        try:
-            record = next(
-                f
-                for f in dist.files or []
-                if f.name == "RECORD" and f.parent.name.endswith(".dist-info")
-            )
-            data = Path(record.locate()).read_bytes()
-            release["record_sha256"] = hashlib.sha256(data).hexdigest()
-        except Exception as e:  # stays "unavailable"
-            logger.debug(f"lobster-ai RECORD not read: {e}")
+        release["record_sha256"] = (
+            "unavailable" if record is None else _record_files_sha256(record)
+        )
     return release
+
+
+def _record_files_sha256(record: str) -> str:
+    """SHA-256 of a RECORD's rows for the package's own files: ``path,hash`` for
+    each row with a hash, sorted, one per line. Rows the installer writes (the
+    ``.dist-info`` folder, scripts outside site-packages, compiled files without a
+    hash) are left out, so the same wheel gives the same hash whichever installer
+    or Python installed it."""
+    rows = []
+    for row in csv.reader(io.StringIO(record)):
+        if len(row) < 2 or not row[1]:
+            continue
+        path = row[0]
+        if path.startswith("../") or path.split("/")[0].endswith(".dist-info"):
+            continue
+        rows.append(f"{path},{row[1]}")
+    return hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
 
 
 def _inside(path: Path, folder: Path) -> bool:
@@ -1375,7 +1394,7 @@ Recorded when this notebook was exported, for your own checks.
 - `input_roles`: `loaded` lists the name, SHA-256 and size of each file a modality was loaded from, read when it was loaded (no path); `saved` repeats `input_files`.
 - `provenance.sha256`: SHA-256 of the session ID (`null` when the client session identity was unavailable or ambiguous at export time), the provenance namespace and the activity and entity counts only. It does not cover the content of the provenance record.
 {MIGRATED_RECORD_LINE if origin is not None else ""}- `system`: Lobster and Python versions, the platform, and the short Git commit of the directory the export ran in (if any), as plain text.
-- `system.lobster_install`: the installed `lobster-ai` release: its version, how it was installed (`wheel`, `git`, `editable`, `directory`), and for a wheel `record_sha256`, the SHA-256 of the wheel's `RECORD` file, which lists the hash of every installed file. `null` for other installs, whose files can change after installing.
+- `system.lobster_install`: the installed `lobster-ai` release: its version, how it was installed (`wheel`, `archive`, `git`, `editable`, `directory`, ...), and for a wheel `record_sha256`: the SHA-256 of the package files its `RECORD` lists, as sorted `path,hash` rows without the installer's own rows, so the same wheel gives the same value whichever installer or Python installed it. It does not detect a file edited after installing. `null` for other installs, whose files can change after installing.
 
 **Limits**
 - Nothing in this notebook checks these hashes when it runs, so changed input files are not detected automatically. Compare the hashes yourself if you need to.
