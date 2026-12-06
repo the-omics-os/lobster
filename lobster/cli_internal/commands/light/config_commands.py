@@ -2235,11 +2235,9 @@ def config_typed_questions_impl(
     import typer
 
     from lobster.config.typed_questions import (
-        ENV_VAR,
-        FROM_ENV,
         override_note,
         save_typed_questions,
-        typed_questions_setting,
+        setting_line,
     )
     from lobster.core.catalog.factory import parse_flag
     from lobster.core.projects import run_workspace
@@ -2262,13 +2260,7 @@ def config_typed_questions_impl(
             )
         )
     if value is None:
-        on, source = typed_questions_setting(ws)
-        where = h(source) + (f" {ENV_VAR}" if source == FROM_ENV else "")
-        typer.echo(
-            h("Typed questions: {state} ({where}).").format(
-                state=h("on") if on else h("off"), where=where
-            )
-        )
+        typer.echo(setting_line(ws))
     elif note := override_note(ws, global_config=global_config):
         typer.echo(note, err=True)
 

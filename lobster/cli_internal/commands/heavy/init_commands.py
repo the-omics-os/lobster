@@ -2072,6 +2072,7 @@ def _print_init_summary(
     workspace line and before the closing "next step" line. ``next_step=False``
     leaves that line to the uv tool install that follows.
     """
+    from lobster.config.typed_questions import setting_line
     from lobster.i18n import t
 
     provider = (result.get("provider") or "").strip()
@@ -2086,6 +2087,7 @@ def _print_init_summary(
         console.print(
             f"  {esc(t('cli.init.done_workspace', path=str(workspace_path)))}"
         )
+    console.print(f"  {esc(setting_line(workspace_path))}")
     for line in extra_lines or []:
         console.print(f"  {esc(line)}")
     for line in failed:
@@ -4757,6 +4759,9 @@ def init_impl(
             success_message += h("Workspace:   [cyan]{path}[/cyan]\n").format(
                 path=workspace_path / "provider_config.json"
             )
+            from lobster.config.typed_questions import setting_line
+
+            success_message += _markup_escape(setting_line(workspace_path)) + "\n"
             if backup_path:
                 success_message += h("Backup: [cyan]{path}[/cyan]\n\n").format(
                     path=backup_path

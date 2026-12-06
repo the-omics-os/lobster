@@ -32,6 +32,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from pydantic import ValidationError
 
+from lobster.i18n import h
 from lobster.services.interaction.component_schemas import (
     SEQUENCE_MAX_LENGTH,
     DecisionRequest,
@@ -418,10 +419,10 @@ def _default_as_ids(
 def _plain_choice(field: Dict[str, Any], spec: OptionsFrom, why: str) -> Dict[str, Any]:
     """The field as a plain choice of the suggested names, with a notice
     for the user: the ontology can't be shown here."""
-    notice = (
-        f"Lobster: {why}, so only the suggested terms are shown. Install "
-        f"{INSTALL_HINT} to browse the {spec.ontology} ontology."
-    )
+    notice = h(
+        "Lobster: {why}, so only the suggested terms are shown; nearby terms "
+        "can't be browsed. Install {hint} to browse the {ontology} ontology."
+    ).format(why=why, hint=INSTALL_HINT, ontology=spec.ontology)
     built = {
         key: value
         for key, value in field.items()
@@ -452,8 +453,9 @@ def _unavailable_note(spec: OptionsFrom, why: Exception) -> str:
     return (
         f"The ontology view isn't available here: {why}. The question was "
         "asked as a plain choice of your suggested names, so answers are those "
-        f"names, not {spec.ontology} ids. The user was told how to install it. "
-        "Don't ask with the ontology view again in this session."
+        f"names, not {spec.ontology} ids, and don't offer nearby terms: none "
+        "can be shown. The user was told how to install it. Don't ask with the "
+        "ontology view again in this session."
     )
 
 

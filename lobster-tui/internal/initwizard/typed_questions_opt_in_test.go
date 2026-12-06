@@ -39,8 +39,9 @@ func TestTypedQuestionsFollowSmartStandardizationAndStartAtTheSavedAnswer(t *tes
 	if m.done || m.optionalSub != subStepTypedQuestionsConfirm {
 		t.Fatal("the typed-questions question did not follow Smart Standardization")
 	}
-	if !strings.Contains(m.viewOptionalKeys(), "1,700 tokens") {
-		t.Fatal("the question text with its cost is missing")
+	if view := m.viewOptionalKeys(); !strings.Contains(view, "1,700") ||
+		!strings.Contains(view, "(experimental)") {
+		t.Fatal("the question with its cost and the experimental mark is missing")
 	}
 	m = press(t, m, "enter")
 	if !m.done || m.result.TypedQuestions == nil || !*m.result.TypedQuestions {

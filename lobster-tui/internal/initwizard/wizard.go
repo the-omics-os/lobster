@@ -305,16 +305,15 @@ const laminText = "Record what Lobster does in a LaminDB catalog? Datasets saved
 	"with S3 storage is."
 
 // typedQuestionsPrompt is the same English text as typed_questions.init_prompt.
-const typedQuestionsPrompt = "Use typed questions?"
+const typedQuestionsPrompt = "Use typed questions? (experimental)"
 
 // typedQuestionsText is the same English text as typed_questions.init_question.
-const typedQuestionsText = "When Lobster needs a decision from you (which samples go in which group, " +
-	"a threshold), it can ask with a form in the terminal instead of a question " +
-	"in its reply. The form's instructions are sent with every request, about " +
-	"1,700 tokens each time. Turn typed questions off to save those tokens; " +
-	"Lobster then asks in plain text and you answer in your next message. " +
-	"Change it later with `lobster config typed-questions on` or `off`; " +
-	"`lobster mcp` always keeps them."
+const typedQuestionsText = "When Lobster needs a decision from you, it can show an interactive " +
+	"on-screen component in the terminal (a slider, options or a plate of " +
+	"samples), so you can answer in one step instead of going back and forth. " +
+	"This uses about 1,700 more tokens per request. If you turn it off, " +
+	"Lobster asks in plain text. Change it any time: " +
+	"`lobster config typed-questions on` or `off`."
 
 // initLanguages are shown in their own language and never translated.
 var initLanguages = []singleSelectItem{
