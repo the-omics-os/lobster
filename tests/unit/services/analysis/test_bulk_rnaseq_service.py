@@ -9,7 +9,7 @@ Test coverage target: 95%+ with meaningful tests for bulk RNA-seq operations.
 """
 
 import os
-import subprocess
+import subprocess  # nosec B404 - subprocess used with fixed argument lists
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -165,7 +165,9 @@ class TestBulkRNASeqServiceCore:
     def test_service_initialization_default(self):
         """Test BulkRNASeqService initialization with default parameters."""
         # Service now requires results_dir or data_manager
-        default_results_dir = Path("/tmp/bulk_results")
+        default_results_dir = Path(
+            "/tmp/bulk_results"
+        )  # nosec B108 - path alias, not a temp file
         with patch("pathlib.Path.mkdir"):
             service = BulkRNASeqService(results_dir=default_results_dir)
 
@@ -667,6 +669,11 @@ class TestPyDESeq2Integration:
                             }
                         )
                         mock_ds.lfc_shrink = Mock()  # Mock shrinkage method
+                        # treated vs control is the design's one coefficient
+                        mock_ds.contrast_vector = np.array([0.0, 1.0])
+                        mock_ds.LFC = pd.DataFrame(
+                            columns=["Intercept", "condition[T.treated]"]
+                        )
                         mock_ds_class.return_value = mock_ds
 
                         results_df, stats, ir = bulk_service.run_pydeseq2_analysis(
@@ -678,7 +685,9 @@ class TestPyDESeq2Integration:
                         )
 
                         # Verify shrinkage was called
-                        mock_ds.lfc_shrink.assert_called_once()
+                        mock_ds.lfc_shrink.assert_called_once_with(
+                            coeff="condition[T.treated]"
+                        )
 
                         # Verify stats indicate shrinkage
                         assert stats["shrink_lfc"] == True
@@ -775,7 +784,6 @@ class TestPyDESeq2Integration:
         self, bulk_service, pydeseq2_count_matrix, pydeseq2_metadata
     ):
         """Test that pyDESeq2 IR code template renders correctly."""
-        from jinja2 import Template
 
         with patch.object(bulk_service, "validate_pydeseq2_setup") as mock_validate:
             mock_validate.return_value = {"pydeseq2": True, "pydeseq2_inference": True}
@@ -803,8 +811,7 @@ class TestPyDESeq2Integration:
                         )
 
                         # Test Jinja2 rendering
-                        template = Template(ir.code_template)
-                        rendered = template.render(**ir.parameters)
+                        rendered = ir.render()
 
                         # Verify rendered code
                         assert "~condition" in rendered
@@ -1270,9 +1277,9 @@ class TestIRGeneration:
 
         # Verify code template
         assert ir.code_template is not None
-        assert "{{ groupby }}" in ir.code_template
-        assert "{{ group1 }}" in ir.code_template
-        assert "{{ group2 }}" in ir.code_template
+        assert "{{ groupby | string | repr }}" in ir.code_template
+        assert "{{ group1 | string | repr }}" in ir.code_template
+        assert "{{ group2 | string | repr }}" in ir.code_template
         assert "scipy" in ir.code_template
         assert "multipletests" in ir.code_template
 
@@ -1306,7 +1313,8 @@ class TestIRGeneration:
 
         assert ir.operation == "differential_expression"
         assert "wilcoxon" in ir.description.lower()
-        assert "ranksums" in ir.code_template or "mannwhitneyu" in ir.code_template
+        # the exported code is the analysis itself
+        assert "run_differential_expression_analysis(" in ir.code_template
         assert ir.parameters["method"] == "wilcoxon"
 
     def test_create_de_ir_ttest(self, bulk_service):
@@ -1317,7 +1325,7 @@ class TestIRGeneration:
 
         assert ir.operation == "differential_expression"
         assert "t-test" in ir.description.lower() or "t_test" in ir.description.lower()
-        assert "ttest_ind" in ir.code_template
+        assert "run_differential_expression_analysis(" in ir.code_template
         assert ir.parameters["method"] == "t_test"
 
     def test_create_enrichment_ir(self, bulk_service):
@@ -1378,7 +1386,7 @@ class TestIRGeneration:
 
         # Verify code template
         assert "DeseqDataSet" in ir.code_template or "pydeseq2" in ir.code_template
-        assert "{{ formula }}" in ir.code_template
+        assert "{{ formula | string | repr }}" in ir.code_template
         assert "{{ contrast }}" in ir.code_template
 
         # Verify imports
@@ -1477,7 +1485,6 @@ class TestIRGeneration:
 
     def test_ir_code_template_renders_without_errors(self, bulk_service):
         """Test that Jinja2 code templates render successfully."""
-        from jinja2 import Template
 
         # Test DE IR template
         ir_de = bulk_service._create_de_ir(
@@ -1488,8 +1495,7 @@ class TestIRGeneration:
             min_expression_threshold=1.0,
         )
 
-        template_de = Template(ir_de.code_template)
-        rendered_de = template_de.render(**ir_de.parameters)
+        rendered_de = ir_de.render()
 
         # Should contain actual values, not placeholders
         assert "condition" in rendered_de
@@ -1504,8 +1510,7 @@ class TestIRGeneration:
             organism="human",
         )
 
-        template_enrich = Template(ir_enrich.code_template)
-        rendered_enrich = template_enrich.render(**ir_enrich.parameters)
+        rendered_enrich = ir_enrich.render()
 
         assert "GO_Biological_Process_2023" in rendered_enrich
         assert "{{" not in rendered_enrich

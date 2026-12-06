@@ -551,6 +551,7 @@ class TestGraphCompositionPhase5:
             "execute_custom_code",
             "write_todos",
             "read_todos",
+            "read_lobster_docs",
         }
         missing = expected_tools - mapped_tools
         assert not missing, (

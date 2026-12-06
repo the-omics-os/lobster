@@ -37,8 +37,9 @@ AGENT_CONFIG = AgentRegistryConfig(
 )
 
 # === Heavy imports below ===
+import json
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
@@ -48,10 +49,21 @@ from langgraph.prebuilt import create_react_agent
 from lobster.agents.transcriptomics.prompts import create_transcriptomics_expert_prompt
 from lobster.agents.transcriptomics.shared_tools import create_shared_tools
 from lobster.agents.transcriptomics.state import TranscriptomicsExpertState
+from lobster.config.inference_context import (
+    BoundModelFactory,
+    InferenceContext,
+    validate_inference_binding,
+)
 from lobster.config.llm_factory import create_llm
 from lobster.config.settings import get_settings
+from lobster.core import session_inputs
 from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.services.analysis.bulk_import import (
+    add_sample_columns,
+    read_bulk_count_table,
+    read_sample_sheet,
+)
 from lobster.services.analysis.bulk_preprocessing_service import (
     BulkPreprocessingService,
 )
@@ -85,6 +97,146 @@ class ModalityNotFoundError(TranscriptomicsAgentError):
     pass
 
 
+#: Keys that ``format_subcluster_response`` reads out of
+#: ``ClusteringService.subcluster_cells``' stats dict.  This IS the contract
+#: between the two files, and it is asserted by
+#: tests/unit/core/test_subcluster_stats_contract.py.
+SUBCLUSTER_STATS_KEYS = (
+    "n_cells_subclustered",
+    "parent_clusters",
+    "resolutions_tested",
+    "subclustering_results",
+    "primary_subcluster_key",
+    "execution_time_seconds",
+    "cluster_sizes",
+)
+
+
+def _bulk_count_table_ir(
+    path: Path,
+    source: str,
+    gene_id_column: str,
+    genes_axis: str,
+    genes_axis_used: Optional[str],
+    sep: Optional[str],
+) -> AnalysisStep:
+    """IR for a count file import: read ``input_data`` as the tool read the file.
+
+    The exporter renders ``read_from`` (the recorded ``file_path``) when this
+    import is not the notebook's input, so a later import reads its own file.
+    """
+    return AnalysisStep(
+        operation="transcriptomics.import_bulk_counts",
+        tool_name="import_bulk_counts",
+        description=f"Import bulk RNA-seq counts ({source})",
+        library="lobster",
+        code_template=(
+            "adata = read_bulk_count_table(\n"
+            "    {{ (read_from | string | repr) if read_from else 'input_data' }},\n"
+            "    source={{ source | repr }},\n"
+            "    gene_id_column={{ gene_id_column | repr }},\n"
+            "    genes_axis={{ genes_axis_used | repr }},\n"
+            "    sep={{ sep | repr }},\n"
+            ")[0]"
+        ),
+        imports=[
+            "from lobster.services.analysis.bulk_import import read_bulk_count_table"
+        ],
+        parameters={
+            "file_path": str(path.resolve()),
+            "source": source,
+            "gene_id_column": gene_id_column,
+            "genes_axis": genes_axis,
+            "genes_axis_used": genes_axis_used,
+            "sep": sep,
+        },
+        parameter_schema={},
+        input_entities=[],
+        output_entities=["adata"],
+    )
+
+
+def _format_subcluster_sizes(sizes: Dict[str, int], indent: str = "  ") -> str:
+    """Render at most ten sub-cluster sizes, then a count of the remainder."""
+    text = ""
+    for cluster_id, size in list(sizes.items())[:10]:
+        text += f"\n{indent}- {cluster_id}: {size} cells"
+    if len(sizes) > 10:
+        text += f"\n{indent}... and {len(sizes) - 10} more sub-clusters"
+    return text
+
+
+def format_subcluster_response(
+    new_name: str,
+    cluster_key: str,
+    resolution: float,
+    stats: Dict[str, Any],
+) -> str:
+    """Render the sub-clustering summary using the service's stats contract.
+
+    The response formatter and service must agree on the keys they exchange. Keeping this
+    conversion in a standalone function makes the contract directly testable.
+    """
+    resolutions_tested = stats.get("resolutions_tested") or [resolution]
+    subclustering_results = stats.get("subclustering_results") or {}
+    primary_column = stats.get("primary_subcluster_key") or cluster_key
+    execution_time = stats.get("execution_time_seconds") or 0.0
+    # cluster_sizes maps column name -> {sub-cluster id: n_cells}
+    subcluster_sizes = (stats.get("cluster_sizes") or {}).get(primary_column, {})
+    # column name -> number of sub-clusters, one entry per resolution tested
+    resolution_summary = {
+        res_data.get("key_name", str(res_key)): res_data.get("n_total_subclusters", 0)
+        for res_key, res_data in subclustering_results.items()
+    }
+    n_cells = stats.get("n_cells_subclustered", 0)
+    parent_clusters = stats.get("parent_clusters") or []
+    n_subclusters = resolution_summary.get(primary_column, len(subcluster_sizes))
+
+    header = (
+        f"Sub-clustering complete! Created '{new_name}' modality.\n\n"
+        f"**Results:**\n"
+        f"- Processed {n_cells:,} cells from {len(parent_clusters)} "
+        f"parent cluster(s): {parent_clusters}"
+    )
+
+    if len(resolutions_tested) > 1:
+        response = (
+            f"{header}\n"
+            f"- Tested {len(resolutions_tested)} resolutions: {resolutions_tested}\n"
+            f"- New columns in adata.obs:"
+        )
+        for res_key, n_clusters in resolution_summary.items():
+            primary_marker = " (primary)" if res_key == primary_column else ""
+            response += f"\n  * {res_key}: {n_clusters} sub-clusters{primary_marker}"
+        response += f"\n- Execution time: {execution_time:.2f} seconds\n"
+        response += f"\n**Primary sub-clustering ({primary_column}):**"
+        response += _format_subcluster_sizes(subcluster_sizes)
+        response += """
+
+**Interpretation:**
+- Lower resolutions (0.25) = broader populations
+- Higher resolutions (1.0) = finer-grained clusters
+- Compare results across resolutions to determine optimal granularity"""
+        return response
+
+    resolution_used = stats.get("resolution_used") or resolution
+    response = (
+        f"{header}\n"
+        f"- Generated {n_subclusters} sub-clusters at resolution {resolution_used}\n"
+        f"- New column: '{primary_column}' in adata.obs\n"
+        f"- Execution time: {execution_time:.2f} seconds\n\n"
+        f"**Sub-cluster sizes:**"
+    )
+    response += _format_subcluster_sizes(subcluster_sizes)
+    response += """
+
+**Next steps:**
+- Use visualization to display sub-clusters on UMAP
+- Use find_marker_genes() to characterize each sub-cluster
+- INVOKE handoff_to_annotation_expert immediately if annotation requested (do NOT just suggest it)"""
+    return response
+
+
 def transcriptomics_expert(
     data_manager: DataManagerV2,
     callback_handler=None,
@@ -93,6 +245,8 @@ def transcriptomics_expert(
     workspace_path: Optional[Path] = None,
     provider_override: Optional[str] = None,
     model_override: Optional[str] = None,
+    inference_context: Optional[InferenceContext] = None,
+    model_factory: Optional[BoundModelFactory] = None,
 ):
     """
     Factory function for transcriptomics expert parent agent.
@@ -110,14 +264,22 @@ def transcriptomics_expert(
     Returns:
         Configured ReAct agent with transcriptomics analysis capabilities
     """
-    settings = get_settings()
-    model_params = settings.get_agent_llm_params("transcriptomics_expert")
+    strict_binding = validate_inference_binding(inference_context, model_factory)
+    model_params = {}
+    if not strict_binding:
+        settings = get_settings()
+        model_params = settings.get_agent_llm_params("transcriptomics_expert")
     llm = create_llm(
         "transcriptomics_expert",
         model_params,
         provider_override=provider_override,
         model_override=model_override,
         workspace_path=workspace_path,
+        **(
+            {"inference_context": inference_context, "model_factory": model_factory}
+            if strict_binding
+            else {}
+        ),
     )
 
     # Normalize callbacks to a flat list (fix double-nesting bug)
@@ -143,6 +305,10 @@ def transcriptomics_expert(
         quality_service,
         preprocessing_service,
         clustering_service=clustering_service,
+        # Thread the agent's identity so its tools can name themselves in provenance
+        # (). `agent_name` is already a mandatory factory parameter; it simply was
+        # never passed down, so every activity recorded agent="data_manager".
+        agent_name=agent_name,
     )
 
     # Analysis results storage (for clustering tools)
@@ -158,13 +324,16 @@ def transcriptomics_expert(
         resolution: float = None,
         resolutions: Optional[List[float]] = None,
         use_rep: Optional[str] = None,
-        batch_correction: bool = True,
+        batch_correction: Optional[bool] = None,
         batch_key: str = None,
         demo_mode: bool = False,
         save_result: bool = True,
         feature_selection_method: str = "deviance",
-        n_features: int = 4000,
+        n_features: Optional[int] = None,
         algorithm: str = "leiden",
+        n_neighbors: Optional[int] = None,
+        n_pcs: Optional[int] = None,
+        flavor: Optional[str] = None,
     ) -> str:
         """
         Perform single-cell clustering and UMAP visualization.
@@ -177,15 +346,29 @@ def transcriptomics_expert(
             resolution: Single resolution (0.1-2.0). Default 1.0 if neither resolution nor resolutions set.
             resolutions: List for multi-resolution testing (e.g., [0.25, 0.5, 1.0]). Overrides resolution.
             use_rep: Embedding to use (e.g., 'X_scvi'). None = standard PCA workflow.
-            batch_correction: Whether to correct for batch in multi-sample data
+            batch_correction: Unset keeps standard default True, but skips correction
+                when a prepared representation is named. Explicit True with use_rep refuses.
             batch_key: Batch column (auto-detected if None)
-            demo_mode: Faster processing for >50k cells
+            demo_mode: Faster processing for >50k cells; explicit dimensions are never capped
             save_result: Whether to save the clustered modality
             feature_selection_method: 'deviance' (default, raw counts) or 'hvg' (normalized data)
-            n_features: Number of features to select (default: 4000)
+            n_features: Unset keeps deviance limit 4000. Exact full-pipeline HVG counts
+                are unsupported; select features, run_pca, then name use_rep='X_pca'.
             algorithm: 'leiden' (default) or 'louvain'
+            n_neighbors: Unset defaults to 15 with disclosed size adjustment; explicit is strict
+            n_pcs: Unset defaults to 30 with disclosed size adjustment; explicit is strict
+            flavor: Exact full-pipeline HVG flavor requests are unsupported. Prepare
+                features separately and name the representation to reuse them.
         """
         try:
+            ClusteringService._validate_feature_request(
+                use_rep, feature_selection_method, n_features, flavor, resolutions
+            )
+            if use_rep is not None and batch_correction is True:
+                return "Error: Prepared representation and explicit batch correction cannot be combined."
+            effective_batch_request = (
+                use_rep is None if batch_correction is None else batch_correction
+            )
             # Validate modality exists
             if modality_name not in data_manager.list_modalities():
                 raise ModalityNotFoundError(
@@ -210,17 +393,28 @@ def transcriptomics_expert(
                     resolution=resolution,
                     resolutions=resolutions,
                     use_rep=use_rep,
-                    batch_correction=batch_correction,
+                    batch_correction=effective_batch_request,
                     batch_key=batch_key,
                     demo_mode=demo_mode,
                     feature_selection_method=feature_selection_method,
                     n_features=n_features,
                     algorithm=algorithm_lower,
+                    n_neighbors=n_neighbors,
+                    n_pcs=n_pcs,
+                    flavor=flavor,
                 )
             )
+            # The tool's omitted batch request is distinct from its resolved
+            # SDK argument; applied values still come from actual service output.
+            clustering_stats["requested_parameters"][
+                "batch_correction"
+            ] = batch_correction
+            applied = clustering_stats["applied_parameters"]
 
             # Save as new modality
-            clustered_modality_name = f"{modality_name}_clustered"
+            clustered_modality_name = data_manager.unloaded_name(
+                f"{modality_name}_clustered"
+            )
             data_manager.store_modality(
                 name=clustered_modality_name,
                 adata=adata_clustered,
@@ -230,7 +424,7 @@ def transcriptomics_expert(
 
             # Save to file if requested
             if save_result:
-                save_path = f"{modality_name}_clustered.h5ad"
+                save_path = f"{clustered_modality_name}.h5ad"
                 data_manager.save_modality(clustered_modality_name, save_path)
 
             # Log the operation
@@ -238,16 +432,32 @@ def transcriptomics_expert(
                 tool_name="cluster_cells",
                 parameters={
                     "modality_name": modality_name,
-                    "resolution": resolution,
-                    "resolutions": resolutions,
-                    "batch_correction": batch_correction,
-                    "demo_mode": demo_mode,
-                    "feature_selection_method": feature_selection_method,
-                    "n_features": n_features,
+                    "result_modality_name": clustered_modality_name,
+                    "resolution": applied["resolution"],
+                    "resolutions": applied["resolutions"],
+                    "batch_correction": applied["batch_correction"],
+                    "demo_mode": clustering_stats["demo_mode"],
+                    "feature_selection_method": applied["feature_selection_method"],
+                    "n_features": applied["n_features_selected"],
+                    "n_neighbors": applied["n_neighbors"],
+                    "n_pcs": applied["n_pcs"],
+                    "use_rep": applied["use_rep"],
+                    "flavor": applied["flavor"],
+                    "requested_parameters": clustering_stats["requested_parameters"],
+                    "applied_parameters": applied,
+                    "parameter_adjustments": clustering_stats["parameter_adjustments"],
+                    "skipped_steps": clustering_stats["skipped_steps"],
+                    "features_marked": clustering_stats["features_marked"],
+                    "features_used": clustering_stats["features_used"],
+                    "batch_correction_status": clustering_stats[
+                        "batch_correction_status"
+                    ],
+                    "subsample_status": clustering_stats["subsample_status"],
                     "algorithm": algorithm_lower,
                 },
-                description=f"Single-cell clustered {modality_name} into {clustering_stats['n_clusters']} clusters using {algorithm_lower} with {feature_selection_method} feature selection",
+                description=f"Single-cell clustered {modality_name} into {clustering_stats['n_clusters']} clusters using {algorithm_lower}; representation {applied['use_rep']}",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format professional response
@@ -286,8 +496,12 @@ def transcriptomics_expert(
 **Processing Details:**
 - Original shape: {clustering_stats["original_shape"][0]} x {clustering_stats["original_shape"][1]}
 - Final shape: {clustering_stats["final_shape"][0]} x {clustering_stats["final_shape"][1]}
-- Feature selection: {feature_selection_method} ({n_features} features)
-- Batch correction: {"Yes" if clustering_stats["batch_correction"] else "No"}
+- Feature selection: {applied['feature_selection_method'] or 'skipped (using prepared representation)'}
+- Features marked / actually used for PCA: {clustering_stats['features_marked'] if clustering_stats['features_marked'] is not None else 'NOT COMPUTED'} / {clustering_stats['features_used'] if clustering_stats['features_used'] is not None else 'NOT COMPUTED (using prepared representation)'}
+- Neighbors / PCs used: {applied['n_neighbors']} / {applied['n_pcs']}
+- Representation: {applied['use_rep']}
+- Batch correction: {"Yes" if clustering_stats["batch_correction"] else "No"} ({clustering_stats['batch_correction_status']['reason']})
+- Subsampling performed: {clustering_stats['subsample_status']['performed']} (target {clustering_stats['subsample_status']['target']}; configured seed {clustering_stats['subsample_status']['seed']})
 - Demo mode: {"Yes" if clustering_stats["demo_mode"] else "No"}
 
 **Cluster Distribution:**"""
@@ -305,7 +519,7 @@ def transcriptomics_expert(
             response += f"\n\n**New modality created**: '{clustered_modality_name}'"
 
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             # Add multi-resolution guidance if applicable
             if clustering_stats.get("n_resolutions", 1) > 1:
@@ -317,6 +531,27 @@ def transcriptomics_expert(
                 response += "\n- Higher resolutions (1.0-2.0) reveal finer cell states"
                 response += "\n- Choose resolution based on biological expectations and marker gene validation"
 
+            if clustering_stats.get("batch_correction_reason"):
+                response += f"\n\n{clustering_stats['batch_correction_reason']}"
+            payload = {
+                "input_modality_name": modality_name,
+                "result_modality_name": clustered_modality_name,
+                "requested_parameters": clustering_stats["requested_parameters"],
+                "applied_parameters": applied,
+                "parameter_adjustments": clustering_stats["parameter_adjustments"],
+                "skipped_steps": clustering_stats["skipped_steps"],
+                "features_marked": clustering_stats["features_marked"],
+                "features_used": clustering_stats["features_used"],
+                "batch_correction_status": clustering_stats["batch_correction_status"],
+                "subsample_status": clustering_stats["subsample_status"],
+                "input_shape": list(clustering_stats["original_shape"]),
+                "result_shape": list(clustering_stats["final_shape"]),
+            }
+            response += (
+                "\n\n**Applied parameters (JSON):**\n```json\n"
+                + json.dumps(payload, allow_nan=False)
+                + "\n```"
+            )
             response += "\n\n**Next steps**: find_marker_genes(), then INVOKE handoff_to_annotation_expert if annotation requested."
 
             analysis_results["details"]["clustering"] = response
@@ -386,7 +621,7 @@ def transcriptomics_expert(
                 algorithm=algorithm_lower,
             )
 
-            # Compute cluster count safely (BUG-01 fix: clusters_to_refine may be None)
+            # Safely handle an omitted clusters_to_refine argument.
             n_refined = len(clusters_to_refine) if clusters_to_refine else "all"
 
             # Store result with descriptive suffix
@@ -413,75 +648,15 @@ def transcriptomics_expert(
                 },
                 description=f"Subclustered {n_refined} clusters from {cluster_key} using {algorithm_lower}",
                 ir=ir,
+                agent=agent_name,
             )
 
-            # Format response based on single vs multi-resolution
-            n_resolutions_tested = len(stats.get("resolutions_tested", [resolution]))
-
-            if n_resolutions_tested > 1:
-                # Multi-resolution formatting
-                response = f"""Sub-clustering complete! Created '{new_name}' modality.
-
-**Results:**
-- Processed {stats["n_cells_subclustered"]:,} cells from {len(stats["parent_clusters"])} parent cluster(s): {stats["parent_clusters"]}
-- Tested {n_resolutions_tested} resolutions: {stats["resolutions_tested"]}
-- New columns in adata.obs:"""
-
-                # Show all resolution results
-                for res_key, n_clusters in stats["multi_resolution_summary"].items():
-                    primary_marker = (
-                        " (primary)" if res_key == stats["primary_column"] else ""
-                    )
-                    response += (
-                        f"\n  * {res_key}: {n_clusters} sub-clusters{primary_marker}"
-                    )
-
-                response += (
-                    f"\n- Execution time: {stats['execution_time']:.2f} seconds\n"
-                )
-
-                # Show primary sub-clustering results
-                response += (
-                    f"\n**Primary sub-clustering ({stats['primary_column']}):**\n"
-                )
-                for cluster_id, size in list(stats["subcluster_sizes"].items())[:10]:
-                    response += f"  - {cluster_id}: {size} cells\n"
-
-                if len(stats["subcluster_sizes"]) > 10:
-                    remaining = len(stats["subcluster_sizes"]) - 10
-                    response += f"  ... and {remaining} more sub-clusters\n"
-
-                response += """
-**Interpretation:**
-- Lower resolutions (0.25) = broader populations
-- Higher resolutions (1.0) = finer-grained clusters
-- Compare results across resolutions to determine optimal granularity"""
-
-            else:
-                # Single-resolution formatting
-                response = f"""Sub-clustering complete! Created '{new_name}' modality.
-
-**Results:**
-- Processed {stats["n_cells_subclustered"]:,} cells from {len(stats["parent_clusters"])} parent cluster(s): {stats["parent_clusters"]}
-- Generated {stats["n_subclusters"]} sub-clusters at resolution {stats.get("resolution", resolution)}
-- New column: '{stats["primary_column"]}' in adata.obs
-- Execution time: {stats["execution_time"]:.2f} seconds
-
-**Sub-cluster sizes:**"""
-
-                for cluster_id, size in list(stats["subcluster_sizes"].items())[:10]:
-                    response += f"\n  - {cluster_id}: {size} cells"
-
-                if len(stats["subcluster_sizes"]) > 10:
-                    remaining = len(stats["subcluster_sizes"]) - 10
-                    response += f"\n  ... and {remaining} more sub-clusters"
-
-                response += """
-
-**Next steps:**
-- Use visualization to display sub-clusters on UMAP
-- Use find_marker_genes() to characterize each sub-cluster
-- INVOKE handoff_to_annotation_expert immediately if annotation requested (do NOT just suggest it)"""
+            response = format_subcluster_response(
+                new_name=new_name,
+                cluster_key=cluster_key,
+                resolution=resolution,
+                stats=stats,
+            )
 
             analysis_results["details"]["sub_clustering"] = response
             return response
@@ -498,7 +673,18 @@ Please check:
             logger.error(f"Error in sub-clustering: {e}")
             return f"Error sub-clustering modality: {str(e)}"
         except Exception as e:
-            logger.error(f"Unexpected error in sub-clustering: {e}")
+            # The response handler formats stats returned by the clustering service.
+            # as though the analysis itself had failed - after the analysis had
+            # already been logged as successful. exc_info makes the difference
+            # visible in the log instead of collapsing it to "Unexpected
+            # error: 'primary_column'".
+            logger.error(f"Unexpected error in sub-clustering: {e}", exc_info=True)
+            if isinstance(e, KeyError):
+                return (
+                    f"Sub-clustering computed successfully, but the result could "
+                    f"not be summarised: missing key {e}. The modality was "
+                    f"created; inspect it with check_data_status()."
+                )
             return f"Unexpected error: {str(e)}"
 
     # AQUADIF metadata
@@ -590,6 +776,7 @@ Please check:
                 },
                 description=f"Evaluated clustering quality with {len(stats['metrics'])} metrics",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Build response
@@ -718,7 +905,10 @@ Please check:
             return f"Unexpected error: {str(e)}"
 
     # AQUADIF metadata
-    evaluate_clustering_quality.metadata = {"categories": ["QUALITY"], "provenance": True}
+    evaluate_clustering_quality.metadata = {
+        "categories": ["QUALITY"],
+        "provenance": True,
+    }
     evaluate_clustering_quality.tags = ["QUALITY"]
 
     @tool
@@ -742,9 +932,9 @@ Please check:
             groups: Specific clusters (None = all)
             method: 'wilcoxon' (default), 't-test', or 'logreg'
             n_genes: Top markers per cluster (default: 25)
-            min_fold_change: Min fold-change filter (default: 1.5)
-            min_pct: Min in-group expression fraction (default: 0.25)
-            max_out_pct: Max out-group expression fraction (default: 0.5)
+            min_fold_change: Positive log2FC > threshold (default: 1.5; not linear fold-change)
+            min_pct: In-group expression fraction > threshold (default: 0.25)
+            max_out_pct: Out-group expression fraction < threshold (default: 0.5)
             save_result: Whether to save results
         """
         try:
@@ -782,7 +972,9 @@ Please check:
             )
 
             # Save as new modality
-            marker_modality_name = f"{modality_name}_markers"
+            marker_modality_name = data_manager.unloaded_name(
+                f"{modality_name}_markers"
+            )
             data_manager.store_modality(
                 name=marker_modality_name,
                 adata=adata_markers,
@@ -792,7 +984,7 @@ Please check:
 
             # Save to file if requested
             if save_result:
-                save_path = f"{modality_name}_markers.h5ad"
+                save_path = f"{marker_modality_name}.h5ad"
                 data_manager.save_modality(marker_modality_name, save_path)
 
             # Log the operation
@@ -800,7 +992,19 @@ Please check:
                 tool_name="find_marker_genes",
                 parameters={
                     "modality_name": modality_name,
+                    "result_modality_name": marker_modality_name,
                     "groupby": groupby,
+                    "groups": list(groups) if groups is not None else None,
+                    "groups_analyzed": marker_stats["groups_analyzed"],
+                    "result_keys": marker_stats["result_keys"],
+                    "filter_semantics": marker_stats["filter_semantics"],
+                    "statistic_warnings": marker_stats["statistic_warnings"],
+                    "extreme_log2fc_threshold": ir.parameters[
+                        "extreme_log2fc_threshold"
+                    ],
+                    "extreme_log2fc_threshold_status": ir.parameters[
+                        "extreme_log2fc_threshold_status"
+                    ],
                     "method": method,
                     "n_genes": n_genes,
                     "min_fold_change": min_fold_change,
@@ -809,6 +1013,7 @@ Please check:
                 },
                 description=f"Found marker genes for {marker_stats['n_groups']} clusters (method: {marker_stats['method']}, pre-filter: {sum(marker_stats['pre_filter_counts'].values())}, post-filter: {sum(marker_stats['post_filter_counts'].values())}, filtered: {marker_stats['total_genes_filtered']})",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format professional response with filtering statistics
@@ -818,19 +1023,25 @@ Please check:
                 f"- Grouping by: {marker_stats['groupby']}",
                 f"- Number of clusters: {marker_stats['n_groups']}",
                 f"- Method: {marker_stats['method']}",
-                f"- Top genes per cluster: {marker_stats['n_genes']}",
-                "\n**Filtering Parameters:**",
-                f"  - Min fold-change: {marker_stats['filtering_params']['min_fold_change']}",
-                f"  - Min in-group %: {marker_stats['filtering_params']['min_pct'] * 100:.1f}%",
-                f"  - Max out-group %: {marker_stats['filtering_params']['max_out_pct'] * 100:.1f}%",
+                f"- Requested top-rank limit per cluster: {marker_stats['n_genes']}",
+                f"- Executed groups (ranked fields): {', '.join(marker_stats['groups_analyzed'])}",
+                f"- Original rankings: adata.uns['{marker_stats['result_keys']['original']}']",
+                f"- Specificity-filtered/display selection: adata.uns['{marker_stats['result_keys']['displayed']}']",
+                "\n**Actual Scanpy Specificity Criteria (strict comparisons):**",
+                f"  - Positive log2FC > {marker_stats['filtering_params']['min_fold_change']} (compare_abs=False; not linear fold-change)",
+                f"  - In-group expression fraction > {marker_stats['filtering_params']['min_pct']}",
+                f"  - Out-group expression fraction < {marker_stats['filtering_params']['max_out_pct']}",
+                "  - No adjusted-p/FDR criterion was applied by this specificity filter.",
             ]
 
             # Add filtering summary
             if "filtered_counts" in marker_stats:
                 response_parts.append(
-                    f"\n**Filtering Summary:** {marker_stats['total_genes_filtered']} genes removed"
+                    f"\n**Specificity Summary:** {marker_stats['total_genes_filtered']} returned ranking slots removed (not the full tested gene universe)"
                 )
-                response_parts.append("\n**Genes per Cluster (after filtering):**")
+                response_parts.append(
+                    "\n**Ranked vs specificity-filtered candidates per executed group:**"
+                )
                 for group in marker_stats["groups_analyzed"][:10]:
                     if group in marker_stats["post_filter_counts"]:
                         post = marker_stats["post_filter_counts"][group]
@@ -844,7 +1055,9 @@ Please check:
                     remaining = len(marker_stats["groups_analyzed"]) - 10
                     response_parts.append(f"  ... and {remaining} more clusters")
 
-            response_parts.append("\n**Top Marker Genes by Cluster:**")
+            response_parts.append(
+                "\n**Top Specificity-filtered Candidates by Cluster (not automatically FDR-significant):**"
+            )
 
             # Show top marker genes for each cluster (first 5 clusters)
             if "top_markers_per_group" in marker_stats:
@@ -866,10 +1079,32 @@ Please check:
             )
 
             if save_result:
-                response_parts.append(f"**Saved to**: {save_path}")
+                response_parts.append(
+                    f"**Saved to**: {data_manager.shown_path(save_path)}"
+                )
 
+            warnings = marker_stats["statistic_warnings"]
             response_parts.append(
-                "**Access detailed results**: adata.uns['rank_genes_groups']"
+                f"\n**Statistic Diagnostics:** finite abs(log2FC) >= {warnings['extreme_log2fc_threshold']} is flagged as an extreme effect (diagnostic only; no clipping or reranking)."
+            )
+            for group in marker_stats["groups_analyzed"][:10]:
+                original = warnings["original"][group]
+                selected = warnings["filtered"][group]
+                response_parts.append(
+                    f"  - Cluster {group}: extreme log2FC original={original['extreme_log2fc']}, specificity-filtered={selected['extreme_log2fc']}; nonfinite original={original['non_finite']}, specificity-filtered={selected['non_finite']}"
+                )
+                if selected["absent_statistics"]:
+                    response_parts.append(
+                        f"    NOT COMPUTED: {', '.join(selected['absent_statistics'])}; unavailable statistics are not zero discoveries."
+                    )
+            response_parts.append(
+                "Ranked, specificity-filtered and FDR-significant are different sets. Inspect supported adjusted p-values with an explicitly stated criterion before claiming significance; an extreme log2FC is not proof of significance or an error. Near-zero reference expression can amplify Scanpy's approximate log2FC."
+            )
+            response_parts.append(
+                "These are cell-level cluster-versus-rest exploratory rankings, not independent donor inference. Do not infer patient/condition effects from single-donor cells; require independent biological replicates and an appropriate design."
+            )
+            response_parts.append(
+                f"**Access displayed candidates**: adata.uns['{marker_stats['result_keys']['displayed']}']; supported scores/pvals/pvals_adj/logfoldchanges retain the same rank positions, and missing filtered names mean not selected."
             )
             response_parts.append(
                 "\n**CRITICAL**: If annotation requested, INVOKE handoff_to_annotation_expert immediately (do NOT just suggest it)."
@@ -936,7 +1171,7 @@ Please check:
                 name=new_name,
                 adata=result,
                 parent_name=modality_name,
-                step_summary=f"Doublet detection: {stats.get('n_doublets', 0)} doublets found ({stats.get('doublet_rate', 0)*100:.1f}%)",
+                step_summary=f"Doublet detection: {stats['n_doublets_detected']} doublets found ({stats['actual_doublet_rate']*100:.1f}%)",
             )
 
             # Log with IR
@@ -947,15 +1182,19 @@ Please check:
                     "expected_doublet_rate": expected_doublet_rate,
                     "threshold": threshold,
                 },
-                description=f"Detected {stats.get('n_doublets', 0)} doublets in {modality_name}",
+                description=f"Detected {stats['n_doublets_detected']} doublets in {modality_name}",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
-            n_doublets = stats.get("n_doublets", 0)
-            doublet_rate = stats.get("doublet_rate", 0)
-            method = stats.get("method", "scrublet")
-            threshold_used = stats.get("threshold", "auto")
+            n_doublets = stats["n_doublets_detected"]
+            doublet_rate = stats["actual_doublet_rate"]
+            method = stats["detection_method"]
+            # a threshold of None means the method chose it itself
+            threshold_used = (
+                "auto" if stats["threshold"] is None else stats["threshold"]
+            )
 
             response = f"""Doublet detection complete for '{modality_name}'!
 
@@ -1052,6 +1291,7 @@ Please check:
                 },
                 description=f"Integrated {stats.get('n_batches', 0)} batches in {modality_name} using {method}",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response with quality metrics
@@ -1148,7 +1388,7 @@ Please check:
                 name=new_name,
                 adata=result,
                 parent_name=modality_name,
-                step_summary=f"Trajectory: pseudotime [{stats.get('pseudotime_min', 0):.2f}, {stats.get('pseudotime_max', 0):.2f}]",
+                step_summary=f"Trajectory: pseudotime [{stats['pseudotime_range'][0]:.2f}, {stats['pseudotime_range'][1]:.2f}]",
             )
 
             # Log with IR
@@ -1163,14 +1403,20 @@ Please check:
                 },
                 description=f"Computed DPT trajectory for {modality_name}",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
-            root_idx = stats.get("root_cell", "auto")
-            pt_min = stats.get("pseudotime_min", 0)
-            pt_max = stats.get("pseudotime_max", 0)
-            has_paga = stats.get("has_paga", False)
-            root_method = stats.get("root_selection_method", "auto")
+            root_idx = stats["root_cell_index"]
+            pt_min, pt_max = stats["pseudotime_range"]
+            has_paga = stats["has_paga"]
+            # How the root was chosen follows from the arguments the service was given
+            if root_cell is not None:
+                root_method = "explicit root cell"
+            elif root_group is not None:
+                root_method = f"root group '{root_group}'"
+            else:
+                root_method = "automatic (lowest first diffusion component)"
 
             response = f"""Trajectory inference complete for '{modality_name}'!
 
@@ -1213,6 +1459,7 @@ Please check:
         file_path: str,
         source: str = "auto",
         gene_id_column: str = "auto",
+        genes_axis: str = "auto",
     ) -> str:
         """
         Import bulk RNA-seq count data from Salmon, kallisto, featureCounts, or CSV/TSV files.
@@ -1220,19 +1467,25 @@ Please check:
         Supports multiple input formats:
         - Salmon/kallisto: Directory of per-sample quantification files
         - featureCounts: Tab-delimited output (auto-detects # comment header)
-        - CSV/TSV: Generic count matrix (auto-transposes if genes > samples)
+        - CSV/TSV: Generic count matrix, either layout (genes found by gene IDs or shape)
 
         Args:
             modality_name: Name for the imported modality
             file_path: Path to file or directory containing count data
             source: Data source format ('salmon', 'kallisto', 'featurecounts', 'csv', 'auto')
             gene_id_column: Column containing gene IDs ('auto' for auto-detection)
+            genes_axis: CSV/TSV only: 'rows' or 'columns' if the genes are on that
+                axis of the file; 'auto' detects it and refuses when unsure
 
         Returns:
             Summary of imported data (samples, genes, source detected)
         """
         try:
             import anndata
+
+            if genes_axis not in ("auto", "rows", "columns"):
+                return "Error: genes_axis must be 'auto', 'rows' or 'columns'."
+            axis_used = axis_reason = None
 
             path = Path(file_path)
             if not path.exists():
@@ -1247,7 +1500,7 @@ Please check:
                     df, metadata = bulk_service.load_from_quantification_files(
                         path, tool=source
                     )
-                    detected_source = metadata.get("tool", source)
+                    detected_source = metadata["quantification_tool"].lower()
                     # df has genes as rows, samples as columns -> transpose for AnnData
                     adata = anndata.AnnData(
                         X=df.T.values.astype(np.float32),
@@ -1261,62 +1514,31 @@ Please check:
                         return f"Error loading {source} data: {str(e)}"
                     # Fall through to CSV/TSV handling for auto
 
-            # featureCounts format
-            if adata is None and (
-                source == "featurecounts"
-                or (
-                    source == "auto"
-                    and path.is_file()
-                    and path.suffix in (".txt", ".tsv")
-                )
-            ):
-                try:
-                    # Read and check for featureCounts header
-                    with open(path) as f:
-                        first_lines = [f.readline() for _ in range(3)]
-
-                    is_fc = any(
-                        line.startswith("#") or "Geneid" in line for line in first_lines
-                    )
-
-                    if is_fc or source == "featurecounts":
-                        df = pd.read_csv(path, sep="\t", comment="#")
-                        if "Geneid" in df.columns:
-                            df = df.set_index("Geneid")
-                        # Drop featureCounts annotation columns
-                        fc_cols = {"Chr", "Start", "End", "Strand", "Length"}
-                        df = df.drop(columns=[c for c in fc_cols if c in df.columns])
-                        # Genes as rows, samples as columns -> transpose
-                        adata = anndata.AnnData(
-                            X=df.T.values.astype(np.float32),
-                            obs=pd.DataFrame(index=df.columns),
-                            var=pd.DataFrame(index=df.index),
-                        )
-                        adata.layers["counts"] = adata.X.copy()
-                        detected_source = "featurecounts"
-                except Exception:
-                    pass  # Fall through to CSV/TSV
-
-            # Generic CSV/TSV
+            # featureCounts, or a generic CSV/TSV table with either layout
+            sep = None
             if adata is None and path.is_file():
-                sep = "\t" if path.suffix in (".tsv", ".txt") else ","
-                df = pd.read_csv(path, sep=sep, index_col=0)
-
-                # Auto-detect gene ID column if needed
-                if gene_id_column != "auto" and gene_id_column in df.columns:
-                    df = df.set_index(gene_id_column)
-
-                # Auto-transpose: if columns > rows, genes are likely rows
-                if df.shape[1] > df.shape[0]:
-                    df = df.T
-
-                adata = anndata.AnnData(
-                    X=df.values.astype(np.float32),
-                    obs=pd.DataFrame(index=df.index),
-                    var=pd.DataFrame(index=df.columns),
+                adata, detected_source, axis_used, axis_reason, df = (
+                    read_bulk_count_table(
+                        path,
+                        source=source,
+                        gene_id_column=gene_id_column,
+                        genes_axis=genes_axis,
+                    )
                 )
-                adata.layers["counts"] = adata.X.copy()
-                detected_source = "csv" if sep == "," else "tsv"
+                if detected_source in ("csv", "tsv"):
+                    sep = "," if detected_source == "csv" else "\t"
+                if adata is None and df is not None:
+                    rows = ", ".join(map(str, df.index[:3]))
+                    columns = ", ".join(map(str, df.columns[:3]))
+                    return (
+                        f"Error: Cannot tell which axis of {path.name} holds the genes: "
+                        f"{df.shape[0]} rows x {df.shape[1]} columns, and Ensembl/RefSeq "
+                        "gene IDs do not mark one axis. A targeted panel with more "
+                        f"samples than genes looks the same. Rows start: {rows}. "
+                        f"Columns start: {columns}. Pick the axis whose labels are "
+                        "genes, or ask the user, then re-run import_bulk_counts with "
+                        "genes_axis='rows' or 'columns'."
+                    )
 
             if adata is None:
                 return (
@@ -1333,21 +1555,37 @@ Please check:
             )
 
             # Build IR
-            ir = AnalysisStep(
-                operation="import_bulk_counts",
-                tool_name="import_bulk_counts",
-                description=f"Imported bulk RNA-seq counts from {detected_source}",
-                library="pandas",
-                code_template=f'adata = sc.read_csv("{file_path}")  # source={detected_source}',
-                imports=["import scanpy as sc"],
-                parameters={
-                    "file_path": file_path,
-                    "source": detected_source,
-                    "gene_id_column": gene_id_column,
-                },
-                parameter_schema={},
-            )
+            loaded_file = None
+            if path.is_file():
+                # The step reads the notebook's input file the way the tool read
+                # this one; the export lists this file as the one loaded.
+                ir = _bulk_count_table_ir(
+                    path, detected_source, gene_id_column, genes_axis, axis_used, sep
+                )
+                loaded_file = data_manager.note_file_import(modality_name, path)
+            else:
+                ir = AnalysisStep(
+                    operation="import_bulk_counts",
+                    tool_name="import_bulk_counts",
+                    description=f"Imported bulk RNA-seq counts from {detected_source}",
+                    library="pandas",
+                    code_template=(
+                        "adata = sc.read_csv({{ file_path | string | repr }})"
+                        "  # source={{ source | repr }}"
+                    ),
+                    imports=["import scanpy as sc"],
+                    parameters={
+                        "file_path": file_path,
+                        "source": detected_source,
+                        "gene_id_column": gene_id_column,
+                        "genes_axis": genes_axis,
+                        "genes_axis_used": axis_used,
+                    },
+                    parameter_schema={},
+                )
 
+            # An export never overwrites the file this read.
+            read_files = session_inputs.note_import(data_manager, path)
             data_manager.log_tool_usage(
                 tool_name="import_bulk_counts",
                 parameters={
@@ -1355,17 +1593,27 @@ Please check:
                     "file_path": file_path,
                     "source": source,
                     "detected_source": detected_source,
+                    "genes_axis": genes_axis,
+                    "genes_axis_used": axis_used,
+                    "read_files": read_files,
+                    # kept on the step: a later process restores steps, not entities
+                    **({"loaded_file": loaded_file} if loaded_file else {}),
                 },
                 description=f"Imported bulk counts ({detected_source}): {adata.shape[0]} samples x {adata.shape[1]} genes",
                 ir=ir,
+                agent=agent_name,
             )
 
+            axis_line = (
+                f"- Genes axis: {axis_used} ({axis_reason})\n" if axis_reason else ""
+            )
             return (
                 f"Successfully imported bulk RNA-seq counts as '{modality_name}'!\n\n"
                 f"**Import Details:**\n"
                 f"- Source format: {detected_source}\n"
                 f"- Samples (obs): {adata.shape[0]}\n"
                 f"- Genes (var): {adata.shape[1]}\n"
+                f"{axis_line}"
                 f"- Raw counts stored in: adata.layers['counts']\n\n"
                 f"**Next steps**: merge_sample_metadata() if metadata available, "
                 f"then assess_bulk_sample_quality()."
@@ -1414,12 +1662,7 @@ Please check:
                 return f"Error: Metadata file '{metadata_file}' does not exist."
 
             # Read metadata (detect format from extension)
-            if meta_path.suffix in (".xlsx", ".xls"):
-                meta_df = pd.read_excel(meta_path)
-            elif meta_path.suffix == ".tsv":
-                meta_df = pd.read_csv(meta_path, sep="\t")
-            else:
-                meta_df = pd.read_csv(meta_path)
+            meta_df = read_sample_sheet(meta_path)
 
             # Auto-detect sample ID column
             if sample_id_column == "auto":
@@ -1444,22 +1687,10 @@ Please check:
                     f"({best_overlap} matches)"
                 )
 
-            # Set index for merge
-            meta_df = meta_df.set_index(sample_id_column)
-
-            # Track columns before merge
-            cols_before = set(adata.obs.columns)
-
-            # Left-join on sample IDs
-            matched = set(adata.obs_names) & set(meta_df.index)
-            unmatched = set(adata.obs_names) - set(meta_df.index)
-
-            # Merge metadata into obs
-            for col in meta_df.columns:
-                if col not in adata.obs.columns:
-                    adata.obs[col] = meta_df[col].reindex(adata.obs_names)
-
-            cols_added = set(adata.obs.columns) - cols_before
+            # Left-join on sample IDs: the sheet's columns obs lacks
+            cols_added, matched, unmatched = add_sample_columns(
+                adata, meta_df, sample_id_column
+            )
 
             # Store updated modality
             data_manager.store_modality(
@@ -1474,29 +1705,41 @@ Please check:
                 operation="merge_sample_metadata",
                 tool_name="merge_sample_metadata",
                 description=f"Merged external metadata from {metadata_file}",
-                library="pandas",
+                library="lobster",
                 code_template=(
-                    f'meta = pd.read_csv("{metadata_file}")\n'
-                    f'meta = meta.set_index("{sample_id_column}")\n'
-                    "adata.obs = adata.obs.join(meta)"
+                    "add_sample_columns(\n"
+                    "    adata,\n"
+                    "    read_sample_sheet({{ metadata_file | string | repr }}),\n"
+                    "    {{ sample_id_column | repr }},\n"
+                    ")"
                 ),
-                imports=["import pandas as pd"],
+                imports=[
+                    "from lobster.services.analysis.bulk_import import "
+                    "add_sample_columns, read_sample_sheet"
+                ],
                 parameters={
-                    "metadata_file": metadata_file,
+                    # the path, never the sheet's content: it may hold clinical data
+                    "metadata_file": str(meta_path.resolve()),
                     "sample_id_column": sample_id_column,
                 },
                 parameter_schema={},
+                input_entities=["adata"],
+                output_entities=["adata"],
             )
 
+            # An export never overwrites the file this read.
+            read_files = session_inputs.note_import(data_manager, meta_path)
             data_manager.log_tool_usage(
                 tool_name="merge_sample_metadata",
                 parameters={
                     "modality_name": modality_name,
                     "metadata_file": metadata_file,
                     "sample_id_column": sample_id_column,
+                    "read_files": read_files,
                 },
                 description=f"Merged {len(cols_added)} metadata columns into {modality_name}",
                 ir=ir,
+                agent=agent_name,
             )
 
             response = (
@@ -1570,7 +1813,7 @@ Please check:
                 name=new_name,
                 adata=result,
                 parent_name=modality_name,
-                step_summary=f"Quality assessed: {stats.get('n_outliers', 0)} outliers found",
+                step_summary=f"Quality assessed: {stats['n_outliers']} outliers found",
             )
 
             # Log with IR
@@ -1582,17 +1825,18 @@ Please check:
                 },
                 description=f"Assessed bulk sample quality for {modality_name}",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
-            n_outliers = stats.get("n_outliers", 0)
-            outlier_names = stats.get("outlier_samples", [])
-            median_corr = stats.get("median_correlation", 0)
+            n_outliers = stats["n_outliers"]
+            outlier_names = stats["outlier_names"]
+            median_corr = stats["median_correlation"]
 
             response = (
                 f"Bulk sample quality assessment complete for '{modality_name}'!\n\n"
                 f"**Quality Metrics:**\n"
-                f"- Samples assessed: {stats.get('n_samples', adata.shape[0])}\n"
+                f"- Samples assessed: {stats['n_samples']}\n"
                 f"- Outlier samples: {n_outliers}\n"
                 f"- Median pairwise correlation: {median_corr:.3f}\n"
             )
@@ -1632,7 +1876,10 @@ Please check:
             return f"Error assessing bulk sample quality: {str(e)}"
 
     # AQUADIF metadata
-    assess_bulk_sample_quality.metadata = {"categories": ["QUALITY"], "provenance": True}
+    assess_bulk_sample_quality.metadata = {
+        "categories": ["QUALITY"],
+        "provenance": True,
+    }
     assess_bulk_sample_quality.tags = ["QUALITY"]
 
     @tool
@@ -1676,7 +1923,7 @@ Please check:
                 name=new_name,
                 adata=result,
                 parent_name=modality_name,
-                step_summary=f"Filtered genes: {stats.get('n_genes_before', 0)} -> {stats.get('n_genes_after', 0)}",
+                step_summary=f"Filtered genes: {stats['n_genes_before']} -> {stats['n_genes_after']}",
             )
 
             # Log with IR
@@ -1687,13 +1934,14 @@ Please check:
                     "min_counts": min_counts,
                     "min_samples": min_samples,
                 },
-                description=f"Filtered bulk genes: {stats.get('n_genes_removed', 0)} removed",
+                description=f"Filtered bulk genes: {stats['n_filtered']} removed",
                 ir=ir,
+                agent=agent_name,
             )
 
-            genes_before = stats.get("n_genes_before", 0)
-            genes_after = stats.get("n_genes_after", 0)
-            genes_removed = stats.get("n_genes_removed", 0)
+            genes_before = stats["n_genes_before"]
+            genes_after = stats["n_genes_after"]
+            genes_removed = stats["n_filtered"]
 
             return (
                 f"Gene filtering complete for '{modality_name}'!\n\n"
@@ -1768,6 +2016,7 @@ Please check:
                 },
                 description=f"Normalized {modality_name} using {method}",
                 ir=ir,
+                agent=agent_name,
             )
 
             response = (
@@ -1778,7 +2027,8 @@ Please check:
 
             if method == "deseq2" and "mean_size_factor" in stats:
                 response += f"- Mean size factor: {stats['mean_size_factor']:.3f}\n"
-                response += f"- Size factor range: [{stats.get('min_size_factor', 0):.3f}, {stats.get('max_size_factor', 0):.3f}]\n"
+                size_min, size_max = stats["size_factor_range"]
+                response += f"- Size factor range: [{size_min:.3f}, {size_max:.3f}]\n"
             elif method == "vst":
                 response += "- Variance-stabilized values stored in adata.X\n"
             elif method == "cpm":
@@ -1843,7 +2093,7 @@ Please check:
                 name=new_name,
                 adata=result,
                 parent_name=modality_name,
-                step_summary=f"Batch effects assessed: R2_batch={stats.get('batch_r_squared', 0):.3f}",
+                step_summary=f"Batch effects assessed: {stats['recommendation']}",
             )
 
             # Log with IR
@@ -1856,42 +2106,28 @@ Please check:
                 },
                 description=f"Detected batch effects in {modality_name}",
                 ir=ir,
+                agent=agent_name,
             )
 
-            batch_r2 = stats.get("batch_r_squared", 0)
+            def per_pc(variance_by_pc):
+                return ", ".join(
+                    f"{pc} {value:.3f}" for pc, value in variance_by_pc.items()
+                )
+
             response = (
                 f"Batch effect assessment complete for '{modality_name}'!\n\n"
-                f"**Variance Decomposition:**\n"
+                f"**Variance Decomposition (R-squared per principal component):**\n"
                 f"- Batch variable: {batch_key}\n"
-                f"- Batch R-squared (PC1-3): {batch_r2:.3f}\n"
+                f"- Batch: {per_pc(stats['batch_variance_pcs'])}\n"
             )
 
-            if condition_key and "condition_r_squared" in stats:
-                cond_r2 = stats["condition_r_squared"]
+            if condition_key and "condition_variance_pcs" in stats:
                 response += f"- Condition variable: {condition_key}\n"
-                response += f"- Condition R-squared (PC1-3): {cond_r2:.3f}\n"
-                response += (
-                    f"- Batch/Condition ratio: {batch_r2/max(cond_r2, 0.001):.2f}\n"
-                )
+                response += f"- Condition: {per_pc(stats['condition_variance_pcs'])}\n"
 
             response += f"\n**New modality created**: '{new_name}'\n"
 
-            # Recommendation
-            if batch_r2 > 0.3:
-                response += (
-                    "\n**Recommendation**: Strong batch effects detected (R2 > 0.3). "
-                    "Include batch as covariate in DE model or apply batch correction."
-                )
-            elif batch_r2 > 0.1:
-                response += (
-                    "\n**Recommendation**: Moderate batch effects (0.1 < R2 < 0.3). "
-                    "Consider including batch as covariate in DE model."
-                )
-            else:
-                response += (
-                    "\n**Recommendation**: Minimal batch effects (R2 < 0.1). "
-                    "Batch correction likely not needed."
-                )
+            response += f"\n**Recommendation**: {stats['recommendation']}"
 
             return response
 
@@ -1928,6 +2164,16 @@ Please check:
         Returns:
             Conversion summary (converted count, unmapped genes)
         """
+        if source_type not in ("auto", "ensembl", "entrez", "symbol"):
+            return (
+                f"Unknown source_type {source_type!r}: use 'auto', 'ensembl', "
+                "'entrez' or 'symbol'."
+            )
+        if target_type not in ("symbol", "ensembl", "entrez"):
+            return (
+                f"Unknown target_type {target_type!r}: use 'symbol', 'ensembl' or "
+                "'entrez'."
+            )
         try:
             # Validate modality exists
             if modality_name not in data_manager.list_modalities():
@@ -1964,8 +2210,8 @@ Please check:
                 "entrez": "entrezgene",
             }
 
-            scope = type_to_scope.get(source_type, source_type)
-            field = type_to_field.get(target_type, target_type)
+            scope = type_to_scope[source_type]
+            field = type_to_field[target_type]
 
             # Lazy import mygene
             try:
@@ -2053,13 +2299,15 @@ Please check:
                 code_template=(
                     "import mygene\n"
                     "mg = mygene.MyGeneInfo()\n"
-                    f'results = mg.querymany(adata.var_names, scopes="{scope}", '
-                    f'fields="{field}", species="human")'
+                    "results = mg.querymany(adata.var_names, scopes={{ scope | repr }}, "
+                    "fields={{ field | repr }}, species='human')"
                 ),
                 imports=["import mygene"],
                 parameters={
                     "source_type": source_type,
                     "target_type": target_type,
+                    "scope": scope,
+                    "field": field,
                 },
                 parameter_schema={},
             )
@@ -2073,6 +2321,7 @@ Please check:
                 },
                 description=f"Converted gene IDs: {source_type} -> {target_type}",
                 ir=ir,
+                agent=agent_name,
             )
 
             response = (
@@ -2206,7 +2455,7 @@ Please check:
                 else:
                     checks.append(
                         (
-                            f"Design factors",
+                            "Design factors",
                             f"FAIL - missing: {', '.join(missing_factors)}",
                         )
                     )
@@ -2236,6 +2485,7 @@ Please check:
                 },
                 description=f"DE readiness validation: {'READY' if all_pass else 'NOT READY'}",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -2322,6 +2572,16 @@ Please check:
 
     # Create system prompt
     system_prompt = create_transcriptomics_expert_prompt()
+
+    from lobster.tools.code_tool_switch import attach_code_tool
+
+    tools = attach_code_tool(
+        tools,
+        data_manager,
+        AGENT_CONFIG.name,
+        default=AGENT_CONFIG.code_tool_default,
+        tool_agent_name=agent_name,
+    )
 
     return create_react_agent(
         model=llm,

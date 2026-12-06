@@ -22,7 +22,7 @@ Example:
 
 import logging
 import os
-from typing import Any, List
+from typing import Any, List, Optional
 
 from lobster.config.providers.base_provider import ILLMProvider, ModelInfo
 
@@ -55,78 +55,142 @@ class AzureProvider(ILLMProvider):
 
     _default_context_window = 128_000
 
-    # Azure AI Foundry supported models
-    # Source: Azure AI Model Catalog (January 2025)
+    # Microsoft Foundry models, read 2026-11-27: learn.microsoft.com/en-us/azure/foundry/foundry-models/
+    # concepts/models-sold-directly-by-azure; Global Standard prices from the Azure Retail Prices
+    # API (prices.azure.com, eastus2). Retired IDs: learn.microsoft.com/en-us/azure/foundry/openai/
+    # concepts/retired-models. gpt-35-turbo is version 0125 (Regional Standard meters only);
+    # phi-4's context window is carried over from the January 2025 catalog.
+    # Retirement dates in descriptions: Azure retirement schedule, read 2026-12-06.
     KNOWN_MODELS = [
+        ModelInfo(
+            name="gpt-6.2-sol",
+            display_name="GPT-6.2 Sol (Azure AI)",
+            description="Default - best balance of capability, speed and cost",
+            provider="azure",
+            context_window=1050000,
+            is_default=True,
+            input_cost_per_million=2.0,
+            output_cost_per_million=10.0,
+        ),
+        ModelInfo(
+            name="gpt-6.2-astra",
+            display_name="GPT-6.2 Astra (Azure AI)",
+            description="Most capable model for demanding reasoning and long agentic work",
+            provider="azure",
+            context_window=1050000,
+            is_default=False,
+            input_cost_per_million=8.0,
+            output_cost_per_million=40.0,
+        ),
+        ModelInfo(
+            name="gpt-6.1-sol",
+            display_name="GPT-6.1 Sol (Azure AI)",
+            description="Previous generation",
+            provider="azure",
+            context_window=1050000,
+            is_default=False,
+            input_cost_per_million=2.0,
+            output_cost_per_million=10.0,
+        ),
+        ModelInfo(
+            name="gpt-6.1-terra",
+            display_name="GPT-6.1 Terra (Azure AI)",
+            description="Lower-cost option for everyday work",
+            provider="azure",
+            context_window=1050000,
+            is_default=False,
+            input_cost_per_million=1.0,
+            output_cost_per_million=5.0,
+        ),
+        ModelInfo(
+            name="gpt-6-luna",
+            display_name="GPT-6 Luna (Azure AI)",
+            description="Fast and low-cost",
+            provider="azure",
+            context_window=1050000,
+            is_default=False,
+            input_cost_per_million=0.1,
+            output_cost_per_million=0.5,
+        ),
+        ModelInfo(
+            name="gpt-6-sol",
+            display_name="GPT-6 Sol (Azure AI)",
+            description="Previous generation",
+            provider="azure",
+            context_window=1050000,
+            is_default=False,
+            input_cost_per_million=2.0,
+            output_cost_per_million=10.0,
+        ),
+        ModelInfo(
+            name="gpt-6-astra",
+            display_name="GPT-6 Astra (Azure AI)",
+            description="Previous generation",
+            provider="azure",
+            context_window=1050000,
+            is_default=False,
+            input_cost_per_million=10.0,
+            output_cost_per_million=50.0,
+        ),
+        ModelInfo(
+            name="gpt-5.5",
+            display_name="GPT-5.5 (Azure AI)",
+            description="Previous generation",
+            provider="azure",
+            context_window=1050000,
+            is_default=False,
+            input_cost_per_million=5.0,
+            output_cost_per_million=30.0,
+        ),
+        ModelInfo(
+            name="DeepSeek-V4-Pro",
+            display_name="DeepSeek V4 Pro (Azure AI)",
+            description="Lower-cost option for everyday work",
+            provider="azure",
+            context_window=1000000,
+            is_default=False,
+            input_cost_per_million=1.74,
+            output_cost_per_million=3.48,
+        ),
         ModelInfo(
             name="gpt-4o",
             display_name="GPT-4o (Azure AI)",
-            description="OpenAI GPT-4o via Azure AI Foundry - recommended",
+            description="Deprecated by the vendor; retires 2027-01-14 (version 2024-05-13) or 2027-04-14",
             provider="azure",
             context_window=128000,
-            is_default=True,
-            input_cost_per_million=5.00,
-            output_cost_per_million=15.00,
+            is_default=False,
+            input_cost_per_million=2.5,
+            output_cost_per_million=10.0,
         ),
         ModelInfo(
             name="gpt-4-turbo",
             display_name="GPT-4 Turbo (Azure AI)",
-            description="OpenAI GPT-4 Turbo via Azure AI Foundry",
+            description="Previous generation",
             provider="azure",
             context_window=128000,
             is_default=False,
-            input_cost_per_million=10.00,
-            output_cost_per_million=30.00,
+            input_cost_per_million=10.0,
+            output_cost_per_million=30.0,
         ),
         ModelInfo(
             name="gpt-35-turbo",
             display_name="GPT-3.5 Turbo (Azure AI)",
-            description="OpenAI GPT-3.5 Turbo - fast and economical",
+            description="Previous generation",
             provider="azure",
             context_window=16385,
             is_default=False,
-            input_cost_per_million=0.50,
-            output_cost_per_million=1.50,
-        ),
-        ModelInfo(
-            name="deepseek-r1",
-            display_name="DeepSeek R1 (Azure AI)",
-            description="DeepSeek R1 reasoning model via Azure AI Foundry",
-            provider="azure",
-            context_window=128000,
-            is_default=False,
             input_cost_per_million=0.55,
-            output_cost_per_million=2.19,
-        ),
-        ModelInfo(
-            name="cohere-command-r-plus",
-            display_name="Cohere Command R+ (Azure AI)",
-            description="Cohere Command R+ via Azure AI Foundry",
-            provider="azure",
-            context_window=128000,
-            is_default=False,
-            input_cost_per_million=3.00,
-            output_cost_per_million=15.00,
+            output_cost_per_million=1.65,
         ),
         ModelInfo(
             name="phi-4",
             display_name="Phi-4 (Azure AI)",
-            description="Microsoft Phi-4 small language model",
+            description="Previous generation; retires 2027-01-17",
             provider="azure",
             context_window=16384,
             is_default=False,
-            input_cost_per_million=0.07,
-            output_cost_per_million=0.14,
-        ),
-        ModelInfo(
-            name="mistral-large",
-            display_name="Mistral Large (Azure AI)",
-            description="Mistral Large via Azure AI Foundry",
-            provider="azure",
-            context_window=128000,
-            is_default=False,
-            input_cost_per_million=4.00,
-            output_cost_per_million=12.00,
+            input_cost_per_million=0.125,
+            output_cost_per_million=0.5,
         ),
     ]
 
@@ -243,7 +307,7 @@ class AzureProvider(ILLMProvider):
     def create_chat_model(
         self,
         model_id: str,
-        temperature: float = 1.0,
+        temperature: Optional[float] = None,
         max_tokens: int = 4096,
         **kwargs: Any,
     ) -> Any:
@@ -254,8 +318,8 @@ class AzureProvider(ILLMProvider):
         parameters. Uses AZURE_AI_CREDENTIAL and AZURE_AI_ENDPOINT from environment.
 
         Args:
-            model_id: Model name (e.g., "gpt-4o", "deepseek-r1")
-            temperature: Sampling temperature (0.0-2.0, default 1.0)
+            model_id: Model name (e.g., "gpt-6.2-sol", "DeepSeek-V4-Pro")
+            temperature: Sampling temperature (None = model default)
             max_tokens: Maximum tokens in response (default 4096)
             **kwargs: Additional AzureAIChatCompletionsModel parameters
 
@@ -358,7 +422,7 @@ class AzureProvider(ILLMProvider):
         return (
             "Configure Azure AI:\n\n"
             "1. Access Azure AI Foundry in Azure Portal\n"
-            "2. Deploy a model (e.g., gpt-4o, deepseek-r1) to your project\n"
+            "2. Deploy a model (e.g., gpt-6.2-sol, DeepSeek-V4-Pro) to your project\n"
             "3. Get endpoint URL and API key from deployment details\n"
             "4. Set environment variables:\n\n"
             "   export AZURE_AI_ENDPOINT=https://your-endpoint.inference.ai.azure.com/\n"
@@ -369,9 +433,6 @@ class AzureProvider(ILLMProvider):
             "   AZURE_AI_CREDENTIAL=...\n\n"
             "Legacy Azure OpenAI env vars also supported:\n"
             "   AZURE_OPENAI_ENDPOINT, AZURE_OPENAI_API_KEY\n\n"
-            "Supported models: gpt-4o, gpt-4-turbo, gpt-35-turbo,\n"
-            "                  deepseek-r1, cohere-command-r-plus,\n"
-            "                  phi-4, mistral-large\n\n"
             f"Default model: {self.get_default_model()}\n"
             f"Available models: {', '.join(self.get_model_names())}"
         )

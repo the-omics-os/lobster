@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -37,13 +36,13 @@ def test_classify_missing_provider_package_preserves_install_hint():
     assert diagnostic.fix_lines == ("Run: uv pip install 'lobster-ai[bedrock]'",)
 
 
-def test_classify_provider_not_configured_uses_help_as_fix_text():
+def test_classify_provider_not_configured_uses_help_as_fix_text(tmp_path):
     diagnostic = classify_startup_exception(
         ConfigurationError(
             "No provider configured.",
             "Long resolver help text should not leak directly into compact UI alerts.",
         ),
-        workspace=Path("/tmp/project/.lobster_workspace"),
+        workspace=tmp_path / "project" / ".lobster_workspace",
     )
 
     assert diagnostic.code == "provider_not_configured"
@@ -56,11 +55,12 @@ def test_classify_provider_not_configured_uses_help_as_fix_text():
 
 
 def test_classify_provider_not_configured_prefers_existing_workspace_hint(
-    monkeypatch,
+    monkeypatch, tmp_path
 ):
+    existing = tmp_path / "existing" / ".lobster_workspace"
     monkeypatch.setattr(
         "lobster.core.config_resolver._find_existing_configs",
-        lambda *args, **kwargs: [Path("/tmp/existing/.lobster_workspace")],
+        lambda *args, **kwargs: [existing],
     )
 
     diagnostic = classify_startup_exception(
@@ -68,11 +68,11 @@ def test_classify_provider_not_configured_prefers_existing_workspace_hint(
             "No provider configured.",
             "Resolver help text is available but the shared diagnostic should stay compact.",
         ),
-        workspace=Path("/tmp/project/.lobster_workspace"),
+        workspace=tmp_path / "project" / ".lobster_workspace",
     )
 
     assert diagnostic.fix_lines[0] == (
-        "Reuse existing workspace: export LOBSTER_WORKSPACE=/tmp/existing/.lobster_workspace"
+        f"Reuse existing workspace: export LOBSTER_WORKSPACE={existing}"
     )
 
 
@@ -124,6 +124,73 @@ def test_classify_missing_credentials_includes_workspace_and_export_hint(
     )
 
 
+def test_missing_key_in_a_project_names_its_provider_and_its_env_file(
+    monkeypatch, tmp_path
+):
+    # What `lobster init <folder>` leaves: a project, its key file beside the
+    # workspace, and the provider in provider_config.json.
+    from lobster.config.workspace_config import WorkspaceProviderConfig
+    from lobster.core.projects import init_project
+
+    project = tmp_path / "my-study"
+    workspace = project / ".lobster_workspace"
+    WorkspaceProviderConfig(global_provider="anthropic").save(workspace)
+    init_project(project)
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("LOBSTER_LLM_PROVIDER", raising=False)
+
+    diagnostic = classify_startup_exception(
+        ValueError("No Anthropic credentials found."), workspace=workspace
+    )
+
+    assert diagnostic.title == "Missing credentials for provider 'anthropic'"
+    fix = "\n".join(diagnostic.fix_lines)
+    assert f"   {project / '.env'}\n" in fix
+    assert "export ANTHROPIC_API_KEY=" in fix
+    # The workspace it suggests is the one already in use.
+    assert "LOBSTER_WORKSPACE" not in fix
+
+
+def test_missing_key_names_the_project_env_beside_a_lamin_workspace_env(
+    monkeypatch, tmp_path
+):
+    from lobster.core.projects import init_project
+
+    project = tmp_path / "p"
+    workspace = project / ".lobster_workspace"
+    workspace.mkdir(parents=True)
+    init_project(project)
+    (workspace / ".env").write_text("LOBSTER_LAMIN=1\n")  # lobster init --lamin
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    diagnostic = classify_startup_exception(
+        ValueError("No Anthropic credentials found."),
+        workspace=workspace,
+        provider_override="anthropic",
+    )
+
+    assert f"   {project / '.env'}" in diagnostic.fix_lines
+    assert "1. Add the key to the project's .env file:" in diagnostic.fix_lines
+
+
+def test_missing_key_outside_a_project_names_the_workspace_env(monkeypatch, tmp_path):
+    workspace = tmp_path / ".lobster_workspace"
+    workspace.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    diagnostic = classify_startup_exception(
+        ValueError("No Anthropic credentials found."),
+        workspace=workspace,
+        provider_override="anthropic",
+    )
+
+    assert "1. Add the key to the workspace .env file:" in diagnostic.fix_lines
+    assert f"   {workspace / '.env'}" in diagnostic.fix_lines
+
+
 def test_format_and_rich_render_share_same_startup_diagnostic_copy():
     diagnostic = StartupDiagnostic(
         code="missing_provider_package",
@@ -145,7 +212,12 @@ def test_format_and_rich_render_share_same_startup_diagnostic_copy():
     assert "Run: uv pip install 'lobster-ai[bedrock]'" in rich_text
 
 
-def test_validate_startup_passes_provider_override_to_resolver(monkeypatch, tmp_path):
+# It patches ConfigResolver.get_instance itself; with the automatic provider mock also
+# active, the two patches undo in the wrong order and leave a MagicMock behind.
+@pytest.mark.no_auto_config
+def test_validate_startup_passes_provider_override_to_resolver(
+    monkeypatch, mocker, tmp_path
+):
     seen = {}
 
     class _FakeResolver:
@@ -166,7 +238,11 @@ def test_validate_startup_passes_provider_override_to_resolver(monkeypatch, tmp_
         "lobster.config.settings.settings.reload_credentials",
         lambda workspace_path: seen.setdefault("reload_path", workspace_path),
     )
-    monkeypatch.setattr(
+    # mocker, not monkeypatch: should the unit-suite fixture auto_mock_provider_config
+    # ever patch this attribute with mocker again, both must unwind in one last-in-first-out
+    # teardown (monkeypatch would restore the fixture's mock after the mocker had restored
+    # the real method).
+    mocker.patch(
         "lobster.core.config_resolver.ConfigResolver.get_instance",
         lambda workspace_path: _FakeResolver(),
     )
@@ -234,7 +310,7 @@ def test_init_client_go_tui_mode_skips_terminal_callbacks(tmp_path, monkeypatch)
     monkeypatch.setattr(
         session_infra,
         "validate_startup_or_raise_startup_diagnostic",
-        lambda workspace=None, provider_override=None: tmp_path,
+        lambda workspace=None, provider_override=None, credentials_from=None: tmp_path,
     )
     monkeypatch.setattr("lobster.ui.setup_logging", lambda *args, **kwargs: None)
     monkeypatch.setattr(

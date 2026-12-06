@@ -5,7 +5,7 @@ This service implements professional-grade preprocessing methods including ambie
 correction, cell filtering, normalization, and batch correction/integration.
 """
 
-from typing import Any, Dict, Tuple, Union
+from typing import Any, Dict, Optional, Tuple, Union
 
 import anndata
 import numpy as np
@@ -15,8 +15,12 @@ import scipy.sparse as spr
 from plotly.subplots import make_subplots
 
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
+from lobster.core.utils.gene_annotation import (
+    ANNOTATE_QC_GENES_HELPER,
+    annotate_qc_genes,
+    qc_counts,
+)
 from lobster.utils.deviance import calculate_deviance
-from lobster.utils.gene_annotation import ANNOTATE_QC_GENES_HELPER, annotate_qc_genes
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -54,6 +58,14 @@ class PreprocessingError(Exception):
     """Base exception for preprocessing operations."""
 
     pass
+
+
+def _validate_normalization_method(method: str) -> None:
+    """Refuse unsupported methods before any working copy or analysis mutation."""
+    if method not in ("log1p", "sctransform_like"):
+        raise PreprocessingError(
+            "Unsupported normalization method. Implemented methods: log1p, sctransform_like."
+        )
 
 
 class PreprocessingService:
@@ -168,7 +180,7 @@ class PreprocessingService:
         max_genes_per_cell: int,
         min_cells_per_gene: int,
         max_mito_percent: float,
-        max_ribo_percent: float,
+        max_ribo_percent: Optional[float],
         normalization_method: str,
         target_sum: int,
     ) -> AnalysisStep:
@@ -226,8 +238,8 @@ class PreprocessingService:
                 papermill_injectable=True,
                 default_value=max_ribo_percent,
                 required=False,
-                validation_rule="0 <= max_ribo_percent <= 100",
-                description="Maximum percentage of ribosomal genes",
+                validation_rule="max_ribo_percent is None or 0 <= max_ribo_percent <= 100",
+                description="Maximum ribosomal percentage; None disables this filter",
             ),
             "target_sum": ParameterSpec(
                 param_type="int",
@@ -245,30 +257,55 @@ class PreprocessingService:
 # - Genes per cell: {{ min_genes_per_cell }} to {{ max_genes_per_cell }}
 # - Cells per gene: minimum {{ min_cells_per_gene }}
 # - Mitochondrial content: maximum {{ max_mito_percent }}%
-# - Ribosomal content: maximum {{ max_ribo_percent }}%
+# - Ribosomal content: {% if max_ribo_percent is none %}disabled{% else %}maximum {{ max_ribo_percent }}%{% endif %}
 
-# Annotate mitochondrial and ribosomal genes (5-pattern cascade)
+# Raw counts in X (from layers['counts'] or .raw when X is normalized)
+adata = qc_counts(adata)
+
+# QC metrics — same three calls, in the same order, as
+# PreprocessingService._calculate_qc_metrics
+sc.pp.calculate_qc_metrics(adata, percent_top=None, log1p=False, inplace=True)
 annotate_qc_genes(adata)
+sc.pp.calculate_qc_metrics(adata, qc_vars=['mt'], percent_top=None, log1p=False, inplace=True)
+sc.pp.calculate_qc_metrics(adata, qc_vars=['ribo'], percent_top=None, log1p=False, inplace=True)
 
-# Calculate QC metrics
-sc.pp.calculate_qc_metrics(adata, qc_vars=['mt', 'ribo'], percent_top=None, log1p=False, inplace=True)
-
-# Filter cells
-adata = adata[adata.obs['n_genes_by_counts'] >= {{ min_genes_per_cell }}, :].copy()
-adata = adata[adata.obs['n_genes_by_counts'] <= {{ max_genes_per_cell }}, :].copy()
-adata = adata[adata.obs['pct_counts_mt'] <= {{ max_mito_percent }}, :].copy()
-adata = adata[adata.obs['pct_counts_ribo'] <= {{ max_ribo_percent }}, :].copy()
-
-# Filter genes
+# Filter — THE ORDER IS LOAD-BEARING and must match
+# PreprocessingService._apply_quality_filters: genes are filtered straight after
+# the min-genes cell filter, BEFORE the mt/ribo/max-genes cell filter.
+#
+# The previous template applied all cell filters first and filtered genes last.
+# That changes which genes meet the min_cells criterion and propagates into later
+# analysis stages. Match the service's order to keep replay consistent.
+#
+# sc.pp.filter_cells also writes obs['n_genes'], which the boolean-mask form did
+# not, so this restores that column too.
+sc.pp.filter_cells(adata, min_genes={{ min_genes_per_cell }})
 sc.pp.filter_genes(adata, min_cells={{ min_cells_per_gene }})
+
+_cell_filter = (
+    (adata.obs['n_genes_by_counts'] <= {{ max_genes_per_cell }}) &
+    (adata.obs['pct_counts_mt'] <= {{ max_mito_percent }})
+{% if max_ribo_percent is not none %}
+    & (adata.obs['pct_counts_ribo'] <= {{ max_ribo_percent }})
+{% endif %}
+)
+adata = adata[_cell_filter, :].copy()
 
 print(f"After filtering: {adata.n_obs} cells × {adata.n_vars} genes")
 
-# Normalize expression data
+# Normalize expression data — the service stores .raw first
+adata.raw = adata.copy()
 sc.pp.normalize_total(adata, target_sum={{ target_sum }})
 sc.pp.log1p(adata)
+{% if normalization_method == "sctransform_like" %}
+sc.pp.scale(adata, max_value=10)
+{% endif %}
 
-print(f"Normalization complete (target_sum={{ target_sum }}, log1p transformed)")
+{% if normalization_method == "sctransform_like" %}
+print(f"Normalization complete (target_sum={ {{ target_sum | repr }} }, log1p transformed, scaled)")
+{% else %}
+print(f"Normalization complete (target_sum={ {{ target_sum | repr }} }, log1p transformed)")
+{% endif %}
 """
 
         return AnalysisStep(
@@ -307,7 +344,7 @@ print(f"Normalization complete (target_sum={{ target_sum }}, log1p transformed)"
         max_genes_per_cell: int = 5000,
         min_cells_per_gene: int = 3,
         max_mito_percent: float = 20.0,
-        max_ribo_percent: float = 50.0,
+        max_ribo_percent: Optional[float] = 50.0,
         normalization_method: str = "log1p",
         target_sum: int = 10000,
     ) -> Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]:
@@ -320,7 +357,8 @@ print(f"Normalization complete (target_sum={{ target_sum }}, log1p transformed)"
             max_genes_per_cell: Maximum number of genes expressed per cell
             min_cells_per_gene: Minimum number of cells expressing each gene
             max_mito_percent: Maximum mitochondrial gene percentage
-            max_ribo_percent: Maximum ribosomal gene percentage
+            max_ribo_percent: Maximum ribosomal percentage; None disables the filter.
+                Direct SDK callers retain the legacy default of 50.0.
             normalization_method: Normalization method ('log1p', 'sctransform_like')
             target_sum: Target sum for normalization (e.g., 10,000)
 
@@ -332,9 +370,11 @@ print(f"Normalization complete (target_sum={{ target_sum }}, log1p transformed)"
         """
         try:
             logger.debug("Starting cell filtering and normalization")
+            _validate_normalization_method(normalization_method)
 
-            # Create working copy
-            adata_processed = adata.copy()
+            # Working copy with raw counts in X: QC percentages and the normalization
+            # below need counts, never normalized values
+            adata_processed = qc_counts(adata)
             original_shape = adata_processed.shape
             logger.debug(
                 f"Input data shape: {original_shape[0]} cells × {original_shape[1]} genes"
@@ -578,74 +618,83 @@ print(f"Normalization complete (target_sum={{ target_sum }}, log1p transformed)"
 import numpy as np
 import scipy.sparse as spr
 
-
-# Self-contained binomial deviance, kept INLINE deliberately. An exported notebook
-# runs under a plain `python3` kernel with no guarantee that lobster is importable
-# or that an installed lobster is new enough, so importing the engine here would
-# make the notebook either fail or silently run an older implementation. This
-# mirrors lobster.utils.deviance.calculate_deviance; change both together.
+# Helper function to calculate deviance.
 #
-# WARNING: do NOT "avoid log(0)" by flooring the matrix (np.maximum(X, 1e-10))
-# before masking with X > 0. The floor makes every element positive, so the mask
-# selects the whole matrix and a sparse input densifies by a factor of 1/density.
-# Only strictly-positive counts contribute: x*log(x/mu) -> 0 as x -> 0.
-#
-# Input domain: raw counts, non-negative and finite. Anything else raises. Deviance
-# on normalized or log-transformed input returns a finite number that looks valid
-# and means nothing, so this refuses rather than warns. Rejecting negatives is also
-# what makes the denominators safe without an epsilon floor: a positive observed
-# count guarantees its cell total and gene share are both strictly positive.
-def calculate_deviance(count_matrix):
-    n_cells, n_genes = count_matrix.shape
-    if spr.issparse(count_matrix):
-        matrix = count_matrix.tocsr()
-        if not matrix.has_canonical_format:
-            # Duplicate (cell, gene) entries must be summed: x*log(x) is nonlinear.
-            matrix = matrix.copy()
-            matrix.sum_duplicates()
-        entries = matrix.tocoo()
-        rows, cols = entries.row, entries.col
-        values = entries.data.astype(np.float64, copy=False)
-    else:
-        X = np.asarray(count_matrix)
-        rows, cols = np.nonzero(X != 0)
-        values = X[rows, cols].astype(np.float64, copy=False)
+# O(nnz) and never densifies: the deviance only reads observed counts, so storing the
+# zeros buys nothing. Densifying large matrices can exhaust memory.
+# Do not add `.toarray()`, and do not floor the matrix before the positivity mask:
+# a floor makes every entry positive and defeats the observed-only calculation.
+def calculate_deviance(count_matrix, target_block_nnz=20_000_000):
+    X = count_matrix if spr.issparse(count_matrix) else spr.csr_matrix(count_matrix)
+    X = X.tocsr()
 
-    # Every non-zero entry is materialised above, so checking `values` covers both
-    # branches. Absent entries are zero, which is a legal count.
-    if values.size:
-        if not np.isfinite(values).all():
-            raise ValueError(
-                "calculate_deviance expects raw counts, but the matrix contains "
-                "non-finite values (NaN or +/-inf). Pass the raw count matrix "
-                "(e.g. adata.raw.X or adata.layers['counts'])."
-            )
-        if values.min() < 0:
-            raise ValueError(
-                "calculate_deviance expects raw counts, but the matrix contains "
-                "negative values (minimum %r). This normally means the matrix was "
-                "normalized, log-transformed or scaled upstream; deviance on such "
-                "input is meaningless. Pass the raw count matrix "
-                "(e.g. adata.raw.X or adata.layers['counts'])." % float(values.min())
-            )
+    # Duplicates must be summed before scoring: x*log(x) is nonlinear, so f(2) + f(3)
+    # is not f(5). `tocsr()` returns an existing CSR unchanged, so they survive it.
+    # Copy first -- `sum_duplicates()` mutates the caller's matrix in place.
+    if not X.has_canonical_format:
+        X = X.copy()
+        X.sum_duplicates()
 
-    # Accumulate marginals in float64. scipy's sparse .sum() reduces in the stored
-    # dtype and casts afterwards, losing float32 precision and wrapping int64.
-    cell_totals = np.bincount(rows, weights=values, minlength=n_cells)
-    gene_totals = np.bincount(cols, weights=values, minlength=n_genes)
+    n_cells, n_genes = X.shape
+
+    # Block size follows the matrix's own density, because peak memory depends on
+    # NONZEROS per block rather than rows. Fixed row counts do not bound memory
+    # consistently across matrices with different densities.
+    nnz_per_row = max(X.nnz / n_cells, 1.0) if n_cells else 1.0
+    chunk = max(1, int(target_block_nnz / nnz_per_row))
+
+    # Marginals in float64, over the same row blocks. NOT `X.sum(axis=)`: scipy reduces
+    # in the STORED dtype and casts afterwards, so a float32 matrix (the scanpy default)
+    # loses precision no later `.astype` can recover, and an int64 matrix can wrap
+    # negative. Blocked rather than one pass over the whole COO, which would materialise
+    # row/col/value arrays for every stored entry at once and lose the memory bound.
+    cell_totals = np.zeros(n_cells, dtype=np.float64)
+    gene_totals = np.zeros(n_genes, dtype=np.float64)
+    for start in range(0, n_cells, chunk):
+        block = X[start:start + chunk].tocoo()
+        if block.nnz == 0:
+            continue
+        values = block.data.astype(np.float64, copy=False)
+        # Raw counts only: negative or non-finite values mean the matrix was
+        # normalized, log-transformed or scaled upstream, so stop instead of
+        # silently dropping them (which would change the selected genes).
+        if values.size and (not np.isfinite(values).all() or values.min() < 0):
+            raise ValueError(
+                "calculate_deviance expects RAW COUNTS (non-negative, finite); "
+                "pass adata.raw.X or adata.layers['counts']"
+            )
+        cell_totals[start:start + block.shape[0]] += np.bincount(
+            block.row, weights=values, minlength=block.shape[0]
+        )
+        gene_totals += np.bincount(block.col, weights=values, minlength=n_genes)
     total_counts = gene_totals.sum()
+
     if total_counts <= 0:
         return np.zeros(n_genes, dtype=np.float64)
-    p_null = gene_totals / total_counts
+    p_null = np.maximum(gene_totals / total_counts, 1e-10)
 
-    observed = values > 0
-    expected = cell_totals[rows[observed]] * p_null[cols[observed]]
-    terms = 2.0 * values[observed] * np.log(values[observed] / expected)
-    return np.asarray(
-        np.bincount(cols[observed], weights=terms, minlength=n_genes),
-        dtype=np.float64,
-    )
+    deviance_scores = np.zeros(n_genes, dtype=np.float64)
+    for start in range(0, n_cells, chunk):
+        block = X[start:start + chunk].tocoo()
+        if block.nnz == 0:
+            continue
 
+        x = block.data.astype(np.float64, copy=False)
+        # Strictly positive only: an explicit stored zero would give 0 * log(0) = NaN
+        # (negatives were rejected above). Unobserved counts contribute exactly zero, since x*log(x) -> 0 as x -> 0.
+        positive = x > 0
+        x, rows, cols = x[positive], block.row[positive], block.col[positive]
+        if x.size == 0:
+            continue
+
+        # E[x_ig] = n_i * p_g, evaluated only at observed coordinates -- never as a
+        # full (cells x genes) outer product.
+        expected = np.maximum(cell_totals[start + rows] * p_null[cols], 1e-10)
+        deviance_scores += np.bincount(
+            cols, weights=2.0 * x * np.log(x / expected), minlength=n_genes
+        )
+
+    return deviance_scores
 
 # Calculate binomial deviance from multinomial null model
 count_data = adata.raw.X if adata.raw is not None else adata.X
@@ -674,13 +723,10 @@ print(f"Top 10 genes: {adata.var_names[adata.var['highly_deviant']].tolist()[:10
         ir = AnalysisStep(
             operation="deviance_feature_selection",
             tool_name="select_features_deviance",
-            description=f"Select top {n_top_genes} highly deviant genes using binomial deviance from multinomial null model",
+            description=f"Select top {n_top_genes} highly deviant genes using binomial deviance from multinomial null model",  # nosec B608 # Human-readable operation description, not a SQL query or database sink.
             library="numpy",
             code_template=code_template,
-            imports=[
-                "import numpy as np",
-                "import scipy.sparse as spr",
-            ],
+            imports=["import numpy as np", "import scipy.sparse as spr"],
             parameters={
                 "n_top_genes": n_top_genes,
             },
@@ -803,7 +849,9 @@ print(f"Top 10 genes: {adata.var_names[adata.var['highly_deviant']].tolist()[:10
 
             # Calculate statistics
             try:
-                n_selected = int(adata_processed.var["highly_variable"].astype(bool).sum())
+                n_selected = int(
+                    adata_processed.var["highly_variable"].astype(bool).sum()
+                )
             except (TypeError, ValueError):
                 n_selected = 0
             selected_genes = adata_processed.var_names[
@@ -880,12 +928,16 @@ print(f"Top 10 genes: {adata.var_names[adata.var['highly_deviant']].tolist()[:10
         }
 
         code_template = """# Highly variable gene selection
-# Using scanpy's HVG method (flavor={{ flavor }})
+# Using scanpy's HVG method (flavor={{ flavor | string | repr }})
+
+# Genes with no expression in any cell are dropped first, as
+# PreprocessingService.select_features_hvg does (its zero-expression filter)
+adata = adata[:, np.asarray(adata.X.sum(axis=0)).ravel() != 0].copy()
 
 sc.pp.highly_variable_genes(
     adata,
     n_top_genes={{ n_top_genes }},
-    flavor='{{ flavor }}',
+    flavor={{ flavor | string | repr }},
 )
 
 n_hvg = adata.var['highly_variable'].sum()
@@ -899,7 +951,7 @@ print(f"Top 10 HVGs: {adata.var_names[adata.var['highly_variable']].tolist()[:10
             description=f"Select top {n_top_genes} highly variable genes using {flavor} method",
             library="scanpy",
             code_template=code_template,
-            imports=["import scanpy as sc"],
+            imports=["import numpy as np", "import scanpy as sc"],
             parameters={
                 "n_top_genes": n_top_genes,
                 "flavor": flavor,
@@ -1107,7 +1159,7 @@ print(f"Top 10 HVGs: {adata.var_names[adata.var['highly_variable']].tolist()[:10
         initial_cells = adata.n_obs
         initial_genes = adata.n_vars
 
-        # BUG-005 FIX: Save ALL original obs columns before filtering
+        # Save all original obs columns before filtering
         # This ensures biological metadata (patient_id, tissue_region, condition, sample_id)
         # is preserved through QC operations, which is critical for pseudobulk workflows
         original_obs = adata.obs.copy()
@@ -1115,20 +1167,41 @@ print(f"Top 10 HVGs: {adata.var_names[adata.var['highly_variable']].tolist()[:10
             f"Preserving {len(original_obs.columns)} obs columns before filtering"
         )
 
+        # Independent failures describe the ORIGINAL input cohort. They overlap
+        # and must never be presented as adding up to combined removals below.
+        detected_cells = np.asarray((adata.X > 0).sum(axis=0)).ravel()
+        independent_failures = {
+            "min_genes_per_cell": int(
+                (adata.obs["n_genes_by_counts"] < min_genes_per_cell).sum()
+            ),
+            "max_genes_per_cell": int(
+                (adata.obs["n_genes_by_counts"] > max_genes_per_cell).sum()
+            ),
+            "min_cells_per_gene": int((detected_cells < min_cells_per_gene).sum()),
+            "max_mito_percent": int(
+                (adata.obs["pct_counts_mt"] > max_mito_percent).sum()
+            ),
+            "max_ribo_percent": (
+                int((adata.obs["pct_counts_ribo"] > max_ribo_percent).sum())
+                if max_ribo_percent is not None
+                else None
+            ),
+        }
+
         # Filter cells
         sc.pp.filter_cells(adata, min_genes=min_genes_per_cell)
         sc.pp.filter_genes(adata, min_cells=min_cells_per_gene)
 
         # Additional cell filtering based on QC metrics
-        cell_filter = (
-            (adata.obs["n_genes_by_counts"] <= max_genes_per_cell)
-            & (adata.obs["pct_counts_mt"] <= max_mito_percent)
-            & (adata.obs["pct_counts_ribo"] <= max_ribo_percent)
+        cell_filter = (adata.obs["n_genes_by_counts"] <= max_genes_per_cell) & (
+            adata.obs["pct_counts_mt"] <= max_mito_percent
         )
+        if max_ribo_percent is not None:
+            cell_filter &= adata.obs["pct_counts_ribo"] <= max_ribo_percent
 
         adata._inplace_subset_obs(cell_filter)
 
-        # BUG-005 FIX: Restore original metadata columns for retained cells
+        # Restore original metadata columns for retained cells
         # Merge original obs columns back, prioritizing newly computed QC metrics
         for col in original_obs.columns:
             if col not in adata.obs.columns:
@@ -1142,6 +1215,12 @@ print(f"Top 10 HVGs: {adata.var_names[adata.var['highly_variable']].tolist()[:10
         final_genes = adata.n_vars
 
         filtering_stats = {
+            "filter_failure_cohort": {
+                "n_observations": initial_cells,
+                "n_genes": initial_genes,
+                "stage": "pre_filter",
+            },
+            "filter_failures_independent": independent_failures,
             "initial_cells": initial_cells,
             "final_cells": final_cells,
             "cells_removed": initial_cells - final_cells,
@@ -1162,6 +1241,7 @@ print(f"Top 10 HVGs: {adata.var_names[adata.var['highly_variable']].tolist()[:10
     ) -> Dict[str, Any]:
         """Normalize expression data."""
         logger.debug(f"Normalizing expression data using method: {method}")
+        _validate_normalization_method(method)
 
         # Store raw data
         adata.raw = adata.copy()
@@ -1177,10 +1257,7 @@ print(f"Top 10 HVGs: {adata.var_names[adata.var['highly_variable']].tolist()[:10
             sc.pp.log1p(adata)
             sc.pp.scale(adata, max_value=10)  # Clip values for stability
 
-        else:
-            logger.warning(f"Unknown normalization method {method}, using log1p")
-            sc.pp.normalize_total(adata, target_sum=target_sum)
-            sc.pp.log1p(adata)
+        # Unsupported methods were refused before the raw-copy mutation.
 
         # Calculate normalization statistics
         final_median_counts = np.median(np.sum(adata.X, axis=1))

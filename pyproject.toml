@@ -29,17 +29,18 @@ classifiers = [
 keywords = ["bioinformatics", "RNA-seq", "single-cell", "AI", "machine-learning", "data-analysis", "genomics"]
 dependencies = [
     # Core data
-    # pandas<3: PDEP-14 makes string columns report dtype "str", so `col.dtype == object`
-    # is False and metadata columns get coerced with errors="coerce" into all-NaN.
-    "pandas>=1.5.0,<3",
-    "numpy>=2.2,<2.5",
+    "pandas>=1.5.0",
+    "numpy>=2.2",
     "scipy>=1.10.0",
     "scikit-learn>=1.3.0",
-    "anndata>=0.9.0",
+    "anndata>=0.12.7",
     "mudata>=0.2.0",
     "h5py>=3.9.0",
     # Agent framework (only langchain-core, provider packages are extras)
-    "langchain-core>=0.3.79",
+    "langchain-core>=1.6.12",
+    # The default provider (Omics-OS Cloud) builds its model through langchain-aws
+    "langchain-aws>=1.9.0",
+    "boto3>=1.43.64",
     "langgraph>=1.0.5",
     # CLI
     "rich>=12.0.0",
@@ -58,8 +59,11 @@ dependencies = [
     # Data I/O
     "openpyxl>=3.1.0",
     "pyreadr>=0.4.0",
+    # fsspec>=2026.6.0: CVE-2026-104851 (ReferenceFileSystem/Kerchunk); pandas/anndata hand
+    # scheme:// strings to it, incl. via allow-listed custom code execution.
+    "fsspec>=2026.6.0",
     "xmltodict>=0.13.0",
-    "lxml>=4.9.0",
+    "lxml>=6.1.0",
     # HTTP
     "requests>=2.31.0",
     "httpx>=0.27.0",
@@ -69,6 +73,9 @@ dependencies = [
     # Jupyter notebook support for pipeline replay
     "nbformat>=5.9.0",
     "papermill>=2.4.0",
+    # Kernel papermill runs the notebook in; without it /pipeline run fails
+    # with "No such kernel named python3" (papermill does not bring one).
+    "ipykernel>=6.0",
     # Template rendering (scaffold)
     "jinja2>=3.1",
     # Utilities
@@ -77,23 +84,23 @@ dependencies = [
     "tomli_w>=1.0",
     "psutil>=7.0.0",
     # Go TUI (default chat UI on supported platforms)
-    'lobster-ai-tui~=1.1.0; platform_system != "Windows"',
+    'lobster-ai-tui~=1.3; platform_system != "Windows"',
 ]
 
 [project.optional-dependencies]
 # =============================================================================
 # LLM Providers (one required, installed via `lobster init`)
 # =============================================================================
-anthropic = ["langchain-anthropic>=0.3.20"]
-bedrock = ["langchain-aws>=0.1.0", "boto3>=1.26.0"]
+anthropic = ["langchain-anthropic>=1.7.6", "httpx2>=2.0.0"]
+bedrock = ["langchain-aws>=1.9.0", "boto3>=1.43.64"]
 ollama = ["langchain-ollama>=0.3.10", "ollama>=0.6.0"]
 gemini = ["langchain-google-genai>=4.1.2"]
-openai = ["langchain-openai>=0.3.0"]
+openai = ["langchain-openai>=1.7.2"]
 # OpenAI-wire-compatible gateways — same client package, distinct extras so
 # `lobster-ai[openrouter]` / `[nebius]` resolve instead of silently no-op'ing
 # (uv ignores unknown extras without error).
-openrouter = ["langchain-openai>=0.3.0"]
-nebius = ["langchain-openai>=0.3.0"]
+openrouter = ["langchain-openai>=1.7.2"]
+nebius = ["langchain-openai>=1.7.2"]
 all-providers = [
     "lobster-ai[anthropic,bedrock,ollama,gemini,azure,openai,openrouter,nebius]"
 ]
@@ -101,7 +108,7 @@ all-providers = [
 # =============================================================================
 # Document Intelligence (optional, installed via `lobster init`)
 # =============================================================================
-docling = ["docling>=2.60.0", "docling-core>=2.50.0"]
+docling = ["docling>=2.94.0", "docling-core>=2.74.1"]
 
 # =============================================================================
 # Legacy HDF5 support via PyTables (pandas read_hdf)
@@ -111,7 +118,16 @@ hdf5 = ["tables>=3.8.0"]
 # =============================================================================
 # Server mode
 # =============================================================================
-server = ["fastapi>=0.100.0", "uvicorn>=0.23.0", "python-multipart>=0.0.20"]
+# opentelemetry-api 1.46.0 made get_logger()'s arguments keyword-only, while
+# fastapi 0.165.1's request telemetry passes them by position: every request then
+# fails with a TypeError before any route runs. Remove the cap once a fastapi
+# release calls get_logger() by keyword.
+server = [
+    "fastapi>=0.100.0",
+    "uvicorn>=0.23.0",
+    "python-multipart>=0.0.30",
+    "opentelemetry-api<1.46",
+]
 
 # =============================================================================
 # Terminal UI (classic Rich/Textual fallback — Go TUI is in core dependencies)
@@ -122,13 +138,19 @@ classic-tui = ["textual>=6.7.1"]
 # Semantic Vector Search (optional, installed via `lobster init`)
 # =============================================================================
 vector-search = [
-    "lobster-vector[chromadb,openai]~=1.1.0",
+    "lobster-vector[chromadb,openai]~=1.3",
 ]
 
 # =============================================================================
 # Observability
 # =============================================================================
 observability = ["langfuse>=3.2.6", "redis>=6.4.0"]
+
+# =============================================================================
+# Workspace catalog (LaminDB; off unless LOBSTER_LAMIN is set)
+# =============================================================================
+# lamindb-core, not the lamindb umbrella package, and without its own extras.
+lamin = ["lamindb-core>=2.12.2,<2.13", "pandera>=0.24.0"]
 
 # =============================================================================
 # Extended data access
@@ -148,28 +170,28 @@ extended-data = [
 #   pip install lobster-ai[full]               # Everything
 # =============================================================================
 transcriptomics = [
-    "lobster-transcriptomics[batch-integration]~=1.1.0",
-    "lobster-research~=1.1.0",
-    "lobster-visualization~=1.1.0",
+    "lobster-transcriptomics[batch-integration]~=1.3",
+    "lobster-research~=1.3",
+    "lobster-visualization~=1.3",
 ]
 # Doublet detection requires scrublet → annoy (C++ compilation).
 # Install separately: pip install lobster-transcriptomics[doublet-detection]
 doublet-detection = [
-    "lobster-transcriptomics[doublet-detection]~=1.1.0",
+    "lobster-transcriptomics[doublet-detection]~=1.3",
 ]
 genomics = [
-    "lobster-genomics~=1.1.0",
-    "lobster-research~=1.1.0",
-    "lobster-visualization~=1.1.0",
+    "lobster-genomics~=1.3",
+    "lobster-research~=1.3",
+    "lobster-visualization~=1.3",
 ]
 proteomics = [
-    "lobster-proteomics[network-analysis]~=1.1.0",
-    "lobster-research~=1.1.0",
-    "lobster-visualization~=1.1.0",
+    "lobster-proteomics[network-analysis]~=1.3",
+    "lobster-research~=1.3",
+    "lobster-visualization~=1.3",
 ]
 research = [
-    "lobster-research~=1.1.0",
-    "lobster-visualization~=1.1.0",
+    "lobster-research~=1.3",
+    "lobster-visualization~=1.3",
 ]
 plink = [
     "bed-reader>=0.2.0",
@@ -180,12 +202,8 @@ plink = [
 # =============================================================================
 azure = [
     "langchain-azure-ai>=0.1.0",
-    "azure-ai-agents>=1.0.0b1",
     "azure-ai-inference>=1.0.0b1",
-    "azure-ai-projects>=1.0.0b1",
     "azure-identity>=1.25.0",
-    "azure-search-documents>=11.6.0",
-    "azure-storage-blob>=12.28.0",
 ]
 
 # =============================================================================
@@ -193,11 +211,13 @@ azure = [
 # =============================================================================
 # What `lobster init` typically installs for a researcher
 recommended = ["lobster-ai[anthropic,transcriptomics,classic-tui,extended-data]"]
-# Everything available via public lobster-ai extras.
-# Excludes metadata_assistant/vector backend until lobster-metadata is published.
+# Everything available via public lobster-ai extras and the metadata assistant.
+# Not hdf5: PyTables unpickles HDF5 attributes on read (GHSA-3r7g-mq96-7hhc) and
+# no Lobster code reads through it; the tests that write pandas HDF fixtures install it.
 full = [
     "lobster-ai[transcriptomics,genomics,proteomics]",
-    "lobster-ai[all-providers,classic-tui,extended-data,hdf5,docling]",
+    "lobster-ai[all-providers,classic-tui,extended-data,docling]",
+    "lobster-metadata~=1.3",
 ]
 
 # =============================================================================
@@ -214,6 +234,7 @@ dev = [
     "pytest-timeout>=2.1.0",
     "pytest-html>=3.2.0",
     "pytest-json-report>=1.5.0",
+    "jsonschema>=4.18.0",  # protocol schema validation (scripts/validate_ndjson.py)
 
     # Mock and test data generation
     "factory-boy>=3.2.0",
@@ -272,11 +293,14 @@ all = [
 [project.urls]
 "Homepage" = "https://www.omics-os.com"
 "Bug Tracker" = "https://github.com/the-omics-os/lobster/issues"
-"Documentation" = "https://github.com/the-omics-os/lobster.wiki"
+"Documentation" = "https://docs.omics-os.com/docs"
 "Source Code" = "https://github.com/the-omics-os/lobster"
 
 [project.scripts]
 lobster = "lobster.cli:app"
+# Same command under the package name, so `uvx lobster-ai mcp --stdio` works
+# (the MCP Registry entry in server.json starts the server that way).
+lobster-ai = "lobster.cli:app"
 
 # =============================================================================
 # Entry Points - Service Discovery (PEP 420 compliant)
@@ -371,6 +395,8 @@ where = ["."]
 include = ["lobster*"]
 namespaces = true
 exclude = [
+    # Agent skills are package data of `lobster` (lobster/skills), not modules
+    "lobster.skills*",
     # Extracted FREE tier agent packages (now in packages/)
     "lobster.agents.transcriptomics*",
     "lobster.agents.research*",
@@ -454,7 +480,7 @@ exclude = [
 version = {attr = "lobster.version.__version__"}
 
 [tool.setuptools.package-data]
-lobster = ["**/*.json", "**/*.yaml", "**/*.yml"]
+lobster = ["**/*.json", "**/*.yaml", "**/*.yml", "skills/**/*"]
 "lobster.scaffold" = ["templates/*.j2"]
 
 # Development tools configurations
@@ -523,7 +549,7 @@ disallow_untyped_defs = true
 disallow_incomplete_defs = true
 
 [tool.bumpversion]
-current_version = "1.1.422"
+current_version = "1.3.6"
 commit = true
 tag = true
 
@@ -532,6 +558,11 @@ dev = [
     "psutil>=7.0.0",
     "pytest-asyncio>=1.1.0",
     "pytest-cov>=6.2.1",
+]
+notebook-replay = [
+    # Kernel for the fresh-kernel notebook replay lane, pinned so the lane is
+    # reproducible (papermill and nbclient do not bring a kernel).
+    "ipykernel==7.4.0",
 ]
 
 [tool.ruff]

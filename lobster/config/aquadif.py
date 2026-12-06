@@ -105,10 +105,20 @@ def requires_provenance(primary_category: str) -> bool:
 
 def has_provenance_call(tree: ast.AST) -> bool:
     """
-    Check if an AST tree contains a log_tool_usage call with an ir= keyword argument.
+    Check if an AST tree contains a log_tool_usage call passing a real ``ir=``.
 
     Walks the AST looking for method calls to ``log_tool_usage`` that include
     an ``ir=`` keyword argument, indicating proper provenance tracking.
+
+    A literal ``ir=None`` does NOT count. It satisfies the keyword's *name* while
+    writing no provenance at all, so accepting it let tools claim
+    ``provenance=True`` and pass this check while emitting nothing reproducible.
+    Any other value is accepted: a name, call, or attribute cannot be evaluated
+    statically, so it is taken at face value rather than guessed at.
+
+    Every ``log_tool_usage`` call is examined, not just the first one carrying an
+    ``ir`` keyword — a tool that logs twice, once with real IR and once without,
+    still tracks provenance.
 
     Used by contract test mixin and ``lobster validate-plugin`` CLI command.
 
@@ -116,13 +126,86 @@ def has_provenance_call(tree: ast.AST) -> bool:
         tree: Parsed AST tree from tool source code.
 
     Returns:
-        True if a ``log_tool_usage(ir=...)`` call is found, False otherwise.
+        True if a ``log_tool_usage(ir=<not None>)`` call is found, False otherwise.
     """
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             if isinstance(node.func, ast.Attribute):
                 if node.func.attr == "log_tool_usage":
                     for keyword in node.keywords:
-                        if keyword.arg == "ir":
-                            return True
+                        if keyword.arg != "ir":
+                            continue
+                        if (
+                            isinstance(keyword.value, ast.Constant)
+                            and keyword.value.value is None
+                        ):
+                            continue  # ir=None writes no provenance
+                        return True
     return False
+
+
+# ---------------------------------------------------------------------------
+# Figure contract: analysis tools never create figures
+# ---------------------------------------------------------------------------
+# Tools are identified by ``<module of the unwrapped implementation>.<tool.name>``
+# (see :func:`figure_tool_key`), never by ``__qualname__``: factory-nested tools carry
+# ``<locals>`` in their qualname.
+
+#: Exactly the eight retained transitional figure producers. They keep their
+#: existing AQUADIF metadata (ANALYZE, provenance); this set is NOT a category or tag.
+#: No wildcard, no pattern: a same-name tool in another module is not a producer. The
+#: set and the eight wrappers are removed together in a later release.
+TRANSITIONAL_FIGURE_PRODUCERS: FrozenSet[str] = frozenset(
+    f"lobster.agents.visualization_expert.{name}"
+    for name in (
+        "create_umap_plot",
+        "create_qc_plots",
+        "create_violin_plot",
+        "create_feature_plot",
+        "create_dot_plot",
+        "create_heatmap",
+        "create_elbow_plot",
+        "create_cluster_composition_plot",
+    )
+)
+
+#: Trusted figure submitters: they save through the trusted-save path straight to the
+#: figure store (not PlotManager). Named exclusions from the figure-contract tool-case
+#: harness, covered by core trusted-save tests instead, and reported as "not counted".
+#: Not a CODE_EXEC exemption: no other CODE_EXEC tool is listed here.
+TRUSTED_FIGURE_SUBMITTERS: FrozenSet[str] = frozenset(
+    {"lobster.tools.custom_code_tool.execute_custom_code"}
+)
+
+#: Primary categories whose tools must have executed figure-contract cases (bounded
+#: coverage): the seven provenance-required categories.
+FIGURE_CONTRACT_COVERED: FrozenSet[AquadifCategory] = PROVENANCE_REQUIRED
+
+#: Primary categories explicitly NOT covered by executed figure-contract cases (reported).
+FIGURE_CONTRACT_NOT_COVERED: FrozenSet[AquadifCategory] = frozenset(
+    {AquadifCategory.DELEGATE, AquadifCategory.UTILITY}
+)
+
+
+def figure_tool_key(tool) -> str:
+    """``<module>.<tool name>`` of the callable that actually implements ``tool``.
+
+    The coroutine wins over ``func`` (an async tool's ``func`` is a sync-fallback
+    closure), and ``functools.wraps`` chains are unwrapped, matching the provenance
+    checks. Raises ``ValueError`` if the tool has no implementation to identify.
+    """
+    import inspect
+
+    fn = getattr(tool, "coroutine", None) or getattr(tool, "func", None)
+    if fn is None:
+        raise ValueError(f"tool {getattr(tool, 'name', tool)!r} has no implementation")
+    module = getattr(inspect.unwrap(fn), "__module__", None)
+    name = getattr(tool, "name", None)
+    if not isinstance(module, str) or not isinstance(name, str) or not name:
+        raise ValueError("tool implementation has no module or name")
+    return f"{module}.{name}"
+
+
+def is_transitional_figure_producer(key: str) -> bool:
+    """True only for one of the exact eight retained producer keys (no pattern matching)."""
+    return key in TRANSITIONAL_FIGURE_PRODUCERS

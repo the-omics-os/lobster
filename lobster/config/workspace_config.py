@@ -83,7 +83,7 @@ class WorkspaceProviderConfig(ProviderConfigBase):
     # Per-provider model settings
     anthropic_model: Optional[str] = Field(
         None,
-        description="Anthropic model (e.g., 'claude-sonnet-4-20250514', 'claude-sonnet-4-5-20250929')",
+        description="Anthropic model (e.g., 'claude-sonnet-5-5', 'claude-opus-5-5')",
     )
 
     bedrock_model: Optional[str] = Field(
@@ -97,20 +97,25 @@ class WorkspaceProviderConfig(ProviderConfigBase):
 
     gemini_model: Optional[str] = Field(
         None,
-        description="Gemini model (e.g., 'gemini-3-pro-preview', 'gemini-3-flash-preview')",
+        description="Gemini model (e.g., 'gemini-4-neon', 'gemini-4-hydrogen')",
     )
 
     azure_model: Optional[str] = Field(
-        None, description="Azure AI model (e.g., 'gpt-4o', 'deepseek-r1', 'phi-4')"
+        None,
+        description="Azure AI model (e.g., 'gpt-6.2-sol', 'DeepSeek-V4-Pro', 'phi-4')",
     )
 
     openai_model: Optional[str] = Field(
-        None, description="OpenAI model (e.g., 'gpt-4o', 'o1', 'gpt-4o-mini')"
+        None, description="OpenAI model (e.g., 'gpt-6.2-sol', 'gpt-6-luna')"
     )
 
     openrouter_model: Optional[str] = Field(
         None,
-        description="OpenRouter model (e.g., 'anthropic/claude-sonnet-4-5', 'openai/gpt-4o')",
+        description="OpenRouter model (e.g., 'anthropic/claude-sonnet-5.5', 'openai/gpt-6.2-sol')",
+    )
+
+    ollama_cloud_model: Optional[str] = Field(
+        default=None, description="Ollama Cloud model"
     )
 
     nebius_model: Optional[str] = Field(
@@ -140,6 +145,17 @@ class WorkspaceProviderConfig(ProviderConfigBase):
         description="Agent configuration profile (development | production | performance | max | hybrid)",
     )
 
+    lang: Optional[str] = Field(
+        None,
+        description="Local UI language (en, zh). Empty means English. Does not change agent selection.",
+    )
+
+    typed_questions: Optional[bool] = Field(
+        None,
+        description="Typed questions (the ask_user tool) in chat; None: the global "
+        "setting, else on. See lobster.config.typed_questions.",
+    )
+
     def save(self, workspace_path: Path) -> None:
         """
         Save configuration to workspace with atomic write.
@@ -166,6 +182,11 @@ class WorkspaceProviderConfig(ProviderConfigBase):
         except Exception as e:
             logger.error(f"Failed to save workspace config: {e}")
             raise
+
+        # The shared resolver keeps the file it read; the next read must see this one.
+        from lobster.core.config_resolver import ConfigResolver
+
+        ConfigResolver.reset_instance()
 
     @classmethod
     def load(cls, workspace_path: Path) -> "WorkspaceProviderConfig":
@@ -197,7 +218,7 @@ class WorkspaceProviderConfig(ProviderConfigBase):
 
         try:
             # Parse JSON
-            data = json.loads(config_path.read_text())
+            data = json.loads(config_path.read_text(encoding="utf-8-sig"))
             config = cls(**data)
             logger.info(f"Loaded workspace config from {config_path}")
             return config
@@ -251,6 +272,7 @@ class WorkspaceProviderConfig(ProviderConfigBase):
         self.openai_model = None
         self.openrouter_model = None
         self.nebius_model = None
+        self.ollama_cloud_model = None
         self.ollama_host = "http://localhost:11434"
         self.model_context_windows = {}
         self.per_agent_providers = {}

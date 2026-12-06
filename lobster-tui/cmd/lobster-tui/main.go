@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/the-omics-os/lobster-tui/internal/chat"
+	"github.com/the-omics-os/lobster-tui/internal/i18n"
 	initwizard "github.com/the-omics-os/lobster-tui/internal/initwizard"
 )
 
@@ -29,6 +30,12 @@ func main() {
 		runInit(os.Args[2:])
 	case "chat":
 		runChat(os.Args[2:])
+	case "--smoke":
+		if _, err := chat.Smoke(Version); err != nil {
+			fmt.Fprintf(os.Stderr, "smoke failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("smoke ok %s\n", Version)
 	case "version", "--version", "-v":
 		fmt.Printf("lobster-tui %s\n", Version)
 	case "help", "--help", "-h":
@@ -41,7 +48,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Printf(`lobster-tui %s — Charm TUI frontend for Lobster AI
+	fmt.Printf(i18n.P(`lobster-tui %s — Charm TUI frontend for Lobster AI
 
 Usage:
   lobster-tui <command> [flags]
@@ -57,11 +64,11 @@ Flags for init:
   --result-file <path>  Write wizard result JSON to a file instead of stdout
 
 Flags for chat:
-  --proto-fd-in <fd>   File descriptor for protocol input (required)
-  --proto-fd-out <fd>  File descriptor for protocol output (required)
+  --proto-fd-in <fd>   File descriptor (a HANDLE on Windows) for protocol input (required)
+  --proto-fd-out <fd>  File descriptor (a HANDLE on Windows) for protocol output (required)
   --theme <name>       Theme to use (lobster-dark, lobster-light). Default: auto-detect
   --inline             Run in inline mode (no alternate screen, cleaner rendering)
-`, Version)
+`), Version)
 }
 
 // runInit parses the flags for the init subcommand and launches the wizard.

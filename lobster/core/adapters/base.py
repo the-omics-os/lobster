@@ -14,8 +14,11 @@ import anndata
 import numpy as np
 import pandas as pd
 
+from lobster.core.exceptions import HdfReadRefusal, InferenceRefused
+from lobster.core.figures.errors import ManagedPathError
 from lobster.core.interfaces.adapter import IModalityAdapter
 from lobster.core.interfaces.validator import ValidationResult
+from lobster.core.utils.h5ad_utils import repair_log1p_base
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +90,18 @@ class BaseAdapter(IModalityAdapter):
             return self._schema_override
         return self.get_schema()
 
+    def detect_format(self, source: Union[str, Path]) -> Optional[str]:
+        """Recognize gzip text matrices; preserve other inherited format routes."""
+        if isinstance(source, (str, Path)) and Path(source).suffix.casefold() == ".gz":
+            from lobster.services.data_access.geo.parser import (
+                resolve_text_matrix_format,
+            )
+
+            format_type, compression = resolve_text_matrix_format(Path(source))
+            if compression == "gzip":
+                return format_type
+        return super().detect_format(source)
+
     def _load_csv_data(
         self, path: Union[str, Path], sep: str = None, index_col: int = 0, **kwargs
     ) -> pd.DataFrame:
@@ -106,8 +121,21 @@ class BaseAdapter(IModalityAdapter):
 
         # Auto-detect separator if not provided
         if sep is None:
+            opener = open
+            text_mode = "r"
+            if path.suffix.casefold() == ".gz":
+                from lobster.services.data_access.geo.parser import (
+                    resolve_text_matrix_format,
+                )
+
+                _, compression = resolve_text_matrix_format(path)
+                if compression == "gzip":
+                    import gzip
+
+                    opener = gzip.open
+                    text_mode = "rt"
             try:
-                with open(path, "r") as f:
+                with opener(path, text_mode) as f:
                     first_line = f.readline()
                     if "\t" in first_line:
                         sep = "\t"
@@ -209,11 +237,13 @@ class BaseAdapter(IModalityAdapter):
         """
         try:
             adata = anndata.read_h5ad(path)
-            # adata = sc.read_h5ad(path)
+            repair_log1p_base(adata)
             self.logger.info(
                 f"Loaded H5AD data from {path}: {adata.n_obs} obs × {adata.n_vars} vars"
             )
             return adata
+        except (HdfReadRefusal, InferenceRefused, ManagedPathError):
+            raise
         except Exception as e:
             raise ValueError(f"Failed to load H5AD data from {path}: {e}") from e
 
@@ -239,7 +269,27 @@ class BaseAdapter(IModalityAdapter):
         try:
             # Transpose if needed (common for genomics data where genes are rows)
             if transpose:
-                df = df.T
+                transposed = df.T
+                numeric_cols = df.select_dtypes(include=[np.number]).columns
+                if (
+                    transposed.shape[1]
+                    and len(numeric_cols)
+                    and transposed.select_dtypes(include=[np.number]).shape[1] == 0
+                ):
+                    # Text values in some columns made every transposed column
+                    # non-numeric, so the filter below would drop the matrix.
+                    text_cols = [c for c in df.columns if c not in set(numeric_cols)]
+                    shown = ", ".join(str(c) for c in text_cols[:5])
+                    raise ValueError(
+                        f"{len(text_cols)} text column(s) ({shown}) sit beside "
+                        f"{len(numeric_cols)} numeric columns. This loader reads "
+                        "such a table as genes x samples, and transposing it "
+                        "would drop every value. If the rows are cells or "
+                        "samples, load the table with pandas and build the "
+                        "AnnData with rows as observations and the text "
+                        "columns in obs."
+                    )
+                df = transposed
 
             # Ensure numeric data
             numeric_df = df.select_dtypes(include=[np.number])
@@ -709,6 +759,8 @@ class BaseAdapter(IModalityAdapter):
             )
             return adata
 
+        except (HdfReadRefusal, InferenceRefused, ManagedPathError):
+            raise
         except Exception as e:
             self.logger.error(f"Failed to load data from {source}: {e}")
             raise

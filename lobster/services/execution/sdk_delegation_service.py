@@ -26,8 +26,11 @@ except ImportError:
     ClaudeSDKClient = None
     ClaudeAgentOptions = None
 
+from lobster.config.inference_runtime import capture_inference_binding
 from lobster.core.data_manager_v2 import DataManagerV2
+from lobster.core.exceptions import InferenceRefused, reraise_inference_refusal
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
+from lobster.core.utils.layer_keys import layer_names
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -134,7 +137,7 @@ class SDKDelegationService:
                     "shape": f"{adata.n_obs} observations × {adata.n_vars} variables",
                     "obs_columns": list(adata.obs.columns)[:10],  # First 10
                     "var_columns": list(adata.var.columns)[:10],  # First 10
-                    "layers": list(adata.layers.keys()) if adata.layers else [],
+                    "layers": layer_names(adata),
                     "obsm_keys": list(adata.obsm.keys()) if adata.obsm else [],
                     "uns_keys": list(adata.uns.keys()) if adata.uns else [],
                 }
@@ -147,8 +150,11 @@ class SDKDelegationService:
                             k: v
                             for k, v in list(metrics.items())[:5]  # First 5 metrics
                         }
-                except Exception:
-                    pass
+                except Exception as error:
+                    logger.debug(
+                        "Optional quality metrics unavailable (%s)",
+                        type(error).__name__,
+                    )
 
                 return {
                     "content": [
@@ -210,6 +216,9 @@ class SDKDelegationService:
         Returns:
             Dictionary with reasoning_result and metadata
         """
+        if capture_inference_binding(self.data_manager) is not None:
+            raise InferenceRefused("context")
+
         # Create SDK MCP server with Lobster tools
         lobster_tools_server = create_sdk_mcp_server(
             name="lobster", version="1.0.0", tools=self.create_lobster_sdk_tools()
@@ -224,7 +233,7 @@ class SDKDelegationService:
                 "mcp__lobster__list_workspace_files",
             ],
             max_turns=15,  # Limit reasoning iterations
-            model="claude-sonnet-4-5",  # Latest model
+            model="claude-sonnet-5-5",
             cwd=str(self.workspace_path),
         )
 
@@ -270,6 +279,7 @@ Available modalities: {self.data_manager.list_modalities()}
             }
 
         except Exception as e:
+            reraise_inference_refusal(e)
             logger.error(f"SDK delegation failed: {e}")
             raise SDKDelegationError(f"SDK execution failed: {e}")
 
@@ -295,6 +305,9 @@ Available modalities: {self.data_manager.list_modalities()}
         Raises:
             SDKDelegationError: If delegation fails
         """
+        if capture_inference_binding(self.data_manager) is not None:
+            raise InferenceRefused("context")
+
         try:
             # Run async SDK call in sync context
             result = asyncio.run(self._async_delegate(task, context))
@@ -315,6 +328,7 @@ Available modalities: {self.data_manager.list_modalities()}
             return result["reasoning_result"], stats, ir
 
         except Exception as e:
+            reraise_inference_refusal(e)
             logger.error(f"Delegation failed: {e}")
 
             # Still return IR even on failure
@@ -361,15 +375,17 @@ Available modalities: {self.data_manager.list_modalities()}
             ),
         }
 
-        # Code template shows what happened (not executable Python)
-        code_template = f"""# Claude Agent SDK Delegation
-# Task: {task[:100]}
+        # Code template shows what happened (not executable Python). The texts
+        # are template values rendered as comment lines, never template source.
+        code_template = """# Claude Agent SDK Delegation
+# Task:
+{{ task[:100] | comment }}
 #
 # This operation delegated reasoning to a Claude SDK sub-agent
 # with read-only access to Lobster workspace data.
 #
 # Result summary:
-# {result[:500]}
+{{ result | comment }}
 """
 
         return AnalysisStep(
@@ -379,7 +395,11 @@ Available modalities: {self.data_manager.list_modalities()}
             library="claude_agent_sdk",
             code_template=code_template,
             imports=[],  # No imports for delegation
-            parameters={"task": task, "description": description},
+            parameters={
+                "task": task,
+                "description": description,
+                "result": result[:500],
+            },
             parameter_schema=parameter_schema,
             input_entities=[],
             output_entities=[],

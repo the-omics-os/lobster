@@ -33,11 +33,20 @@ from lobster.agents.research.config import (
 )
 from lobster.agents.research.prompts import create_research_agent_prompt
 from lobster.agents.research.state import ResearchAgentState
+from lobster.config.inference_context import (
+    BoundModelFactory,
+    InferenceContext,
+    validate_inference_binding,
+)
+from lobster.config.inference_runtime import capture_inference_binding
 from lobster.config.llm_factory import create_llm
 from lobster.config.settings import get_settings
 
 # Premium feature - graceful fallback if unavailable
 from lobster.core.component_registry import component_registry
+from lobster.core.exceptions import InferenceRefused, reraise_inference_refusal
+from lobster.core.figures.errors import ManagedPathError
+from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.core.schemas.download_queue import (
     DownloadStatus,
@@ -77,6 +86,8 @@ def research_agent(
     workspace_path: Optional[Path] = None,
     provider_override: Optional[str] = None,
     model_override: Optional[str] = None,
+    inference_context: Optional[InferenceContext] = None,
+    model_factory: Optional[BoundModelFactory] = None,
 ):
     """Create research agent using DataManagerV2 and modular publication service.
 
@@ -117,14 +128,33 @@ def research_agent(
                 filtered_delegation_tools.append(delegation_tool)
         delegation_tools = filtered_delegation_tools
 
-    settings = get_settings()
-    model_params = settings.get_agent_llm_params("research_agent")
+    strict_binding = validate_inference_binding(inference_context, model_factory)
+    binding_kwargs = {
+        name: value
+        for name, value in (
+            ("inference_context", inference_context),
+            ("model_factory", model_factory),
+        )
+        if value is not None
+    }
+    capture_inference_binding(
+        data_manager, inference_context, model_factory, inherit=False
+    )
+    model_params = {}
+    if not strict_binding:
+        settings = get_settings()
+        model_params = settings.get_agent_llm_params("research_agent")
     llm = create_llm(
         "research_agent",
         model_params,
         provider_override=provider_override,
         model_override=model_override,
         workspace_path=workspace_path,
+        **(
+            {"inference_context": inference_context, "model_factory": model_factory}
+            if strict_binding
+            else {}
+        ),
     )
 
     # Normalize callbacks to a flat list (fix double-nesting bug)
@@ -162,7 +192,10 @@ def research_agent(
         if _data_expert is None:
             from lobster.agents.data_expert.assistant import DataExpertAssistant
 
-            _data_expert = DataExpertAssistant()
+            _data_expert = DataExpertAssistant(
+                data_manager=data_manager,
+                **binding_kwargs,
+            )
             logger.debug("Lazy-loaded DataExpertAssistant")
         return _data_expert
 
@@ -174,7 +207,10 @@ def research_agent(
                 MetadataValidationService,
             )
 
-            _metadata_validator = MetadataValidationService(data_manager=data_manager)
+            _metadata_validator = MetadataValidationService(
+                data_manager=data_manager,
+                **binding_kwargs,
+            )
             logger.debug("Lazy-loaded MetadataValidationService")
         return _metadata_validator
 
@@ -191,6 +227,21 @@ def research_agent(
             _queue_preparation_service = QueuePreparationService(data_manager)
             logger.debug("Lazy-loaded QueuePreparationService")
         return _queue_preparation_service
+
+    def _assert_download_queue_writable() -> None:
+        """Raise ManagedPathError (fixed reason) when adding to the download queue would
+        write in the managed figure folder: its lock and queue files, the folder its
+        temporary file is created in, and its backup folder. Checked before any change.
+        """
+        from lobster.core.figures.export_dirs import assert_dirs_allowed
+        from lobster.core.figures.export_guard import assert_export_allowed
+
+        queue = data_manager.download_queue
+        workspace = data_manager.workspace_path
+        for leaf in (queue._file_lock_path, queue.queue_file):
+            assert_export_allowed(workspace, leaf)
+        for folder in (Path(queue.queue_file).parent, queue.backup_dir):
+            assert_dirs_allowed(workspace, folder)
 
     _uniprot_service = None
     _ensembl_service = None
@@ -322,6 +373,7 @@ def research_agent(
                 },
                 description=f"Literature search: {query[:50]}",
                 ir=ir,  # Pass IR for provenance tracking
+                agent=agent_name,
             )
 
             logger.debug(
@@ -397,6 +449,7 @@ def research_agent(
                 tool_name="find_related_entries",
                 parameters={"identifier": identifier, "dataset_types": dataset_types},
                 description=f"Found related entries for: {identifier}",
+                agent=agent_name,
             )
             return results
 
@@ -517,6 +570,7 @@ def research_agent(
                 },
                 description=f"Dataset search: {query[:50]}",
                 ir=ir,  # Pass IR for provenance tracking
+                agent=agent_name,
             )
 
             logger.info(
@@ -712,6 +766,7 @@ def research_agent(
                         parameters={"identifier": identifier, "database": "uniprot"},
                         description=f"UniProt metadata: {identifier}",
                         ir=None,
+                        agent=agent_name,
                     )
                     return formatted
 
@@ -780,6 +835,7 @@ def research_agent(
                         parameters={"identifier": identifier, "database": "ensembl"},
                         description=f"Ensembl metadata: {identifier}",
                         ir=None,
+                        agent=agent_name,
                     )
                     return formatted
 
@@ -868,9 +924,11 @@ def research_agent(
                             parameters={"identifier": identifier, "database": "geo"},
                             description=f"GEO metadata: {identifier}",
                             ir=None,
+                            agent=agent_name,
                         )
                         return formatted
                     except Exception as e:
+                        reraise_inference_refusal(e)
                         logger.error(f"Error fetching GEO metadata: {e}")
                         return f"Error fetching GEO metadata for {identifier}: {str(e)}"
                 elif database.lower() == "pride":
@@ -931,6 +989,7 @@ def research_agent(
                             parameters={"identifier": identifier, "database": "pride"},
                             description=f"PRIDE metadata: {identifier}",
                             ir=None,
+                            agent=agent_name,
                         )
                         return formatted
 
@@ -1000,6 +1059,7 @@ def research_agent(
                             },
                             description=f"MassIVE metadata: {identifier}",
                             ir=None,
+                            agent=agent_name,
                         )
                         return formatted
 
@@ -1049,15 +1109,17 @@ def research_agent(
                     parameters={"identifier": identifier, "database": "pubmed"},
                     description=f"Publication metadata: {identifier}",
                     ir=None,
+                    agent=agent_name,
                 )
                 return formatted
 
         except Exception as e:
+            reraise_inference_refusal(e)
             logger.error(f"Error extracting metadata: {e}")
             return f"Error extracting metadata for {identifier}: {str(e)}"
 
-    get_dataset_metadata.metadata = {"categories": ["QUALITY"], "provenance": True}
-    get_dataset_metadata.tags = ["QUALITY"]
+    get_dataset_metadata.metadata = {"categories": ["UTILITY"], "provenance": False}
+    get_dataset_metadata.tags = ["UTILITY"]
 
     @tool
     def validate_dataset_metadata(
@@ -1126,6 +1188,7 @@ def research_agent(
                             f"Adding cached dataset {identifier} to download queue"
                         )
 
+                        _assert_download_queue_writable()
                         service = get_queue_preparation_service()
                         result = service.prepare(identifier)
                         data_manager.download_queue.add_entry(result.queue_entry)
@@ -1138,7 +1201,10 @@ def research_agent(
                         # Update queue_entries list for response building
                         queue_entries = [result.queue_entry]
 
+                    except ManagedPathError:
+                        raise  # refused: the tool returns the fixed message
                     except Exception as e:
+                        reraise_inference_refusal(e)
                         logger.error(
                             f"Failed to add cached dataset {identifier} to download queue: {e}"
                         )
@@ -1210,6 +1276,7 @@ def research_agent(
                     parameters={"identifier": identifier, "add_to_queue": add_to_queue},
                     description=f"Metadata validation (cached): {identifier}",
                     ir=None,
+                    agent=agent_name,
                 )
                 return "\n".join(response_parts)
 
@@ -1261,6 +1328,7 @@ def research_agent(
                                 )
 
                             try:
+                                _assert_download_queue_writable()
                                 service = get_queue_preparation_service()
                                 result = service.prepare(identifier)
                                 queue_entry = result.queue_entry
@@ -1308,7 +1376,10 @@ def research_agent(
                                 report += "1. Supervisor can query queue: `get_content_from_workspace(workspace='download_queue')`\n"
                                 report += f"2. Hand off to data_expert with entry_id: `{entry_id}`\n"
 
+                            except ManagedPathError:
+                                raise  # refused: the tool returns the fixed message
                             except Exception as e:
+                                reraise_inference_refusal(e)
                                 logger.error(
                                     f"Failed to add {identifier} to download queue: {e}"
                                 )
@@ -1323,6 +1394,7 @@ def research_agent(
                             },
                             description=f"Metadata validation: {identifier}",
                             ir=None,
+                            agent=agent_name,
                         )
                         return report
                     else:
@@ -1334,16 +1406,28 @@ def research_agent(
                         f"For '{identifier}', use `prepare_dataset_download(accession='{identifier}')` instead."
                     )
 
+            except (InferenceRefused, ManagedPathError):
+                raise
             except Exception as e:
+                reraise_inference_refusal(e)
                 logger.error(f"Error accessing dataset {identifier}: {e}")
                 return f"Error accessing dataset {identifier}: {str(e)}"
 
+        except InferenceRefused:
+            raise
+        except ManagedPathError:
+            # Refused at the download queue: nothing was added.
+            return MANAGED_EXPORT_MESSAGE
         except Exception as e:
+            reraise_inference_refusal(e)
             logger.error(f"Error in metadata validation: {e}")
             return f"Error validating dataset metadata: {str(e)}"
 
-    validate_dataset_metadata.metadata = {"categories": ["QUALITY"], "provenance": True}
-    validate_dataset_metadata.tags = ["QUALITY"]
+    validate_dataset_metadata.metadata = {
+        "categories": ["UTILITY"],
+        "provenance": False,
+    }
+    validate_dataset_metadata.tags = ["UTILITY"]
 
     @tool
     def prepare_dataset_download(accession: str, priority: int = 5) -> str:
@@ -1404,7 +1488,9 @@ def research_agent(
                     f"Check the accession format."
                 )
 
-            # Prepare queue entry
+            # Prepare queue entry (the queue is checked first: nothing is fetched or
+            # changed when it would write in the managed figure folder)
+            _assert_download_queue_writable()
             result = service.prepare(accession, database=database, priority=priority)
 
             # Add to download queue
@@ -1453,10 +1539,15 @@ def research_agent(
                 tool_name="prepare_dataset_download",
                 parameters={"accession": accession, "priority": priority},
                 description=f"Download prepared: {accession}",
+                agent=agent_name,
             )
             return "\n".join(report_parts)
 
+        except ManagedPathError:
+            # Refused at the queue's write (its backup file): nothing was added.
+            return MANAGED_EXPORT_MESSAGE
         except Exception as e:
+            reraise_inference_refusal(e)
             logger.error(f"Failed to prepare download for {accession}: {e}")
             return f"Error preparing download for '{accession}': {str(e)}"
 
@@ -1603,6 +1694,7 @@ def research_agent(
                         "batch_size": len(identifiers),
                     },
                     description=f"Batch method extraction: {len(batch_results)} papers",
+                    agent=agent_name,
                 )
                 return response
 
@@ -1662,6 +1754,7 @@ def research_agent(
                     tool_name="extract_methods",
                     parameters={"identifier": identifier, "focus": focus},
                     description=f"Method extraction: {identifier}",
+                    agent=agent_name,
                 )
                 return f"## Extracted Methods from Paper\n\n{formatted}\n\n**Source Type**: {content.get('source_type')}\n**Extraction Time**: {content.get('extraction_time', 0):.2f}s"
 
@@ -1753,6 +1846,7 @@ def research_agent(
                 tool_name="fast_abstract_search",
                 parameters={"identifier": identifier},
                 description=f"Abstract retrieval: {identifier}",
+                agent=agent_name,
             )
             return response
 
@@ -1876,6 +1970,7 @@ Could not retrieve abstract for: {identifier}
                             "prefer_webpage": prefer_webpage,
                         },
                         description=f"Publication read: {identifier} via webpage",
+                        agent=agent_name,
                     )
                     return response
 
@@ -1927,6 +2022,7 @@ Could not retrieve abstract for: {identifier}
                 tool_name="read_full_publication",
                 parameters={"identifier": identifier, "prefer_webpage": prefer_webpage},
                 description=f"Publication read: {identifier} via {tier_used}",
+                agent=agent_name,
             )
             return response
 
@@ -2073,7 +2169,10 @@ Could not extract content for: {identifier}
             logger.info(f"Created queue entry: {entry_id}")
             return entry_id
 
+        except ManagedPathError:
+            raise  # refused at the queue's write: not a metadata failure
         except Exception as e:
+            reraise_inference_refusal(e)
             logger.error(f"Failed to create queue entry for {identifier}: {e}")
             raise ValueError(f"Could not fetch metadata for {identifier}: {e}")
 
@@ -2160,6 +2259,15 @@ Could not extract content for: {identifier}
         if not HAS_PUBLICATION_PROCESSING:
             return "Publication processing requires a premium subscription. Visit https://omics-os.com/pricing"
 
+        from lobster.services.orchestration.publication_processing_service import (
+            publication_queue_refused,
+        )
+
+        # The queue's lock file, queue file, temporary sibling or backups inside the
+        # managed figure folder: nothing is created, fetched, changed or logged.
+        if publication_queue_refused(data_manager):
+            return MANAGED_EXPORT_MESSAGE
+
         # STATUS OVERRIDE MODE: Manual status update without processing
         if status_override:
             try:
@@ -2187,6 +2295,8 @@ Could not extract content for: {identifier}
 
                 # Update status
                 old_status = str(entry.status)
+                if publication_queue_refused(data_manager):  # at the write
+                    return MANAGED_EXPORT_MESSAGE
                 data_manager.publication_queue.update_status(
                     entry_id=entry_id,
                     status=(
@@ -2219,6 +2329,7 @@ Could not extract content for: {identifier}
                     },
                     description=f"Updated publication status {entry_id}: {old_status} → {status_override.lower()}",
                     ir=None,
+                    agent=agent_name,
                 )
 
                 response = f"""## Publication Status Updated (Manual Override)
@@ -2234,18 +2345,31 @@ Could not extract content for: {identifier}
 
                 return response
 
+            except ManagedPathError:
+                # Refused at the queue's write (its backup file): nothing changed.
+                return MANAGED_EXPORT_MESSAGE
             except Exception as e:
                 logger.error(f"Failed to update publication status: {e}")
                 return f"Error updating publication status: {str(e)}"
 
         # PROCESSING MODE: Full content extraction workflow
         # Resolve identifier: entry_id, PMID, or DOI → entry_id
-        resolved_entry_id = _find_or_create_queue_entry(entry_id, data_manager)
+        try:
+            resolved_entry_id = _find_or_create_queue_entry(entry_id, data_manager)
+        except ManagedPathError:
+            # Refused at the queue's write (its backup file): nothing was added.
+            return MANAGED_EXPORT_MESSAGE
 
         # Process the entry (returns structured outcome)
         outcome = publication_processing_service.process_entry(
             entry_id=resolved_entry_id, extraction_tasks=extraction_tasks
         )
+        from lobster.services.orchestration.publication_processing_service import (
+            entry_refused,
+        )
+
+        if entry_refused(outcome):
+            return outcome.response_markdown  # refused: nothing processed or logged
         data_manager.log_tool_usage(
             tool_name="process_publication_entry",
             parameters={
@@ -2254,11 +2378,15 @@ Could not extract content for: {identifier}
             },
             description=f"Publication processed: {resolved_entry_id}",
             ir=None,
+            agent=agent_name,
         )
         return outcome.response_markdown
 
-    process_publication_entry.metadata = {"categories": ["PREPROCESS"], "provenance": True}
-    process_publication_entry.tags = ["PREPROCESS"]
+    process_publication_entry.metadata = {
+        "categories": ["UTILITY"],
+        "provenance": False,
+    }
+    process_publication_entry.tags = ["UTILITY"]
 
     @tool
     def process_publication_queue(
@@ -2363,6 +2491,7 @@ Could not extract content for: {identifier}
                 parameters={"status_filter": status_filter, "max_entries": max_entries},
                 description=f"Batch processing: {len(entry_ids)} entries (parallel)",
                 ir=None,
+                agent=agent_name,
             )
             return result.to_summary_string()
         else:
@@ -2379,11 +2508,15 @@ Could not extract content for: {identifier}
                 parameters={"status_filter": status_filter, "max_entries": max_entries},
                 description=f"Batch processing: sequential (status={final_status_filter})",
                 ir=None,
+                agent=agent_name,
             )
             return result
 
-    process_publication_queue.metadata = {"categories": ["PREPROCESS"], "provenance": True}
-    process_publication_queue.tags = ["PREPROCESS"]
+    process_publication_queue.metadata = {
+        "categories": ["UTILITY"],
+        "provenance": False,
+    }
+    process_publication_queue.tags = ["UTILITY"]
 
     # ============================================================
     # Phase 4 TOOLS: Workspace Management (shared tools from workspace_tool.py)
@@ -2393,8 +2526,13 @@ Could not extract content for: {identifier}
     write_to_workspace = create_write_to_workspace_tool(data_manager)
     write_to_workspace.metadata = {"categories": ["UTILITY"], "provenance": False}
     write_to_workspace.tags = ["UTILITY"]
-    get_content_from_workspace = create_get_content_from_workspace_tool(data_manager)
-    get_content_from_workspace.metadata = {"categories": ["UTILITY"], "provenance": False}
+    get_content_from_workspace = create_get_content_from_workspace_tool(
+        data_manager, agent_name="research_agent"
+    )
+    get_content_from_workspace.metadata = {
+        "categories": ["UTILITY"],
+        "provenance": False,
+    }
     get_content_from_workspace.tags = ["UTILITY"]
 
     # ============================================================
@@ -2430,7 +2568,9 @@ Could not extract content for: {identifier}
         elif db_lower in providers_map:
             selected = [(db_lower, providers_map[db_lower])]
         else:
-            return f"Unknown database '{database}'. Use: dbaasp, iedb, peptipedia, or all"
+            return (
+                f"Unknown database '{database}'. Use: dbaasp, iedb, peptipedia, or all"
+            )
 
         all_results = []
         for db_name, provider_cls in selected:

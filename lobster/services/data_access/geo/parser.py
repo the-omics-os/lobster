@@ -16,7 +16,10 @@ Features:
 import csv
 import gzip
 import io
+import re
+import zlib
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -42,6 +45,18 @@ class GEOFormatError(Exception):
     pass
 
 
+class SingleCellTextMatrixRefusal(GEOFormatError):
+    """Terminal, content-free refusal for the qualified single-cell text route."""
+
+    def __init__(self, reason: str = "content"):
+        messages = {
+            "content": "Single-cell text matrix refused: content, completeness or orientation could not be established.",
+            "integral_range": "Single-cell text matrix refused: integral values exceed the exact float32 range (2^24).",
+            "float32_range": "Single-cell text matrix refused: values cannot be stored as finite float32.",
+        }
+        super().__init__(messages[reason])
+
+
 class LoadingTimeout(Exception):
     """Raised when dataset loading exceeds timeout."""
 
@@ -52,6 +67,202 @@ class InsufficientMemoryError(Exception):
     """Raised when system has insufficient memory for dataset."""
 
     pass
+
+
+def resolve_text_matrix_format(file_path: Path) -> Tuple[Optional[str], Optional[str]]:
+    """Resolve only plain or gzip CSV/TSV/TXT suffixes, without reading a file."""
+    suffixes = tuple(suffix.casefold() for suffix in Path(file_path).suffixes)
+    text_suffixes = {".csv", ".tsv", ".txt"}
+    if len(suffixes) >= 2 and suffixes[-1] == ".gz":
+        if suffixes[-2] in text_suffixes:
+            return suffixes[-2][1:], "gzip"
+        return None, None
+    if suffixes and suffixes[-1] in text_suffixes:
+        return suffixes[-1][1:], None
+    return None, None
+
+
+def single_cell_text_numeric_storage_policy(
+    matrix: pd.DataFrame,
+    *,
+    source_tokens_integral: Optional[bool] = None,
+    declared_counts: bool = False,
+) -> Dict[str, Any]:
+    """Check retained float32 storage without changing values or claiming raw counts."""
+    import numpy as np
+    from pandas.api.types import is_bool_dtype, is_numeric_dtype
+
+    if matrix.empty or any(
+        not is_numeric_dtype(dtype) or is_bool_dtype(dtype) for dtype in matrix.dtypes
+    ):
+        raise SingleCellTextMatrixRefusal()
+    try:
+        values = matrix.to_numpy(dtype=np.float64)
+    except (TypeError, ValueError):
+        raise SingleCellTextMatrixRefusal() from None
+    if not np.isfinite(values).all() or (values < 0).any():
+        raise SingleCellTextMatrixRefusal()
+    observed_integral = bool((values == np.floor(values)).all())
+    # The strict reader's full source-token diagnostic preserves fractional
+    # classification even when float64 parsing makes a large fraction look whole.
+    integral = (
+        observed_integral if source_tokens_integral is None else source_tokens_integral
+    )
+    if type(integral) is not bool or (integral and not observed_integral):
+        raise SingleCellTextMatrixRefusal()
+    if declared_counts and not integral:
+        raise SingleCellTextMatrixRefusal()
+    if integral and (values > 16777216).any():
+        raise SingleCellTextMatrixRefusal("integral_range")
+    if (values > np.finfo(np.float32).max).any():
+        raise SingleCellTextMatrixRefusal("float32_range")
+    with np.errstate(over="ignore", invalid="ignore", under="ignore"):
+        stored = values.astype(np.float32)
+    if not np.isfinite(stored).all():
+        raise SingleCellTextMatrixRefusal("float32_range")
+    return {
+        "dtype": "float32",
+        "preservation": (
+            "exact_integral_within_2pow24" if integral else "float32_precision"
+        ),
+        "limit": 16777216 if integral else None,
+        "raw_count_provenance": "not_verified",
+    }
+
+
+def infer_single_cell_orientation(matrix: pd.DataFrame) -> Dict[str, Any]:
+    """Resolve genuinely unoriented tabular axes without a dimension fallback.
+
+    Symbol-like syntax alone is WEAK evidence: capitalized sample names are not
+    genes. A gene axis needs a stable gene ID or a limited validated symbol
+    anchor, consistent symbol-like labels, and no observation/barcode evidence.
+    The opposite axis needs recognizable cell/barcode labels throughout.
+    Numeric Entrez IDs/cell indices, weak-only symbols and arbitrary custom
+    labels are refused; use an explicitly oriented format such as H5AD instead.
+    """
+    gene_id = re.compile(r"(?:ENS[A-Z]*G\d+(?:\.\d+)?|[NX][MR]_\d+(?:\.\d+)?)$")
+    weak_symbol = re.compile(
+        r"(?:[A-Z][A-Za-z0-9]*(?:[.-][A-Za-z0-9]+)*|mt-[A-Za-z0-9]+)$"
+    )
+    # Limited offline anchors, not an exhaustive symbol validator. ACTB/GAPDH/
+    # MALAT1 are the established QC housekeeping panel; the mitochondrial list
+    # contains the canonical mammalian protein-coding symbols (case-insensitive
+    # for human MT-ND1 / mouse mt-Nd1). Other syntax needs these or gene-ID context.
+    symbol_anchors = {"actb", "gapdh", "malat1"} | {
+        f"mt-{symbol}"
+        for symbol in (
+            "nd1",
+            "nd2",
+            "nd3",
+            "nd4",
+            "nd4l",
+            "nd5",
+            "nd6",
+            "co1",
+            "co2",
+            "co3",
+            "atp6",
+            "atp8",
+            "cyb",
+        )
+    }
+    # bc must have a delimiter: Bc1 and BC200 are gene symbols, not cell proof.
+    cell_prefix = re.compile(
+        r"(?:bc[_ .-]|(?:barcode|cell)(?:[_ .-]|\d))", re.IGNORECASE
+    )
+    nucleotide_barcode = re.compile(
+        r"(?:.*[_:.])?[ACGTN]{8,}(?:[-.]\d+)?$", re.IGNORECASE
+    )
+    observation_like = re.compile(
+        r"(?:sample|donor|subject|patient|observation|obs)(?:[_ .-]|\d)", re.IGNORECASE
+    )
+
+    def classify(labels):
+        evidence = {
+            "strong_genes": 0,
+            "weak_symbol_syntax": 0,
+            "strong_cells": 0,
+            "observation_like": 0,
+            "strong_overlaps": 0,
+            "unrecognized": 0,
+        }
+        for value in labels:
+            label = str(value).strip()
+            missing = label.lower() in {
+                "",
+                "unknown",
+                "nan",
+                "none",
+                "na",
+                "n/a",
+                "null",
+            }
+            strong_gene = not missing and bool(
+                gene_id.fullmatch(label) or label.lower() in symbol_anchors
+            )
+            weak_gene = not missing and bool(weak_symbol.fullmatch(label))
+            strong_cell = not missing and bool(
+                cell_prefix.match(label) or nucleotide_barcode.fullmatch(label)
+            )
+            # A sample qualifier on a genuine nucleotide barcode is not a
+            # conflicting sample axis (donor1_ACGT...-1 remains a cell ID).
+            observation = (
+                not missing
+                and bool(observation_like.match(label))
+                and not bool(nucleotide_barcode.fullmatch(label))
+            )
+            # Check independent evidence; never hide a biological/barcode
+            # overlap by whichever regex happened to be checked first.
+            evidence["strong_genes"] += int(strong_gene)
+            evidence["weak_symbol_syntax"] += int(strong_gene or weak_gene)
+            evidence["strong_cells"] += int(strong_cell)
+            evidence["observation_like"] += int(observation)
+            evidence["strong_overlaps"] += int(strong_gene and strong_cell)
+            evidence["unrecognized"] += int(
+                missing or not (strong_gene or weak_gene or strong_cell or observation)
+            )
+        axis = "ambiguous"
+        if len(labels) and not evidence["strong_overlaps"]:
+            if (
+                evidence["strong_genes"]
+                and evidence["weak_symbol_syntax"] == len(labels)
+                and not evidence["strong_cells"]
+                and not evidence["observation_like"]
+                and not evidence["unrecognized"]
+            ):
+                axis = "genes"
+            elif (
+                evidence["strong_cells"] == len(labels)
+                and not evidence["strong_genes"]
+                and not evidence["observation_like"]
+                and not evidence["unrecognized"]
+            ):
+                axis = "cells"
+        return axis, evidence
+
+    row_axis, row_evidence = classify(matrix.index)
+    column_axis, column_evidence = classify(matrix.columns)
+    if {row_axis, column_axis} != {"genes", "cells"}:
+        raise ValueError(
+            "Ambiguous single-cell matrix orientation: "
+            f"row labels={row_evidence}, column labels={column_evidence}. "
+            "Expected supported gene evidence and recognizable cell/barcode "
+            "labels on opposite axes; weak syntax, numeric identifiers or "
+            "custom labels alone are insufficient. Supply explicitly oriented H5AD."
+        )
+    transpose = row_axis == "genes"
+    return {
+        "transpose_applied": transpose,
+        "transpose_reason": f"Axis labels identify rows as {row_axis} and columns as {column_axis}",
+        "orientation_basis": "axis_labels",
+        "row_axis": row_axis,
+        "column_axis": column_axis,
+        "row_evidence": row_evidence,
+        "column_evidence": column_evidence,
+        "original_shape": list(matrix.shape),
+        "final_shape": list(matrix.shape[::-1] if transpose else matrix.shape),
+        "format_specific": False,
+    }
 
 
 @dataclass
@@ -67,12 +278,28 @@ class ParseResult:
         is_partial: True when the parser stopped early (memory limit, OOM).
         rows_read: Number of rows actually read before stopping.
         truncation_reason: Human-readable explanation when is_partial is True.
+        source_format: Explicit producer format, e.g. tabular or matrix_market.
+        orientation: unoriented tabular axes or parser-guaranteed cells_by_genes.
     """
 
     data: Optional[pd.DataFrame] = None
     is_partial: bool = False
     rows_read: int = 0
     truncation_reason: Optional[str] = None
+    source_format: Optional[str] = None
+    orientation: Optional[str] = None
+    original_tokens_valid: Optional[bool] = None
+
+    def __post_init__(self):
+        # The archive producer returns the DataFrame for compatibility. Carry
+        # the parser's explicit contract on that object so unwrapping a
+        # ParseResult cannot erase a format-required orientation decision.
+        if self.data is not None and self.source_format is not None:
+            self.data.attrs["geo_matrix_contract"] = {
+                "source_format": self.source_format,
+                "orientation": self.orientation,
+                "parser_transpose_applied": self.source_format == "matrix_market",
+            }
 
     @property
     def is_complete(self) -> bool:
@@ -240,8 +467,7 @@ class GEOParser:
                     if subsample_target
                     else None
                 ),
-                "2. Use cloud mode with more memory (set LOBSTER_CLOUD_KEY)",
-                f"3. Increase system RAM to {recommended_gb:.1f} GB",
+                f"2. Increase system RAM to {recommended_gb:.1f} GB",
             ]
             options = [o for o in options if o]  # Filter out None
 
@@ -450,6 +676,284 @@ class GEOParser:
             )
             return 10000  # Default chunk size
 
+    def _required_text_shape(
+        self, file_path: Path, delimiter: str, *, compression: Optional[str] = "infer"
+    ) -> Tuple:
+        """Validate every logical CSV record before loading a required matrix.
+
+        Match pandas C skip_blank_lines=True: only empty or ASCII space/tab
+        physical lines skip, never quoted fields or delimiter-separated cells.
+        R row names are permitted only when ALL rows have header width + 1.
+        """
+        from pandas._libs.parsers import STR_NA_VALUES
+
+        if compression == "infer":
+            text_format, normalized_compression = resolve_text_matrix_format(file_path)
+            if text_format is not None:
+                compression = normalized_compression
+        opener = (
+            gzip.open
+            if compression == "gzip"
+            or (compression == "infer" and file_path.name.endswith(".gz"))
+            else open
+        )
+        header_width = width = rows = 0
+        header = []
+        tokens_valid = True
+        with opener(file_path, "rt", encoding="utf-8-sig", newline="") as stream:
+            last_line = ""
+
+            def lines():
+                nonlocal last_line
+                for line in stream:
+                    if "\x00" in line:
+                        raise GEOFormatError("Required matrix contains NUL")
+                    last_line = line
+                    yield line
+
+            reader = csv.reader(
+                lines(),
+                delimiter=delimiter,
+                quotechar='"',
+                doublequote=True,
+                escapechar=None,
+                strict=True,
+            )
+            for record in reader:
+                if not record or (len(record) == 1 and not last_line.strip(" \t\r\n")):
+                    continue
+                if not header_width:
+                    header = record
+                    header_width = len(record)
+                    if header_width < 2 or len(set(header)) != header_width:
+                        raise GEOFormatError("Required matrix header is invalid")
+                    continue
+                if not width:
+                    width = len(record)
+                    if width not in (header_width, header_width + 1):
+                        raise GEOFormatError("Required matrix record width mismatch")
+                if len(record) != width:
+                    raise GEOFormatError("Required matrix record width mismatch")
+                rows += 1
+                for token in record[1:]:
+                    if token in STR_NA_VALUES or (token.isascii() and token.isdigit()):
+                        continue
+                    try:
+                        number = Decimal(token)
+                        if (
+                            not number.is_finite()
+                            or number < 0
+                            or number != number.to_integral_value()
+                        ):
+                            tokens_valid = False
+                    except InvalidOperation:
+                        tokens_valid = False
+        columns = (
+            [header[0] or None, *header[1:]]
+            if header and width == header_width
+            else [None, *header]
+        )
+        return rows, width - 1, tokens_valid, columns
+
+    def _required_delimiter(
+        self, file_path: Path, *, compression: Optional[str] = "infer"
+    ) -> str:
+        """Never infer an identifier character as a separator for R row names."""
+        if compression == "infer":
+            text_format, normalized_compression = resolve_text_matrix_format(file_path)
+            if text_format is not None:
+                compression = normalized_compression
+        opener = (
+            gzip.open
+            if compression == "gzip"
+            or (compression == "infer" and file_path.name.endswith(".gz"))
+            else open
+        )
+        with opener(file_path, "rt", encoding="utf-8-sig") as stream:
+            sample = stream.read(8192)
+        choices = "\t,;| "
+        try:
+            return csv.Sniffer().sniff(sample, delimiters=choices).delimiter
+        except csv.Error:
+            return max(choices, key=sample.count)
+
+    def parse_required_expression_file(
+        self, file_path: Path, *, compression: Optional[str] = "infer"
+    ) -> ParseResult:
+        """Strict, active-only text import; ordinary/tolerant readers are unchanged."""
+        total_rows = 0
+        try:
+            from pandas._libs.parsers import STR_NA_VALUES
+
+            if compression == "infer":
+                text_format, normalized_compression = resolve_text_matrix_format(
+                    file_path
+                )
+                if text_format is not None:
+                    compression = normalized_compression
+            delimiter = self._required_delimiter(file_path, compression=compression)
+            rows, columns, tokens_valid, names = self._required_text_shape(
+                file_path, delimiter, compression=compression
+            )
+            if rows == 0 or columns < 1:
+                return ParseResult()
+            index_name = names[0]
+            if index_name is None:
+                names[0] = 0  # Distinct from every raw CSV (str) header label.
+            options = dict(
+                sep=delimiter,
+                index_col=0,
+                compression=compression,
+                encoding="utf-8-sig",
+                engine="c",
+                low_memory=False,
+                on_bad_lines="error",
+                names=names,
+                header=0,
+                dtype={names[0]: str},
+                na_values={name: STR_NA_VALUES for name in names[1:]},
+                keep_default_na=False,
+                skip_blank_lines=True,
+            )
+            use_chunks = (
+                not self.check_memory_for_dimensions(rows, columns)["can_load"]
+                or file_path.stat().st_size > 100_000_000
+            )
+            if not use_chunks:
+                try:
+                    data = pd.read_csv(file_path, **options)
+                except MemoryError:
+                    use_chunks = True
+            partial = False
+            reason = None
+            if use_chunks:
+                chunks = []
+                chunk_size = self._get_adaptive_chunk_size(file_path)
+                with pd.read_csv(file_path, chunksize=chunk_size, **options) as reader:
+                    for chunk in reader:
+                        memory = chunk.memory_usage(deep=True).sum()
+                        if not self._check_memory_availability(
+                            memory, safety_factor=1.2
+                        ):
+                            partial = True
+                            reason = (
+                                "Memory limit reached while reading required matrix"
+                            )
+                            break
+                        chunks.append(chunk)
+                        total_rows += len(chunk)
+                        if psutil.virtual_memory().percent > 80 and len(chunks) > 1:
+                            import gc
+
+                            chunks = [pd.concat(chunks, axis=0)]
+                            gc.collect()
+                data = pd.concat(chunks, axis=0) if chunks else None
+            if data is not None:
+                data.index.name = index_name
+                total_rows = len(data)
+                if not partial and data.shape != (rows, columns):
+                    raise GEOFormatError("Required matrix parsed shape mismatch")
+            return ParseResult(
+                data=data,
+                is_partial=partial,
+                rows_read=total_rows,
+                truncation_reason=reason,
+                source_format="tabular",
+                orientation="unoriented",
+                original_tokens_valid=tokens_valid,
+            )
+        except MemoryError:
+            return ParseResult(
+                is_partial=True,
+                rows_read=total_rows,
+                truncation_reason="MemoryError while reading required matrix",
+            )
+        except (
+            GEOFormatError,
+            csv.Error,
+            pd.errors.ParserError,
+            pd.errors.EmptyDataError,
+            OSError,
+            EOFError,
+            UnicodeError,
+            zlib.error,
+        ) as error:
+            logger.warning(
+                "Required GEO matrix could not be read completely (%s)",
+                type(error).__name__,
+            )
+            return ParseResult()
+
+    def parse_single_cell_text_matrix(
+        self,
+        file_path: Path,
+        *,
+        sep: Optional[str] = None,
+        transpose: Optional[bool] = None,
+        declared_counts: bool = False,
+    ) -> ParseResult:
+        """Qualify complete text, full axes and storage; no acquisition or store."""
+        file_path = Path(file_path)
+        text_format, compression = resolve_text_matrix_format(file_path)
+        if text_format is None or type(declared_counts) is not bool:
+            raise SingleCellTextMatrixRefusal()
+        try:
+            delimiter = self._required_delimiter(file_path, compression=compression)
+            if delimiter not in ("\t", ",") or (sep is not None and sep != delimiter):
+                raise SingleCellTextMatrixRefusal()
+            result = self.parse_required_expression_file(
+                file_path, compression=compression
+            )
+            if (
+                not result.is_complete
+                or result.is_partial
+                or result.truncation_reason is not None
+            ):
+                raise SingleCellTextMatrixRefusal()
+            matrix = result.data
+            if (
+                result.rows_read != len(matrix)
+                or not matrix.index.is_unique
+                or not matrix.columns.is_unique
+            ):
+                raise SingleCellTextMatrixRefusal()
+            if any(
+                not isinstance(value, str) or not value.strip()
+                for value in matrix.index
+            ):
+                raise SingleCellTextMatrixRefusal()
+            if any(
+                not isinstance(value, str) or not value.strip()
+                for value in matrix.columns
+            ):
+                raise SingleCellTextMatrixRefusal()
+            orientation = infer_single_cell_orientation(matrix)
+            if transpose is not None and (
+                type(transpose) is not bool
+                or transpose != orientation["transpose_applied"]
+            ):
+                raise SingleCellTextMatrixRefusal()
+            policy = single_cell_text_numeric_storage_policy(
+                matrix,
+                source_tokens_integral=result.original_tokens_valid,
+                declared_counts=declared_counts,
+            )
+            matrix.attrs["transpose_info"] = orientation
+            matrix.attrs["numeric_storage_policy"] = policy
+            return result
+        except SingleCellTextMatrixRefusal:
+            raise
+        except (
+            OSError,
+            EOFError,
+            UnicodeError,
+            zlib.error,
+            csv.Error,
+            ValueError,
+            TypeError,
+        ):
+            raise SingleCellTextMatrixRefusal() from None
+
     def parse_expression_file(self, file_path: Path) -> ParseResult:
         """
         Parse an expression data file with optimized performance using Polars + sniffer.
@@ -560,6 +1064,8 @@ class GEOParser:
                 return ParseResult(
                     data=mtx_df,
                     rows_read=len(mtx_df) if mtx_df is not None else 0,
+                    source_format="matrix_market",
+                    orientation="cells_by_genes",
                 )
 
             # Detect delimiter intelligently using sniffer
@@ -602,7 +1108,12 @@ class GEOParser:
 
                 logger.debug(f"Successfully parsed with Polars: {df.shape}")
                 self._log_system_memory()  # Log memory after parsing
-                return ParseResult(data=df, rows_read=len(df))
+                return ParseResult(
+                    data=df,
+                    rows_read=len(df),
+                    source_format="tabular",
+                    orientation="unoriented",
+                )
 
             except ImportError:
                 logger.debug(
@@ -650,7 +1161,12 @@ class GEOParser:
 
                     logger.debug(f"Successfully parsed with pandas: {df.shape}")
                     self._log_system_memory()  # Log memory after parsing
-                    return ParseResult(data=df, rows_read=len(df))
+                    return ParseResult(
+                        data=df,
+                        rows_read=len(df),
+                        source_format="tabular",
+                        orientation="unoriented",
+                    )
 
             except MemoryError:
                 logger.error("Memory error with pandas, forcing chunked reading")
@@ -668,6 +1184,8 @@ class GEOParser:
                 return ParseResult(
                     data=fallback_df,
                     rows_read=len(fallback_df) if fallback_df is not None else 0,
+                    source_format="tabular",
+                    orientation="unoriented",
                 )
 
         except InsufficientMemoryError:
@@ -812,6 +1330,8 @@ class GEOParser:
                     is_partial=truncated,
                     rows_read=total_rows,
                     truncation_reason=truncation_reason,
+                    source_format="tabular",
+                    orientation="unoriented",
                 )
 
             logger.warning("No data was read from the file")
@@ -1396,7 +1916,8 @@ class GEOParser:
                                 for s in obs_data
                             ]
                             break
-                    except Exception:
+                    except Exception as exc:
+                        logger.debug("Skipping cell-name key %s: %s", possible_key, exc)
                         continue
 
                 if obs_names is None:
@@ -1419,7 +1940,8 @@ class GEOParser:
                                 for s in var_data
                             ]
                             break
-                    except Exception:
+                    except Exception as exc:
+                        logger.debug("Skipping gene-name key %s: %s", possible_key, exc)
                         continue
 
                 if var_names is None:
@@ -1887,6 +2409,7 @@ class GEOParser:
             DataFrame: Preview of the file (first 5 rows x 5 columns)
         """
         import tempfile
+        import urllib.parse
         import urllib.request
         from pathlib import Path
 
@@ -1912,8 +2435,10 @@ class GEOParser:
             # Download file with proper SSL context and certificate verification
             logger.info(f"Downloading file from: {target_url}")
             ssl_context = create_ssl_context()
+            if urllib.parse.urlparse(target_url).scheme not in ("http", "https"):
+                raise ValueError(f"Unsupported download URL scheme: {target_url}")
             try:
-                with urllib.request.urlopen(
+                with urllib.request.urlopen(  # nosec B310 - scheme restricted to http(s) above
                     target_url, context=ssl_context
                 ) as response:
                     with open(local_file, "wb") as out_file:

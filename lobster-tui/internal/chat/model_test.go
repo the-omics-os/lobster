@@ -15,6 +15,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/the-omics-os/lobster-tui/internal/i18n"
 	"github.com/the-omics-os/lobster-tui/internal/protocol"
 	"github.com/the-omics-os/lobster-tui/internal/theme"
 )
@@ -291,6 +292,24 @@ func TestRenderHelpUsesCompactBulletLayout(t *testing.T) {
 	}
 }
 
+func TestRenderHelpIsChineseInChineseUI(t *testing.T) {
+	i18n.Set("zh")
+	defer i18n.Set("en")
+	m := newTestModel()
+
+	m.renderHelp()
+
+	content := m.messages[len(m.messages)-1].Content()
+	for _, english := range []string{"Quick Help", "Workflow", "Controls", "full slash-command catalog"} {
+		if strings.Contains(content, english) {
+			t.Fatalf("English %q left in Chinese quick help: %q", english, content)
+		}
+	}
+	if !strings.Contains(content, "快速帮助") || !strings.Contains(content, "/workspace list") {
+		t.Fatalf("expected Chinese quick help with commands, got %q", content)
+	}
+}
+
 func TestSelectComponentNavigationViaHandleKey(t *testing.T) {
 	m := newTestModel()
 	m.handler = protocol.NewHandler(strings.NewReader(""), &bytes.Buffer{})
@@ -536,7 +555,8 @@ func TestInlinePrintMessagesCmdUsesTerminalPrintln(t *testing.T) {
 	m.inline = true
 	m.inlineFlow = true
 
-	cmd := m.inlinePrintMessagesCmd([]ChatMessage{{Role: "user", Blocks: textBlocks("hello")}})
+	m.enqueuePrint([]ChatMessage{{Role: "user", Blocks: textBlocks("hello")}}, false)
+	cmd := m.drainOutbox(false)
 	if cmd == nil {
 		t.Fatal("expected inline print command")
 	}
@@ -588,7 +608,8 @@ func TestInlineFlowFirstPrintedMessageDetachesHeader(t *testing.T) {
 	m.computeTarget = "MPS"
 	m.freeStorageGB = 41
 
-	cmd := m.appendMessage(ChatMessage{Role: "user", Blocks: textBlocks("hello")}, false)
+	m.appendMessage(ChatMessage{Role: "user", Blocks: textBlocks("hello")}, false)
+	cmd := m.drainOutbox(false)
 	if cmd == nil {
 		t.Fatal("expected first printed message command")
 	}
@@ -616,7 +637,8 @@ func TestInlineFlowViewKeepsPromptAfterHeaderDetaches(t *testing.T) {
 	m.showIntro = false
 	m.provider = "omics-os"
 
-	cmd := m.appendMessage(ChatMessage{Role: "user", Blocks: textBlocks("/help")}, false)
+	m.appendMessage(ChatMessage{Role: "user", Blocks: textBlocks("/help")}, false)
+	cmd := m.drainOutbox(false)
 	if cmd == nil {
 		t.Fatal("expected inline transcript print command")
 	}
@@ -640,7 +662,8 @@ func TestInlineFlowViewKeepsPromptWhileCommandRuns(t *testing.T) {
 	m.spinnerActive = true
 	m.spinnerLabel = "running command"
 
-	cmd := m.appendMessage(ChatMessage{Role: "user", Blocks: textBlocks("/help")}, false)
+	m.appendMessage(ChatMessage{Role: "user", Blocks: textBlocks("/help")}, false)
+	cmd := m.drainOutbox(false)
 	if cmd == nil {
 		t.Fatal("expected inline transcript print command")
 	}
@@ -870,10 +893,11 @@ func TestInlinePrintMessagesCmdSchedulesRedraw(t *testing.T) {
 	m.inline = true
 	m.inlineFlow = true
 
-	cmd := m.inlinePrintMessagesCmd([]ChatMessage{{
+	m.enqueuePrint([]ChatMessage{{
 		Role:   "assistant",
 		Blocks: textBlocks("hello"),
-	}})
+	}}, false)
+	cmd := m.drainOutbox(false)
 	if cmd == nil {
 		t.Fatal("expected inline print command")
 	}
@@ -1008,20 +1032,48 @@ func TestComposerHeightClampsAtMaxLines(t *testing.T) {
 	}
 }
 
-func TestInlineFlowStatusCopyEmphasizesTerminalScrollback(t *testing.T) {
+func TestInlineFlowGuidanceIsInTheIntroNotTheStatusLine(t *testing.T) {
 	m := newTestModel()
 	m.inline = true
 	m.inlineFlow = true
 	m.ready = true
 	m.statusText = ""
 
-	got := m.currentStatusLine()
-	if !strings.Contains(got, "inline flow") || !strings.Contains(got, "terminal scrollback") {
-		t.Fatalf("expected inline flow status guidance, got %q", got)
+	if got := m.currentStatusLine(); strings.Contains(got, "inline flow") {
+		t.Fatalf("expected no inline flow guidance in the status line, got %q", got)
+	}
+	summary := renderRuntimeSummary(m)
+	if !strings.Contains(summary, "terminal scrollback") || !strings.Contains(summary, "Ctrl+G") {
+		t.Fatalf("expected the intro to carry the inline flow guidance, got:\n%s", summary)
 	}
 }
 
-func TestInlineFlowStatusMentionsLiveResponseWhileChatStreaming(t *testing.T) {
+// Terminals re-wrap long rows when the window narrows; the renderer then
+// miscounts the frame and leaves copies of its top rows (F6). After a turn,
+// every row of the idle inline frame stays within 40 cells.
+func TestIdleInlineFrameRowsStayWithinFortyCells(t *testing.T) {
+	for width := 41; width <= 200; width++ {
+		m := newTestModel()
+		m.inline = true
+		m.inlineFlow = true
+		m.ready = true
+		m.showIntro = false
+		m.inlineBannerPrinted = true
+		m.width = width
+		m.height = 24
+		m.statusText = "● · $0.0137"
+		m.modelID = "global.anthropic.claude-sonnet-5-5"
+		m.activeWorkers = map[string]struct{}{"transcriptomics_expert": {}}
+
+		for _, line := range strings.Split(m.View().Content, "\n") {
+			if got := lipgloss.Width(line); got > 40 {
+				t.Fatalf("width %d: row of %d cells: %q", width, got, line)
+			}
+		}
+	}
+}
+
+func TestInlineFlowStatusHasNoGuidanceWhileChatStreaming(t *testing.T) {
 	m := newTestModel()
 	m.inline = true
 	m.inlineFlow = true
@@ -1031,8 +1083,8 @@ func TestInlineFlowStatusMentionsLiveResponseWhileChatStreaming(t *testing.T) {
 	m.statusText = "thinking"
 
 	got := m.currentStatusLine()
-	if !strings.Contains(got, "live response") {
-		t.Fatalf("expected inline chat streaming guidance, got %q", got)
+	if !strings.Contains(got, "thinking") || strings.Contains(got, "inline flow") {
+		t.Fatalf("expected the status without inline flow guidance while streaming, got %q", got)
 	}
 }
 
@@ -1920,5 +1972,39 @@ func TestTextInputComponentResponseSendsComponentResponse(t *testing.T) {
 	}
 	if answer != "T cells, B cells" {
 		t.Fatalf("expected answer 'T cells, B cells', got %q", answer)
+	}
+}
+
+// An inline question, the tool feed and the progress bar keep one free cell at
+// the right edge, so the slider never touches it (F15) and full-width rows do
+// not re-wrap first when the window narrows (F6).
+func TestInlineQuestionKeepsARightMargin(t *testing.T) {
+	for _, width := range []int{60, 88, 120} {
+		m := newTestModel()
+		m.handler = protocol.NewHandler(strings.NewReader(""), &bytes.Buffer{})
+		m.inline = true
+		m.inlineFlow = true
+		m.ready = true
+		m.showIntro = false
+		m.inlineBannerPrinted = true
+		m.width = width
+		m.height = 30
+		payload := protocol.ComponentRenderPayload{
+			Component: "threshold_slider",
+			Data: map[string]any{
+				"label": "p-value cutoff", "min": 0.0, "max": 1.0, "step": 0.01,
+				"default": 0.05, "count": 1542, "total": 20000,
+			},
+		}
+		updated, _ := m.handleComponentRender(payload, "intr-margin")
+		m = updated.(Model)
+		if m.activeComponent == nil {
+			t.Fatal("expected the slider to be active")
+		}
+		for _, line := range strings.Split(m.View().Content, "\n") {
+			if got := lipgloss.Width(line); got > width-1 {
+				t.Fatalf("width %d: row of %d cells touches the edge: %q", width, got, line)
+			}
+		}
 	}
 }

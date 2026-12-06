@@ -12,6 +12,8 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from lobster.core.exceptions import InferenceRefused, reraise_inference_refusal
+from lobster.services.data_access.geo.import_requirements import SampleIdentityError
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -55,6 +57,22 @@ class SampleConcatenator:
         """
         stored_samples = []
 
+        # All or none: a sample whose file this session loaded is never skipped
+        # while the others are stored (a series of only the samples not loaded).
+        recorded = getattr(self.service.data_manager, "recorded_input", None)
+        loaded = [
+            gsm_id
+            for gsm_id in validated_matrices
+            if callable(recorded)  # a stand-in DataManager has no files
+            and isinstance(recorded(f"{gse_id.lower()}_{gsm_id.lower()}_raw.h5ad"), str)
+        ]
+        if loaded:
+            logger.error(
+                f"Not storing the samples of {gse_id}: loaded already: "
+                f"{', '.join(loaded)}"
+            )
+            return stored_samples
+
         try:
             logger.info(
                 f"Storing {len(validated_matrices)} samples as individual AnnData objects"
@@ -87,7 +105,9 @@ class SampleConcatenator:
                             DataExpertAssistant,
                         )
 
-                        assistant = DataExpertAssistant()
+                        assistant = DataExpertAssistant(
+                            data_manager=self.service.data_manager
+                        )
 
                         modality_result = assistant.detect_modality(metadata, gse_id)
 
@@ -124,7 +144,10 @@ class SampleConcatenator:
                                 logger.warning(
                                     f"{gse_id}: Using sample count heuristic - {n_samples} samples suggests single-cell"
                                 )
+                    except InferenceRefused:
+                        raise
                     except Exception as e:
+                        reraise_inference_refusal(e)
                         logger.error(f"Modality detection failed for {gse_id}: {e}")
                         n_samples = len(metadata.get("samples", {}))
                         adapter_name = (
@@ -143,6 +166,10 @@ class SampleConcatenator:
                             "format_specific": True,
                         }
 
+                    # refused before the sample is registered
+                    self.service.data_manager.assert_save_target(
+                        modality_name, f"{gse_id.lower()}_{gsm_id.lower()}_raw.h5ad"
+                    )
                     adata = self.service.data_manager.load_modality(
                         name=modality_name,
                         source=matrix,
@@ -159,7 +186,7 @@ class SampleConcatenator:
                         exist_ok=True
                     )
                     self.service.data_manager.save_modality(
-                        name=modality_name, path=save_path
+                        name=modality_name, path=save_path, geo_sample=True
                     )
 
                     stored_samples.append(modality_name)
@@ -167,7 +194,10 @@ class SampleConcatenator:
                         f"Stored sample {gsm_id} as modality '{modality_name}' ({adata.shape})"
                     )
 
+                except InferenceRefused:
+                    raise
                 except Exception as e:
+                    reraise_inference_refusal(e)
                     logger.error(f"Failed to store sample {gsm_id}: {e}")
                     continue
 
@@ -176,7 +206,10 @@ class SampleConcatenator:
             )
             return stored_samples
 
+        except InferenceRefused:
+            raise
         except Exception as e:
+            reraise_inference_refusal(e)
             logger.error(f"Error storing samples as AnnData: {e}")
             return stored_samples
 
@@ -345,12 +378,23 @@ class SampleConcatenator:
                     "timestamp": datetime.now().isoformat(),
                 }
 
-            concatenated_adata, statistics = concat_service.concatenate_from_modalities(
-                modality_names=stored_samples,
-                output_name=None,
-                use_intersecting_genes_only=use_intersecting_genes_only,
-                batch_key="batch",
+            concatenated_adata, statistics, concat_ir = (
+                concat_service.concatenate_from_modalities(
+                    modality_names=stored_samples,
+                    output_name=None,
+                    use_intersecting_genes_only=use_intersecting_genes_only,
+                    batch_key="batch",
+                )
             )
+
+            # The merge is part of the import: a notebook gets the merged dataset from
+            # the raw file saved with it, so the merge itself is not a notebook cell.
+            concat_ir.exportable = False
+            concat_ir.replayable = False
+            # A replay starts from that file, so the merge is in its input, not
+            # a change the replay misses.
+            for key in ("reads_modalities", "replay_incomplete"):
+                concat_ir.execution_context.pop(key, None)
 
             provenance_info = {
                 **analysis_metadata,
@@ -375,6 +419,7 @@ class SampleConcatenator:
                     "auto_detected": auto_detected,
                     **provenance_info,
                 },
+                ir=concat_ir,
             )
 
             modality_name = f"geo_{geo_id.lower()}"
@@ -448,7 +493,7 @@ class SampleConcatenator:
                 # Lazy import to avoid circular imports
                 from lobster.agents.data_expert.assistant import DataExpertAssistant
 
-                assistant = DataExpertAssistant()
+                assistant = DataExpertAssistant(data_manager=self.service.data_manager)
 
                 if gse_id:
                     metadata_for_detection = (
@@ -490,7 +535,10 @@ class SampleConcatenator:
                     logger.warning(
                         f"Using heuristic for {gsm_id}: {n_obs} cells, {n_samples} samples -> {adapter_name}"
                     )
+            except InferenceRefused:
+                raise
             except Exception as e:
+                reraise_inference_refusal(e)
                 logger.warning(f"Metadata-based detection failed for {gsm_id}: {e}")
                 n_samples = n_obs if n_obs < 1000 else n_vars
                 adapter_name = (
@@ -507,6 +555,10 @@ class SampleConcatenator:
                     "format_specific": True,
                 }
 
+            # refused before the sample is registered
+            self.service.data_manager.assert_save_target(
+                modality_name, f"{gsm_id.lower()}_sample.h5ad"
+            )
             adata = self.service.data_manager.load_modality(
                 name=modality_name,
                 source=matrix,
@@ -523,12 +575,66 @@ class SampleConcatenator:
 
 Modality: '{modality_name}' ({adata.n_obs} cells x {adata.n_vars} genes)
 Adapter: {adapter_name}
-Saved to: {save_path}
+Saved to: {self.service.data_manager.shown_path(save_path)}
 Ready for single-cell analysis!"""
 
+        except InferenceRefused:
+            raise
         except Exception as e:
+            reraise_inference_refusal(e)
             logger.error(f"Error storing sample {gsm_id}: {e}")
             return f"Error storing sample {gsm_id}: {str(e)}"
+
+    def _inject_required_clinical_metadata(self, adata, metadata) -> None:
+        """Stage optional clinical fields using only a proven complete GSM bijection."""
+        samples = metadata.get("samples")
+        if not isinstance(samples, dict) or not samples:
+            raise SampleIdentityError(
+                "clinical sample metadata must be a nonempty mapping"
+            )
+        if "source_sample_id" not in adata.obs:
+            raise SampleIdentityError(
+                "source_sample_id is missing before clinical injection"
+            )
+        ids = list(adata.obs["source_sample_id"])
+        if (
+            any(type(gsm) is not str for gsm in ids)
+            or len(set(ids)) != len(ids)
+            or set(ids) != set(samples)
+        ):
+            raise SampleIdentityError(
+                "clinical metadata requires the complete exact GSM bijection"
+            )
+        parsed_samples, keys = {}, set()
+        for gsm, sample in samples.items():
+            if not isinstance(sample, dict):
+                raise SampleIdentityError("clinical sample payload must be a mapping")
+            chars = sample.get("characteristics_ch1", [])
+            if not isinstance(chars, list):
+                raise SampleIdentityError("provided characteristics_ch1 must be a list")
+            parsed = {}
+            for characteristic in chars:
+                if not isinstance(characteristic, str) or ":" not in characteristic:
+                    raise SampleIdentityError(
+                        "provided clinical characteristic must be a key: value string"
+                    )
+                key, value = characteristic.split(":", 1)
+                key = key.strip().lower().replace(" ", "_").replace("-", "_")
+                value = value.strip()
+                if not key:
+                    raise SampleIdentityError("clinical characteristic key is empty")
+                if key in {"sample_id", "source_sample_id"}:
+                    continue
+                if key in parsed and parsed[key] != value:
+                    raise SampleIdentityError(
+                        "conflicting duplicate clinical characteristic"
+                    )
+                parsed[key] = value
+            parsed_samples[gsm] = parsed
+            keys.update(parsed)
+        # Existing adapter metrics are not clinical identity and are not overwritten.
+        for key in sorted(keys - set(adata.obs.columns)):
+            adata.obs[key] = [parsed_samples[gsm].get(key, "") for gsm in ids]
 
     def _inject_clinical_metadata(self, adata, geo_id: str) -> None:
         """

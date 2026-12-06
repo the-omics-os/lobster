@@ -16,12 +16,25 @@ if sys.version_info >= (3, 13):
     except RuntimeError:
         pass  # Already set
 
-# Runtime Python version guard — catch unsupported versions early with a clear message
+# Runtime Python version guard — catch unsupported versions early with a clear message.
+# Language is resolved first so this message, and later Typer help, can be translated.
+from lobster.i18n import current_lang, h, resolve_lang, t
+
+resolve_lang(sys.argv)
+
+# Typer help chrome (zh only; English text is left untouched).
+if current_lang() == "zh":
+    from lobster.cli_internal.typer_i18n import localize_typer_help
+
+    localize_typer_help()
+
 if sys.version_info < (3, 12):
     print(
-        f"Error: Lobster AI requires Python 3.12+. "
-        f"Found Python {sys.version_info.major}.{sys.version_info.minor}.\n"
-        f"Fix: uv tool install --python 3.13 lobster-ai",
+        t(
+            "cli.python_version",
+            major=sys.version_info.major,
+            minor=sys.version_info.minor,
+        ),
         file=sys.stderr,
     )
     raise SystemExit(1)
@@ -31,6 +44,10 @@ import warnings
 
 warnings.filterwarnings(
     "ignore", message="Core Pydantic V1 functionality", category=UserWarning
+)
+# sgkit (genomics agent package) imports pkg_resources during agent discovery
+warnings.filterwarnings(
+    "ignore", message="pkg_resources is deprecated as an API", category=UserWarning
 )
 
 import os
@@ -48,7 +65,6 @@ pd.options.future.infer_string = False
 
 os.environ["PYDEVD_WARN_EVALUATION_TIMEOUT"] = "900000"
 import logging
-import warnings
 from typing import Any, Dict, List
 
 # =============================================================================
@@ -76,18 +92,23 @@ import typer
 from rich.console import Console
 from rich.panel import Panel
 
-from lobster.cli_internal.commands import (
-    ConsoleOutputAdapter,
-    config_show,
-)
-from lobster.cli_internal.commands.light.agent_commands import agents_app
+from lobster.cli_internal.commands import ConsoleOutputAdapter, config_show
+from lobster.cli_internal.commands.light.agent_commands import agent_command, agents_app
 from lobster.cli_internal.commands.light.auth_commands import auth_app
 from lobster.cli_internal.commands.light.cloud_commands import cloud_app
 from lobster.cli_internal.commands.light.init_protocol import init_protocol_app
+from lobster.cli_internal.commands.light.lamin_commands import lamin_app
+from lobster.cli_internal.commands.light.manifest_commands import commands_command
+from lobster.cli_internal.commands.light.mcp_commands import mcp_command
+from lobster.cli_internal.commands.light.project_commands import projects_app
+from lobster.cli_internal.commands.light.replay_commands import (
+    JsonUsageCommand,
+    replay_command,
+)
 from lobster.cli_internal.commands.light.scaffold_commands import scaffold_app
+from lobster.cli_internal.commands.light.session_commands import sessions_app
+from lobster.cli_internal.commands.light.skills_commands import skills_app
 from lobster.cli_internal.commands.light.validate_commands import validate_app
-
-# Import component registry (lazy - don't trigger load_components at import time)
 
 # Extraction cache manager loaded lazily to avoid triggering all agent imports at startup
 _ExtractionCacheManager = None
@@ -162,92 +183,14 @@ logger = logging.getLogger(__name__)
 _COMMAND_HISTORY_LOCK = threading.Lock()
 
 
-# ============================================================================
-# Progress Management
-# ============================================================================
+def __getattr__(name: str):
+    # NoOpProgress and CommandClient live in session_infra, which pulls in the
+    # rich/console machinery this module avoids at startup; resolve on first use.
+    if name in ("NoOpProgress", "CommandClient"):
+        from lobster.cli_internal.commands.heavy import session_infra
 
-
-class NoOpProgress:
-    """No-operation progress context manager for verbose/reasoning modes."""
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *a):
-        pass
-
-    def add_task(self, *a, **kw):
-        return None
-
-    def update(self, *a, **kw):
-        pass
-
-    def remove_task(self, *a, **kw):
-        pass
-
-
-class CommandClient:
-    """Minimal client providing only what shared command functions need.
-
-    Skips AgentClient's expensive graph/LLM initialization. Provides
-    data_manager, workspace_path, session_id, and publication_queue —
-    the only attributes accessed by shared commands in cli_internal/commands/.
-
-    When session_id is provided, loads provenance from that session's directory,
-    enabling cross-session pipeline export.
-    """
-
-    def __init__(self, workspace_path: Path, session_id: Optional[str] = None):
-        from lobster.core.data_manager_v2 import DataManagerV2
-
-        self.workspace_path = workspace_path
-        self.session_id = session_id or "command"
-
-        # Compute session_dir if real session_id provided
-        session_dir = None
-        if session_id and session_id != "command":
-            session_dir = workspace_path / ".lobster" / "sessions" / session_id
-
-            # Verify session exists
-            if not session_dir.exists():
-                available = self._list_available_sessions(workspace_path)
-                raise FileNotFoundError(
-                    f"Session '{session_id}' not found.\n"
-                    f"Available sessions: {available}\n"
-                    f"Or list all: lobster command 'workspace list'"
-                )
-
-        self.data_manager = DataManagerV2(
-            workspace_path=workspace_path,
-            session_dir=session_dir,
-        )
-        self.messages: list = []
-        self.graph = None
-        self.token_tracker = None
-        self.provider_override = None
-        self._publication_queue_ref = None
-        self._publication_queue_unavailable = False
-
-    def _list_available_sessions(self, workspace_path: Path) -> str:
-        """List available sessions for error messages."""
-        sessions_dir = workspace_path / ".lobster" / "sessions"
-        if not sessions_dir.exists() or not list(sessions_dir.iterdir()):
-            return "none (create one with: lobster query '...' --session-id <name>)"
-
-        session_ids = sorted([d.name for d in sessions_dir.iterdir() if d.is_dir()])
-        return ", ".join(session_ids[:5]) + (" ..." if len(session_ids) > 5 else "")
-
-    @property
-    def publication_queue(self):
-        if self._publication_queue_unavailable:
-            return None
-        if self._publication_queue_ref is None:
-            pq = getattr(self.data_manager, "publication_queue", None)
-            if pq is None:
-                self._publication_queue_unavailable = True
-                return None
-            self._publication_queue_ref = pq
-        return self._publication_queue_ref
+        return getattr(session_infra, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def check_for_missing_slash_command(user_input: str) -> Optional[str]:
@@ -295,7 +238,7 @@ console = console_manager.console
 
 app = typer.Typer(
     name="lobster",
-    help="🦞 Lobster by Omics-OS - Multi-Agent Bioinformatics Analysis System",
+    help=t("cli.app.help"),
     add_completion=True,
     rich_markup_mode="rich",
 )
@@ -303,7 +246,7 @@ app = typer.Typer(
 # Create a subcommand for configuration management
 config_app = typer.Typer(
     name="config",
-    help="Configuration management for Lobster agents",
+    help=t("cli.config.help"),
     invoke_without_command=True,
 )
 app.add_typer(config_app, name="config")
@@ -317,7 +260,7 @@ def config_callback(
         None,
         "--workspace",
         "-w",
-        help="Workspace directory to use",
+        help=t("cli.config.workspace"),
     ),
 ):
     """Display current configuration including agent composition.
@@ -336,18 +279,27 @@ def config_callback(
         # Create minimal client for config access
         try:
             client = AgentClient(workspace_path=str(workspace_path))
-            output = ConsoleOutputAdapter(console)
+            from lobster.core.catalog.factory import recorded_run_status
 
-            # Use unified config_show implementation from config_commands.py
-            config_show(client, output)
+            with recorded_run_status(client):
+                output = ConsoleOutputAdapter(console)
+                # Use unified config_show implementation from config_commands.py
+                config_show(client, output, from_shell=True)
         except Exception as e:
-            console.print(f"[red]Error displaying configuration: {str(e)}[/red]")
-            console.print("[dim]Run 'lobster init' if not yet configured[/dim]")
+            console.print(f"[red]{t('cli.config.error', detail=str(e))}[/red]")
+            console.print(f"[dim]{t('cli.config.run_init')}[/dim]")
             raise typer.Exit(1)
 
 
 # Register agents subcommand group
 app.add_typer(agents_app, name="agents")
+app.command(name="agent")(agent_command)
+app.command(name="mcp")(mcp_command)
+app.command(name="commands")(commands_command)
+app.add_typer(sessions_app, name="sessions")
+app.add_typer(projects_app, name="projects")
+app.add_typer(projects_app, name="project", hidden=True)
+app.add_typer(skills_app, name="skills")
 
 # Register auth subcommand group (OAuth login/logout for LLM providers)
 app.add_typer(auth_app, name="auth")
@@ -355,25 +307,47 @@ app.add_typer(auth_app, name="auth")
 # Register cloud subcommand group
 app.add_typer(cloud_app, name="cloud")
 
-# Register scaffold subcommand group
+# Register scaffold, validate-plugin and lamin (optional LaminDB catalog) commands
 app.add_typer(scaffold_app, name="scaffold")
-
-# Register validate-plugin command
 app.add_typer(validate_app, name="validate-plugin")
+app.add_typer(lamin_app, name="lamin")
+app.command(
+    name="replay",
+    cls=JsonUsageCommand,
+    help=h(
+        "Re-run an exported notebook and compare its output with the saved file. "
+        "Exit codes: 0 MATCH, 1 MISMATCH, 2 usage error, 3 NOT_COMPARED, "
+        "4 REFUSED, 5 the notebook failed to run, 6 MATCH_CUSTOM_POLICY, "
+        "130 interrupted. "
+        "Compares what the notebook writes against what the session saved, and "
+        "detects changes it can see; it does not prove how the outputs were computed."
+    ),
+)(replay_command)
 
 # Register init protocol commands (hidden — used by npm CLI for wizard handoff)
 app.add_typer(init_protocol_app)
+
+
+def _end_catalog_run() -> None:
+    """End the command's catalog run before Python's exit begins (see
+    ``end_run_before_shutdown``); only a command that used the catalog loaded it."""
+    factory = sys.modules.get("lobster.core.catalog.factory")
+    if factory is not None:
+        factory.end_run_before_shutdown()
 
 
 # App callback to show help when no subcommand is provided
 @app.callback(invoke_without_command=True)
 def default_callback(
     ctx: typer.Context,
+    lang: Optional[str] = typer.Option(
+        None, "--lang", help=h("UI language (en or zh)")
+    ),
     version: bool = typer.Option(
         False,
         "--version",
         "-v",
-        help="Show version and exit",
+        help=t("cli.version.help"),
         is_flag=True,
     ),
 ):
@@ -381,15 +355,19 @@ def default_callback(
     Show friendly help guide when lobster is invoked without subcommands.
     Also checks for updates on every invocation.
     """
+    ctx.call_on_close(_end_catalog_run)
     # Handle --version flag (fast path - no heavy imports)
     if version:
         console.print(f"lobster version {__version__}")
         raise typer.Exit()
 
-    # Check for updates (non-blocking, cached, fails silently if offline)
+    from lobster.cli_internal.response_style import check_env
+
+    check_env()  # a bad LOBSTER_RESPONSE_STYLE: one line, exit 2, no traceback
+    # Check for updates (cached, fails silently if offline); notice on stderr only
     from lobster.config.version_check import maybe_show_update_notification
 
-    maybe_show_update_notification(console)
+    maybe_show_update_notification()
 
     # If no subcommand was invoked, show the default help
     if ctx.invoked_subcommand is None:
@@ -596,13 +574,13 @@ def init_client_with_animation(
     )
 
 
-@app.command()
+@app.command(help=h("Test API connectivity and validate configuration."))
 def config_test(
     output_json: bool = typer.Option(
         False,
         "--json",
         "-j",
-        help="Output results as JSON (machine-readable)",
+        help=h("Output results as JSON (machine-readable)"),
     ),
 ):
     """Test API connectivity and validate configuration."""
@@ -611,7 +589,9 @@ def config_test(
     config_test_impl(output_json=output_json)
 
 
-@app.command()
+@app.command(
+    help=h("Display subscription tier, installed packages, and available agents.")
+)
 def status():
     """Display subscription tier, installed packages, and available agents."""
     from lobster.cli_internal.commands.heavy.display_helpers import _display_status_info
@@ -619,75 +599,91 @@ def status():
     _display_status_info()
 
 
-@app.command(name="metadata")
+@app.command(help=h("Upgrade lobster-ai to the latest published version."))
+def upgrade(
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help=h("Print the upgrade command without running it"),
+    ),
+):
+    """Upgrade lobster-ai to the latest published version."""
+    from lobster.cli_internal.commands.light.upgrade_commands import upgrade_impl
+
+    upgrade_impl(dry_run=dry_run)
+
+
+@app.command(name="metadata", help=h("Display metadata overview and statistics."))
 def metadata_command(
     subcommand: Optional[str] = typer.Argument(
         None,
-        help="Subcommand: overview, publications, samples, workspace, exports, list, clear",
+        help=h(
+            "Subcommand: overview, publications, samples, workspace, exports, list, clear"
+        ),
+    ),
+    target: Optional[str] = typer.Argument(
+        None, help=h("For clear: exports or all"), show_default=False
     ),
     workspace: Optional[Path] = typer.Option(
         None,
         "--workspace",
         "-w",
-        help="Workspace directory. Default: ./.lobster_workspace",
+        help=h("Workspace directory. Default: ./.lobster_workspace"),
     ),
     status_filter: Optional[str] = typer.Option(
         None,
         "--status",
-        help="Status filter for publications subcommand",
+        help=h("Status filter for publications subcommand"),
     ),
 ):
     """
     Display metadata overview and statistics.
 
-    Subcommands:
-      - (none): Smart overview with key stats & next steps
-      - publications: Publication queue status breakdown
-      - samples: Sample statistics & disease coverage
-      - workspace: File inventory across all locations
-      - exports: Export files with usage hints
-      - list: Legacy detailed list
-      - clear: Clear metadata (with exports/all options)
+    Subcommands: overview (default), publications, samples, workspace,
+    exports, list, clear [exports|all] (asks before deleting).
 
     Examples:
       lobster metadata                           # Smart overview
-      lobster metadata publications              # Publication queue status
       lobster metadata publications --status=handoff_ready
-      lobster metadata samples                   # Sample statistics
-      lobster metadata exports                   # Export files
+      lobster metadata clear exports             # Clear export files
     """
     from lobster.cli_internal.commands.heavy.slash_commands import metadata_command_impl
 
     metadata_command_impl(
-        subcommand=subcommand, workspace=workspace, status_filter=status_filter
+        subcommand=subcommand,
+        workspace=workspace,
+        status_filter=status_filter,
+        target=target,
     )
 
 
-@app.command()
+@app.command(help=h("Remove all Lobster AI files from your system."))
 def purge(
     scope: str = typer.Option(
         "all",
         "--scope",
         "-s",
-        help="What to purge: 'global' (~/.lobster, ~/.config/lobster), 'workspace' (current), or 'all'",
+        help=h(
+            "What to purge: 'global' (~/.lobster, ~/.config/lobster), 'workspace' (current), or 'all'"
+        ),
     ),
     workspace: Optional[Path] = typer.Option(
         None,
         "--workspace",
         "-w",
-        help="Workspace directory to purge (default: current workspace)",
+        help=h("Workspace directory to purge (default: current workspace)"),
     ),
     dry_run: bool = typer.Option(
         False,
         "--dry-run",
         "-n",
-        help="Show what would be deleted without actually deleting",
+        help=h("Show what would be deleted without actually deleting"),
     ),
     force: bool = typer.Option(
         False,
         "--force",
         "-f",
-        help="Skip confirmation prompt",
+        help=h("Skip confirmation prompt"),
     ),
 ):
     """
@@ -712,6 +708,8 @@ def purge(
     \b
     SAFETY:
       Only directories verified to contain Lobster AI files will be removed.
+      A workspace is removed only from a folder named .lobster_workspace;
+      a project folder or your home folder is never removed, even with --force.
       Other software named "lobster" will NOT be affected.
 
     \b
@@ -746,156 +744,204 @@ def purge(
         raise typer.Exit(1)
 
 
-@app.command()
+@app.command(help=t("cli.init.help"))
 def init(
+    folder: Optional[Path] = typer.Argument(
+        None,
+        help=h("Folder to set up as a project (default: the current folder)"),
+        show_default=False,
+    ),
     global_config: bool = typer.Option(
         False,
         "--global",
         "-g",
-        help="Save configuration globally (~/.config/lobster/) for all workspaces",
+        help=t("cli.init.global"),
     ),
-    force: bool = typer.Option(
-        False, "--force", "-f", help="Overwrite existing configuration"
-    ),
+    force: bool = typer.Option(False, "--force", "-f", help=t("cli.init.force")),
     non_interactive: bool = typer.Option(
         False,
         "--non-interactive",
-        help="Non-interactive mode for CI/CD (requires API key flags)",
+        help=t("cli.init.non_interactive"),
+    ),
+    use_omics_os: bool = typer.Option(
+        False,
+        "--use-omics-os",
+        help=h(
+            "Use Omics-OS Cloud with OMICS_OS_API_KEY or saved credentials (non-interactive mode)"
+        ),
+    ),
+    omics_os_key: Optional[str] = typer.Option(
+        None,
+        "--omics-os-key",
+        help=h(
+            "Omics-OS Cloud gateway API key (non-interactive mode; saved, not checked)"
+        ),
     ),
     anthropic_key: Optional[str] = typer.Option(
-        None, "--anthropic-key", help="Claude API key (non-interactive mode)"
+        None, "--anthropic-key", help=h("Claude API key (non-interactive mode)")
     ),
     bedrock_access_key: Optional[str] = typer.Option(
         None,
         "--bedrock-access-key",
-        help="AWS Bedrock access key (non-interactive mode)",
+        help=h("AWS Bedrock access key (non-interactive mode)"),
     ),
     bedrock_secret_key: Optional[str] = typer.Option(
         None,
         "--bedrock-secret-key",
-        help="AWS Bedrock secret key (non-interactive mode)",
+        help=h("AWS Bedrock secret key (non-interactive mode)"),
     ),
     use_ollama: bool = typer.Option(
         False,
         "--use-ollama",
-        help="Use Ollama (local LLM) provider (non-interactive mode)",
+        help=t("cli.init.ollama"),
     ),
     ollama_model: Optional[str] = typer.Option(
         None,
         "--ollama-model",
-        help="Ollama model name (default: llama3:8b-instruct, non-interactive mode)",
+        help=t("cli.init.ollama_model"),
     ),
     model: Optional[str] = typer.Option(
         None,
         "--model",
         "-m",
-        help="Default model ID for the selected provider (e.g., claude-sonnet-4-20250514, gpt-4o). Saved to workspace config.",
+        help=t("cli.init.model"),
     ),
     gemini_key: Optional[str] = typer.Option(
-        None, "--gemini-key", help="Google API key (non-interactive mode)"
+        None, "--gemini-key", help=h("Google API key (non-interactive mode)")
     ),
     openai_key: Optional[str] = typer.Option(
-        None, "--openai-key", help="OpenAI API key (non-interactive mode)"
+        None, "--openai-key", help=h("OpenAI API key (non-interactive mode)")
     ),
     openrouter_key: Optional[str] = typer.Option(
-        None, "--openrouter-key", help="OpenRouter API key (non-interactive mode)"
+        None, "--openrouter-key", help=h("OpenRouter API key (non-interactive mode)")
     ),
     nebius_key: Optional[str] = typer.Option(
-        None, "--nebius-key", help="Nebius AI Studio API key (non-interactive mode)"
+        None, "--nebius-key", help=h("Nebius AI Studio API key (non-interactive mode)")
+    ),
+    ollama_cloud_key: Optional[str] = typer.Option(
+        None,
+        "--ollama-cloud-key",
+        help=h("Ollama Cloud API key (non-interactive mode)"),
     ),
     azure_endpoint: Optional[str] = typer.Option(
-        None, "--azure-endpoint", help="Azure AI endpoint URL (non-interactive mode)"
+        None, "--azure-endpoint", help=h("Azure AI endpoint URL (non-interactive mode)")
     ),
     azure_credential: Optional[str] = typer.Option(
         None,
         "--azure-credential",
-        help="Azure AI API credential (non-interactive mode)",
+        help=h("Azure AI API credential (non-interactive mode)"),
     ),
     profile: Optional[str] = typer.Option(
         None,
         "--profile",
-        help="Agent profile (development, production, performance, max). Only for Anthropic/Bedrock providers.",
+        help=h(
+            "Agent profile (development, production, performance, max). Only for Anthropic/Bedrock providers."
+        ),
     ),
     ncbi_key: Optional[str] = typer.Option(
-        None, "--ncbi-key", help="NCBI API key (optional, non-interactive mode)"
+        None, "--ncbi-key", help=h("NCBI API key (optional, non-interactive mode)")
     ),
-    cloud_key: Optional[str] = typer.Option(
-        None,
-        "--cloud-key",
-        help="Lobster Cloud API key (optional, enables premium tier)",
-    ),
-    cloud_endpoint: Optional[str] = typer.Option(
-        None,
-        "--cloud-endpoint",
-        help="Custom cloud endpoint URL (optional)",
-    ),
+    # Accepted and ignored: see init_impl.
+    cloud_key: Optional[str] = typer.Option(None, "--cloud-key", hidden=True),
+    cloud_endpoint: Optional[str] = typer.Option(None, "--cloud-endpoint", hidden=True),
     skip_ssl_test: bool = typer.Option(
         False,
         "--skip-ssl-test",
-        help="Skip SSL connectivity test during init",
+        help=h("Skip SSL connectivity test during init"),
     ),
     ssl_verify: Optional[bool] = typer.Option(
         None,
         "--ssl-verify/--no-ssl-verify",
-        help="Enable/disable SSL verification (non-interactive mode)",
+        help=h("Enable/disable SSL verification (non-interactive mode)"),
     ),
     ssl_cert_path: Optional[str] = typer.Option(
         None,
         "--ssl-cert-path",
-        help="Path to custom CA certificate bundle",
+        help=h("Path to custom CA certificate bundle"),
     ),
     # Agent selection parameters (CLI-01, CLI-02, CONF-07, CONF-08)
     agents: Optional[str] = typer.Option(
         None,
         "--agents",
-        help="Comma-separated list of agents to enable (non-interactive mode)",
+        help=h("Comma-separated list of agents to enable (non-interactive mode)"),
     ),
     preset: Optional[str] = typer.Option(
         None,
         "--preset",
-        help="Agent preset name (scrna-basic, scrna-full, multiomics-full)",
+        help=h("Agent preset name (scrna-basic, scrna-full, multiomics-full)"),
     ),
     auto_agents: bool = typer.Option(
         False,
         "--auto-agents",
-        help="Use LLM to suggest agents based on description (requires --agents-description)",
+        help=h(
+            "Use LLM to suggest agents based on description (requires --agents-description)"
+        ),
     ),
     agents_description: Optional[str] = typer.Option(
         None,
         "--agents-description",
-        help="Workflow description for LLM agent suggestion (with --auto-agents)",
+        help=h("Workflow description for LLM agent suggestion (with --auto-agents)"),
     ),
     skip_docling: bool = typer.Option(
         False,
         "--skip-docling",
-        help="Skip docling installation prompt (non-interactive mode)",
+        help=h("Skip docling installation prompt (non-interactive mode)"),
     ),
     install_docling: bool = typer.Option(
         False,
         "--install-docling",
-        help="Install docling for PDF intelligence (non-interactive mode)",
+        help=h("Install docling for PDF intelligence (non-interactive mode)"),
     ),
     install_vector_search: bool = typer.Option(
         False,
         "--install-vector-search",
-        help="Install Smart Standardization dependencies (backend requires lobster-metadata dev package)",
+        help=h(
+            "Install Smart Standardization dependencies (the lobster-vector package)"
+        ),
     ),
     skip_extras: bool = typer.Option(
         False,
         "--skip-extras",
-        help="Skip optional package installation (provider, TUI, extended-data)",
+        help=h("Skip optional package installation (provider, TUI, extended-data)"),
     ),
     ui_mode: str = typer.Option(
         "auto",
         "--ui",
-        help="UI mode for interactive init: auto (Go TUI if available, else questionary, else classic), go (require Go TUI), classic (Rich prompts only)",
+        help=h(
+            "UI mode for interactive init: auto (Go TUI if available, else questionary, else classic), go (require Go TUI), classic (Rich prompts only)"
+        ),
+    ),
+    project_name: Optional[str] = typer.Option(
+        None,
+        "--name",
+        help=h("Project name (default: the folder name)"),
+    ),
+    provider_flag: Optional[str] = typer.Option(
+        None,
+        "--provider",
+        help=h(
+            "Provider for a project made without a terminal (no key is read or saved)"
+        ),
+    ),
+    lamin: Optional[bool] = typer.Option(
+        None, "--lamin/--no-lamin", help=h("Keep a LaminDB catalog (default: ask; No)")
+    ),
+    typed_questions: Optional[bool] = typer.Option(
+        None,
+        "--typed-questions/--no-typed-questions",
+        help=h(
+            "Ask decisions with forms in the terminal (default: ask; Yes); "
+            "lobster mcp always keeps them"
+        ),
     ),
 ):
     """
     Initialize Lobster AI configuration.
 
-    By default, creates workspace-specific configuration (.env + provider_config.json).
-    Use --global to set user-wide defaults that apply to all workspaces.
+    By default, creates workspace-specific configuration (.env + provider_config.json)
+    and makes the folder a Lobster project. Run it again to change the settings; the
+    project keeps its identity. Use --global to set user-wide defaults that apply to
+    all workspaces.
 
     Interactive mode (default):
       Guides you through provider selection and API key entry with masked input.
@@ -915,6 +961,7 @@ def init(
 
     Examples:
       lobster init                                    # Interactive setup (workspace)
+      lobster init my-study                           # Set up a new project in ./my-study
       lobster init --global                           # Interactive setup (global defaults)
       lobster init --force                            # Reconfigure (overwrite existing)
       lobster init --global --force                   # Reconfigure global defaults
@@ -934,9 +981,6 @@ def init(
       lobster init --non-interactive \\
         --use-ollama --ollama-model=mixtral:8x7b-instruct  # CI/CD: Ollama with custom model
       lobster init --non-interactive \\
-        --anthropic-key=sk-ant-xxx \\
-        --cloud-key=cloud_xxx                        # CI/CD: With cloud access
-      lobster init --non-interactive \\
         --openrouter-key=sk-or-xxx                   # CI/CD: OpenRouter (600+ models)
       lobster init --non-interactive \\
         --nebius-key=xxx                             # CI/CD: Nebius AI Studio (open-weight models)
@@ -944,41 +988,10 @@ def init(
         --azure-endpoint=https://xxx.inference.ai.azure.com/ \\
         --azure-credential=xxx                       # CI/CD: Azure AI
     """
+    options = dict(locals())  # every option above, passed on by name
     from lobster.cli_internal.commands.heavy.init_commands import init_impl
 
-    init_impl(
-        global_config=global_config,
-        force=force,
-        non_interactive=non_interactive,
-        anthropic_key=anthropic_key,
-        bedrock_access_key=bedrock_access_key,
-        bedrock_secret_key=bedrock_secret_key,
-        use_ollama=use_ollama,
-        ollama_model=ollama_model,
-        model=model,
-        gemini_key=gemini_key,
-        openai_key=openai_key,
-        openrouter_key=openrouter_key,
-        nebius_key=nebius_key,
-        azure_endpoint=azure_endpoint,
-        azure_credential=azure_credential,
-        profile=profile,
-        ncbi_key=ncbi_key,
-        cloud_key=cloud_key,
-        cloud_endpoint=cloud_endpoint,
-        skip_ssl_test=skip_ssl_test,
-        ssl_verify=ssl_verify,
-        ssl_cert_path=ssl_cert_path,
-        agents=agents,
-        preset=preset,
-        auto_agents=auto_agents,
-        agents_description=agents_description,
-        skip_docling=skip_docling,
-        install_docling=install_docling,
-        install_vector_search=install_vector_search,
-        skip_extras=skip_extras,
-        ui_mode=ui_mode,
-    )
+    init_impl(**options)
 
 
 def _display_streaming_response(
@@ -1145,8 +1158,9 @@ def _maybe_launch_go_chat_ui(
             from lobster.core.component_registry import get_install_command
 
             print(
-                "\033[33mNote:\033[0m Go TUI not found, using classic mode. "
-                f"Install with: {get_install_command('lobster-ai-tui')}",
+                h(
+                    "\033[33mNote:\033[0m Go TUI not found, using classic mode. Install with: {command}"
+                ).format(command=get_install_command("lobster-ai-tui")),
                 file=sys.stderr,
             )
         return False
@@ -1173,76 +1187,93 @@ def _maybe_launch_go_chat_ui(
         import sys
 
         print(
-            f"\033[33mNote:\033[0m Go TUI failed ({exc}), falling back to classic mode.",
+            h(
+                "\033[33mNote:\033[0m Go TUI failed ({error}), falling back to classic mode."
+            ).format(error=exc),
             file=sys.stderr,
         )
         return False
 
 
-@app.command()
+@app.command(help=h("Start an interactive chat session with the multi-agent system."))
 def chat(
     workspace: Optional[Path] = typer.Option(
         None,
         "--workspace",
         "-w",
-        help="Workspace directory. Can also be set via LOBSTER_WORKSPACE env var. Default: ./.lobster_workspace",
+        help=h(
+            "Workspace directory. Can also be set via LOBSTER_WORKSPACE env var. Default: ./.lobster_workspace"
+        ),
     ),
     session_id: Optional[str] = typer.Option(
         None,
         "--session-id",
         "-s",
-        help="Session ID to continue (use 'latest' for most recent session in workspace)",
+        help=h(
+            "Session ID to continue (use 'latest' for most recent session in workspace)"
+        ),
     ),
     reasoning: bool = typer.Option(
         False,
         "--reasoning",
         is_flag=True,
-        help="Show agent reasoning and thinking process",
+        help=h("Show agent reasoning and thinking process"),
     ),
     verbose: bool = typer.Option(
-        False, "--verbose", "-v", help="Show detailed tool usage and agent activity"
+        False, "--verbose", "-v", help=h("Show detailed tool usage and agent activity")
     ),
     debug: bool = typer.Option(
-        False, "--debug", "-d", help="Enable debug mode with enhanced error reporting"
+        False,
+        "--debug",
+        "-d",
+        help=h("Enable debug mode with enhanced error reporting"),
     ),
     profile_timings: Optional[bool] = typer.Option(
         None,
         "--profile-timings/--no-profile-timings",
-        help="Enable timing diagnostics for data manager operations",
+        help=h("Enable timing diagnostics for data manager operations"),
     ),
     provider: Optional[str] = typer.Option(
         None,
         "--provider",
         "-p",
-        help="LLM provider to use (anthropic, bedrock, ollama, gemini, azure, openai, openrouter, nebius, omics-os). Overrides auto-detection.",
+        help=h(
+            "LLM provider to use (anthropic, bedrock, ollama, gemini, azure, openai, openrouter, nebius, ollama-cloud, omics-os). Overrides auto-detection."
+        ),
     ),
     model: Optional[str] = typer.Option(
         None,
         "--model",
         "-m",
-        help="Model to use (e.g., claude-4-sonnet, llama3:70b-instruct, mixtral:8x7b). Overrides configuration.",
+        help=h(
+            "Model to use (e.g., claude-sonnet-5-5, gpt-6.2-sol, glm-5.3). Overrides configuration."
+        ),
     ),
     no_intro: bool = typer.Option(
         False,
         "--no-intro",
         is_flag=True,
-        help="Disable the Go TUI inline intro animation (useful for automation and PTY capture).",
+        help=h(
+            "Disable the Go TUI inline intro animation (useful for automation and PTY capture)."
+        ),
     ),
     stream: bool = typer.Option(
         True,
         "--stream/--no-stream",
-        help="Enable real-time text streaming (default: on)",
+        help=h("Enable real-time text streaming (default: on)"),
     ),
     ui_mode: str = typer.Option(
         "auto",
         "--ui",
-        help="UI mode: auto (Go TUI, then classic), go (Go TUI), classic (Rich terminal)",
+        help=h(
+            "UI mode: auto (Go TUI, then classic), go (Go TUI), classic (Rich terminal)"
+        ),
     ),
     classic: bool = typer.Option(
         False,
         "--classic",
         is_flag=True,
-        help="Shorthand for --ui classic (force Rich/Textual UI)",
+        help=h("Shorthand for --ui classic (force Rich/Textual UI)"),
     ),
 ):
     """
@@ -1280,7 +1311,7 @@ def chat(
         import sys
 
         print(
-            "\033[33mNote:\033[0m Using classic terminal (Go TUI unavailable).",
+            h("\033[33mNote:\033[0m Using classic terminal (Go TUI unavailable)."),
             file=sys.stderr,
         )
     from lobster.cli_internal.commands.heavy.chat_commands import chat_impl
@@ -1298,13 +1329,15 @@ def chat(
     )
 
 
-@app.command(name="dashboard")
+@app.command(name="dashboard", help=h("Launch interactive dashboard (Textual UI)."))
 def dashboard_command(
     workspace: Optional[Path] = typer.Option(
         None,
         "--workspace",
         "-w",
-        help="Workspace directory. Can also be set via LOBSTER_WORKSPACE env var. Default: ./.lobster_workspace",
+        help=h(
+            "Workspace directory. Can also be set via LOBSTER_WORKSPACE env var. Default: ./.lobster_workspace"
+        ),
     ),
 ):
     """Launch interactive dashboard (Textual UI)."""
@@ -1316,64 +1349,73 @@ def dashboard_command(
         from lobster.core.component_registry import get_install_command
 
         console.print(
-            "[yellow]TUI mode requires the textual package.[/yellow]\n"
-            f"Install with: [bold]{get_install_command('classic-tui', is_extra=True)}[/bold]"
+            h(
+                "[yellow]TUI mode requires the textual package.[/yellow]\nInstall with: [bold]{command}[/bold]"
+            ).format(command=get_install_command("classic-tui", is_extra=True))
         )
         raise typer.Exit(1)
     except Exception as e:
-        console.print(f"[red]Failed to launch dashboard: {str(e)}[/red]")
+        console.print(
+            h("[red]Failed to launch dashboard: {error}[/red]").format(error=str(e))
+        )
         raise typer.Exit(1)
 
 
-@app.command()
+@app.command(
+    help=h(
+        "Send a single query, or run a local slash command when QUESTION starts with '/'."
+    )
+)
 def query(
     question: str,
     workspace: Optional[Path] = typer.Option(
         None,
         "--workspace",
         "-w",
-        help="Workspace directory. Defaults to ./.lobster_workspace or LOBSTER_WORKSPACE.",
+        help=h(
+            "Workspace directory. Defaults to ./.lobster_workspace or LOBSTER_WORKSPACE."
+        ),
     ),
     session_id: Optional[str] = typer.Option(
         None,
         "--session-id",
         "-s",
-        help="Continue a saved session. Use 'latest' for the most recent one.",
+        help=h("Continue a saved session. Use 'latest' for the most recent one."),
     ),
     reasoning: bool = typer.Option(
-        False, "--reasoning", is_flag=True, help="Show agent reasoning."
+        False, "--reasoning", is_flag=True, help=h("Show agent reasoning.")
     ),
     verbose: bool = typer.Option(
-        False, "--verbose", "-v", help="Show agent and tool trace details."
+        False, "--verbose", "-v", help=h("Show agent and tool trace details.")
     ),
-    debug: bool = typer.Option(False, "--debug", "-d", help="Enable debug logging."),
+    debug: bool = typer.Option(False, "--debug", "-d", help=h("Enable debug logging.")),
     output: Optional[Path] = typer.Option(
-        None, "--output", "-o", help="Write the final answer to a file."
+        None, "--output", "-o", help=h("Write the final answer to a file.")
     ),
     profile_timings: Optional[bool] = typer.Option(
         None,
         "--profile-timings/--no-profile-timings",
-        help="Show data-manager timing diagnostics.",
+        help=h("Show data-manager timing diagnostics."),
     ),
     provider: Optional[str] = typer.Option(
         None,
         "--provider",
         "-p",
-        help="Provider override. Uses the configured provider when omitted.",
+        help=h("Provider override. Uses the configured provider when omitted."),
     ),
     model: Optional[str] = typer.Option(
         None,
         "--model",
         "-m",
-        help="Model override. Uses the configured model when omitted.",
+        help=h("Model override. Uses the configured model when omitted."),
     ),
     stream: bool = typer.Option(
         False,
         "--stream/--no-stream",
-        help="Stream text as it arrives. Disabled automatically in trace mode.",
+        help=h("Stream text as it arrives. Disabled automatically in trace mode."),
     ),
     json_output: bool = typer.Option(
-        False, "--json", "-j", is_flag=True, help="Emit JSON only on stdout."
+        False, "--json", "-j", is_flag=True, help=h("Emit JSON only on stdout.")
     ),
 ):
     """Send a single query, or run a local slash command when QUESTION starts with '/'."""
@@ -1439,29 +1481,33 @@ def _dispatch_command(cmd_str: str, client, output):
     return _impl(cmd_str, client, output)
 
 
-@app.command(name="command")
+@app.command(
+    name="command", help=h("Execute workspace commands without an LLM session.")
+)
 def command_cmd(
     cmd: str = typer.Argument(
-        help='Command to execute, e.g. "data", "workspace list", "files"'
+        help=h('Command to execute, e.g. "data", "workspace list", "files"')
     ),
     workspace: Optional[Path] = typer.Option(
         None,
         "--workspace",
         "-w",
-        help="Workspace directory. Default: ./.lobster_workspace",
+        help=h("Workspace directory. Default: ./.lobster_workspace"),
     ),
     session_id: Optional[str] = typer.Option(
         None,
         "--session-id",
         "-s",
-        help="Session ID to load. Use 'latest' for most recent. Defaults to last session if not specified.",
+        help=h(
+            "Session ID to load. Use 'latest' for most recent. Defaults to last session if not specified."
+        ),
     ),
     json_output: bool = typer.Option(
         False,
         "--json",
         "-j",
         is_flag=True,
-        help="Output as JSON for programmatic consumption",
+        help=h("Output as JSON for programmatic consumption"),
     ),
 ):
     """
@@ -1488,7 +1534,7 @@ def command_cmd(
       metadata                 Smart metadata overview
       queue                    Show queue status
       plots                    List all generated plots
-      pipeline export          Export reproducible notebook
+      pipeline export          Export a notebook of the recorded steps
       pipeline list            List available pipelines
       save                     Save current state
       export                   Export workspace to ZIP
@@ -1507,14 +1553,17 @@ def command_cmd(
     )
 
 
-@app.command(name="vector-search")
+@app.command(
+    name="vector-search",
+    help=h("Search all ontology collections via semantic vector similarity."),
+)
 def vector_search_cmd(
-    query_text: str = typer.Argument(..., help="Biomedical term to search"),
+    query_text: str = typer.Argument(..., help=h("Biomedical term to search")),
     top_k: Optional[int] = typer.Option(
-        None, "--top-k", "-k", help="Results per collection (default: 5)"
+        None, "--top-k", "-k", help=h("Results per collection (default: 5)")
     ),
     pretty: bool = typer.Option(
-        True, "--pretty/--compact", help="Pretty-print or compact JSON"
+        True, "--pretty/--compact", help=h("Pretty-print or compact JSON")
     ),
 ):
     """
@@ -1523,8 +1572,7 @@ def vector_search_cmd(
     Queries MONDO (diseases), UBERON (tissues), and Cell Ontology (cell types)
     and returns top N results per collection in JSON.
 
-    Requires vector dependencies and currently a lobster-metadata development install
-    for backend modules.
+    Requires the vector-search extra, which installs the lobster-vector package.
 
     \b
     Examples:
@@ -1539,21 +1587,28 @@ def vector_search_cmd(
     vector_search_cmd_impl(query_text=query_text, top_k=top_k, pretty=pretty)
 
 
-@app.command()
+@app.command(help=h("Start the agent system as an API server (for React UI)."))
 def serve(
     port: int = typer.Option(8000, "--port", "-p"),
-    host: str = typer.Option("0.0.0.0", "--host"),
+    host: str = typer.Option(
+        "127.0.0.1",
+        "--host",
+        help=h("Bind address. Anything other than localhost requires a token."),
+    ),
+    token: Optional[str] = typer.Option(
+        None,
+        "--token",
+        envvar="LOBSTER_SERVE_TOKEN",
+        help=h("Bearer token. Prefer LOBSTER_SERVE_TOKEN: --token shows in ps."),
+    ),
 ):
-    """
-    Start the agent system as an API server (for React UI).
-    """
     from lobster.cli_internal.commands.heavy.slash_commands import serve_impl
 
-    serve_impl(port=port, host=host)
+    serve_impl(port=port, host=host, token=token)
 
 
 # Config subcommands
-@config_app.command(name="list-models")
+@config_app.command(name="list-models", help=h("List all available model presets."))
 def list_models():
     """List all available model presets."""
     from lobster.cli_internal.commands.light.config_commands import list_models_impl
@@ -1561,7 +1616,9 @@ def list_models():
     list_models_impl()
 
 
-@config_app.command(name="list-profiles")
+@config_app.command(
+    name="list-profiles", help=h("List all available testing profiles.")
+)
 def list_profiles():
     """List all available testing profiles."""
     from lobster.cli_internal.commands.light.config_commands import list_profiles_impl
@@ -1569,13 +1626,15 @@ def list_profiles():
     list_profiles_impl()
 
 
-@config_app.command(name="show")
+@config_app.command(
+    name="show", help=h("Display current configuration including agent composition.")
+)
 def config_show_subcommand(
     workspace: Optional[str] = typer.Option(
         None,
         "--workspace",
         "-w",
-        help="Workspace directory to use",
+        help=t("cli.config.workspace"),
     ),
 ):
     """Display current configuration including agent composition."""
@@ -1584,22 +1643,31 @@ def config_show_subcommand(
     workspace_path = resolve_workspace(workspace, create=False)
     try:
         client = AgentClient(workspace_path=str(workspace_path))
-        output = ConsoleOutputAdapter(console)
-        config_show(client, output)
+        from lobster.core.catalog.factory import recorded_run_status
+
+        with recorded_run_status(client):
+            config_show(client, ConsoleOutputAdapter(console), from_shell=True)
     except Exception as e:
-        console.print(f"[red]Error displaying configuration: {str(e)}[/red]")
+        console.print(
+            h("[red]Error displaying configuration: {error}[/red]").format(error=str(e))
+        )
         raise typer.Exit(1)
 
 
-@config_app.command(name="show-config")
+@config_app.command(
+    name="show-config",
+    help=h(
+        "Show current runtime configuration from ConfigResolver and ProviderRegistry."
+    ),
+)
 def show_config(
     workspace: Optional[Path] = typer.Option(
-        None, "--workspace", "-w", help="Workspace path (default: current directory)"
+        None, "--workspace", "-w", help=h("Workspace path (default: current directory)")
     ),
     show_all: bool = typer.Option(
         False,
         "--show-all",
-        help="Show all configured agents regardless of license tier",
+        help=h("Show all configured agents regardless of license tier"),
     ),
 ):
     """Show current runtime configuration from ConfigResolver and ProviderRegistry."""
@@ -1608,16 +1676,18 @@ def show_config(
     show_config_impl(workspace=workspace, show_all=show_all)
 
 
-@config_app.command(name="test")
+@config_app.command(
+    name="test", help=h("Test LLM provider connectivity and configuration.")
+)
 def test(
     profile: Optional[str] = typer.Option(
         None,
         "--profile",
         "-p",
-        help="Profile to test (optional, auto-detects if not provided)",
+        help=h("Profile to test (optional, auto-detects if not provided)"),
     ),
     agent: Optional[str] = typer.Option(
-        None, "--agent", "-a", help="Specific agent to test"
+        None, "--agent", "-a", help=h("Specific agent to test")
     ),
 ):
     """Test LLM provider connectivity and configuration.
@@ -1630,7 +1700,9 @@ def test(
     test_impl(profile=profile, agent=agent)
 
 
-@config_app.command(name="create-custom")
+@config_app.command(
+    name="create-custom", help=h("Interactive creation of custom configuration.")
+)
 def create_custom():
     """Interactive creation of custom configuration."""
     from lobster.cli_internal.commands.light.config_commands import create_custom_impl
@@ -1638,13 +1710,13 @@ def create_custom():
     create_custom_impl()
 
 
-@config_app.command(name="models")
+@config_app.command(name="models", help=h("Interactive per-agent model configuration."))
 def config_models(
     workspace: Optional[str] = typer.Option(
         None,
         "--workspace",
         "-w",
-        help="Workspace path (default: current directory)",
+        help=h("Workspace path (default: current directory)"),
     ),
 ):
     """Interactive per-agent model configuration."""
@@ -1653,7 +1725,41 @@ def config_models(
     config_models_impl(workspace=workspace)
 
 
-@config_app.command(name="generate-env")
+@config_app.command(
+    name="typed-questions",
+    help=h(
+        "Show or set whether Lobster asks for decisions with forms in the "
+        "terminal; lobster mcp always keeps them."
+    ),
+)
+def config_typed_questions(
+    value: Optional[str] = typer.Argument(
+        None, help=h("on or off; leave it out to show the setting")
+    ),
+    global_config: bool = typer.Option(
+        False,
+        "--global",
+        "-g",
+        help=h("Set it for every workspace without its own setting"),
+    ),
+    workspace: Optional[str] = typer.Option(
+        None,
+        "--workspace",
+        "-w",
+        help=h("Workspace path (default: current directory)"),
+    ),
+):
+    """Show or set whether Lobster asks for decisions with forms in the terminal."""
+    from lobster.cli_internal.commands.light.config_commands import (
+        config_typed_questions_impl,
+    )
+
+    config_typed_questions_impl(value, global_config=global_config, workspace=workspace)
+
+
+@config_app.command(
+    name="generate-env", help=h("Generate .env template with all available options.")
+)
 def generate_env():
     """Generate .env template with all available options."""
     from lobster.cli_internal.commands.light.config_commands import generate_env_impl

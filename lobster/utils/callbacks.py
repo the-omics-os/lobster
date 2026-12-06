@@ -3,11 +3,14 @@ Modern Terminal Callback Handler for Multi-Agent System.
 Provides clean, informative display of agent reasoning and execution flow.
 """
 
+import logging
+import re
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Union
 
 from langchain_core.agents import AgentAction, AgentFinish
 from langchain_core.callbacks import BaseCallbackHandler
@@ -22,7 +25,15 @@ from rich.table import Table
 from rich.tree import Tree
 
 from lobster.config.agent_registry import get_all_agent_names
+from lobster.i18n import h
 from lobster.utils.error_handlers import ErrorGuidance, get_error_registry
+
+logger = logging.getLogger(__name__)
+
+# A Bedrock model id: an optional inference-profile region, then a vendor and a dot.
+_BEDROCK_ID = re.compile(
+    r"(?:(?:us|eu|apac|global)\.)?(?:anthropic|amazon|meta|mistral|cohere|ai21|deepseek|qwen|openai)\."
+)
 
 
 class EventType(Enum):
@@ -56,6 +67,9 @@ class TerminalCallbackHandler(BaseCallbackHandler):
     Modern Callback handler with Rich terminal display.
     Shows agent reasoning, tool usage, and execution flow in a clean format.
     """
+
+    # The client that runs this callback sets it: its provider, read per call.
+    provider_in_use: Optional[Callable[[], Optional[str]]] = None
 
     def __init__(
         self,
@@ -164,7 +178,7 @@ class TerminalCallbackHandler(BaseCallbackHandler):
         if event.type == EventType.AGENT_START:
             if self.use_panels:
                 panel = Panel(
-                    "[cyan]Starting analysis...[/cyan]",
+                    h("[cyan]Starting analysis...[/cyan]"),
                     title=f"🤖 {agent_display}",
                     border_style="cyan",
                     box=box.ROUNDED,
@@ -190,7 +204,9 @@ class TerminalCallbackHandler(BaseCallbackHandler):
             if event.duration:
                 duration_str = f" [{self._format_duration(event.duration)}]"
             self.console.print(
-                f"[green]   ✓ {agent_display} complete{duration_str}[/green]"
+                h("[green]   ✓ {agent} complete{duration}[/green]").format(
+                    agent=agent_display, duration=duration_str
+                )
             )
             self._mark_displayed(EventType.AGENT_COMPLETE)
 
@@ -198,12 +214,16 @@ class TerminalCallbackHandler(BaseCallbackHandler):
             from_agent = event.metadata.get("from", "Unknown")
             to_agent = event.metadata.get("to", "Unknown")
             self.console.print(
-                f"[cyan]🔄 Handoff: {self._format_agent_name(from_agent)} "
-                f"→ {self._format_agent_name(to_agent)}[/cyan]"
+                h("[cyan]🔄 Handoff: {src} → {dst}[/cyan]").format(
+                    src=self._format_agent_name(from_agent),
+                    dst=self._format_agent_name(to_agent),
+                )
             )
             if event.content:
                 self.console.print(
-                    f"[dim]   Task: {self._truncate_content(event.content)}[/dim]"
+                    h("[dim]   Task: {task}[/dim]").format(
+                        task=self._truncate_content(event.content)
+                    )
                 )
             self._mark_displayed(EventType.HANDOFF)
 
@@ -220,21 +240,27 @@ class TerminalCallbackHandler(BaseCallbackHandler):
             self._mark_displayed(EventType.TOOL_START)
             if self.verbose and event.content:
                 self.console.print(
-                    f"[dim]      Input: {self._truncate_content(event.content)}[/dim]"
+                    h("[dim]      Input: {content}[/dim]").format(
+                        content=self._truncate_content(event.content)
+                    )
                 )
 
         elif event.type == EventType.TOOL_COMPLETE:
             # Silent completion - only show start
             if self.verbose and event.content:
                 self.console.print(
-                    f"[dim]      Result: {self._truncate_content(event.content)}[/dim]"
+                    h("[dim]      Result: {content}[/dim]").format(
+                        content=self._truncate_content(event.content)
+                    )
                 )
                 self._mark_displayed(EventType.TOOL_COMPLETE)
 
         elif event.type == EventType.TOOL_ERROR:
             if self.verbose:
                 self.console.print(
-                    f"[red]      ✗ {tool_name} failed: {event.content}[/red]"
+                    h("[red]      ✗ {tool} failed: {error}[/red]").format(
+                        tool=tool_name, error=event.content
+                    )
                 )
                 self._mark_displayed(EventType.TOOL_ERROR)
 
@@ -288,9 +314,15 @@ class TerminalCallbackHandler(BaseCallbackHandler):
         self, error: Union[Exception, KeyboardInterrupt], **kwargs
     ) -> None:
         """Called when an LLM errors - now with modular error handling."""
-        # Get error guidance from registry
-        registry = get_error_registry()
-        guidance = registry.handle_error(error)
+        if isinstance(error, SystemExit):
+            return  # the process is exiting (a SIGTERM), not an agent error
+        provider = None
+        if self.provider_in_use is not None:
+            try:
+                provider = self.provider_in_use()
+            except Exception:  # advice only; never mask the original error
+                provider = None
+        guidance = get_error_registry().handle_error(error, provider=provider)
 
         # Format and display based on guidance
         self._display_error_guidance(guidance)
@@ -634,11 +666,11 @@ class TerminalCallbackHandler(BaseCallbackHandler):
             return
 
         # Create summary table
-        table = Table(title="Execution Summary", box=box.ROUNDED)
-        table.add_column("Agent", style="cyan")
-        table.add_column("Actions", style="yellow")
-        table.add_column("Tools Used", style="magenta")
-        table.add_column("Total Time", style="green")
+        table = Table(title=h("Execution Summary"), box=box.ROUNDED)
+        table.add_column(h("Agent"), style="cyan")
+        table.add_column(h("Actions"), style="yellow")
+        table.add_column(h("Tools Used"), style="magenta")
+        table.add_column(h("Total Time"), style="green")
 
         # Aggregate data
         agent_stats = {}
@@ -741,7 +773,9 @@ class SimpleTerminalCallback(TerminalCallbackHandler):
         event = AgentEvent(type=EventType.AGENT_START, agent_name=agent_name)
         self.events.append(event)
         formatted = self._format_agent_name(agent_name)
-        self.console.print(f"\n[cyan]🤖 {formatted} is thinking...[/cyan]")
+        self.console.print(
+            h("\n[cyan]🤖 {agent} is thinking...[/cyan]").format(agent=formatted)
+        )
 
     def on_agent_reasoning(self, reasoning: str):
         """Display agent reasoning."""
@@ -774,7 +808,21 @@ class TokenInvocation:
     input_tokens: int = 0
     output_tokens: int = 0
     total_tokens: int = 0
-    cost_usd: float = 0.0
+    #: ``None`` means the model had no pricing entry, distinct from a zero-valued cost.
+    cost_usd: Optional[float] = 0.0
+    # Additive nominal evidence. Legacy input_tokens/cost_usd are NOT repriced.
+    logical_input_tokens: Optional[int] = None
+    logical_output_tokens: Optional[int] = None
+    run_id: Optional[str] = None
+    cache_read_tokens: Optional[int] = None
+    cache_write_tokens: Optional[int] = None
+    reasoning_tokens: Optional[int] = None
+    input_token_basis: Optional[str] = None
+    usage_source: Optional[str] = None
+    usage_complete: bool = False
+    provider: Optional[str] = None
+    provider_source: Optional[str] = None
+    requested_model: Optional[str] = None
 
 
 class TokenTrackingCallback(BaseCallbackHandler):
@@ -811,6 +859,7 @@ class TokenTrackingCallback(BaseCallbackHandler):
         self,
         session_id: str,
         pricing_config: Optional[Dict[str, Dict[str, float]]] = None,
+        provider_for_pricing: Optional[Callable[[], Optional[str]]] = None,
     ):
         """
         Initialize token tracking callback.
@@ -818,9 +867,20 @@ class TokenTrackingCallback(BaseCallbackHandler):
         Args:
             session_id: Unique session identifier
             pricing_config: Model pricing configuration (input/output per million tokens)
+            provider_for_pricing: Called at pricing time for the active provider's name.
+                That provider's catalog row for the model wins over ``pricing_config``
+                (which keeps one row per id, the last provider's); no row, an unknown
+                name or a failure falls back to ``pricing_config``.
         """
         self.session_id = session_id
         self.pricing_config = pricing_config or {}
+        self._provider_for_pricing = provider_for_pricing
+        self._provider_rows: Dict[str, Dict[str, Dict[str, float]]] = {}
+
+        # Identify this tracker and its reset generation, so a mark taken before a reset or on
+        # another tracker (a restored session) is recognised by ``cost_since``.
+        self._instance = uuid.uuid4().hex
+        self._epoch = 0
 
         # Aggregated totals
         self.total_input_tokens = 0
@@ -828,11 +888,28 @@ class TokenTrackingCallback(BaseCallbackHandler):
         self.total_tokens = 0
         self.total_cost_usd = 0.0
 
+        # Invocations whose model had no pricing entry. `total_cost_usd` is a sum over the
+        # PRICED invocations only, so this count is what makes the total's completeness
+        # legible: > 0 means the reported cost is a floor, not the actual spend.
+        self.unpriced_invocations = 0
+        self._unpriced_models: set = set()
+
         # Per-agent aggregation
         self.by_agent: Dict[str, Dict[str, Any]] = {}
 
         # Detailed invocation log
         self.invocations: List[TokenInvocation] = []
+        # Only callbacks we actually receive are observable; SDK retries are not.
+        self.missing_usage_invocations = 0
+        self._usage_context: Dict[str, Dict[str, Optional[str]]] = {}
+        self._terminal_usage_runs: set[str] = set()
+        self.duplicate_usage_invocations = 0
+        # Sparse additive evidence: absent on every legacy/no-cache summary.
+        self._cache_cost_evidence: Dict[int, Dict[str, Any]] = {}
+        self._cache_provider_labels: Dict[str, Optional[str]] = {}
+        self._cache_identity_conflicts: set[str] = set()
+        # Cache-cost fallbacks seen per reason: WARNING on the first, DEBUG after.
+        self._cache_fallback_counts: Dict[str, int] = {}
 
         # Track current context (supervisor is always the first agent to run)
         self.current_agent: Optional[str] = "supervisor"
@@ -848,6 +925,26 @@ class TokenTrackingCallback(BaseCallbackHandler):
         # AQUADIF runtime monitoring (set externally by AgentClient if monitoring enabled)
         # IMPORTANT: Only this callback should call the monitor — never Terminal/Streaming handlers
         self.aquadif_monitor = None
+
+        # Routing telemetry. Set externally by AgentClient. Reuses this same
+        # injection point rather than adding a third observation seam; like the AQUADIF
+        # monitor it is observational and fail-open, and only this callback feeds it so
+        # display handlers cannot double-count.
+        self.routing_telemetry = None
+
+        # Delegation returns captured for claim verification. None disables
+        # capture; AgentClient sets it to a list when verification is enabled. Needed
+        # because artifact manifests appear ONLY in handoff returns and never in the
+        # final response, so without this there is nothing to check claims against.
+        self.handoff_returns: Optional[List[str]] = None
+
+        # Bound the buffer so a long session cannot grow it without limit.
+        self.max_handoff_returns: int = 50
+
+        # Every tool's output goes to the reply check (AgentClient sets it). Tools
+        # nest (a handoff runs an expert's tools), so names are kept per run.
+        self.reply_facts = None
+        self._tool_names: Dict[Any, str] = {}
 
     # =================================================================
     # AGENT NAME DETECTION (Core Logic)
@@ -981,6 +1078,7 @@ class TokenTrackingCallback(BaseCallbackHandler):
         run_id = kwargs.get("run_id")
         detected_agent = self._extract_agent_name(serialized, kwargs)
         self._update_current_agent(detected_agent, run_id)
+        self._remember_usage_context(kwargs)
 
     def on_chat_model_start(
         self,
@@ -1027,6 +1125,35 @@ class TokenTrackingCallback(BaseCallbackHandler):
 
         detected_agent = self._extract_agent_name(serialized, kwargs_merged)
         self._update_current_agent(detected_agent, run_id)
+        self._remember_usage_context(kwargs_merged)
+
+    def _remember_usage_context(self, kwargs: Dict[str, Any]) -> None:
+        """Keep supplied identity per run; never infer a seller from a model name."""
+        metadata = kwargs.get("metadata") or {}
+        if not isinstance(metadata, dict):
+            return
+        provider = metadata.get("provider") or metadata.get("ls_provider")
+        model = metadata.get("model_id") or metadata.get("ls_model_name")
+        identity = str(kwargs.get("run_id"))
+        label = metadata.get("ls_provider")
+        self._cache_provider_labels[identity] = (
+            label if isinstance(label, str) else None
+        )
+        if (
+            metadata.get("provider") is not None
+            and label is not None
+            and metadata["provider"] != label
+        ):
+            self._cache_identity_conflicts.add(identity)
+        self._usage_context[identity] = {
+            "provider": provider if isinstance(provider, str) else None,
+            "provider_source": (
+                ("metadata" if metadata.get("provider") else "ls_provider")
+                if isinstance(provider, str)
+                else None
+            ),
+            "requested_model": model if isinstance(model, str) else None,
+        }
 
     def on_tool_start(
         self, serialized: Dict[str, Any], input_str: str, **kwargs
@@ -1043,6 +1170,8 @@ class TokenTrackingCallback(BaseCallbackHandler):
             serialized = {}
         tool_name = serialized.get("name", "unknown_tool")
         self.current_tool = tool_name
+        if self.reply_facts is not None:
+            self._tool_names[kwargs.get("run_id")] = tool_name
 
         # Detect agent handoffs (same pattern as TerminalCallbackHandler)
         if tool_name.startswith("handoff_to_"):
@@ -1062,12 +1191,68 @@ class TokenTrackingCallback(BaseCallbackHandler):
                     tool_name=tool_name,
                     current_agent=self.current_agent or "unknown",
                 )
-            except Exception:
+            except (
+                Exception
+            ):  # nosec B110 # Advisory monitoring must not interrupt tool invocation.
                 pass  # Fail-open: monitor exception never crashes tool invocation
 
+        # Routing telemetry — same injection point, same fail-open contract.
+        # Passes current_agent WITHOUT the "unknown" fallback: the recorder needs to
+        # distinguish "no metadata signal" from a literal agent named unknown, since
+        # that distinction is how it detects a blind tracer.
+        if self.routing_telemetry is not None:
+            try:
+                self.routing_telemetry.record_tool_invocation(
+                    tool_name=tool_name,
+                    current_agent=self.current_agent,
+                    # Run identity. These already exist here — the callback
+                    # maintains `run_to_agent` and `current_run_id` — and were being dropped
+                    # before telemetry. They give nesting (which a bare index cannot express)
+                    # and the join key to `provenance.jsonl`.
+                    run_id=kwargs.get("run_id"),
+                    parent_run_id=kwargs.get("parent_run_id"),
+                )
+            except (
+                Exception
+            ):  # nosec B110 # Advisory telemetry must not interrupt tool invocation.
+                pass  # Fail-open: telemetry exception never crashes tool invocation
+
     def on_tool_end(self, output: str, **kwargs) -> None:
-        """Clear tool context when tool completes."""
+        """Clear tool context when tool completes.
+
+        Also captures delegation returns for claim verification. A handoff return
+        is the only place an artifact manifest appears — it is absent from the final
+        response the user sees — so without capturing it here there is nothing to check
+        the supervisor's claims against.
+        """
+        finished_tool = self.current_tool
         self.current_tool = None
+
+        if self.reply_facts is not None:
+            try:
+                name = self._tool_names.pop(kwargs.get("run_id"), None)
+                text = getattr(output, "content", output)
+                self.reply_facts.add_tool_output(name or finished_tool or "", text)
+            except (
+                Exception
+            ):  # nosec B110 # The reply check must not interrupt tool completion.
+                pass
+
+        if self.handoff_returns is not None and finished_tool:
+            try:
+                if finished_tool.startswith("handoff_to_"):
+                    text = output if isinstance(output, str) else str(output)
+                    if len(self.handoff_returns) < self.max_handoff_returns:
+                        # Only the manifest tail is needed, so keep the slice bounded.
+                        self.handoff_returns.append(text[-4000:])
+            except (
+                Exception
+            ):  # nosec B110 # Optional manifest capture must not interrupt tool completion.
+                pass  # Fail-open: capture never crashes a tool completion
+
+    def on_tool_error(self, error: BaseException, **kwargs) -> None:
+        """A tool that failed reported nothing."""
+        self._tool_names.pop(kwargs.get("run_id"), None)
 
     def on_llm_end(self, response: LLMResult, **kwargs) -> None:
         """
@@ -1078,18 +1263,98 @@ class TokenTrackingCallback(BaseCallbackHandler):
         - AWS Bedrock: llm_output["usage"] or response_metadata
         - Standard LangChain: llm_output["token_usage"]["prompt_tokens"]
         """
+        duplicate = self._observe_terminal_usage(kwargs.get("run_id"))
+        identity = str(kwargs.get("run_id"))
+        cache_provider = self._cache_provider_labels.pop(identity, None)
+        provider_conflict = identity in self._cache_identity_conflicts
+        self._cache_identity_conflicts.discard(identity)
         # Extract token usage from response
         usage = self._extract_token_usage(response)
         if not usage:
-            return  # No token data available, skip silently
+            self.missing_usage_invocations += 1
+            self._usage_context.pop(str(kwargs.get("run_id")), None)
+            return  # Preserve the legacy log and money; expose missing evidence.
+
+        context = self._usage_context.pop(str(kwargs.get("run_id")), {})
+        details = self._extract_usage_details(response, context.get("provider"))
+        if duplicate:
+            details["usage_complete"] = False
 
         # Extract model name
         model = self._extract_model_name(response)
 
-        # Calculate cost
-        cost = self._calculate_cost(
-            model, usage["input_tokens"], usage["output_tokens"]
+        # Keep the exact legacy calculation unless cache evidence supports a
+        # better-founded amount. Unknown cached dimensions retain today's cost.
+        from lobster.pricing.cache_cost import price_cache_usage
+        from lobster.pricing.usage import NormalizedUsage
+
+        metadata, raw, _ = self._usage_observations(response)
+        normalized = NormalizedUsage(
+            details["logical_input_tokens"],
+            details["logical_output_tokens"],
+            details["cache_read_tokens"],
+            details["cache_write_tokens"],
+            details["reasoning_tokens"],
+            details["input_token_basis"],
+            details["usage_complete"],
         )
+        decision = price_cache_usage(
+            normalized,
+            provider=cache_provider,
+            model_id=model,
+            usage_metadata=metadata,
+            raw_usage=raw,
+        )
+        if decision.status != "legacy" and (
+            provider_conflict
+            or (context.get("requested_model") and context["requested_model"] != model)
+        ):
+            from lobster.pricing.cache_cost import CacheCostDecision
+
+            decision = CacheCostDecision(
+                "legacy_fallback", None, "pricing_identity_conflict", None
+            )
+        if decision.status == "catalog":
+            cost = float(decision.cost)
+        else:
+            if (
+                decision.status == "legacy_fallback"
+                and self._price_row(model) is None
+                and not self._is_local_model(model)
+            ):
+                # The single typed cache warning replaces the generic model-value
+                # warning; the legacy unknown-price result remains exactly None.
+                self._unpriced_models.add(model)
+            cost = self._calculate_cost(
+                model, usage["input_tokens"], usage["output_tokens"]
+            )
+        if decision.status != "legacy":
+            evidence = {
+                "cache_cost_status": "unpriced" if cost is None else decision.status
+            }
+            if decision.reason:
+                evidence["cache_cost_reason"] = decision.reason
+            if decision.snapshot:
+                evidence["cache_cost_snapshot"] = decision.snapshot
+            self._cache_cost_evidence[len(self.invocations)] = evidence
+            if decision.status == "legacy_fallback":
+                reason = decision.reason or "unknown"
+                seen = self._cache_fallback_counts.get(reason, 0) + 1
+                self._cache_fallback_counts[reason] = seen
+                # A provider other than Bedrock has no cache price identity, so
+                # every cached turn on it takes this fallback: expected, DEBUG.
+                expected = reason == "pricing_identity_unknown"
+                logger.log(
+                    logging.WARNING if seen == 1 and not expected else logging.DEBUG,
+                    "Cache cost fallback: reason=%s; logical_input_type=%s; "
+                    "cache_read_type=%s; cache_write_type=%s; occurrence=%d "
+                    "(later occurrences with this reason are logged at DEBUG)",
+                    decision.reason,
+                    type(normalized.logical_input).__name__,
+                    type(normalized.cache_read).__name__,
+                    type(normalized.cache_write).__name__,
+                    seen,
+                )
 
         # Create invocation record
         invocation = TokenInvocation(
@@ -1101,6 +1366,9 @@ class TokenTrackingCallback(BaseCallbackHandler):
             output_tokens=usage["output_tokens"],
             total_tokens=usage["total_tokens"],
             cost_usd=cost,
+            run_id=str(kwargs["run_id"]) if kwargs.get("run_id") is not None else None,
+            **details,
+            **context,
         )
         self.invocations.append(invocation)
 
@@ -1108,7 +1376,14 @@ class TokenTrackingCallback(BaseCallbackHandler):
         self.total_input_tokens += usage["input_tokens"]
         self.total_output_tokens += usage["output_tokens"]
         self.total_tokens += usage["total_tokens"]
-        self.total_cost_usd += cost
+        # An unpriced invocation contributes NOTHING to the total and is counted separately,
+        # so `total_cost_usd` stays an honest sum over the invocations it could actually
+        # price, and `cost_complete` reports whether that sum covers the whole session.
+        # Summing a zero placeholder here would make unpriced usage appear free.
+        if cost is None:
+            self.unpriced_invocations += 1
+        else:
+            self.total_cost_usd += cost
 
         # Update per-agent aggregation
         agent_name = self.current_agent or "unknown"
@@ -1118,14 +1393,97 @@ class TokenTrackingCallback(BaseCallbackHandler):
                 "output_tokens": 0,
                 "total_tokens": 0,
                 "cost_usd": 0.0,
+                "unpriced_invocations": 0,
                 "invocation_count": 0,
             }
 
         self.by_agent[agent_name]["input_tokens"] += usage["input_tokens"]
         self.by_agent[agent_name]["output_tokens"] += usage["output_tokens"]
         self.by_agent[agent_name]["total_tokens"] += usage["total_tokens"]
-        self.by_agent[agent_name]["cost_usd"] += cost
+        if cost is None:
+            self.by_agent[agent_name]["unpriced_invocations"] += 1
+        else:
+            self.by_agent[agent_name]["cost_usd"] += cost
         self.by_agent[agent_name]["invocation_count"] += 1
+
+    def on_llm_error(
+        self, error: Union[Exception, KeyboardInterrupt], **kwargs
+    ) -> None:
+        """An observed failure without complete usage is not a free invocation."""
+        self._observe_terminal_usage(kwargs.get("run_id"))
+        self.missing_usage_invocations += 1
+        self._usage_context.pop(str(kwargs.get("run_id")), None)
+        self._cache_provider_labels.pop(str(kwargs.get("run_id")), None)
+        self._cache_identity_conflicts.discard(str(kwargs.get("run_id")))
+
+    def _observe_terminal_usage(self, run_id: Any) -> bool:
+        if run_id is None:
+            return False
+        identity = str(run_id)
+        duplicate = identity in self._terminal_usage_runs
+        if duplicate:
+            self.duplicate_usage_invocations += 1
+        self._terminal_usage_runs.add(identity)
+        return duplicate
+
+    def _usage_observations(self, response: LLMResult):
+        """Extract the existing metadata/native evidence without logging values."""
+        generations = response.generations or []
+        message = (
+            getattr(generations[0][0], "message", None)
+            if generations and generations[0]
+            else None
+        )
+        metadata = getattr(message, "usage_metadata", None)
+        llm_output = response.llm_output or {}
+        message_metadata = getattr(message, "response_metadata", None)
+        raw = None
+        source = "raw_usage"
+        if isinstance(message_metadata, dict):
+            raw = message_metadata.get("usage") or message_metadata.get("token_usage")
+            if raw is not None:
+                source = "message_response_metadata"
+        if raw is None:
+            raw = llm_output.get("usage") or llm_output.get("token_usage")
+        if raw is None:
+            response_metadata = getattr(response, "response_metadata", None)
+            if isinstance(response_metadata, dict):
+                raw = response_metadata.get("usage") or response_metadata.get(
+                    "token_usage"
+                )
+                source = "response_metadata"
+        if isinstance(metadata, dict):
+            source = "langchain_usage_metadata"
+        return metadata, raw, source
+
+    def _extract_usage_details(
+        self, response: LLMResult, provider: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Normalize counts, retaining literal inactive behavior and warnings."""
+        from lobster.pricing.cache_cost import (
+            cache_observations_active,
+            normalize_cache_observations,
+        )
+        from lobster.pricing.usage import normalize_usage
+
+        metadata, raw, source = self._usage_observations(response)
+        if cache_observations_active(metadata, raw):
+            normalized = normalize_cache_observations(metadata, raw, provider)
+        else:
+            normalized = normalize_usage(metadata, raw, provider)
+        generations = response.generations or []
+        return {
+            "logical_input_tokens": normalized.logical_input,
+            "logical_output_tokens": normalized.output_incl_reasoning,
+            "cache_read_tokens": normalized.cache_read,
+            "cache_write_tokens": normalized.cache_write,
+            "reasoning_tokens": normalized.reasoning,
+            "input_token_basis": normalized.basis,
+            "usage_source": source,
+            "usage_complete": normalized.complete
+            and len(generations) <= 1
+            and all(len(group) <= 1 for group in generations),
+        }
 
     def _extract_token_usage(self, response: LLMResult) -> Optional[Dict[str, int]]:
         """
@@ -1241,9 +1599,62 @@ class TokenTrackingCallback(BaseCallbackHandler):
 
         return "unknown"
 
+    #: Model-name fragments that identify a genuinely-free local model. These are excluded
+    #: from ``pricing_config`` on purpose (see ``get_all_models_with_pricing``, which skips
+    #: the ollama provider), so their absence means zero cost rather than "unknown".
+    _LOCAL_MODEL_MARKERS = (
+        "ollama",
+        "llama",
+        "mistral",
+        "phi",
+        "qwen",
+        "gemma",
+        "deepseek-r1",
+    )
+
+    def _is_local_model(self, model: str) -> bool:
+        """Whether an unpriced model is unpriced *because it is free*.
+
+        Local (Ollama) ids are bare (``llama3:8b``, ``qwen2.5-7b``). A vendor-prefixed
+        ``vendor/model`` id is a hosted model (e.g. OpenRouter) and is never assumed
+        free, even when its name contains a local-model marker; only an explicit
+        ``ollama`` id or OpenRouter's ``:free`` suffix counts as free.
+        """
+        lowered = (model or "").lower()
+        if "ollama" in lowered or lowered.endswith(":free"):
+            return True
+        if "/" in lowered:
+            return False
+        return any(marker in lowered for marker in self._LOCAL_MODEL_MARKERS)
+
+    def _price_row(self, model: str) -> Optional[Dict[str, float]]:
+        """The active provider's catalog row for ``model``, else the merged table's.
+
+        shortcut: "active" is the Client's global provider; an agent running on a
+        per-agent provider override is priced by the global one. Nothing sets
+        ``metadata["provider"]`` today; honour it here if that changes.
+        """
+        if self._provider_for_pricing is not None:
+            try:
+                name = self._provider_for_pricing()
+                if isinstance(name, str) and name:
+                    rows = self._provider_rows.get(name)
+                    if rows is None:
+                        from lobster.config.providers.registry import ProviderRegistry
+
+                        rows = ProviderRegistry.get_all_models_with_pricing(name)
+                        if rows:  # an unknown name is asked again, not cached empty
+                            self._provider_rows[name] = rows
+                    row = rows.get(model)
+                    if row is not None:
+                        return row
+            except Exception as exc:  # pricing must never break a call
+                logger.debug("Provider-aware pricing unavailable: %s", exc)
+        return self.pricing_config.get(model)
+
     def _calculate_cost(
         self, model: str, input_tokens: int, output_tokens: int
-    ) -> float:
+    ) -> Optional[float]:
         """
         Calculate cost based on model pricing.
 
@@ -1253,12 +1664,37 @@ class TokenTrackingCallback(BaseCallbackHandler):
             output_tokens: Number of output tokens
 
         Returns:
-            Cost in USD
-        """
-        if model not in self.pricing_config:
-            return 0.0
+            Cost in USD, or ``None`` if the model has no pricing entry.
 
-        pricing = self.pricing_config[model]
+        ``None`` is not a decorative distinction. Returning ``0.0`` for an unpriced model
+        makes "this model is free" and "we do not know what this cost" identical, and the
+        zero then sums silently into ``total_cost_usd``. A genuinely free local model still
+        returns ``0.0`` — see ``_is_local_model``. The two cases are distinguishable, which
+        is the entire point.
+        """
+        pricing = self._price_row(model)
+        if pricing is None:
+            if self._is_local_model(model):
+                return 0.0
+            if model not in self._unpriced_models:
+                self._unpriced_models.add(model)
+                logger.warning(
+                    "No pricing entry for model %r - recording cost as UNKNOWN (None), "
+                    "not $0.00. Session cost totals will be reported as incomplete. "
+                    "Add this model to the provider's ModelInfo catalog to enable cost "
+                    "accounting.%s",
+                    model,
+                    (
+                        " Note that Bedrock requires 'us.'/'global.'-prefixed "
+                        "cross-region inference profile IDs for on-demand invocation, "
+                        "so a config keyed only on bare model IDs will miss real "
+                        "production calls."
+                        if _BEDROCK_ID.match(model)
+                        else ""
+                    ),
+                )
+            return None
+
         input_cost = (input_tokens / 1_000_000) * pricing.get("input_per_million", 0.0)
         output_cost = (output_tokens / 1_000_000) * pricing.get(
             "output_per_million", 0.0
@@ -1278,12 +1714,28 @@ class TokenTrackingCallback(BaseCallbackHandler):
             "total_output_tokens": self.total_output_tokens,
             "total_tokens": self.total_tokens,
             "total_cost_usd": round(self.total_cost_usd, 4),
+            # Completeness of the figure above. `cost_complete=False` means at least one
+            # invocation could not be priced, so `total_cost_usd` is a LOWER BOUND and any
+            # derived metric (cost-per-answer, cost-per-token) must be withheld rather than
+            # computed. Consumers that ignore these keys behave exactly as before.
+            "cost_complete": self._cost_complete(),
+            "unpriced_invocations": self.unpriced_invocations,
+            "unpriced_models": sorted(self._unpriced_models),
+            "missing_usage_invocations": self.missing_usage_invocations,
+            "pending_usage_invocations": len(self._usage_context),
+            "duplicate_usage_invocations": self.duplicate_usage_invocations,
+            "usage_complete": self.missing_usage_invocations == 0
+            and self.duplicate_usage_invocations == 0
+            and not self._usage_context
+            and all(inv.usage_complete for inv in self.invocations),
+            "attempt_coverage": "callback_only",
             "by_agent": {
                 agent: {
                     "input_tokens": stats["input_tokens"],
                     "output_tokens": stats["output_tokens"],
                     "total_tokens": stats["total_tokens"],
                     "cost_usd": round(stats["cost_usd"], 4),
+                    "unpriced_invocations": stats.get("unpriced_invocations", 0),
                     "invocation_count": stats["invocation_count"],
                 }
                 for agent, stats in self.by_agent.items()
@@ -1297,9 +1749,26 @@ class TokenTrackingCallback(BaseCallbackHandler):
                     "input_tokens": inv.input_tokens,
                     "output_tokens": inv.output_tokens,
                     "total_tokens": inv.total_tokens,
-                    "cost_usd": round(inv.cost_usd, 4),
+                    "logical_input_tokens": inv.logical_input_tokens,
+                    "logical_output_tokens": inv.logical_output_tokens,
+                    "run_id": inv.run_id,
+                    "cache_read_tokens": inv.cache_read_tokens,
+                    "cache_write_tokens": inv.cache_write_tokens,
+                    "reasoning_tokens": inv.reasoning_tokens,
+                    "input_token_basis": inv.input_token_basis,
+                    "usage_source": inv.usage_source,
+                    "usage_complete": inv.usage_complete,
+                    "provider": inv.provider,
+                    "provider_source": inv.provider_source,
+                    "requested_model": inv.requested_model,
+                    # Stays None for an unpriced invocation: round(None) would raise, and
+                    # coercing to 0.0 here would reintroduce the bug at the report boundary.
+                    "cost_usd": (
+                        None if inv.cost_usd is None else round(inv.cost_usd, 4)
+                    ),
+                    **self._cache_cost_evidence.get(index, {}),
                 }
-                for inv in self.invocations
+                for index, inv in enumerate(self.invocations)
             ],
         }
 
@@ -1315,21 +1784,75 @@ class TokenTrackingCallback(BaseCallbackHandler):
             latest_cost = self.invocations[-1].cost_usd
 
         return {
-            "latest_cost_usd": round(latest_cost, 4),
+            "latest_cost_usd": None if latest_cost is None else round(latest_cost, 4),
             "session_total_usd": round(self.total_cost_usd, 4),
             "total_tokens": self.total_tokens,
+            "cost_complete": self._cost_complete(),
+            "unpriced_invocations": self.unpriced_invocations,
+            "missing_usage_invocations": self.missing_usage_invocations,
+            "usage_complete": self.missing_usage_invocations == 0,
         }
+
+    def _cost_complete(self) -> bool:
+        """Whether the cost total covers every call: every call priced AND every call
+        reported usage. A call without usage cannot be priced, so it is not free."""
+        return self.unpriced_invocations == 0 and self.missing_usage_invocations == 0
+
+    def mark(self) -> Dict[str, Any]:
+        """Snapshot the session counters; pass it to ``cost_since`` at the end of a run.
+
+        Pure read: cheap, and safe to take again (a continued turn marks again).
+        """
+        return {
+            "instance": self._instance,
+            "epoch": self._epoch,
+            "cost": self.total_cost_usd,
+            "tokens": self.total_tokens,
+            "unpriced": self.unpriced_invocations,
+            "missing_usage": self.missing_usage_invocations,
+        }
+
+    def cost_since(self, mark: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """Cost of everything recorded after ``mark``: the run, not the session.
+
+        ``get_latest_cost()["latest_cost_usd"]`` is the LAST LLM call of the session, which is
+        not a run's cost. Never raises: a mark from another tracker, from before a ``reset()``,
+        or malformed gives zero figures with ``run_cost_complete`` False (the run's cost is unknown).
+        """
+        unknown = {
+            "run_cost_usd": 0.0,
+            "run_total_tokens": 0,
+            "run_cost_complete": False,
+            "run_unpriced_invocations": 0,
+            "run_missing_usage_invocations": 0,
+        }
+        try:
+            if mark["instance"] != self._instance or mark["epoch"] != self._epoch:
+                return unknown
+            unpriced = self.unpriced_invocations - mark["unpriced"]
+            missing = self.missing_usage_invocations - mark["missing_usage"]
+            return {
+                "run_cost_usd": round(self.total_cost_usd - mark["cost"], 4),
+                "run_total_tokens": int(self.total_tokens - mark["tokens"]),
+                "run_cost_complete": unpriced == 0 and missing == 0,
+                "run_unpriced_invocations": unpriced,
+                "run_missing_usage_invocations": missing,
+            }
+        except (KeyError, TypeError):
+            return unknown
 
     def get_minimal_summary(self) -> str:
         """
         Get clean session cost summary for end-of-session display.
 
-        For cloud providers (cost > 0):
-            "Session cost: $0.16"
-        For local models (cost == 0):
-            "Session: 39.5k tokens (local)"
+        For cloud providers (cost is available):
+            "Session cost: <amount>"
+        For local models:
+            "Session: <tokens> tokens (local)"
         """
         if not self.invocations:
+            if self.missing_usage_invocations:
+                return "Session: usage not reported by the provider"
             return ""
 
         def format_tokens(count: int) -> str:
@@ -1340,11 +1863,23 @@ class TokenTrackingCallback(BaseCallbackHandler):
 
         total_str = format_tokens(self.total_tokens)
 
+        # An unpriced session is NOT a local session. Falling through to "(local)" here is
+        # how an unpriced paid session could be reported as local.
+        if self.unpriced_invocations:
+            if self.total_cost_usd > 0:
+                cost_str = f"${self.total_cost_usd:.4f}".rstrip("0").rstrip(".")
+                return (
+                    f"Session cost: >{cost_str} ({total_str} tokens, cost incomplete)"
+                )
+            return f"Session: {total_str} tokens (cost unknown - model not priced)"
+
         if self.total_cost_usd > 0:
             cost_str = f"${self.total_cost_usd:.4f}".rstrip("0").rstrip(".")
             if cost_str == "$0.":
                 cost_str = "$0.00"
             return f"Session cost: {cost_str}"
+        elif self.missing_usage_invocations:
+            return f"Session: {total_str} tokens (usage incomplete)"
         else:
             return f"Session: {total_str} tokens (local)"
 
@@ -1353,10 +1888,7 @@ class TokenTrackingCallback(BaseCallbackHandler):
         Get detailed token usage summary with per-agent breakdown.
 
         Returns tree-style breakdown:
-            "💰 39.5k tokens ($0.16)
-              Supervisor        9.1k
-              Research Agent    6.6k
-              Data Expert      21.1k"
+            "💰 <tokens> tokens (<cost>)"
         """
         if not self.invocations:
             return ""
@@ -1370,6 +1902,9 @@ class TokenTrackingCallback(BaseCallbackHandler):
         cost_str = f"${self.total_cost_usd:.4f}".rstrip("0").rstrip(".")
         if cost_str == "$0.":
             cost_str = "$0.00"
+        # ">" marks the total as a lower bound over the priced invocations only.
+        if self.unpriced_invocations:
+            cost_str = f">{cost_str}, {self.unpriced_invocations} unpriced"
 
         lines = [f"💰 {total_str} tokens ({cost_str})"]
 
@@ -1404,12 +1939,23 @@ class TokenTrackingCallback(BaseCallbackHandler):
 
     def reset(self):
         """Reset all tracking data."""
+        self._epoch += 1
         self.total_input_tokens = 0
         self.total_output_tokens = 0
         self.total_tokens = 0
         self.total_cost_usd = 0.0
+        self._cache_cost_evidence.clear()
+        self._cache_provider_labels.clear()
+        self._cache_identity_conflicts.clear()
+        self._cache_fallback_counts.clear()
+        self.unpriced_invocations = 0
+        self._unpriced_models = set()
         self.by_agent = {}
         self.invocations = []
+        self.missing_usage_invocations = 0
+        self._usage_context = {}
+        self._terminal_usage_runs = set()
+        self.duplicate_usage_invocations = 0
         self.current_agent = "supervisor"  # Supervisor is always first
         self.current_tool = None
         # Reset new tracking state

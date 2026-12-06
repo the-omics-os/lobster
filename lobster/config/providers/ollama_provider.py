@@ -26,6 +26,19 @@ from lobster.config.providers.base_provider import ILLMProvider, ModelInfo
 logger = logging.getLogger(__name__)
 
 
+def _missing_langchain_ollama() -> str:
+    """One short line: the uv tool reinstall command lists every extra and runs long."""
+    from lobster.core.uv_tool_env import is_uv_tool_env
+
+    if is_uv_tool_env():
+        fix = "lobster init (choose Ollama)"
+    else:
+        from lobster.core.component_registry import get_install_command
+
+        fix = get_install_command("ollama", is_extra=True)
+    return f"Local Ollama support (langchain-ollama) is not installed. Run: {fix}"
+
+
 class OllamaProvider(ILLMProvider):
     """
     Provider for local Ollama models.
@@ -93,12 +106,7 @@ class OllamaProvider(ILLMProvider):
         try:
             import langchain_ollama  # noqa: F401
         except ImportError:
-            from lobster.core.component_registry import get_install_command
-
-            cmd = get_install_command("ollama", is_extra=True)
-            raise ImportError(
-                f"langchain-ollama package not installed. Install with: {cmd}"
-            )
+            raise ImportError(_missing_langchain_ollama())
 
     def is_configured(self) -> bool:
         """
@@ -274,7 +282,7 @@ class OllamaProvider(ILLMProvider):
     def create_chat_model(
         self,
         model_id: str,
-        temperature: float = 1.0,
+        temperature: Optional[float] = None,
         max_tokens: int = 4096,
         **kwargs: Any,
     ) -> Any:
@@ -303,12 +311,7 @@ class OllamaProvider(ILLMProvider):
         try:
             from langchain_ollama import ChatOllama
         except ImportError:
-            from lobster.core.component_registry import get_install_command
-
-            cmd = get_install_command("ollama", is_extra=True)
-            raise ImportError(
-                f"langchain-ollama package not installed. " f"Install with: {cmd}"
-            )
+            raise ImportError(_missing_langchain_ollama())
 
         # Build parameters for ChatOllama
         ollama_params = {
@@ -339,7 +342,13 @@ class OllamaProvider(ILLMProvider):
             f"Creating ChatOllama with model '{model_id}', "
             f"num_ctx={num_ctx}, keep_alive={keep_alive}"
         )
-        return ChatOllama(**ollama_params)
+        from lobster.config.providers.request_bounds import (
+            chat_ollama_kwargs,
+            with_request_bounds,
+        )
+
+        llm = ChatOllama(**chat_ollama_kwargs(ollama_params))
+        return with_request_bounds(llm, idle_default=600, per_request_timeout=False)
 
     def preload_model(self, model_id: str, keep_alive: str = "30m") -> None:
         """
@@ -416,7 +425,7 @@ class OllamaProvider(ILLMProvider):
             str: Configuration instructions with quickstart commands
         """
         return (
-            "Ollama (Local) Configuration:\n\n"
+            "Ollama (Local) Configuration:\n\n"  # nosec B608 # Help text, not SQL ("auto-select ... from" wording).
             "1. Install Ollama: https://ollama.ai/download\n"
             "2. Start Ollama: ollama serve\n"
             "3. Pull a model: ollama pull llama3:70b-instruct\n\n"

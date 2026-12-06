@@ -17,7 +17,11 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from lobster.i18n import h
+
 _RICH_TAG_RE = re.compile(r"\[([^\[\]]+)\]")
+# What Rich's markup parser takes for the start of a tag.
+_RICH_TAG_START_RE = re.compile(r"[a-z#/@]")
 _ALERT_STYLES = {"error", "warning", "success", "info"}
 
 
@@ -26,12 +30,21 @@ def _strip_markup(text: str) -> str:
     if not matches:
         return text
 
+    # Backslashes before a tag work as in Rich (rich.markup.escape writes them):
+    # they halve, and an odd count makes the tag literal text.
+    slashes: dict[int, int] = {}
+    for idx, match in enumerate(matches):
+        count = 0
+        while text[match.start() - count - 1 : match.start() - count] == "\\":
+            count += 1
+        if count and _RICH_TAG_START_RE.match(match.group(1)):
+            slashes[idx] = count
     removable: set[int] = set()
     open_stack: list[int] = []
 
     for idx, match in enumerate(matches):
         raw_tag = match.group(1).strip()
-        if not raw_tag:
+        if not raw_tag or slashes.get(idx, 0) % 2:
             continue
 
         if raw_tag == "/":
@@ -59,17 +72,18 @@ def _strip_markup(text: str) -> str:
 
         open_stack.append(idx)
 
-    if not removable:
+    if not removable and not slashes:
         return text
 
     parts: list[str] = []
     cursor = 0
     for idx, match in enumerate(matches):
-        if idx not in removable:
+        count = slashes.get(idx, 0)
+        if not count and idx not in removable:
             continue
         start, end = match.span()
-        parts.append(text[cursor:start])
-        cursor = end
+        parts.append(text[cursor : start - count] + "\\" * (count // 2))
+        cursor = end if idx in removable else start
     parts.append(text[cursor:])
     return "".join(parts)
 
@@ -103,9 +117,13 @@ def kv_block(
     rows: Iterable[tuple[str, Any]],
     *,
     title: Optional[str] = None,
-    key_label: str = "Field",
-    value_label: str = "Value",
+    key_label: Optional[str] = None,
+    value_label: Optional[str] = None,
 ) -> OutputBlock:
+    if key_label is None:
+        key_label = h("Field")
+    if value_label is None:
+        value_label = h("Value")
     return OutputBlock(
         kind="kv",
         data={
@@ -232,6 +250,9 @@ class OutputAdapter(ABC):
     def print_code_block(self, code: str, language: str = "python") -> None:
         self.render_blocks([code_block(code, language=language)])
 
+    def set_lang(self, lang: str) -> None:
+        """Tell an attached UI that the language changed. Default: nothing to do."""
+
 
 class ConsoleOutputAdapter(OutputAdapter):
     """OutputAdapter for Rich Console (CLI mode)."""
@@ -269,8 +290,8 @@ class ConsoleOutputAdapter(OutputAdapter):
                 {
                     "title": data.get("title"),
                     "columns": [
-                        {"name": data.get("key_label", "Field")},
-                        {"name": data.get("value_label", "Value")},
+                        {"name": data.get("key_label", h("Field"))},
+                        {"name": data.get("value_label", h("Value"))},
                     ],
                     "rows": rows,
                 }
@@ -379,7 +400,9 @@ class JsonOutputAdapter(OutputAdapter):
         self.render_blocks(
             [
                 alert_block(
-                    f"Prompt skipped (non-interactive): {_strip_markup(question)} -> {default!r}",
+                    h(
+                        "Prompt skipped (non-interactive): {question} -> {default}"
+                    ).format(question=_strip_markup(question), default=repr(default)),
                     level="warning",
                 )
             ]
@@ -390,7 +413,9 @@ class JsonOutputAdapter(OutputAdapter):
         self.render_blocks(
             [
                 alert_block(
-                    f"Confirmation skipped (non-interactive): {_strip_markup(question)}",
+                    h("Confirmation skipped (non-interactive): {question}").format(
+                        question=_strip_markup(question)
+                    ),
                     level="warning",
                 )
             ]
@@ -441,8 +466,8 @@ class JsonOutputAdapter(OutputAdapter):
                     {
                         "title": block.get("title"),
                         "columns": [
-                            block.get("key_label", "Field"),
-                            block.get("value_label", "Value"),
+                            block.get("key_label", h("Field")),
+                            block.get("value_label", h("Value")),
                         ],
                         "rows": [
                             [_strip_markup(str(cell)) for cell in row]
@@ -471,6 +496,9 @@ class JsonOutputAdapter(OutputAdapter):
         sanitized: Dict[str, Any] = {"kind": data["kind"]}
         for key, value in data.items():
             if key == "kind":
+                continue
+            if data["kind"] == "code" and key == "code":
+                sanitized[key] = value  # file contents and code are not markup
                 continue
             sanitized[key] = self._sanitize_value(value)
         return sanitized
@@ -513,8 +541,8 @@ class DashboardOutputAdapter(OutputAdapter):
             self._render_block(
                 table_block(
                     columns=[
-                        {"name": data.get("key_label", "Field")},
-                        {"name": data.get("value_label", "Value")},
+                        {"name": data.get("key_label", h("Field"))},
+                        {"name": data.get("value_label", h("Value"))},
                     ],
                     rows=data.get("rows", []),
                     title=data.get("title"),
@@ -606,6 +634,9 @@ class DashboardOutputAdapter(OutputAdapter):
         return False
 
 
+_LIST_LINES_PER_MESSAGE = 1000
+
+
 class ProtocolOutputAdapter(OutputAdapter):
     """OutputAdapter that emits protocol messages to the Go TUI."""
 
@@ -623,6 +654,10 @@ class ProtocolOutputAdapter(OutputAdapter):
     def render_blocks(self, blocks: Sequence[OutputBlock]) -> None:
         for block in blocks:
             self._render_block(block)
+
+    def set_lang(self, lang: str) -> None:
+        """Switch the Go TUI language at runtime."""
+        self._send("set_lang", {"lang": lang})
 
     @staticmethod
     def _table_payload_columns(
@@ -658,8 +693,8 @@ class ProtocolOutputAdapter(OutputAdapter):
             if title:
                 self._send("text", {"content": _strip_markup(title) + "\n"})
             columns = [
-                {"name": _strip_markup(data.get("key_label", "Field"))},
-                {"name": _strip_markup(data.get("value_label", "Value"))},
+                {"name": _strip_markup(data.get("key_label", h("Field")))},
+                {"name": _strip_markup(data.get("value_label", h("Value")))},
             ]
             self._send(
                 "table",
@@ -699,8 +734,11 @@ class ProtocolOutputAdapter(OutputAdapter):
             for index, item in enumerate(data.get("items", []), start=1):
                 prefix = f"{index}." if ordered else "-"
                 lines.append(f"{prefix} {_strip_markup(item)}")
-            if lines:
-                self._send("text", {"content": "\n".join(lines) + "\n"})
+            # The Go TUI reads at most 4 MB per message and loses the link past
+            # it; 1,000 lines of even 255 escaped characters stay near 1.5 MB.
+            for start in range(0, len(lines), _LIST_LINES_PER_MESSAGE):
+                part = lines[start : start + _LIST_LINES_PER_MESSAGE]
+                self._send("text", {"content": "\n".join(part) + "\n"})
             return
 
         if block.kind == "code":

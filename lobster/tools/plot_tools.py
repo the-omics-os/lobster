@@ -15,9 +15,9 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Callable, List
+from typing import Annotated, Callable, List
 
-from langchain_core.tools import tool
+from langchain_core.tools import InjectedToolCallId, tool
 
 logger = logging.getLogger(__name__)
 
@@ -48,9 +48,7 @@ def _resolve_safe_path(workspace_path: Path, relative_path: str) -> Path:
 
     workspace_resolved = workspace_path.resolve()
     if resolved != workspace_resolved and workspace_resolved not in resolved.parents:
-        raise ValueError(
-            f"Path '{relative_path}' resolves outside workspace boundary."
-        )
+        raise ValueError(f"Path '{relative_path}' resolves outside workspace boundary.")
     return resolved
 
 
@@ -102,10 +100,18 @@ def _load_data(data_json: str, data_file: str, workspace_path: Path):
         return f"ERROR: Could not read {data_file}: {e}"
 
 
-def _create_figure(plot_type: str, df, x: str, y: str, z: str, color: str, size: str, title: str):
+def _create_figure(
+    plot_type: str, df, x: str, y: str, z: str, color: str, size: str, title: str
+):
     """Dispatch to Plotly Express. Returns Figure or error string."""
     import plotly.express as px
     import plotly.graph_objects as go
+
+    from lobster.figure_templates._style import (
+        DIVERGING,
+        SEQUENTIAL_EXPRESSION,
+        value_scale,
+    )
 
     required = REQUIRED_COLUMNS[plot_type]
     missing = []
@@ -119,6 +125,20 @@ def _create_figure(plot_type: str, df, x: str, y: str, z: str, color: str, size:
     kwargs = {"title": title}
     if color and color in df.columns:
         kwargs["color"] = color
+        if plot_type == "line" or df[color].dtype.kind not in "iufc":
+            # px pins every trace to circle/solid; mapping the same column makes
+            # it cycle the template's symbols and dashes in step with the colours.
+            # px.line draws one line per colour value, numeric ones included.
+            if plot_type == "scatter":
+                kwargs["symbol"] = color
+            elif plot_type == "line":
+                kwargs["line_dash"] = color
+        elif plot_type in ("scatter", "bar"):
+            # Continuous colour on marks: grey start, or diverging when signed
+            scale, limit = value_scale(df[color], unsigned=SEQUENTIAL_EXPRESSION)
+            kwargs["color_continuous_scale"] = scale
+            if limit:
+                kwargs.update(range_color=[-limit, limit], color_continuous_midpoint=0)
 
     try:
         if plot_type == "scatter":
@@ -144,19 +164,121 @@ def _create_figure(plot_type: str, df, x: str, y: str, z: str, color: str, size:
                 if x not in df.columns or y not in df.columns:
                     return f"ERROR: x='{x}' or y='{y}' not found in columns."
                 pivot = df.pivot_table(index=y, columns=x, values=z)
-                fig = go.Figure(data=go.Heatmap(z=pivot.values, x=list(pivot.columns), y=list(pivot.index)))
+                # A signed matrix diverges around 0 over a symmetric range.
+                chosen, limit = value_scale(pivot.to_numpy(dtype=float))
+                scale = dict(colorscale=chosen)
+                if limit:
+                    scale.update(zmid=0, zmin=-limit, zmax=limit)
+                fig = go.Figure(
+                    data=go.Heatmap(
+                        z=pivot.values,
+                        x=list(pivot.columns),
+                        y=list(pivot.index),
+                        **scale,
+                    )
+                )
                 fig.update_layout(title=title)
             else:
                 numeric_cols = df.select_dtypes(include="number").columns.tolist()
                 if len(numeric_cols) < 2:
                     return "ERROR: Correlation heatmap requires at least 2 numeric columns."
-                fig = px.imshow(df[numeric_cols].corr(), title=title)
+                fig = px.imshow(
+                    df[numeric_cols].corr(),
+                    title=title,
+                    color_continuous_scale=DIVERGING,
+                    color_continuous_midpoint=0,
+                    zmin=-1,
+                    zmax=1,
+                )
         else:
             return f"ERROR: Unsupported plot_type: {plot_type}"
     except Exception as e:
         return f"ERROR: Plot creation failed: {e}"
 
     return fig
+
+
+def _describe_commit(results) -> str:
+    """State exactly what the trusted save step published. Never names an unwritten file.
+
+    Uses the central outcome vocabulary: a pending publication is "confirmation pending"
+    (another caller may already have it confirmed), never a definitive absence.
+    """
+    from lobster.core.figures.errors import safe_result_reason
+    from lobster.core.figures.records import STATUS_AVAILABLE, STATUS_PENDING
+    from lobster.core.figures.saver import (
+        HEADER_NONE,
+        HEADER_PENDING,
+        WITHHELD,
+        outcome_state,
+    )
+
+    parts = []
+    for res in results:
+        reason = safe_result_reason(res.reason) or WITHHELD
+        if res.status == STATUS_AVAILABLE:
+            parts.append(f"saved: {res.ref} → {res.path}")
+        elif res.status == STATUS_PENDING:
+            parts.append(f"confirmation pending: {reason}")
+        else:
+            parts.append(f"not saved ({_safe_status(res.status)}): {reason}")
+    state = outcome_state(results)
+    if state == "pending":
+        parts.insert(0, HEADER_PENDING)
+    elif state == "none":
+        parts.insert(0, HEADER_NONE)
+    return " | ".join(parts)
+
+
+def _safe_status(status) -> str:
+    from lobster.core.figures.records import STATUS_FAILED, STATUSES
+
+    return status if status in STATUSES else STATUS_FAILED
+
+
+def _raised_pending(exc: BaseException) -> bool:
+    """True if a raised figure fault carries a pending publication (status only: raised
+    details never authenticate a ref, a path or an available save)."""
+    from lobster.core.figures.errors import FigureError
+    from lobster.core.figures.records import STATUS_PENDING
+
+    details = getattr(exc, "details", None)
+    results = details.get("results") if isinstance(details, dict) else None
+    return (
+        isinstance(exc, FigureError)
+        and isinstance(results, list)
+        and any(
+            isinstance(r, dict) and r.get("status") == STATUS_PENDING for r in results
+        )
+    )
+
+
+def _raised_summary(exc: BaseException) -> str:
+    """The central ``failure_summary`` of a raised fault, with raised ``available`` statuses
+    shown as ``unconfirmed: reason_withheld``: raised details never confirm a save."""
+    from lobster.core.figures.errors import FigureError
+    from lobster.core.figures.records import STATUS_AVAILABLE
+    from lobster.core.figures.saver import WITHHELD, failure_summary
+
+    details = getattr(exc, "details", None)
+    results = details.get("results") if isinstance(details, dict) else None
+    if not (
+        isinstance(exc, FigureError)
+        and isinstance(results, list)
+        and results
+        and all(isinstance(r, dict) for r in results)
+    ):
+        return failure_summary(exc)
+    parts = []
+    for r in results:
+        if r.get("status") == STATUS_AVAILABLE:
+            parts.append(f"unconfirmed: {WITHHELD}")
+        else:  # status + reason only, through the central formatter
+            single = {"status": r.get("status"), "reason": r.get("reason")}
+            parts.append(
+                failure_summary(FigureError("", details={"results": [single]}))
+            )
+    return "; ".join(parts)
 
 
 def create_plot_tools(data_manager, workspace_path: Path) -> List[Callable]:
@@ -183,6 +305,7 @@ def create_plot_tools(data_manager, workspace_path: Path) -> List[Callable]:
         title: str = "Plot",
         x_label: str = "",
         y_label: str = "",
+        tool_call_id: Annotated[str, InjectedToolCallId] = "",
     ) -> str:
         """Create interactive Plotly plot from tabular data. Registers with canvas.
 
@@ -244,10 +367,26 @@ def create_plot_tools(data_manager, workspace_path: Path) -> List[Callable]:
         if not plot_id:
             return f"ERROR: plot registration failed: {stats.get('error', 'unknown')}"
 
-        plot_manager.save_plots_to_workspace()
-
         suffix = f" (sampled to {SAMPLE_THRESHOLD} rows)" if sampled else ""
-        return f"Plot registered: {plot_id} | {title} | {len(df)} rows{suffix}"
+        try:
+            # UTILITY tool without provenance: the execution record says so honestly.
+            results = plot_manager.commit_staged(
+                None,
+                tool_call_id=tool_call_id,
+                staged_ids=[plot_id],
+                tool_name="create_interactive_plot",
+            )
+        except Exception as exc:
+            from lobster.core.figures.saver import HEADER_PENDING
+
+            plot_manager.discard_staged([plot_id])
+            # fixed-vocabulary codes only, never exception text, raised refs or a raised
+            # "available"
+            summary = _raised_summary(exc)
+            if _raised_pending(exc):
+                return f"Plot: {title} | {HEADER_PENDING} | {summary}"
+            return f"Plot not saved: {title} | {summary}"
+        return f"Plot: {title} | {len(df)} rows{suffix} | " + _describe_commit(results)
 
     create_interactive_plot.metadata = {"categories": ["UTILITY"], "provenance": False}
     create_interactive_plot.tags = ["UTILITY"]

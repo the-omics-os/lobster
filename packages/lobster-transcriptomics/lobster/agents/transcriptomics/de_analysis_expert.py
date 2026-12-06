@@ -28,6 +28,7 @@ AGENT_CONFIG = AgentRegistryConfig(
 )
 
 # === Heavy imports below ===
+import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -38,6 +39,11 @@ from langgraph.prebuilt import create_react_agent
 
 from lobster.agents.transcriptomics.prompts import create_de_analysis_expert_prompt
 from lobster.agents.transcriptomics.state import DEAnalysisExpertState
+from lobster.config.inference_context import (
+    BoundModelFactory,
+    InferenceContext,
+    validate_inference_binding,
+)
 from lobster.config.llm_factory import create_llm
 from lobster.config.settings import get_settings
 from lobster.core import (
@@ -47,7 +53,25 @@ from lobster.core import (
     InsufficientCellsError,
     PseudobulkError,
 )
+from lobster.core.export_scope import (
+    WORKSPACE_EXPORT_MESSAGE,
+    InvalidModalityNameError,
+    WorkspaceExportError,
+    assert_inside_workspace,
+    check_modality_name,
+    outside_workspace,
+    plain_name_part,
+)
+from lobster.core.figures.errors import ManagedPathError
+from lobster.core.figures.export_dirs import assert_dirs_allowed
+from lobster.core.figures.export_guard import (
+    MANAGED_EXPORT_MESSAGE,
+    assert_export_allowed,
+    export_refused,
+)
+from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.sparse_utils import safe_toarray
 from lobster.services.analysis.bulk_rnaseq_service import (
     BulkRNASeqError,
     BulkRNASeqService,
@@ -59,6 +83,930 @@ from lobster.services.analysis.pseudobulk_service import PseudobulkService
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+
+# -------------------------
+# PROVENANCE IR BUILDERS
+# -------------------------
+# The formula-based DE tools keep their logic in BulkRNASeqService /
+# DifferentialFormulaService. Each IR below replays the same service calls on a
+# notebook's ``adata`` so an exported notebook reproduces the tool's result.
+
+_BULK_SERVICE_SETUP = (
+    "from lobster.services.analysis.bulk_rnaseq_service import BulkRNASeqService\n"
+    "\n"
+    "bulk_service = BulkRNASeqService(results_dir='bulk_results')\n"
+)
+
+
+def _de_result_name(modality_name: str, group1, group2) -> str:
+    """The DE result modality name: group labels are data values, so each is encoded
+    as part of one plain name (two labels never collide); refused (fixed reason)
+    before any analysis if the name is still not plain, for example too long."""
+    return check_modality_name(
+        f"{modality_name}_de_{plain_name_part(group1)}_vs_{plain_name_part(group2)}"
+    )
+
+
+def _unloaded_result_name(data_manager, name: str) -> str:
+    """``name``, or the next ``name_<n>`` whose saved file is not a loaded input.
+
+    A resumed session may have loaded ``data/<name>.h5ad``: a new result is not
+    written over it (DataManager would refuse the save), it takes a new name.
+    """
+    candidate, n = name, 1
+    while data_manager.recorded_input(f"{candidate}.h5ad") is not None:
+        n += 1
+        candidate = check_modality_name(f"{name}_{n}")
+    return candidate
+
+
+def _is_pseudobulk(adata) -> bool:
+    """True when the modality carries a pseudobulk or formula design (``uns`` only)."""
+    return (
+        "pseudobulk_design" in adata.uns
+        or "is_pseudobulk" in adata.uns
+        or "formula_design" in adata.uns
+    )
+
+
+# obs column names that usually hold a covariate a ~group design leaves out
+_COVARIATE_HINTS = ("batch", "donor", "patient", "subject", "individual", "sex", "lane")
+
+
+def _shrinkage_text(analysis_stats: Dict[str, Any], requested: bool) -> str:
+    """The reply's LFC shrinkage line: what ran, with the reason when it did not."""
+    if analysis_stats.get("lfc_shrinkage_applied"):
+        return "applied"
+    if not requested:
+        return "not requested"
+    return analysis_stats.get("lfc_shrinkage_note") or "not applied"
+
+
+def _unmodelled_covariates_text(obs, groupby) -> str:
+    """Name covariate-like obs columns a simple ~groupby design did not model."""
+    left_out = [
+        col
+        for col in obs.columns
+        if col != groupby
+        and any(hint in str(col).lower() for hint in _COVARIATE_HINTS)
+        and obs[col].nunique() > 1
+    ]
+    if not left_out:
+        return ""
+    return (
+        f"\n\nNot modelled: {', '.join(left_out)}. For a design with it, use "
+        "run_de_with_formula (e.g. ~" + " + ".join([*left_out, groupby]) + ")."
+    )
+
+
+# What to do about each cause of a fold change that is not a number.
+_REFUSAL_ADVICE = {
+    (True, False): (
+        "Remove the genes with missing values, or fill them, before testing; or "
+        "import complete raw counts and use deseq2."
+    ),
+    (False, True): (
+        "Wilcoxon and t-test expect counts or log-scale values. Use deseq2 on raw "
+        "counts, or run on unscaled values."
+    ),
+    (True, True): (
+        "Remove the genes with missing values, and run on counts or log-scale "
+        "values rather than centred or scaled ones; deseq2 on complete raw counts "
+        "avoids both."
+    ),
+}
+
+
+def _no_gene_tested_refusal(adata, adata_de, de_stats, floor: float):
+    """No gene was left to report: there is no DE result. Names the step that
+    dropped them: the expression pre-filter, a missing p-value, or a fold change
+    that is not a number (the only post-filter left on: min_fold_change=1.0),
+    counting a missing value apart from a group mean below -1, and advises for
+    the causes that apply."""
+    if adata_de.n_vars:
+        return None
+    passed = de_stats.get("pre_filter_gene_count") or 0
+    without = de_stats.get("n_genes_without_pvalue", 0)
+    missing = de_stats.get("n_genes_with_missing_value", 0)
+    signed = passed - without - missing
+    no_pvalue = "a t-test gives none for a gene with the same value in every sample"
+    have = "has" if without == 1 else "have"
+    causes = [
+        (count, label, when)
+        for count, label, when in (
+            (missing, "a missing value", "a gene has a missing value"),
+            (
+                signed,
+                "a group mean below -1",
+                "one group's mean is below -1, as with centred or signed values",
+            ),
+        )
+        if count
+    ]
+    counted = ", ".join(f"{count:,} with {label}" for count, label, _ in causes)
+    # for the fold change causes that apply; else the advice for unscaled values
+    advice = _REFUSAL_ADVICE.get(
+        (bool(missing), bool(signed)), _REFUSAL_ADVICE[(False, True)]
+    )
+    if passed and without == passed:
+        cause = (
+            f"{passed:,} passed the expression pre-filter, but none has a "
+            f"p-value: {no_pvalue}. So no result can be reported"
+        )
+    elif without:
+        cause = (
+            f"{passed:,} passed the expression pre-filter, but none can be "
+            f"reported: {without:,} {have} no p-value ({no_pvalue}) and the fold "
+            f"change of the other {passed - without:,} is not a number ({counted})"
+        )
+    elif passed:
+        whens = ", or when ".join(when for _, _, when in causes)
+        cause = (
+            f"{passed:,} passed the expression pre-filter, but none has a fold "
+            f"change that is a number ({counted}): the fold change log2((mean2 + "
+            f"1) / (mean1 + 1)) is not a number when {whens}. So no result can be "
+            "reported"
+        )
+    elif adata.n_vars and np.isnan(safe_toarray(adata.X)).all():
+        advice = (
+            "No value was loaded: check the import, then import complete raw "
+            "counts and use deseq2."
+        )
+        cause = (
+            f"no gene has a value above {floor} in at least 2 samples (every value "
+            "is missing), so the expression pre-filter kept none"
+        )
+    else:
+        cause = (
+            f"no gene has a value above {floor} in at least 2 samples, so the "
+            "expression pre-filter kept none"
+        )
+    genes = "gene" if adata.n_vars == 1 else "genes"
+    return (
+        "**DE refused: no gene was tested.**\n\n"
+        f"Of {adata.n_vars:,} {genes}, {cause}. {advice} No result modality was "
+        "stored."
+    )
+
+
+def _genes_tested_text(adata, de_stats) -> str:
+    """ "N of M (K below the expression threshold, J whose fold change is not a
+    number, L without a p-value)": what a wilcoxon / t-test tested of the input's
+    genes, and why the others were not (the parts that are zero left out)."""
+    tested = de_stats["n_genes_tested"]
+    passed = de_stats.get("pre_filter_gene_count", tested)
+    without = de_stats.get("n_genes_without_pvalue", 0)
+    untested = [
+        f"{count:,} {why}"
+        for count, why in (
+            (adata.n_vars - passed, "below the expression threshold"),
+            (passed - tested - without, "whose fold change is not a number"),
+            (without, "without a p-value"),
+        )
+        if count
+    ]
+    text = f"{tested:,} of {adata.n_vars:,}"
+    return f"{text} ({', '.join(untested)})" if untested else text
+
+
+def _no_variance_text(de_stats) -> str:
+    """A line naming the t-test genes with the same value within each group and a
+    different one between them (they have no p-value), or "" when there is none."""
+    n = de_stats.get("n_zero_within_group_variance", 0)
+    if not n:
+        return ""
+    have, them = ("has", "it") if n == 1 else ("have", "them")
+    return (
+        f"\n- Of the genes tested, {n:,} {have} the same value in every sample of "
+        f"each group (different between the groups): the t-test gives {them} no "
+        f"p-value; check {them} with DESeq2 on counts."
+    )
+
+
+def _tied_text(de_stats) -> str:
+    """A line naming the Wilcoxon genes whose p-value is the normal approximation
+    with many tied values, and how many of them are significant, or "" when
+    there is none."""
+    n = de_stats.get("n_approximate_with_ties", 0)
+    if not n:
+        return ""
+    significant = de_stats.get("n_approximate_with_ties_significant", 0)
+    if n == 1:
+        which = "significant" if significant else "not significant"
+        has, its, value, exact, them = (
+            "has",
+            "its",
+            "p-value is",
+            "p-value",
+            "this gene",
+        )
+    else:
+        which = f"{significant:,} of them significant"
+        has, its, value, exact, them = (
+            "have",
+            "their",
+            "p-values are",
+            "p-values",
+            "these genes",
+        )
+    return (
+        f"\n- Of the genes tested, {n:,} ({which}) {has} many tied values (such as "
+        f"zeros): {its} Wilcoxon {value} the normal approximation, which can be far "
+        f"smaller than the exact {exact}; rerun with the default DESeq2 method "
+        f"(needs raw counts), or check {them}."
+    )
+
+
+def _plain(value: Any) -> Any:
+    """Convert numpy scalars/containers into plain Python for IR literals."""
+    if isinstance(value, dict):
+        return {str(k): _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_plain(v) for v in value]
+    if hasattr(value, "item") and not isinstance(value, (str, bytes)):
+        try:
+            return value.item()
+        except (TypeError, ValueError):
+            return value
+    return value
+
+
+# Column names that identify an independent biological unit. Matched after
+# lower-casing, mapping spaces/dashes to "_" and removing an "_id"/"id"/"_name" suffix.
+_BIOLOGICAL_UNIT_NAMES = (
+    "donor",
+    "patient",
+    "subject",
+    "individual",
+    "participant",
+    "animal",
+    "mouse",
+)
+
+
+def _unit_name_root(column: Any) -> str:
+    name = str(column).strip().lower().replace(" ", "_").replace("-", "_")
+    for suffix in ("_id", "_name", "id"):
+        if name.endswith(suffix) and len(name) > len(suffix):
+            name = name[: -len(suffix)].rstrip("_")
+            break
+    return name
+
+
+def _find_biological_unit_column(metadata: pd.DataFrame, groupby: str) -> Optional[str]:
+    """Return the column naming the biological unit (donor, patient, ...), if any.
+
+    If several candidates exist, the one with the fewest distinct values is used:
+    counting fewer units can only make the replicate check stricter.
+    """
+    candidates = [
+        col
+        for col in metadata.columns
+        if col != groupby and _unit_name_root(col) in _BIOLOGICAL_UNIT_NAMES
+    ]
+    if not candidates:
+        return None
+    return min(candidates, key=lambda col: metadata[col].nunique(dropna=True))
+
+
+def _count_biological_replicates(
+    metadata: pd.DataFrame,
+    groupby: str,
+    min_replicates: int = 3,
+) -> Dict[str, Any]:
+    """Count replicates per group in independent biological units, not rows.
+
+    Rows are samples or sequencing libraries. Several libraries from one donor are
+    technical replicates: counting them as biological replicates inflates n and
+    the confidence of every downstream test (pseudoreplication). When a donor-like
+    column exists, n is the number of distinct units per group.
+    """
+    unit_col = _find_biological_unit_column(metadata, groupby)
+    # a group with no row (an unused category) is not in the data
+    row_counts = {
+        group: n for group, n in metadata[groupby].value_counts().items() if n
+    }
+    if unit_col is not None:
+        unit_counts = (
+            metadata.groupby(groupby, observed=True)[unit_col]
+            .nunique(dropna=True)
+            .to_dict()
+        )
+    else:
+        unit_counts = dict(row_counts)
+
+    validation: Dict[str, Any] = {
+        "valid": True,
+        "group_counts": unit_counts,
+        "row_counts": row_counts,
+        "unit_col": unit_col,
+        "summary": [],
+        "warnings": [],
+        "errors": [],
+    }
+    unit_label = f"donor(s) in column '{unit_col}'" if unit_col else "samples"
+    kind = "biological replicate" if unit_col else "replicate"
+
+    if unit_col is None:
+        validation["warnings"].append(
+            "No biological-unit column (donor/patient/subject/individual/animal) "
+            "found, so replicates are counted as rows. Confirm each row is an "
+            "independent biological unit; technical libraries from one donor are "
+            "not biological replicates."
+        )
+
+    for group, n_units in unit_counts.items():
+        n_rows = int(row_counts.get(group, 0))
+        n_units = int(n_units)
+        if unit_col is not None:
+            validation["summary"].append(
+                f"Group '{group}': {n_rows} libraries/samples -> {n_units} {unit_label}"
+            )
+        if n_units < min_replicates:
+            validation["valid"] = False
+            detail = (
+                f" ({n_rows} libraries/samples -> {n_units} {unit_label}; "
+                "libraries from the same donor are technical, not biological, "
+                "replicates)"
+                if unit_col is not None and n_rows != n_units
+                else ""
+            )
+            if unit_col is not None and n_units == 1:
+                detail += (
+                    "; a single donor cannot support a statistical comparison "
+                    "(pseudoreplication)"
+                )
+            validation["errors"].append(
+                f"Group '{group}' has only {n_units} {kind}{'' if n_units == 1 else 's'}{detail} "
+                f"(minimum {min_replicates} required for stable variance estimation)"
+            )
+            continue
+        if unit_col is not None and n_rows > n_units:
+            validation["warnings"].append(
+                f"Group '{group}': {n_rows} rows come from {n_units} donor(s). Sum "
+                f"technical libraries per donor first (create_pseudobulk_matrix "
+                f"with sample_col='{unit_col}'), otherwise the test treats "
+                "technical replicates as independent."
+            )
+        if n_units < 4:
+            validation["warnings"].append(
+                f"Group '{group}' has {n_units} {kind}{'' if n_units == 1 else 's'}. "
+                f"Statistical power may be limited. 4+ replicates recommended."
+            )
+
+    return validation
+
+
+def _replicate_summary_text(validation: Dict[str, Any]) -> str:
+    """Markdown lines reporting libraries/samples -> donors per group, if known."""
+    if not validation.get("summary"):
+        return ""
+    lines = "".join(f"\n- {line}" for line in validation["summary"])
+    return f"\n\n**Biological replicates (n counted in donors):**{lines}"
+
+
+# A DE table is exported in one of these formats. The notebook cell names the
+# writer itself and never renders the format text, which becomes code there.
+DE_EXPORT_FORMATS = ("csv", "xlsx")
+# The publication names export_de_results gives DE table columns
+_DE_COLUMN_RENAMES = {
+    "log2FoldChange": "log2FoldChange",
+    "logFC": "log2FoldChange",
+    "mean_log2FC": "log2FoldChange",
+    "padj": "padj",
+    "pvalue_adj": "padj",
+    "FDR": "padj",
+    "p_adj": "padj",
+    "pvalue": "pvalue",
+    "baseMean": "baseMean",
+    "base_mean": "baseMean",
+    "AveExpr": "baseMean",
+    "lfcSE": "lfcSE",
+    "stat": "stat",
+}
+
+_WRITE_DE_TABLE = (
+    "results_df.{% if output_format == 'xlsx' %}to_excel{% else %}to_csv{% endif %}"
+    "({{ output_path | string | repr }}, index=True)"
+)
+
+
+def _unknown_format_text(output_format: Any) -> Optional[str]:
+    """The refusal for an export format other than csv or xlsx, else None."""
+    if output_format in DE_EXPORT_FORMATS:
+        return None
+    return f"Unknown output_format {output_format!r}: use 'csv' or 'xlsx'."
+
+
+def _notebook_export_path(workspace, output_path: str) -> str:
+    """Where the exported notebook writes a table the session exported: relative
+    to the workspace, so a replay writes in its own folder and never over the
+    session's file."""
+    path = Path(output_path)
+    try:
+        return path.relative_to(Path(workspace).resolve()).as_posix()
+    except ValueError:  # a listed export root outside the workspace
+        return f"exports/{path.name}"
+
+
+def _invalid_de_results_text(key: str, value: Any, expected: str) -> str:
+    """Why the DE result at ``key`` cannot be read, and what to do."""
+    # Lobster before 1.3.1 stored a wilcoxon or t-test table as to_dict():
+    # each column a {gene: value} mapping, with no "results_df"
+    if (
+        isinstance(value, dict)
+        and value
+        and "results_df" not in value
+        and all(isinstance(column, dict) for column in value.values())
+    ):
+        return (
+            f"DE results at {key!r} were saved by Lobster before 1.3.1; "
+            "run the differential expression again."
+        )
+    return f"Invalid DE results format at {key!r}.{expected}"
+
+
+def _smallest_padj_genes(table: pd.DataFrame, limit: int) -> List[str]:
+    """The ``limit`` genes with the smallest padj, ties by larger |LFC|, then name."""
+    lfc_col = next(
+        (
+            c
+            for c in ["log2FoldChange", "logFC", "mean_log2FC", "log2FC", "lfc"]
+            if c in table.columns
+        ),
+        None,
+    )
+    ranked = pd.DataFrame(
+        {
+            "padj": pd.to_numeric(table["padj"], errors="coerce").to_numpy(),
+            "abs_lfc": (
+                pd.to_numeric(table[lfc_col], errors="coerce").abs().to_numpy()
+                if lfc_col
+                else 0.0
+            ),
+            "gene": table.index.astype(str),
+        }
+    ).sort_values(
+        ["padj", "abs_lfc", "gene"],
+        ascending=[True, False, True],
+        na_position="last",
+        kind="mergesort",
+    )
+    return table.index[ranked.index[:limit]].tolist()
+
+
+def _de_result_keys(adata) -> List[str]:
+    """Include explicit historical choices, but never infer their chronology."""
+    return sorted(
+        key
+        for key, value in adata.uns.items()
+        if (key.startswith("de_results_") or key.startswith("de_iteration_results_"))
+        and isinstance(value, dict)
+    )
+
+
+def _resolve_de_results_key(adata, requested: Optional[str] = None) -> str:
+    """Use recorded identity; legacy data is safe only with one possible result."""
+    key = (
+        requested if requested is not None else adata.uns.get("de_current_results_key")
+    )
+    available = _de_result_keys(adata)
+    if key is not None:
+        # Caller-supplied identity is not limited by automatic discovery prefixes.
+        if key not in adata.uns or (requested is None and key not in available):
+            raise ValueError(
+                f"DE results key {key!r} is unavailable. Choose an explicit "
+                f"de_results_key from {available}."
+            )
+        result = adata.uns[key]
+        if not isinstance(result, dict) or not isinstance(
+            result.get("results_df"), pd.DataFrame
+        ):
+            raise ValueError(
+                _invalid_de_results_text(
+                    key, result, " Expected dict with 'results_df' DataFrame."
+                )
+            )
+        return key
+    if len(available) == 1:
+        return available[0]
+    if not available:
+        raise ValueError(
+            "No DE results found. Run differential expression analysis first."
+        )
+    raise ValueError(
+        "Current DE result identity is unavailable; choose an explicit "
+        f"de_results_key from {available}. Dictionary order is not analysis time."
+    )
+
+
+def _read_de_iterations(adata) -> Dict[str, Any]:
+    """Decode versioned H5AD-safe history, or migrate legacy input on next write."""
+    if "de_iterations_json" in adata.uns:
+        tracker = json.loads(adata.uns["de_iterations_json"])
+        if not isinstance(tracker, dict) or tracker.get("version") != 1:
+            raise ValueError(
+                "Unsupported DE iteration ledger version; history was not changed."
+            )
+    else:
+        tracker = _plain(
+            adata.uns.get(
+                "de_iterations",
+                {
+                    "iterations": [],
+                    "current_iteration": 0,
+                },
+            )
+        )
+    if (
+        not isinstance(tracker, dict)
+        or not isinstance(tracker.get("iterations"), list)
+        or any(not isinstance(i, dict) for i in tracker["iterations"])
+        or not isinstance(tracker.get("current_iteration"), int)
+        or tracker["current_iteration"] < 0
+    ):
+        raise ValueError("Invalid DE iteration ledger; history was not changed.")
+    return tracker
+
+
+def _write_de_iterations(adata, tracker: Dict[str, Any]) -> None:
+    """Persist a JSON scalar, not a heterogeneous list that H5AD cannot write."""
+
+    def json_value(value):
+        value = _plain(value)
+        if isinstance(value, dict):
+            return {k: json_value(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [json_value(v) for v in value]
+        if isinstance(value, float) and not np.isfinite(value):
+            return None
+        return value
+
+    encoded = json.dumps(json_value({**tracker, "version": 1}), allow_nan=False)
+    adata.uns["de_iterations_json"] = encoded
+    adata.uns.pop("de_iterations", None)
+
+
+def _snapshot_ids(adata) -> List[int]:
+    ids = []
+    for key in adata.uns:
+        for prefix in ("de_iteration_results_", "de_results_iteration_"):
+            if key.startswith(prefix) and key[len(prefix) :].isdigit():
+                ids.append(int(key[len(prefix) :]))
+    return ids
+
+
+def _next_de_iteration(adata, tracker: Dict[str, Any]) -> int:
+    """Existing snapshots reserve IDs even when the ledger was lost."""
+    return max([tracker["current_iteration"], *_snapshot_ids(adata)]) + 1
+
+
+def _record_de_iteration(
+    adata, iteration_info: Dict[str, Any], current_iter: int
+) -> None:
+    """Shared runtime/replay snapshot writer: immutable history, durable ledger."""
+    key = iteration_info["results_key"]
+    if key in adata.uns or current_iter in _snapshot_ids(adata):
+        raise ValueError(
+            f"Refusing to overwrite existing DE iteration snapshot {key!r}."
+        )
+    tracker = _read_de_iterations(adata)
+    source = adata.uns[f"de_results_formula_{iteration_info['contrast_name']}"]
+    tracker["iterations"].append(iteration_info)
+    tracker["current_iteration"] = current_iter
+    snapshot = {
+        "results_df": source["results_df"].copy(),
+        "analysis_stats": dict(source["analysis_stats"]),
+    }
+    # Serialize first: unsupported metadata must not leave a partial snapshot.
+    _write_de_iterations(adata, tracker)
+    adata.uns[key] = snapshot
+    adata.uns["de_current_results_key"] = key
+
+
+def _with_current_de_ir(
+    ir: AnalysisStep, results_key: str, target: str = "adata"
+) -> AnalysisStep:
+    """Add identity bookkeeping to an existing DE calculation, without changing it."""
+    ir.code_template += f"\n{target}.uns['de_current_results_key'] = {{{{ current_de_results_key | repr }}}}"
+    ir.parameters["current_de_results_key"] = results_key
+    return ir
+
+
+def _rank_test_ir(
+    tool_name: str,
+    groupby: str,
+    group1: str,
+    group2: str,
+    method: str,
+    filters: Dict[str, float],
+) -> AnalysisStep:
+    """IR for a wilcoxon / t-test DE run: the same service call the tool made.
+
+    The result modality replaces ``adata``, so the save cell writes what the
+    session stored (results in uns, genes the filters kept). The step reads and
+    writes ``adata`` by name: the export starts a later step on the input modality
+    from a kept copy, not from this result.
+    """
+    return AnalysisStep(
+        operation="lobster.bulk_rnaseq.differential_expression",
+        tool_name=tool_name,
+        description=f"{method} DE: {group2} vs {group1} in {groupby}",
+        library="lobster",
+        code_template=(
+            _BULK_SERVICE_SETUP
+            + "adata_de, de_stats, _ = bulk_service.run_differential_expression_analysis(\n"
+            "    adata=adata,\n"
+            "    groupby={{ groupby | repr }},\n"
+            "    group1={{ group1 | repr }},\n"
+            "    group2={{ group2 | repr }},\n"
+            "    method={{ method | repr }},\n"
+            "    **{{ filters | repr }},\n"
+            ")\n"
+            "adata = adata_de"
+        ),
+        imports=[
+            "from lobster.services.analysis.bulk_rnaseq_service import BulkRNASeqService"
+        ],
+        parameters={
+            "groupby": groupby,
+            "group1": group1,
+            "group2": group2,
+            "method": method,
+            "filters": dict(filters),
+        },
+        parameter_schema={},
+        input_entities=["adata"],
+        output_entities=["adata"],
+    )
+
+
+def _de_design_ir(
+    formula: str, contrast: List[str], reference_condition: Optional[str]
+) -> AnalysisStep:
+    """IR for prepare_de_design: validate the design and store it in uns."""
+    return AnalysisStep(
+        operation="lobster.prepare_de_design",
+        tool_name="prepare_de_design",
+        description=f"Validate and store DE design {formula} for contrast {contrast}",
+        library="lobster",
+        code_template=(
+            _BULK_SERVICE_SETUP
+            + "design_validation = bulk_service.validate_experimental_design(\n"
+            "    metadata=adata.obs, formula={{ formula | repr }}, min_replicates=3\n"
+            ")\n"
+            "if not design_validation['valid']:\n"
+            "    raise ValueError(\n"
+            "        'Invalid experimental design: '\n"
+            "        + '; '.join(design_validation['errors'])\n"
+            "    )\n"
+            "design_result = bulk_service.create_formula_design(\n"
+            "    metadata=adata.obs,\n"
+            "    condition_col={{ contrast[0] | repr }},\n"
+            "    reference_condition={{ reference_condition | repr }},\n"
+            ")\n"
+            "adata.uns['formula_design'] = {\n"
+            "    'formula': {{ formula | repr }},\n"
+            "    'contrast': {{ contrast | repr }},\n"
+            "    'design_matrix_info': design_result,\n"
+            "    'validation_results': design_validation,\n"
+            "}"
+        ),
+        imports=[],
+        parameters={
+            "formula": formula,
+            "contrast": list(contrast),
+            "reference_condition": reference_condition,
+        },
+        parameter_schema={},
+        input_entities=["adata"],
+        output_entities=["adata"],
+    )
+
+
+def _design_validation_ir(formula: str) -> AnalysisStep:
+    """IR for validate_experimental_design: a read-only check, not replayed."""
+    return AnalysisStep(
+        operation="lobster.validate_experimental_design",
+        tool_name="validate_experimental_design",
+        description=f"Validate experimental design {formula} (min 3 replicates)",
+        library="lobster",
+        code_template=(
+            "from lobster.services.analysis.differential_formula_service import (\n"
+            "    DifferentialFormulaService,\n"
+            ")\n"
+            "\n"
+            "design_check = DifferentialFormulaService().validate_experimental_design(\n"
+            "    adata.obs, {{ formula | repr }}, min_replicates=3\n"
+            ")\n"
+            "print('Design valid:', design_check['valid'])\n"
+            "for message in design_check.get('errors', []) + design_check.get('warnings', []):\n"
+            "    print('-', message)"
+        ),
+        imports=[],
+        parameters={"formula": formula},
+        parameter_schema={},
+        input_entities=["adata"],
+        output_entities=[],
+        replayable=False,
+    )
+
+
+def _formula_de_ir(
+    formula: str,
+    contrast: List[str],
+    reference_levels: Optional[Dict[str, str]],
+    alpha: float,
+    lfc_threshold: float,
+    count_layer: Optional[str] = None,
+) -> AnalysisStep:
+    """IR for run_de_with_formula: design checks, pyDESeq2 run, results in uns."""
+    contrast = list(contrast)
+    reference_condition = (
+        reference_levels.get(contrast[0]) if reference_levels else None
+    )
+    results_key = f"de_results_formula_{contrast[0]}_{contrast[1]}_vs_{contrast[2]}"
+    count_source = "layers['counts']" if count_layer else "X"
+    return AnalysisStep(
+        operation="pydeseq2.formula_differential_expression",
+        tool_name="run_de_with_formula",
+        description=(
+            f"pyDESeq2 DE with formula {formula}: {contrast[1]} vs {contrast[2]}; "
+            f"whole-number counts from {count_source}"
+        ),
+        library="pydeseq2",
+        code_template=(
+            _BULK_SERVICE_SETUP
+            + "design_validation = bulk_service.validate_experimental_design(\n"
+            "    metadata=adata.obs, formula={{ formula | repr }}, min_replicates=3\n"
+            ")\n"
+            "if not design_validation['valid']:\n"
+            "    raise ValueError(\n"
+            "        'Invalid experimental design: '\n"
+            "        + '; '.join(design_validation['errors'])\n"
+            "    )\n"
+            "design_result = bulk_service.create_formula_design(\n"
+            "    metadata=adata.obs,\n"
+            "    condition_col={{ contrast[0] | repr }},\n"
+            "    reference_condition={{ reference_condition | repr }},\n"
+            ")\n"
+            "adata.uns['de_formula_design'] = {\n"
+            "    'formula': {{ formula | repr }},\n"
+            "    'contrast': {{ contrast | repr }},\n"
+            "    'design_matrix_info': design_result,\n"
+            "    'validation_results': design_validation,\n"
+            "    'reference_levels': {{ reference_levels | repr }},\n"
+            "}\n"
+            "results_df, de_stats = bulk_service.run_pydeseq2_from_pseudobulk(\n"
+            "    pseudobulk_adata=adata,\n"
+            "    formula={{ formula | repr }},\n"
+            "    contrast={{ contrast | repr }},\n"
+            "    count_layer={{ count_layer | repr }},\n"
+            "    alpha={{ alpha | repr }},\n"
+            "    shrink_lfc=True,\n"
+            "    n_cpus=1,\n"
+            ")\n"
+            "adata.uns[{{ results_key | repr }}] = {\n"
+            "    'results_df': results_df,\n"
+            "    'analysis_stats': de_stats,\n"
+            "    'parameters': {\n"
+            "        'formula': {{ formula | repr }},\n"
+            "        'contrast': {{ contrast | repr }},\n"
+            "        'alpha': {{ alpha | repr }},\n"
+            "        'lfc_threshold': {{ lfc_threshold | repr }},\n"
+            "        'reference_levels': {{ reference_levels | repr }},\n"
+            "        'count_layer': {{ count_layer | repr }},\n"
+            "        'count_source': {{ count_source | repr }},\n"
+            "    },\n"
+            "}\n"
+            "adata.uns['de_current_results_key'] = {{ results_key | repr }}"
+        ),
+        imports=[],
+        parameters={
+            "formula": formula,
+            "contrast": contrast,
+            "reference_levels": reference_levels,
+            "reference_condition": reference_condition,
+            "alpha": alpha,
+            "lfc_threshold": lfc_threshold,
+            "results_key": results_key,
+            "count_layer": count_layer,
+            "count_source": count_source,
+        },
+        parameter_schema={},
+        input_entities=["adata"],
+        output_entities=["adata", "results_df"],
+    )
+
+
+def _iteration_results_key(iteration_info: Dict[str, Any]) -> str:
+    """uns key holding an iteration's own results (older records: by contrast)."""
+    return iteration_info.get("results_key") or (
+        f"de_results_formula_{iteration_info['contrast_name']}"
+    )
+
+
+def _iteration_record_ir(
+    iteration_info: Dict[str, Any], current_iter: int
+) -> AnalysisStep:
+    """IR for iterate_de_analysis: snapshot the results and record the iteration.
+
+    The DE run itself is recorded separately by run_de_with_formula's IR, which
+    replays just before this step. This step copies that result to the
+    iteration's own key and restores the iteration bookkeeping as recorded.
+    """
+    return AnalysisStep(
+        operation="lobster.record_de_iteration",
+        tool_name="iterate_de_analysis",
+        description=f"Record DE iteration '{iteration_info.get('name')}'",
+        library="lobster",
+        code_template=(
+            "from lobster.agents.transcriptomics.de_analysis_expert import _record_de_iteration\n"
+            "_record_de_iteration(adata, {{ iteration_info | repr }}, {{ current_iter | repr }})"
+        ),
+        imports=[],
+        parameters={
+            "iteration_info": _plain(iteration_info),
+            "current_iter": int(current_iter),
+        },
+        parameter_schema={},
+        input_entities=["adata"],
+        output_entities=["adata"],
+    )
+
+
+def _iteration_comparison_ir(
+    iter1_info: Dict[str, Any], iter2_info: Dict[str, Any], save_comparison: bool
+) -> AnalysisStep:
+    """IR for compare_de_iterations: recompute the comparison from stored results.
+
+    Iterations are found by their unique results_key, not their display name:
+    names may repeat, and a name lookup could pick the same record twice.
+    """
+    iteration_1, iteration_2 = iter1_info["name"], iter2_info["name"]
+    return AnalysisStep(
+        operation="lobster.compare_de_iterations",
+        tool_name="compare_de_iterations",
+        description=f"Compare DE iterations '{iteration_1}' and '{iteration_2}'",
+        library="pandas",
+        code_template=(
+            "from lobster.agents.transcriptomics.de_analysis_expert import _read_de_iterations\n"
+            "de_iterations = _read_de_iterations(adata)['iterations']\n"
+            "def find_iteration(name, results_key):\n"
+            "    if results_key:\n"
+            "        return next(i for i in de_iterations if i.get('results_key') == results_key)\n"
+            "    return next(i for i in de_iterations if i['name'] == name)\n"
+            "iter1_info = find_iteration({{ iteration_1 | repr }}, {{ results_key_1 | repr }})\n"
+            "iter2_info = find_iteration({{ iteration_2 | repr }}, {{ results_key_2 | repr }})\n"
+            "def iteration_results(info):\n"
+            "    key = info.get('results_key') or f\"de_results_formula_{info['contrast_name']}\"\n"
+            "    return adata.uns[key]['results_df']\n"
+            "results1 = iteration_results(iter1_info)\n"
+            "results2 = iteration_results(iter2_info)\n"
+            "sig1 = set(results1[results1['padj'] < 0.05].index)\n"
+            "sig2 = set(results2[results2['padj'] < 0.05].index)\n"
+            "overlap, unique1, unique2 = sig1 & sig2, sig1 - sig2, sig2 - sig1\n"
+            "correlation = None\n"
+            "if len(overlap) > 3:\n"
+            "    overlap_genes = list(overlap)\n"
+            "    correlation = results1.loc[overlap_genes, 'log2FoldChange'].corr(\n"
+            "        results2.loc[overlap_genes, 'log2FoldChange']\n"
+            "    )\n"
+            "overlap_percent = len(overlap) / max(len(sig1), len(sig2)) * 100\n"
+            "print(f'Overlap: {len(overlap)} genes ({overlap_percent:.1f}%), correlation: {correlation}')\n"
+            "{% if save_comparison %}"
+            "adata.uns.setdefault('iteration_comparisons', {})[\n"
+            "    {{ ('iteration_comparison_' ~ iteration_1 ~ '_vs_' ~ iteration_2) | repr }}\n"
+            "] = {\n"
+            "    'iteration_1': iter1_info,\n"
+            "    'iteration_2': iter2_info,\n"
+            "    'overlap_genes': list(overlap),\n"
+            "    'unique_to_1': list(unique1),\n"
+            "    'unique_to_2': list(unique2),\n"
+            "    'correlation': correlation,\n"
+            "    'summary_stats': {\n"
+            "        'n_sig_1': len(sig1),\n"
+            "        'n_sig_2': len(sig2),\n"
+            "        'n_overlap': len(overlap),\n"
+            "        'overlap_percent': overlap_percent,\n"
+            "    },\n"
+            "}\n"
+            "{% endif %}"
+        ),
+        imports=[],
+        parameters={
+            "iteration_1": iteration_1,
+            "iteration_2": iteration_2,
+            "results_key_1": iter1_info.get("results_key"),
+            "results_key_2": iter2_info.get("results_key"),
+            "save_comparison": save_comparison,
+        },
+        parameter_schema={},
+        input_entities=["adata"],
+        output_entities=["adata"] if save_comparison else [],
+        replayable=save_comparison,
+    )
 
 
 class DEAnalysisError(Exception):
@@ -87,6 +1035,8 @@ def de_analysis_expert(
     workspace_path: Optional[Path] = None,
     provider_override: Optional[str] = None,
     model_override: Optional[str] = None,
+    inference_context: Optional[InferenceContext] = None,
+    model_factory: Optional[BoundModelFactory] = None,
 ):
     """
     Create differential expression analysis sub-agent.
@@ -102,14 +1052,22 @@ def de_analysis_expert(
     Returns:
         LangGraph react agent configured for DE analysis
     """
-    settings = get_settings()
-    model_params = settings.get_agent_llm_params("de_analysis_expert")
+    strict_binding = validate_inference_binding(inference_context, model_factory)
+    model_params = {}
+    if not strict_binding:
+        settings = get_settings()
+        model_params = settings.get_agent_llm_params("de_analysis_expert")
     llm = create_llm(
         "de_analysis_expert",
         model_params,
         provider_override=provider_override,
         model_override=model_override,
         workspace_path=workspace_path,
+        **(
+            {"inference_context": inference_context, "model_factory": model_factory}
+            if strict_binding
+            else {}
+        ),
     )
 
     # Normalize callbacks to a flat list (fix double-nesting bug)
@@ -131,6 +1089,38 @@ def de_analysis_expert(
     # -------------------------
     # HELPER FUNCTIONS
     # -------------------------
+    def _deseq2_count_source(adata) -> Tuple[Optional[str], Optional[str]]:
+        """Choose a finite non-negative whole-number matrix for pyDESeq2.
+
+        This numeric check does not establish raw-count provenance.
+        pyDESeq2 casts its input to int, so fractional normalized or
+        log-transformed values would be silently truncated. Returns
+        (count_layer, None), where count_layer None means adata.X, or
+        (None, refusal) when the available matrix fails validation.
+        """
+        from lobster.core.utils.count_matrix import is_whole_number_matrix as is_counts
+
+        hint = (
+            "DESeq2 needs raw integer counts. Was this matrix normalized, or "
+            "aggregated from normalized values? Rebuild it from raw counts, "
+            "using layer 'counts' (or load the count matrix), and run again."
+        )
+        if "counts" in adata.layers:
+            if is_counts(adata.layers["counts"]):
+                return "counts", None
+            return None, (
+                "**Raw counts required**: layer 'counts' contains non-finite, "
+                f"negative or non-integer values. {hint}"
+            )
+        if is_counts(adata.X):
+            return None, None
+        return None, (
+            "**Raw counts required**: the expression matrix does not "
+            "hold raw integer counts (non-finite, negative, normalized or "
+            "log-transformed values), and there is no 'counts' layer. "
+            f"{hint}"
+        )
+
     def _extract_raw_counts(adata) -> Tuple[pd.DataFrame, bool]:
         """
         Extract raw counts from AnnData, preferring adata.raw.X.
@@ -175,41 +1165,12 @@ def de_analysis_expert(
         groupby: str,
         min_replicates: int = 3,  # SCIENTIFIC FIX: Changed from 2 to 3
     ) -> Dict[str, Any]:
+        """Validate replicate counts per condition, in biological units.
+
+        See ``_count_biological_replicates``: n is the number of distinct donors
+        (or patients, subjects, animals) per group when such a column exists.
         """
-        Validate replicate counts per condition.
-
-        Args:
-            metadata: Sample metadata DataFrame
-            groupby: Column name for grouping
-            min_replicates: Minimum required replicates (default: 3)
-
-        Returns:
-            Dict with validation results
-        """
-        group_counts = metadata[groupby].value_counts().to_dict()
-
-        validation = {
-            "valid": True,
-            "group_counts": group_counts,
-            "warnings": [],
-            "errors": [],
-        }
-
-        for group, count in group_counts.items():
-            if count < min_replicates:
-                validation["valid"] = False
-                validation["errors"].append(
-                    f"Group '{group}' has only {count} replicates "
-                    f"(minimum {min_replicates} required for stable variance estimation)"
-                )
-            # SCIENTIFIC FIX: Add warning when n < 4
-            elif count < 4:
-                validation["warnings"].append(
-                    f"Group '{group}' has {count} replicates. "
-                    f"Statistical power may be limited. 4+ replicates recommended."
-                )
-
-        return validation
+        return _count_biological_replicates(metadata, groupby, min_replicates)
 
     # -------------------------
     # PSEUDOBULK TOOLS
@@ -233,7 +1194,12 @@ def de_analysis_expert(
 
         Args:
             modality_name: Name of single-cell modality to aggregate
-            sample_col: Column containing sample identifiers
+            sample_col: Column identifying the BIOLOGICAL replicate (donor,
+                patient, animal), NOT the sequencing library or run. All cells
+                and libraries from the same donor are summed into one pseudobulk
+                sample. If no such column exists or it is unclear which one it
+                is, stop and ask (or, when you cannot ask, stop and explain);
+                never pass a library or run ID here.
             celltype_col: Column containing cell type identifiers
             layer: Layer to use for aggregation (default: None, uses raw counts)
             min_cells: Minimum cells per sample-celltype combination
@@ -285,7 +1251,9 @@ def de_analysis_expert(
             )
 
             # Save as new modality
-            pseudobulk_modality_name = f"{modality_name}_pseudobulk"
+            pseudobulk_modality_name = data_manager.unloaded_name(
+                f"{modality_name}_pseudobulk"
+            )
             data_manager.store_modality(
                 name=pseudobulk_modality_name,
                 adata=pseudobulk_adata,
@@ -295,7 +1263,7 @@ def de_analysis_expert(
 
             # Save to file if requested
             if save_result:
-                save_path = f"{modality_name}_pseudobulk.h5ad"
+                save_path = f"{pseudobulk_modality_name}.h5ad"
                 data_manager.save_modality(pseudobulk_modality_name, save_path)
 
             # Get aggregation statistics
@@ -306,6 +1274,7 @@ def de_analysis_expert(
                 tool_name="create_pseudobulk_matrix",
                 parameters={
                     "modality_name": modality_name,
+                    "result_modality_name": pseudobulk_modality_name,
                     "sample_col": sample_col,
                     "celltype_col": celltype_col,
                     "aggregation_method": aggregation_method,
@@ -313,6 +1282,7 @@ def de_analysis_expert(
                 },
                 description=f"Created pseudobulk matrix: {pseudobulk_adata.n_obs} samples x {pseudobulk_adata.n_vars} genes",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -333,7 +1303,7 @@ def de_analysis_expert(
 **New modality created**: '{pseudobulk_modality_name}'"""
 
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             response += "\n\nNext step: Use 'prepare_de_design' to set up statistical design for DE analysis."
 
@@ -352,7 +1322,10 @@ def de_analysis_expert(
             logger.error(f"Unexpected error in pseudobulk creation: {e}")
             return f"Unexpected error: {str(e)}"
 
-    create_pseudobulk_matrix.metadata = {"categories": ["PREPROCESS"], "provenance": True}
+    create_pseudobulk_matrix.metadata = {
+        "categories": ["PREPROCESS"],
+        "provenance": True,
+    }
     create_pseudobulk_matrix.tags = ["PREPROCESS"]
 
     @tool
@@ -438,6 +1411,8 @@ def de_analysis_expert(
                     "contrast": contrast,
                 },
                 description=f"Prepared DE design for {adata.n_obs} pseudobulk samples",
+                ir=_de_design_ir(formula, contrast, reference_condition),
+                agent=agent_name,
             )
 
             # Format response with warnings
@@ -462,6 +1437,7 @@ def de_analysis_expert(
                     else "LOW POWER" if count >= 3 else "INSUFFICIENT"
                 )
                 response += f"\n- {group}: {count} replicates ({status})"
+            response += _replicate_summary_text(replicate_validation)
 
             if replicate_validation["warnings"]:
                 response += "\n\n**Warnings:**"
@@ -506,10 +1482,12 @@ def de_analysis_expert(
         Run differential expression analysis (simple 2-group comparison).
 
         Works for both pseudobulk (from single-cell) and direct bulk RNA-seq data.
-        Auto-detects whether the data is pseudobulk (via adata.uns['pseudobulk_design']
-        or adata.uns['formula_design']) and routes to the appropriate analysis method.
+        method='deseq2' runs pyDESeq2 (design ~groupby) on either; wilcoxon and
+        t_test run a per-gene test on the expression values.
 
-        CRITICAL: Uses raw counts from adata.raw.X for DESeq2 accuracy.
+        CRITICAL: For pyDESeq2, require finite non-negative whole-number counts
+        from layer 'counts', or X if no counts layer is present; refuse other
+        values. The numeric check does not establish raw-count provenance.
         Validates minimum replicate requirements (3+ per group).
 
         For complex multi-factor designs with covariates, use run_de_with_formula instead.
@@ -523,6 +1501,46 @@ def de_analysis_expert(
             alpha: Significance threshold for adjusted p-values
             shrink_lfc: Whether to apply log fold change shrinkage (DESeq2 only)
             save_result: Whether to save the results
+        """
+        record: Dict[str, Any] = {}
+        response = _two_group_de(
+            modality_name,
+            groupby,
+            group1,
+            group2,
+            method,
+            alpha,
+            shrink_lfc,
+            save_result,
+            record,
+        )
+        if record:
+            data_manager.log_tool_usage(
+                tool_name="run_differential_expression",
+                parameters=record["parameters"],
+                description=record["description"],
+                ir=record["ir"],
+                agent=agent_name,
+            )
+        return response
+
+    def _two_group_de(
+        modality_name: str,
+        groupby: str,
+        group1: str,
+        group2: str,
+        method: str,
+        alpha: float,
+        shrink_lfc: bool,
+        save_result: bool,
+        record: Dict[str, Any],
+        min_replicates: int = 3,
+        tool_name: str = "run_differential_expression",
+    ) -> str:
+        """Two-group DE for run_differential_expression and run_bulk_de_direct.
+
+        Fills ``record`` (parameters, description, ir) for the calling tool's
+        provenance entry when a result was stored; refusals leave it empty.
         """
         try:
             # Ensure group IDs are strings (cluster IDs from Leiden are often integers)
@@ -538,6 +1556,30 @@ def de_analysis_expert(
 
             # Get the modality
             adata = data_manager.get_modality(modality_name)
+
+            # The result name carries the group labels (data values, which may hold
+            # '/'): encoded into one plain name, checked before any analysis.
+            de_modality_name = None
+            if method != "deseq2":
+                de_modality_name = _unloaded_result_name(
+                    data_manager, _de_result_name(modality_name, group1, group2)
+                )
+
+            # Every save target of the branch that will run is checked before the
+            # data changes or any analysis runs.
+            if save_result:
+                if method == "deseq2":
+                    results_csv = (
+                        data_manager.exports_dir / f"{modality_name}_de_results.csv"
+                    )
+                    assert_inside_workspace(data_manager.workspace_path, results_csv)
+                    assert_export_allowed(data_manager.workspace_path, results_csv)
+                    # deseq2 saves its result as a new modality only when saving
+                    de_modality_name = _unloaded_result_name(
+                        data_manager, _de_result_name(modality_name, group1, group2)
+                    )
+                data_manager._assert_save_allowed(f"{de_modality_name}.h5ad")
+
             logger.info(
                 f"Running DE analysis on '{modality_name}': "
                 f"{adata.n_obs} samples x {adata.n_vars} genes"
@@ -564,46 +1606,42 @@ def de_analysis_expert(
             if group2 not in available_groups:
                 return f"Group '{group2}' not found in column '{groupby}'. Available groups: {available_groups}"
 
-            # Validate replicate counts
+            # Validate the replicates of the two groups compared: deseq2 also
+            # fits the others (design ~groupby), but a short level there is
+            # fitted on its own and leaves the contrast unchanged
+            compared = adata.obs[groupby].isin([group1, group2])
             replicate_validation = _validate_replicate_counts(
-                adata.obs, groupby, min_replicates=3
+                adata.obs[compared], groupby, min_replicates=min_replicates
             )
 
             if not replicate_validation["valid"]:
                 error_msg = "; ".join(replicate_validation["errors"])
-                return f"**Insufficient replicates**: {error_msg}\n\nMinimum 3 replicates per group required for stable variance estimation."
+                return f"**Insufficient replicates**: {error_msg}\n\nMinimum {min_replicates} replicates per group required for stable variance estimation."
 
             # Get group counts for response
             group1_count = (adata.obs[groupby] == group1).sum()
             group2_count = (adata.obs[groupby] == group2).sum()
 
             # Auto-detect pseudobulk vs direct bulk
-            is_pseudobulk = (
-                "pseudobulk_design" in adata.uns
-                or "is_pseudobulk" in adata.uns
-                or "formula_design" in adata.uns
-            )
+            is_pseudobulk = _is_pseudobulk(adata)
 
-            if is_pseudobulk and method == "deseq2":
-                # Pseudobulk path: use pyDESeq2 via formula design
+            if method == "deseq2":
+                # pyDESeq2 on whole-number counts, for pseudobulk and direct bulk
                 formula = f"~{groupby}"
                 contrast = [groupby, group2, group1]
 
-                # CRITICAL: Extract raw counts for DESeq2
-                count_matrix, used_raw = _extract_raw_counts(adata)
-
-                raw_warning = ""
-                if not used_raw:
-                    raw_warning = (
-                        "\n\n**WARNING**: Using adata.X instead of adata.raw.X. "
-                        "DESeq2 requires raw counts for accurate results."
-                    )
+                # CRITICAL: DESeq2 must run on raw integer counts
+                count_layer, refusal = _deseq2_count_source(adata)
+                if refusal:
+                    return refusal
+                count_source = "layers['counts']" if count_layer else "X"
 
                 results_df, analysis_stats = (
                     bulk_rnaseq_service.run_pydeseq2_from_pseudobulk(
                         pseudobulk_adata=adata,
                         formula=formula,
                         contrast=contrast,
+                        count_layer=count_layer,
                         alpha=alpha,
                         shrink_lfc=shrink_lfc,
                         n_cpus=1,
@@ -620,11 +1658,14 @@ def de_analysis_expert(
                         "shrink_lfc": shrink_lfc,
                         "formula": formula,
                         "contrast": contrast,
-                        "used_raw_counts": used_raw,
+                        "used_integer_counts": True,
+                        "count_layer": count_layer,
+                        "count_source": count_source,
                         "method": "pydeseq2",
                     },
                 }
 
+                adata.uns["de_current_results_key"] = f"de_results_{contrast_name}"
                 data_manager.store_modality(
                     name=modality_name,
                     adata=adata,
@@ -632,18 +1673,33 @@ def de_analysis_expert(
                 )
 
                 if save_result:
-                    results_path = f"{modality_name}_de_results.csv"
+                    results_path = (
+                        data_manager.exports_dir / f"{modality_name}_de_results.csv"
+                    )
+                    assert_export_allowed(data_manager.workspace_path, results_path)
                     results_df.to_csv(results_path)
-                    save_path = f"{modality_name}_with_de_results.h5ad"
-                    data_manager.save_modality(modality_name, save_path)
+                    # A new file under its own modality: the input's file (which a
+                    # resumed session may have loaded) is never written, and replay
+                    # pairs the saved file with this modality by name.
+                    data_manager.store_modality(
+                        name=de_modality_name,
+                        adata=adata.copy(),
+                        parent_name=modality_name,
+                        step_summary=f"DE analysis complete: {contrast_name}",
+                    )
+                    save_path = f"{de_modality_name}.h5ad"
+                    data_manager.save_modality(de_modality_name, save_path)
 
                 # Create IR for provenance
                 from lobster.core.provenance import AnalysisStep
 
                 ir = AnalysisStep(
                     operation="pydeseq2.differential_expression",
-                    tool_name="run_differential_expression",
-                    description=f"pyDESeq2 DE: {group2} vs {group1} in {groupby}",
+                    tool_name=tool_name,
+                    description=(
+                        f"pyDESeq2 DE: {group2} vs {group1} in {groupby}; "
+                        f"whole-number counts from {count_source}"
+                    ),
                     library="pydeseq2",
                     parameters={
                         "modality_name": modality_name,
@@ -652,22 +1708,47 @@ def de_analysis_expert(
                         "group2": group2,
                         "alpha": alpha,
                         "shrink_lfc": shrink_lfc,
+                        "count_layer": count_layer,
+                        "count_source": count_source,
+                        "formula": formula,
+                        "contrast": contrast,
+                        "results_key": f"de_results_{contrast_name}",
                     },
                     parameter_schema={},
+                    input_entities=["adata"],
+                    output_entities=["adata"],
                     code_template=(
-                        "from pydeseq2.dds import DeseqDataSet\n"
-                        "from pydeseq2.ds import DeseqStats\n"
-                        "dds = DeseqDataSet(adata=adata, design_factors='{{ groupby }}')\n"
-                        "dds.deseq2()\n"
-                        "stat_res = DeseqStats(dds, contrast=['{{ groupby }}', '{{ group2 }}', '{{ group1 }}'])\n"
-                        "stat_res.summary()\n"
-                        "results_df = stat_res.results_df"
+                        _BULK_SERVICE_SETUP
+                        + "results_df, de_stats = bulk_service.run_pydeseq2_from_pseudobulk(\n"
+                        "    pseudobulk_adata=adata,\n"
+                        "    formula={{ formula | repr }},\n"
+                        "    contrast={{ contrast | repr }},\n"
+                        "    count_layer={{ count_layer | repr }},\n"
+                        "    alpha={{ alpha | repr }},\n"
+                        "    shrink_lfc={{ shrink_lfc | repr }},\n"
+                        "    n_cpus=1,\n"
+                        ")\n"
+                        # The same entry the tool stores, in the object the save cell writes.
+                        "adata.uns[{{ results_key | repr }}] = {\n"
+                        "    'results_df': results_df,\n"
+                        "    'analysis_stats': de_stats,\n"
+                        "    'parameters': {\n"
+                        "        'alpha': {{ alpha | repr }},\n"
+                        "        'shrink_lfc': {{ shrink_lfc | repr }},\n"
+                        "        'formula': {{ formula | repr }},\n"
+                        "        'contrast': {{ contrast | repr }},\n"
+                        "        'used_integer_counts': True,\n"
+                        "        'count_layer': {{ count_layer | repr }},\n"
+                        "        'count_source': {{ count_source | repr }},\n"
+                        "        'method': 'pydeseq2',\n"
+                        "    },\n"
+                        "}"
                     ),
-                    imports=["pydeseq2"],
+                    imports=[],
                 )
 
-                data_manager.log_tool_usage(
-                    tool_name="run_differential_expression",
+                ir = _with_current_de_ir(ir, f"de_results_{contrast_name}")
+                record.update(
                     parameters={
                         "modality_name": modality_name,
                         "groupby": groupby,
@@ -676,14 +1757,23 @@ def de_analysis_expert(
                         "method": "pydeseq2",
                         "alpha": alpha,
                         "shrink_lfc": shrink_lfc,
+                        "count_layer": count_layer,
+                        "count_source": count_source,
+                        # the results go into the input; a save also makes a copy:
+                        # the export binds this step's adata to both
+                        "result_modality_names": [modality_name]
+                        + ([de_modality_name] if save_result else []),
                     },
-                    description=f"pyDESeq2 analysis: {analysis_stats['n_significant_genes']} significant genes found",
+                    description=(
+                        f"pyDESeq2 analysis: {analysis_stats['n_significant_genes']} significant genes found; "
+                        f"whole-number counts from {count_source}"
+                    ),
                     ir=ir,
                 )
 
                 response = f"""## Differential Expression Analysis Complete for '{modality_name}'
 
-**pyDESeq2 Analysis Results (pseudobulk detected):**
+**pyDESeq2 Analysis Results{" (pseudobulk detected)" if is_pseudobulk else ""}:**
 - Contrast: {group2} vs {group1} in {groupby}
 - Genes tested: {analysis_stats["n_genes_tested"]:,}
 - Significant genes: {analysis_stats["n_significant_genes"]:,} (alpha={alpha})
@@ -698,37 +1788,63 @@ def de_analysis_expert(
 {chr(10).join([f"- {gene}" for gene in analysis_stats["top_downregulated"][:5]])}
 
 **Analysis Parameters:**
-- Method: pyDESeq2 (pseudobulk)
-- LFC shrinkage: {"Yes" if shrink_lfc else "No"}
+- Method: pyDESeq2{" (pseudobulk)" if is_pseudobulk else ""}, design ~{groupby}
+- LFC shrinkage: {_shrinkage_text(analysis_stats, shrink_lfc)}
 - Significance threshold: {alpha}
-- Used raw counts: {"Yes" if used_raw else "No (WARNING)"}{raw_warning}
+- Used whole-number counts from: {count_source}
 
 **Results stored in**: adata.uns['de_results_{contrast_name}']"""
 
                 if save_result:
-                    response += f"\n**Saved to**: {results_path} & {save_path}"
+                    response += (
+                        f"\n**Saved to**: {data_manager.shown_path(results_path)} & {data_manager.shown_path(save_path)}"
+                        f"\n**New modality created**: '{de_modality_name}'"
+                    )
 
             else:
-                # Direct bulk / simple 2-group DE path
-                method_map = {
-                    "deseq2": "deseq2_like",
-                    "wilcoxon": "wilcoxon",
-                    "t_test": "t_test",
+                # wilcoxon / t_test: a per-gene test on the expression values
+                internal_method = method
+                # The service's marker-style post-filters (out-group expression
+                # cap, min fraction, min fold change) remove genes expressed in
+                # every bulk sample: off on every path here (samples, pseudobulk,
+                # a prepared design), so every gene is tested and reported.
+                bulk_filters = {
+                    "min_expression_threshold": 1.0,
+                    "min_fold_change": 1.0,
+                    "min_pct_expressed": 0.0,
+                    "max_out_pct_expressed": 1.0,
                 }
-                internal_method = method_map.get(method, method)
 
-                adata_de, de_stats, ir = (
+                adata_de, de_stats, _ = (
                     bulk_rnaseq_service.run_differential_expression_analysis(
                         adata=adata,
                         groupby=groupby,
                         group1=group1,
                         group2=group2,
                         method=internal_method,
+                        alpha=alpha,
+                        **bulk_filters,
                     )
                 )
 
-                # Save as new modality
-                de_modality_name = f"{modality_name}_de_{group1}_vs_{group2}"
+                refusal = _no_gene_tested_refusal(
+                    adata, adata_de, de_stats, bulk_filters["min_expression_threshold"]
+                )
+                if refusal:
+                    return refusal
+                adata_de.uns["de_current_results_key"] = de_stats["de_results_key"]
+                ir = _with_current_de_ir(
+                    _rank_test_ir(
+                        tool_name,
+                        groupby,
+                        group1,
+                        group2,
+                        internal_method,
+                        bulk_filters,
+                    ),
+                    de_stats["de_results_key"],
+                )
+                # Save as new modality (name derived and checked before the analysis)
                 data_manager.store_modality(
                     name=de_modality_name,
                     adata=adata_de,
@@ -737,17 +1853,19 @@ def de_analysis_expert(
                 )
 
                 if save_result:
-                    save_path = f"{modality_name}_de_{group1}_vs_{group2}.h5ad"
+                    save_path = f"{de_modality_name}.h5ad"
                     data_manager.save_modality(de_modality_name, save_path)
 
-                data_manager.log_tool_usage(
-                    tool_name="run_differential_expression",
+                record.update(
                     parameters={
                         "modality_name": modality_name,
                         "groupby": groupby,
                         "group1": group1,
                         "group2": group2,
                         "method": internal_method,
+                        # the export binds this step's adata to it (a later step
+                        # on modality_name starts from a kept copy)
+                        "result_modality_name": de_modality_name,
                     },
                     description=f"DE analysis: {de_stats['n_significant_genes']} significant genes found",
                     ir=ir,
@@ -759,13 +1877,13 @@ def de_analysis_expert(
 
 **Analysis Results:**
 - Comparison: {group1} ({group1_count} samples) vs {group2} ({group2_count} samples)
-- Method: {de_stats['method']}
-- Genes tested: {de_stats['n_genes_tested']:,}
-- Significant genes (padj < {alpha}): {de_stats['n_significant_genes']:,}
+- Method: {de_stats["method"]}
+- Genes tested: {_genes_tested_text(adata, de_stats)}
+- Significant genes (padj < {alpha}): {de_stats["n_significant_genes"]:,}{_no_variance_text(de_stats)}{_tied_text(de_stats)}
 
 **Differential Expression Summary:**
-- Upregulated in {group2}: {de_stats['n_upregulated']} genes
-- Downregulated in {group2}: {de_stats['n_downregulated']} genes
+- Upregulated in {group2}: {de_stats["n_upregulated"]} genes
+- Downregulated in {group2}: {de_stats["n_downregulated"]} genes
 
 **Top Upregulated Genes:**
 {chr(10).join([f"- {gene}" for gene in de_stats["top_upregulated"][:5]])}
@@ -776,9 +1894,12 @@ def de_analysis_expert(
 **New modality created**: '{de_modality_name}'"""
 
                 if save_result:
-                    response += f"\n**Saved to**: {save_path}"
+                    response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
                 response += f"\n**Access detailed results**: adata.uns['{de_stats['de_results_key']}']\n"
+
+            response += _replicate_summary_text(replicate_validation)
+            response += _unmodelled_covariates_text(adata.obs, groupby)
 
             # Add replicate warnings if any
             if replicate_validation["warnings"]:
@@ -791,6 +1912,15 @@ def de_analysis_expert(
             analysis_results["details"]["differential_expression"] = response
             return response
 
+        except WorkspaceExportError:
+            # A save target is outside the workspace: nothing was saved.
+            return WORKSPACE_EXPORT_MESSAGE
+        except InvalidModalityNameError as e:
+            # The derived result name is not one plain name (fixed reason).
+            return f"Error: {e}"
+        except ManagedPathError:
+            # A save target is inside the managed figure folder: nothing was saved.
+            return MANAGED_EXPORT_MESSAGE
         except (BulkRNASeqError, PseudobulkError, ModalityNotFoundError) as e:
             logger.error(f"Error in differential expression analysis: {e}")
             return f"Error in differential expression analysis: {str(e)}"
@@ -798,7 +1928,10 @@ def de_analysis_expert(
             logger.error(f"Unexpected error in differential expression: {e}")
             return f"Unexpected error: {str(e)}"
 
-    run_differential_expression.metadata = {"categories": ["ANALYZE"], "provenance": True}
+    run_differential_expression.metadata = {
+        "categories": ["ANALYZE"],
+        "provenance": True,
+    }
     run_differential_expression.tags = ["ANALYZE"]
 
     @tool
@@ -893,7 +2026,8 @@ def de_analysis_expert(
                 tool_name="validate_experimental_design",
                 parameters={"modality_name": modality_name, "formula": formula},
                 description=f"Validated experimental design: {'valid' if validation_result['valid'] else 'invalid'}",
-                ir=None,
+                ir=_design_validation_ir(formula),
+                agent=agent_name,
             )
 
             return response
@@ -905,7 +2039,10 @@ def de_analysis_expert(
             logger.error(f"Error validating experimental design: {e}")
             return f"Error: {str(e)}"
 
-    validate_experimental_design.metadata = {"categories": ["QUALITY"], "provenance": True}
+    validate_experimental_design.metadata = {
+        "categories": ["QUALITY"],
+        "provenance": True,
+    }
     validate_experimental_design.tags = ["QUALITY"]
 
     @tool
@@ -1137,9 +2274,9 @@ def de_analysis_expert(
                 },
                 parameter_schema={},
                 code_template=(
-                    "# Formula: {{ formula }}\n"
-                    "# Main variable: {{ groupby }}\n"
-                    "# Covariates: {{ covariates }}"
+                    "# Formula: {{ formula | string | repr }}\n"
+                    "# Main variable: {{ groupby | string | repr }}\n"
+                    "# Covariates: {{ covariates | string | repr }}"
                 ),
                 imports=[],
             )
@@ -1154,6 +2291,7 @@ def de_analysis_expert(
                 },
                 description=f"Suggested and validated formula: {formula}",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Build response
@@ -1209,6 +2347,7 @@ def de_analysis_expert(
                     else "LOW POWER" if count >= 3 else "INSUFFICIENT"
                 )
                 response += f"- {group}: {count} replicates ({status})\n"
+            response += _replicate_summary_text(replicate_validation)
 
             if suggestions:
                 response += "\n**Alternative Formulas:**\n"
@@ -1254,7 +2393,10 @@ def de_analysis_expert(
         )
         return "DEPRECATED: Use suggest_de_formula for formula construction and validation."
 
-    construct_de_formula_interactive.metadata = {"categories": ["UTILITY"], "provenance": False}
+    construct_de_formula_interactive.metadata = {
+        "categories": ["UTILITY"],
+        "provenance": False,
+    }
     construct_de_formula_interactive.tags = ["UTILITY"]
 
     @tool
@@ -1270,7 +2412,9 @@ def de_analysis_expert(
         """
         Run DE with a custom formula for complex multi-factor designs (covariates, interactions, batch correction).
 
-        Uses pyDESeq2 for analysis with RAW COUNTS from adata.raw.X.
+        Uses pyDESeq2 on finite non-negative whole-number counts: layer 'counts'
+        when present, otherwise the expression matrix. Other values are refused.
+        This numeric check does not establish raw-count provenance.
         For simple 2-group comparisons, use run_differential_expression instead.
 
         Args:
@@ -1289,6 +2433,23 @@ def de_analysis_expert(
 
             # Get the pseudobulk data
             adata = data_manager.get_modality(pseudobulk_modality)
+
+            # Both save targets are checked before any analysis or store.
+            if save_results:
+                formula_csv = (
+                    data_manager.exports_dir
+                    / f"{pseudobulk_modality}_formula_de_results.csv"
+                )
+                assert_inside_workspace(data_manager.workspace_path, formula_csv)
+                assert_export_allowed(data_manager.workspace_path, formula_csv)
+                data_manager._assert_save_allowed(
+                    f"{pseudobulk_modality}_with_formula_results.h5ad"
+                )
+
+            count_layer, refusal = _deseq2_count_source(adata)
+            if refusal:
+                return refusal
+            count_source = "layers['counts']" if count_layer else "X"
 
             # Use stored formula if none provided
             if formula is None:
@@ -1358,6 +2519,7 @@ def de_analysis_expert(
                     pseudobulk_adata=adata,
                     formula=formula,
                     contrast=contrast,
+                    count_layer=count_layer,
                     alpha=alpha,
                     shrink_lfc=True,
                     n_cpus=1,
@@ -1384,9 +2546,12 @@ def de_analysis_expert(
                     "alpha": alpha,
                     "lfc_threshold": lfc_threshold,
                     "reference_levels": reference_levels,
+                    "count_layer": count_layer,
+                    "count_source": count_source,
                 },
             }
 
+            adata.uns["de_current_results_key"] = f"de_results_formula_{contrast_name}"
             # Update modality
             data_manager.store_modality(
                 name=pseudobulk_modality,
@@ -1396,16 +2561,26 @@ def de_analysis_expert(
 
             # Save results if requested
             if save_results:
-                results_path = f"{pseudobulk_modality}_formula_de_results.csv"
+                results_path = (
+                    data_manager.exports_dir
+                    / f"{pseudobulk_modality}_formula_de_results.csv"
+                )
+                assert_export_allowed(data_manager.workspace_path, results_path)
                 results_df.to_csv(results_path)
 
-                modality_path = f"{pseudobulk_modality}_with_formula_results.h5ad"
+                modality_path = (
+                    data_manager.unloaded_name(
+                        f"{pseudobulk_modality}_with_formula_results"
+                    )
+                    + ".h5ad"
+                )
                 data_manager.save_modality(pseudobulk_modality, modality_path)
 
             # Format response
             response = "## Differential Expression Analysis Complete\n\n"
             response += response_prefix
             response += f"**Formula**: `{formula}`\n"
+            response += f"**Count matrix**: {count_source} (whole-number counts)\n"
             response += (
                 f"**Contrast**: {contrast[1]} vs {contrast[2]} (in {contrast[0]})\n\n"
             )
@@ -1450,13 +2625,32 @@ def de_analysis_expert(
                     "contrast": contrast,
                     "alpha": alpha,
                     "lfc_threshold": lfc_threshold,
+                    "count_layer": count_layer,
+                    "count_source": count_source,
                 },
-                description=f"Formula-based DE analysis: {analysis_stats['n_significant_genes']} significant genes",
-                ir=None,
+                description=(
+                    f"Formula-based DE analysis: {analysis_stats['n_significant_genes']} significant genes; "
+                    f"whole-number counts from {count_source}"
+                ),
+                ir=_formula_de_ir(
+                    formula,
+                    contrast,
+                    reference_levels,
+                    alpha,
+                    lfc_threshold,
+                    count_layer=count_layer,
+                ),
+                agent=agent_name,
             )
 
             return response
 
+        except WorkspaceExportError:
+            # A save target is outside the workspace: nothing was saved.
+            return WORKSPACE_EXPORT_MESSAGE
+        except ManagedPathError:
+            # A save target is inside the managed figure folder: nothing was saved.
+            return MANAGED_EXPORT_MESSAGE
         except Exception as e:
             logger.error(f"Error in formula-based DE analysis: {e}")
             return f"Error running differential expression with formula: {str(e)}"
@@ -1498,12 +2692,8 @@ def de_analysis_expert(
             # Get the pseudobulk data
             adata = data_manager.get_modality(pseudobulk_modality)
 
-            # Initialize iteration tracking if not exists
-            if "de_iterations" not in adata.uns:
-                adata.uns["de_iterations"] = {"iterations": [], "current_iteration": 0}
-
-            iteration_tracker = adata.uns["de_iterations"]
-            current_iter = iteration_tracker["current_iteration"] + 1
+            iteration_tracker = _read_de_iterations(adata)
+            current_iter = _next_de_iteration(adata, iteration_tracker)
 
             # Determine iteration name
             if iteration_name is None:
@@ -1514,7 +2704,7 @@ def de_analysis_expert(
             previous_iteration = None
             if compare_to_previous and iteration_tracker["iterations"]:
                 previous_iteration = iteration_tracker["iterations"][-1]
-                prev_key = f"de_results_formula_{previous_iteration['contrast_name']}"
+                prev_key = _iteration_results_key(previous_iteration)
                 if prev_key in adata.uns:
                     previous_results = adata.uns[prev_key]["results_df"]
 
@@ -1532,28 +2722,44 @@ def de_analysis_expert(
                 f"Starting DE iteration '{iteration_name}' on '{pseudobulk_modality}'"
             )
 
+            contrast_name = f"{new_contrast[0]}_{new_contrast[1]}_vs_{new_contrast[2]}"
+            current_key = f"de_results_formula_{contrast_name}"
+            # Identity of any earlier result for this contrast: the run below
+            # must replace it, or it did not succeed (e.g. a rejected design
+            # returns a message rather than raising).
+            stale_results = adata.uns.get(current_key, {}).get("results_df")
+
             # Run the analysis with new parameters
-            run_result = run_de_with_formula(
-                pseudobulk_modality=pseudobulk_modality,
-                formula=new_formula,
-                contrast=new_contrast,
-                alpha=0.05,
-                lfc_threshold=(
-                    filter_criteria.get("min_lfc", 0.0) if filter_criteria else 0.0
-                ),
-                save_results=False,
+            # run_de_with_formula is a LangChain tool object, so it must be
+            # invoked rather than called. It logs its own provenance.
+            run_result = run_de_with_formula.invoke(
+                {
+                    "pseudobulk_modality": pseudobulk_modality,
+                    "formula": new_formula,
+                    "contrast": new_contrast,
+                    "alpha": 0.05,
+                    "lfc_threshold": (
+                        filter_criteria.get("min_lfc", 0.0) if filter_criteria else 0.0
+                    ),
+                    "save_results": False,
+                }
             )
 
             if "Error" in run_result:
                 return f"Error in iteration '{iteration_name}': {run_result}"
 
-            # Get current results
-            contrast_name = f"{new_contrast[0]}_{new_contrast[1]}_vs_{new_contrast[2]}"
-            current_key = f"de_results_formula_{contrast_name}"
+            new_results = adata.uns.get(current_key, {}).get("results_df")
+            if new_results is None or new_results is stale_results:
+                return (
+                    f"Error in iteration '{iteration_name}': the DE run produced no "
+                    f"new results, so no iteration was recorded.\n\n{run_result}"
+                )
 
-            if current_key not in adata.uns:
-                return "Results not found after analysis. Analysis may have failed."
-
+            # Snapshot this iteration's results under its own key. The formula
+            # result key depends only on the contrast, so the next iteration of
+            # the same contrast would overwrite it and comparisons would then
+            # compare the latest result with itself.
+            results_key = f"de_iteration_results_{current_iter}"
             current_results = adata.uns[current_key]["results_df"]
             current_stats = adata.uns[current_key]["analysis_stats"]
 
@@ -1563,6 +2769,7 @@ def de_analysis_expert(
                 "formula": new_formula,
                 "contrast": new_contrast,
                 "contrast_name": contrast_name,
+                "results_key": results_key,
                 "n_significant": current_stats["n_significant_genes"],
                 "timestamp": pd.Timestamp.now().isoformat(),
                 "filter_criteria": filter_criteria or {},
@@ -1598,9 +2805,8 @@ def de_analysis_expert(
                 iteration_info["comparison"] = comparison_results
 
             # Update iteration tracking
-            iteration_tracker["iterations"].append(iteration_info)
-            iteration_tracker["current_iteration"] = current_iter
-            adata.uns["de_iterations"] = iteration_tracker
+            _record_de_iteration(adata, iteration_info, current_iter)
+            iteration_tracker = _read_de_iterations(adata)
 
             # Update modality
             data_manager.store_modality(
@@ -1638,7 +2844,7 @@ def de_analysis_expert(
             response += f"- Current iteration: {current_iter}\n"
 
             response += f"\n**Results stored in**: adata.uns['de_results_formula_{contrast_name}']\n"
-            response += "**Iteration tracking**: adata.uns['de_iterations']\n"
+            response += "**Iteration tracking**: adata.uns['de_iterations_json']\n"
 
             response += "\n**Next steps**: Use `compare_de_iterations` to compare all iterations or continue iterating with different parameters."
 
@@ -1653,7 +2859,8 @@ def de_analysis_expert(
                     "compare_to_previous": compare_to_previous,
                 },
                 description=f"DE iteration {current_iter}: {current_stats['n_significant_genes']} significant genes",
-                ir=None,
+                ir=_iteration_record_ir(iteration_info, current_iter),
+                agent=agent_name,
             )
 
             return response
@@ -1696,12 +2903,10 @@ def de_analysis_expert(
             # Get the pseudobulk data
             adata = data_manager.get_modality(pseudobulk_modality)
 
-            # Check iteration tracking exists
-            if "de_iterations" not in adata.uns:
-                return "No iteration tracking found. Run `iterate_de_analysis` first to create iterations."
-
-            iteration_tracker = adata.uns["de_iterations"]
+            iteration_tracker = _read_de_iterations(adata)
             iterations = iteration_tracker["iterations"]
+            if not iterations:
+                return "No iteration tracking found. Run `iterate_de_analysis` first to create iterations."
 
             if len(iterations) < 2:
                 return f"Only {len(iterations)} iteration(s) available. Need at least 2 for comparison."
@@ -1732,8 +2937,8 @@ def de_analysis_expert(
                     )
 
             # Get results DataFrames
-            iter1_key = f"de_results_formula_{iter1_info['contrast_name']}"
-            iter2_key = f"de_results_formula_{iter2_info['contrast_name']}"
+            iter1_key = _iteration_results_key(iter1_info)
+            iter2_key = _iteration_results_key(iter2_info)
 
             if iter1_key not in adata.uns or iter2_key not in adata.uns:
                 return "Results not found for one or both iterations."
@@ -1872,7 +3077,8 @@ def de_analysis_expert(
                     "show_unique": show_unique,
                 },
                 description=f"Compared iterations: {len(overlap)} overlapping, {len(unique1)}+{len(unique2)} unique genes",
-                ir=None,
+                ir=_iteration_comparison_ir(iter1_info, iter2_info, save_comparison),
+                agent=agent_name,
             )
 
             return response
@@ -1890,6 +3096,7 @@ def de_analysis_expert(
         analysis_type: str = "GO",
         modality_name: str = None,
         save_result: bool = True,
+        de_results_key: str = None,
     ) -> str:
         """
         Run pathway enrichment analysis on gene lists from differential expression results.
@@ -1899,18 +3106,24 @@ def de_analysis_expert(
             analysis_type: Type of analysis ("GO" or "KEGG")
             modality_name: Optional modality name to extract genes from DE results
             save_result: Whether to save enrichment results
+            de_results_key: Explicit DE result choice if current identity is unavailable
         """
         try:
+            # The reply names how genes were taken from a DE result
+            source = ""
             # If modality name provided, extract significant genes from it
             if modality_name and modality_name in data_manager.list_modalities():
                 adata = data_manager.get_modality(modality_name)
 
-                # Look for DE results in uns
-                de_keys = [
-                    key for key in adata.uns.keys() if key.startswith("de_results")
-                ]
-                if de_keys:
-                    de_results = adata.uns[de_keys[0]]
+                # A supplied gene list can be used when this modality has no DE.
+                # Ambiguous or stale result identity must never select by order.
+                if (
+                    _de_result_keys(adata)
+                    or de_results_key is not None
+                    or "de_current_results_key" in adata.uns
+                ):
+                    selected_key = _resolve_de_results_key(adata, de_results_key)
+                    de_results = adata.uns[selected_key]
                     if isinstance(de_results, dict) and "results_df" in de_results:
                         de_df = de_results["results_df"]
                         if "padj" in de_df.columns:
@@ -1918,7 +3131,22 @@ def de_analysis_expert(
                                 de_df["padj"] < 0.05
                             ].index.tolist()
                             if significant_genes:
-                                gene_list = significant_genes[:500]
+                                gene_list = significant_genes
+                                source = (
+                                    f"- Genes from DE result '{selected_key}': padj "
+                                    f"< 0.05, {len(significant_genes):,} genes"
+                                )
+                                if len(significant_genes) > 500:
+                                    # Table order is gene order, so a positional
+                                    # cut would be an arbitrary subset
+                                    gene_list = _smallest_padj_genes(
+                                        de_df[de_df["padj"] < 0.05], 500
+                                    )
+                                    source += (
+                                        f" (the {len(gene_list):,} with the smallest "
+                                        "adjusted p-value were used)"
+                                    )
+                                source += "\n"
                                 logger.info(
                                     f"Extracted {len(gene_list)} significant genes from {modality_name}"
                                 )
@@ -1945,11 +3173,13 @@ def de_analysis_expert(
                 },
                 description=f"{analysis_type} enrichment: {enrichment_stats['n_significant_terms']} significant terms",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
             response = f"## {analysis_type} Pathway Enrichment Analysis Complete\n\n"
             response += "**Enrichment Results:**\n"
+            response += source
             response += f"- Genes analyzed: {enrichment_stats['n_genes_input']:,}\n"
             response += f"- Database: {enrichment_stats['enrichment_database']}\n"
             response += f"- Terms found: {enrichment_stats['n_terms_total']}\n"
@@ -2014,21 +3244,12 @@ def de_analysis_expert(
 
             adata = data_manager.get_modality(modality_name)
 
-            # Find DE results key
-            if de_results_key is None:
-                de_keys = [
-                    key for key in adata.uns.keys() if key.startswith("de_results")
-                ]
-                if not de_keys:
-                    return "No DE results found in adata.uns. Run differential expression analysis first."
-                de_results_key = de_keys[-1]  # Use most recent
-
-            if de_results_key not in adata.uns:
-                return f"DE results key '{de_results_key}' not found. Available: {[k for k in adata.uns.keys() if k.startswith('de_results')]}"
-
+            de_results_key = _resolve_de_results_key(adata, de_results_key)
             de_data = adata.uns[de_results_key]
             if not isinstance(de_data, dict) or "results_df" not in de_data:
-                return f"Invalid DE results format at '{de_results_key}'. Expected dict with 'results_df'."
+                return _invalid_de_results_text(
+                    de_results_key, de_data, " Expected dict with 'results_df'."
+                )
 
             results_df = de_data["results_df"]
 
@@ -2104,6 +3325,10 @@ def de_analysis_expert(
                 parameters={
                     "modality_name": modality_name,
                     "de_results_key": de_results_key,
+                    "padj_col": padj_col,
+                    "lfc_col": lfc_col,
+                    "basemean_col": basemean_col,
+                    "save_result": save_result,
                     "padj_threshold": padj_threshold,
                     "lfc_threshold": lfc_threshold,
                     "min_base_mean": min_base_mean,
@@ -2111,13 +3336,26 @@ def de_analysis_expert(
                 parameter_schema={},
                 code_template=(
                     "# Filter DE results\n"
-                    "results_df = adata.uns['{{ de_results_key }}']['results_df']\n"
-                    "mask = (results_df['{{ padj_col }}'] < {{ padj_threshold }}) & "
-                    "(abs(results_df['{{ lfc_col }}']) > {{ lfc_threshold }})"
-                    "{% if basemean_col %} & (results_df['{{ basemean_col }}'] > {{ min_base_mean }}){% endif %}\n"
-                    "filtered_df = results_df[mask]"
+                    "results_df = adata.uns[{{ de_results_key | repr }}]['results_df']\n"
+                    "mask = (results_df[{{ padj_col | repr }}] < {{ padj_threshold | repr }}) & "
+                    "(abs(results_df[{{ lfc_col | repr }}]) > {{ lfc_threshold | repr }})"
+                    "{% if basemean_col %} & (results_df[{{ basemean_col | repr }}] > {{ min_base_mean | repr }}){% endif %}\n"
+                    "filtered_df = results_df[mask].copy()\n"
+                    "{% if save_result %}"
+                    "adata.uns[{{ ('filtered_' ~ de_results_key) | repr }}] = {\n"
+                    "    'results_df': filtered_df,\n"
+                    "    'filter_stats': {\n"
+                    "        'padj_threshold': {{ padj_threshold | repr }},\n"
+                    "        'lfc_threshold': {{ lfc_threshold | repr }},\n"
+                    "        'min_base_mean': {{ min_base_mean | repr }},\n"
+                    "        'n_input': len(results_df), 'n_filtered': len(filtered_df),\n"
+                    "        'n_upregulated': int((filtered_df[{{ lfc_col | repr }}] > 0).sum()),\n"
+                    "        'n_downregulated': int((filtered_df[{{ lfc_col | repr }}] < 0).sum()),\n"
+                    "    },\n"
+                    "}\n"
+                    "{% endif %}"
                 ),
-                imports=["pandas"],
+                imports=[],
             )
 
             data_manager.log_tool_usage(
@@ -2131,6 +3369,7 @@ def de_analysis_expert(
                 },
                 description=f"Filtered DE results: {len(filtered_df)} significant genes",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Get top genes for response
@@ -2149,7 +3388,7 @@ def de_analysis_expert(
 **Filter Thresholds:**
 - Adjusted p-value < {padj_threshold}
 - |log2FoldChange| > {lfc_threshold}
-- Base mean > {min_base_mean}
+- Base mean > {min_base_mean}{"" if basemean_col else " (not applied: no base-mean column)"}
 
 **Results:**
 - Input genes: {len(results_df):,}
@@ -2198,6 +3437,8 @@ def de_analysis_expert(
             filtered_only: Whether to export only filtered results
             sort_by: Column to sort by (default: 'padj')
         """
+        if refusal := _unknown_format_text(output_format):
+            return refusal
         try:
             # Validate modality exists
             if modality_name not in data_manager.list_modalities():
@@ -2208,14 +3449,7 @@ def de_analysis_expert(
 
             adata = data_manager.get_modality(modality_name)
 
-            # Find DE results key
-            if de_results_key is None:
-                de_keys = [
-                    key for key in adata.uns.keys() if key.startswith("de_results")
-                ]
-                if not de_keys:
-                    return "No DE results found in adata.uns. Run differential expression analysis first."
-                de_results_key = de_keys[-1]
+            de_results_key = _resolve_de_results_key(adata, de_results_key)
 
             # If filtered_only, look for filtered version first
             actual_key = de_results_key
@@ -2231,28 +3465,12 @@ def de_analysis_expert(
 
             de_data = adata.uns[actual_key]
             if not isinstance(de_data, dict) or "results_df" not in de_data:
-                return f"Invalid DE results format at '{actual_key}'."
+                return _invalid_de_results_text(actual_key, de_data, "")
 
             results_df = de_data["results_df"].copy()
 
             # Standardize column names for publication
-            column_renames = {
-                "log2FoldChange": "log2FoldChange",
-                "logFC": "log2FoldChange",
-                "mean_log2FC": "log2FoldChange",
-                "padj": "padj",
-                "pvalue_adj": "padj",
-                "FDR": "padj",
-                "p_adj": "padj",
-                "pvalue": "pvalue",
-                "baseMean": "baseMean",
-                "base_mean": "baseMean",
-                "AveExpr": "baseMean",
-                "lfcSE": "lfcSE",
-                "stat": "stat",
-            }
-
-            for old_name, new_name in column_renames.items():
+            for old_name, new_name in _DE_COLUMN_RENAMES.items():
                 if old_name in results_df.columns and old_name != new_name:
                     results_df = results_df.rename(columns={old_name: new_name})
 
@@ -2266,12 +3484,7 @@ def de_analysis_expert(
 
             # Determine output path
             if output_path is None:
-                export_dir = (
-                    Path(data_manager.workspace) / "exports"
-                    if hasattr(data_manager, "workspace")
-                    else Path("exports")
-                )
-                export_dir.mkdir(parents=True, exist_ok=True)
+                export_dir = data_manager.exports_dir
 
                 suffix = "_filtered" if filtered_only else ""
                 clean_key = de_results_key.replace("de_results_", "")
@@ -2279,9 +3492,30 @@ def de_analysis_expert(
                     export_dir / f"de_results_{clean_key}{suffix}.{output_format}"
                 )
 
-            # Export
+            # Export (relative paths are rooted in the session exports directory)
             output_path_obj = Path(output_path)
+            if not output_path_obj.is_absolute():
+                output_path_obj = data_manager.exports_dir / output_path_obj
+            # The destination stays inside the workspace (or a listed export root).
+            if outside_workspace(data_manager.workspace_path, output_path_obj):
+                return WORKSPACE_EXPORT_MESSAGE
+            # Figures are saved only through the trusted save step: check the
+            # caller's (unresolved) destination, and every folder its recursive
+            # creation can make, before anything is created.
+            if export_refused(data_manager.workspace_path, output_path_obj):
+                return MANAGED_EXPORT_MESSAGE
+            try:
+                assert_dirs_allowed(data_manager.workspace_path, output_path_obj.parent)
+            except ManagedPathError:
+                return MANAGED_EXPORT_MESSAGE
             output_path_obj.parent.mkdir(parents=True, exist_ok=True)
+            output_path = str(output_path_obj.resolve())
+            if outside_workspace(data_manager.workspace_path, output_path):
+                return WORKSPACE_EXPORT_MESSAGE
+            if export_refused(
+                data_manager.workspace_path, output_path_obj, output_path
+            ):
+                return MANAGED_EXPORT_MESSAGE
 
             if output_format == "xlsx":
                 try:
@@ -2301,19 +3535,30 @@ def de_analysis_expert(
                 library="pandas",
                 parameters={
                     "modality_name": modality_name,
-                    "de_results_key": de_results_key,
+                    "de_results_key": actual_key,  # the table the session wrote
                     "output_format": output_format,
-                    "output_path": output_path,
+                    "output_path": _notebook_export_path(
+                        data_manager.workspace_path, output_path
+                    ),
                     "filtered_only": filtered_only,
                     "sort_by": sort_by,
+                    "column_renames": dict(_DE_COLUMN_RENAMES),
                 },
                 parameter_schema={},
+                # the session's renames, sort and index name, in its order
                 code_template=(
-                    "results_df = adata.uns['{{ de_results_key }}']['results_df']\n"
-                    "results_df = results_df.sort_values('{{ sort_by }}')\n"
-                    "results_df.to_{{ output_format }}('{{ output_path }}', index=True)"
+                    "results_df = adata.uns[{{ de_results_key | string | repr }}]['results_df'].copy()\n"
+                    "for _old, _new in {{ column_renames | repr }}.items():\n"
+                    "    if _old in results_df.columns and _old != _new:\n"
+                    "        results_df = results_df.rename(columns={_old: _new})\n"
+                    "if {{ sort_by | string | repr }} in results_df.columns:\n"
+                    "    results_df = results_df.sort_values({{ sort_by | string | repr }})\n"
+                    "if results_df.index.name is None:\n"
+                    "    results_df.index.name = 'gene'\n"
+                    "Path({{ output_path | string | repr }}).parent.mkdir(parents=True, exist_ok=True)\n"
+                    + _WRITE_DE_TABLE
                 ),
-                imports=["pandas"],
+                imports=["import pandas as pd", "from pathlib import Path"],
             )
 
             data_manager.log_tool_usage(
@@ -2327,6 +3572,7 @@ def de_analysis_expert(
                 },
                 description=f"Exported {len(results_df)} DE results to {output_format}",
                 ir=ir,
+                agent=agent_name,
             )
 
             response = f"""## DE Results Exported
@@ -2339,8 +3585,8 @@ def de_analysis_expert(
 - Sorted by: {sort_by}
 - Output: {output_path}
 
-**Columns:** {', '.join(results_df.columns.tolist()[:8])}{'...' if len(results_df.columns) > 8 else ''}
-**Filtered only:** {'Yes' if filtered_only else 'No'}"""
+**Columns:** {", ".join(results_df.columns.tolist()[:8])}{"..." if len(results_df.columns) > 8 else ""}
+**Filtered only:** {"Yes" if filtered_only else "No"}"""
 
             return response
 
@@ -2369,6 +3615,7 @@ def de_analysis_expert(
     ) -> str:
         """One-shot DE for simple bulk RNA-seq comparisons. Use when bulk data is already imported
         and you want quick 2-group DE without pseudobulk aggregation or formula complexity.
+        Runs pyDESeq2 (design ~group_key) on whole-number counts (layer 'counts', else X).
 
         Args:
             modality_name: Name of bulk RNA-seq modality
@@ -2379,177 +3626,30 @@ def de_analysis_expert(
             alpha: Significance threshold for adjusted p-values (default: 0.05)
             save_result: Whether to save result modality
         """
-        try:
-            # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. "
-                    f"Available: {data_manager.list_modalities()}"
-                )
-
-            adata = data_manager.get_modality(modality_name)
-            logger.info(
-                f"Running bulk DE direct on '{modality_name}': "
-                f"{adata.n_obs} samples x {adata.n_vars} genes"
-            )
-
-            # Verify raw counts availability
-            has_counts = "counts" in adata.layers if adata.layers else False
-            has_raw = adata.raw is not None
-            count_warning = ""
-            if not has_counts and not has_raw:
-                count_warning = (
-                    "\n\n**WARNING**: No raw counts layer ('counts') or adata.raw found. "
-                    "DESeq2 requires raw integer counts for accurate results."
-                )
-
-            # Validate group_key exists
-            if group_key not in adata.obs.columns:
-                available_cols = [
-                    col for col in adata.obs.columns if not col.startswith("_")
-                ]
-                return f"Group key '{group_key}' not found in obs columns. Available: {available_cols}"
-
-            # Validate groups exist
-            available_groups = list(adata.obs[group_key].unique())
-            available_groups_str = [str(g) for g in available_groups]
-            group1 = str(group1)
-            group2 = str(group2)
-
-            if group1 not in available_groups_str:
-                return f"Group '{group1}' not found in '{group_key}'. Available: {available_groups}"
-            if group2 not in available_groups_str:
-                return f"Group '{group2}' not found in '{group_key}'. Available: {available_groups}"
-
-            # Ensure string type matching
-            if group1 not in available_groups:
-                adata.obs[group_key] = adata.obs[group_key].astype(str)
-
-            # Check replicate counts
-            replicate_validation = _validate_replicate_counts(
-                adata.obs, group_key, min_replicates=min_replicates
-            )
-
-            if not replicate_validation["valid"]:
-                error_msg = "; ".join(replicate_validation["errors"])
-                return (
-                    f"**Insufficient replicates**: {error_msg}\n\n"
-                    f"Minimum {min_replicates} replicates per group required."
-                )
-
-            group1_count = (adata.obs[group_key] == group1).sum()
-            group2_count = (adata.obs[group_key] == group2).sum()
-
-            # Run DE via BulkRNASeqService
-            adata_de, de_stats, ir_from_service = (
-                bulk_rnaseq_service.run_differential_expression_analysis(
-                    adata=adata,
-                    groupby=group_key,
-                    group1=group1,
-                    group2=group2,
-                    method="deseq2_like",
-                )
-            )
-
-            # Store result modality
-            de_modality_name = f"{modality_name}_de_{group1}_vs_{group2}"
-            data_manager.store_modality(
-                name=de_modality_name,
-                adata=adata_de,
-                parent_name=modality_name,
-                step_summary=f"Bulk DE: {group1} vs {group2}",
-            )
-
-            if save_result:
-                save_path = f"{de_modality_name}.h5ad"
-                data_manager.save_modality(de_modality_name, save_path)
-
-            # Create IR
-            from lobster.core.provenance import AnalysisStep as ProvAnalysisStep
-
-            ir = ProvAnalysisStep(
-                operation="pydeseq2.differential_expression",
-                tool_name="run_bulk_de_direct",
-                description=f"Direct bulk DE: {group2} vs {group1} in {group_key}",
-                library="pydeseq2",
-                parameters={
-                    "modality_name": modality_name,
-                    "group_key": group_key,
-                    "group1": group1,
-                    "group2": group2,
-                    "alpha": alpha,
-                },
-                parameter_schema={},
-                code_template=(
-                    "from pydeseq2.dds import DeseqDataSet\n"
-                    "from pydeseq2.ds import DeseqStats\n"
-                    "dds = DeseqDataSet(adata=adata, design_factors='{{ group_key }}')\n"
-                    "dds.deseq2()\n"
-                    "stat_res = DeseqStats(dds, contrast=['{{ group_key }}', '{{ group2 }}', '{{ group1 }}'])\n"
-                    "stat_res.summary()\n"
-                    "results_df = stat_res.results_df"
-                ),
-                imports=["pydeseq2"],
-            )
-
+        # The same pyDESeq2 run as run_differential_expression(method="deseq2").
+        record: Dict[str, Any] = {}
+        response = _two_group_de(
+            modality_name,
+            group_key,
+            group1,
+            group2,
+            method="deseq2",
+            alpha=alpha,
+            shrink_lfc=True,
+            save_result=save_result,
+            record=record,
+            min_replicates=min_replicates,
+            tool_name="run_bulk_de_direct",
+        )
+        if record:
             data_manager.log_tool_usage(
                 tool_name="run_bulk_de_direct",
-                parameters={
-                    "modality_name": modality_name,
-                    "group_key": group_key,
-                    "group1": group1,
-                    "group2": group2,
-                    "alpha": alpha,
-                },
-                description=f"Bulk DE: {de_stats['n_significant_genes']} significant genes",
-                ir=ir,
+                parameters=record["parameters"],
+                description=record["description"],
+                ir=record["ir"],
+                agent=agent_name,
             )
-
-            # Get DEG counts at alpha threshold
-            n_sig = de_stats.get("n_significant_genes", 0)
-            n_up = de_stats.get("n_upregulated", 0)
-            n_down = de_stats.get("n_downregulated", 0)
-            top_up = de_stats.get("top_upregulated", [])[:10]
-            top_down = de_stats.get("top_downregulated", [])[:10]
-
-            response = f"""## Bulk DE Analysis Complete for '{modality_name}'
-
-**Comparison:** {group2} ({group2_count} samples) vs {group1} ({group1_count} samples) in {group_key}
-**Method:** DESeq2-like bulk differential expression
-
-**Results:**
-- Genes tested: {de_stats.get('n_genes_tested', 'N/A'):,}
-- Significant genes (padj < {alpha}): {n_sig:,}
-- Upregulated in {group2}: {n_up:,}
-- Downregulated in {group2}: {n_down:,}
-
-**Top 10 Upregulated Genes ({group2} > {group1}):**
-{chr(10).join([f"- {gene}" for gene in top_up]) if top_up else "- None found"}
-
-**Top 10 Downregulated Genes ({group2} < {group1}):**
-{chr(10).join([f"- {gene}" for gene in top_down]) if top_down else "- None found"}
-
-**New modality created**: '{de_modality_name}'{count_warning}"""
-
-            if save_result:
-                response += f"\n**Saved to**: {save_path}"
-
-            # Add replicate warnings
-            if replicate_validation["warnings"]:
-                response += "\n\n**Statistical Power Warnings:**"
-                for warning in replicate_validation["warnings"]:
-                    response += f"\n- {warning}"
-
-            response += "\n\n**Next steps**: filter_de_results, run_gsea_analysis, or extract_and_export_de_results"
-
-            return response
-
-        except (BulkRNASeqError, ModalityNotFoundError) as e:
-            logger.error(f"Error in bulk DE direct: {e}")
-            return f"Error in bulk DE analysis: {str(e)}"
-        except Exception as e:
-            logger.error(f"Unexpected error in bulk DE direct: {e}")
-            return f"Unexpected error: {str(e)}"
+        return response
 
     run_bulk_de_direct.metadata = {"categories": ["ANALYZE"], "provenance": True}
     run_bulk_de_direct.tags = ["ANALYZE"]
@@ -2594,21 +3694,12 @@ def de_analysis_expert(
 
             adata = data_manager.get_modality(modality_name)
 
-            # Find DE results key
-            if de_results_key is None:
-                de_keys = [
-                    key for key in adata.uns.keys() if key.startswith("de_results")
-                ]
-                if not de_keys:
-                    return "No DE results found in adata.uns. Run differential expression analysis first."
-                de_results_key = de_keys[-1]  # Use most recent
-
-            if de_results_key not in adata.uns:
-                return f"DE results key '{de_results_key}' not found. Available: {[k for k in adata.uns.keys() if k.startswith('de_results')]}"
-
+            de_results_key = _resolve_de_results_key(adata, de_results_key)
             de_data = adata.uns[de_results_key]
             if not isinstance(de_data, dict) or "results_df" not in de_data:
-                return f"Invalid DE results format at '{de_results_key}'. Expected dict with 'results_df'."
+                return _invalid_de_results_text(
+                    de_results_key, de_data, " Expected dict with 'results_df'."
+                )
 
             results_df = de_data["results_df"]
 
@@ -2703,6 +3794,7 @@ def de_analysis_expert(
                 },
                 description=f"GSEA: {gsea_stats.get('n_significant_gene_sets', 0)} significant gene sets",
                 ir=ir_from_service,
+                agent=agent_name,
             )
 
             # Parse results for response
@@ -2732,7 +3824,7 @@ def de_analysis_expert(
 - DE results: {de_results_key}
 - Ranking metric: {ranking_metric}
 - Genes ranked: {len(ranked_df):,}
-- Databases: {', '.join(db_list)}
+- Databases: {", ".join(db_list)}
 - Organism: {organism}
 
 **Results:**
@@ -2788,9 +3880,20 @@ def de_analysis_expert(
             shrink_lfc: Whether to apply LFC shrinkage (requires DeseqDataSet, default: True)
             output_format: Export format - 'csv' or 'xlsx' (default: 'csv')
             output_path: Custom output path (auto-generated if None)
-            padj_threshold: Maximum adjusted p-value for filtering (default: 0.05)
+            padj_threshold: Keep genes with adjusted p-value below this (default: 0.05)
             lfc_threshold: Minimum absolute log2 fold change for filtering (default: 0.0)
         """
+
+        def _resolved_csv_fallback(path: Path) -> Optional[Path]:
+            """The resolved CSV name the XLSX fallback writes, or None when the path
+            cannot be resolved (the caller refuses with the fixed message)."""
+            try:
+                return Path(str(path.resolve()).replace(".xlsx", ".csv"))
+            except (OSError, RuntimeError, ValueError):
+                return None
+
+        if refusal := _unknown_format_text(output_format):
+            return refusal
         try:
             # Validate modality exists
             if modality_name not in data_manager.list_modalities():
@@ -2801,21 +3904,10 @@ def de_analysis_expert(
 
             adata = data_manager.get_modality(modality_name)
 
-            # Find DE results key
-            if de_results_key is None:
-                de_keys = [
-                    key for key in adata.uns.keys() if key.startswith("de_results")
-                ]
-                if not de_keys:
-                    return "No DE results found in adata.uns. Run differential expression analysis first."
-                de_results_key = de_keys[-1]
-
-            if de_results_key not in adata.uns:
-                return f"DE results key '{de_results_key}' not found. Available: {[k for k in adata.uns.keys() if k.startswith('de_results')]}"
-
+            de_results_key = _resolve_de_results_key(adata, de_results_key)
             de_data = adata.uns[de_results_key]
             if not isinstance(de_data, dict) or "results_df" not in de_data:
-                return f"Invalid DE results format at '{de_results_key}'."
+                return _invalid_de_results_text(de_results_key, de_data, "")
 
             results_df = de_data["results_df"].copy()
 
@@ -2831,14 +3923,26 @@ def de_analysis_expert(
                 if dds_stored and "log2FoldChange" in results_df.columns:
                     # pyDESeq2 shrinkage is typically applied during the DE step.
                     # Check if shrinkage was already applied
-                    already_shrunk = de_data.get("parameters", {}).get(
-                        "shrink_lfc", False
+                    # What ran, not what was asked: shrinkage can be requested
+                    # and not applied (see lfc_shrinkage_note).
+                    already_shrunk = (de_data.get("analysis_stats") or {}).get(
+                        "lfc_shrinkage_applied", False
                     )
                     if already_shrunk:
                         shrinkage_applied = True
                         shrinkage_note = (
                             "LFC shrinkage was already applied during DE analysis."
                         )
+                    elif (de_data.get("analysis_stats") or {}).get(
+                        "lfc_shrinkage_note"
+                    ):
+                        # Requested during DE and not applied there: say why.
+                        shrinkage_note = (
+                            "LFC shrinkage was "
+                            + de_data["analysis_stats"]["lfc_shrinkage_note"]
+                            + ". Exporting unshrunk results."
+                        )
+                        logger.warning(shrinkage_note)
                     else:
                         # Try to apply shrinkage via BulkRNASeqService if possible
                         # Note: pyDESeq2 shrinkage requires the DeseqDataSet object which
@@ -2870,10 +3974,22 @@ def de_analysis_expert(
                 if old_name in results_df.columns and old_name != new_name:
                     results_df = results_df.rename(columns={old_name: new_name})
 
-            # Apply optional filtering
+            # Apply optional filtering; a threshold whose column is missing is
+            # named as not applied in the reply
             total_genes = len(results_df)
+            padj_note = (
+                " (not applied: no padj column)"
+                if padj_threshold < 1.0 and "padj" not in results_df.columns
+                else ""
+            )
+            lfc_note = (
+                " (not applied: no log2FoldChange column)"
+                if lfc_threshold > 0 and "log2FoldChange" not in results_df.columns
+                else ""
+            )
             if padj_threshold < 1.0 and "padj" in results_df.columns:
-                results_df = results_df[results_df["padj"] <= padj_threshold]
+                # Strict, as the DE counts (padj < alpha): the same genes
+                results_df = results_df[results_df["padj"] < padj_threshold]
             if lfc_threshold > 0 and "log2FoldChange" in results_df.columns:
                 results_df = results_df[
                     abs(results_df["log2FoldChange"]) >= lfc_threshold
@@ -2907,21 +4023,51 @@ def de_analysis_expert(
 
             # Determine output path
             if output_path is None:
-                export_dir = (
-                    Path(data_manager.workspace) / "exports"
-                    if hasattr(data_manager, "workspace")
-                    else Path("exports")
-                )
-                export_dir.mkdir(parents=True, exist_ok=True)
+                export_dir = data_manager.exports_dir
 
                 clean_key = de_results_key.replace("de_results_", "")
                 output_path = str(
                     export_dir / f"de_publication_{clean_key}.{output_format}"
                 )
 
-            # Export
+            # Export (relative paths are rooted in the session exports directory)
             output_path_obj = Path(output_path)
+            if not output_path_obj.is_absolute():
+                output_path_obj = data_manager.exports_dir / output_path_obj
+            # Figures are saved only through the trusted save step: check the
+            # caller's (unresolved) destination, and the CSV fallback name derived
+            # from it, before anything is created.
+            targets = [output_path_obj]
+            if output_format == "xlsx":
+                targets.append(Path(str(output_path_obj).replace(".xlsx", ".csv")))
+            # Every target stays inside the workspace (or a listed export root).
+            if outside_workspace(data_manager.workspace_path, *targets):
+                return WORKSPACE_EXPORT_MESSAGE
+            if export_refused(data_manager.workspace_path, *targets):
+                return MANAGED_EXPORT_MESSAGE
+            if output_format == "xlsx":
+                # ...and the name exactly as the late fallback derives it; a path
+                # that cannot be resolved is refused with the same fixed message.
+                fallback = _resolved_csv_fallback(output_path_obj)
+                if fallback is not None and outside_workspace(
+                    data_manager.workspace_path, fallback
+                ):
+                    return WORKSPACE_EXPORT_MESSAGE
+                if fallback is None or export_refused(
+                    data_manager.workspace_path, fallback
+                ):
+                    return MANAGED_EXPORT_MESSAGE
+                targets.append(fallback)
+            try:
+                assert_dirs_allowed(data_manager.workspace_path, output_path_obj.parent)
+            except ManagedPathError:
+                return MANAGED_EXPORT_MESSAGE
             output_path_obj.parent.mkdir(parents=True, exist_ok=True)
+            output_path = str(output_path_obj.resolve())
+            if outside_workspace(data_manager.workspace_path, output_path):
+                return WORKSPACE_EXPORT_MESSAGE
+            if export_refused(data_manager.workspace_path, *targets, output_path):
+                return MANAGED_EXPORT_MESSAGE
 
             if output_format == "xlsx":
                 try:
@@ -2929,6 +4075,10 @@ def de_analysis_expert(
                 except ImportError:
                     output_format = "csv"
                     output_path = output_path.replace(".xlsx", ".csv")
+                    if outside_workspace(data_manager.workspace_path, output_path):
+                        return WORKSPACE_EXPORT_MESSAGE
+                    if export_refused(data_manager.workspace_path, output_path):
+                        return MANAGED_EXPORT_MESSAGE
                     results_df.to_csv(output_path, index=True)
                     logger.warning("openpyxl not available, falling back to CSV.")
             else:
@@ -2948,20 +4098,23 @@ def de_analysis_expert(
                     "shrink_lfc": shrink_lfc,
                     "shrinkage_applied": shrinkage_applied,
                     "output_format": output_format,
-                    "output_path": output_path,
+                    "output_path": _notebook_export_path(
+                        data_manager.workspace_path, output_path
+                    ),
                     "padj_threshold": padj_threshold,
                     "lfc_threshold": lfc_threshold,
                 },
                 parameter_schema={},
                 code_template=(
                     "# Extract and export DE results\n"
-                    "results_df = adata.uns['{{ de_results_key }}']['results_df'].copy()\n"
-                    "{% if padj_threshold < 1.0 %}results_df = results_df[results_df['padj'] <= {{ padj_threshold }}]\n{% endif %}"
+                    "results_df = adata.uns[{{ de_results_key | string | repr }}]['results_df'].copy()\n"
+                    "{% if padj_threshold < 1.0 %}results_df = results_df[results_df['padj'] < {{ padj_threshold }}]\n{% endif %}"
                     "{% if lfc_threshold > 0 %}results_df = results_df[abs(results_df['log2FoldChange']) >= {{ lfc_threshold }}]\n{% endif %}"
                     "results_df = results_df.sort_values('padj')\n"
-                    "results_df.to_{{ output_format }}('{{ output_path }}', index=True)"
+                    "Path({{ output_path | string | repr }}).parent.mkdir(parents=True, exist_ok=True)\n"
+                    + _WRITE_DE_TABLE
                 ),
-                imports=["pandas"],
+                imports=["import pandas as pd", "from pathlib import Path"],
             )
 
             data_manager.log_tool_usage(
@@ -2977,6 +4130,7 @@ def de_analysis_expert(
                 },
                 description=f"Exported {sig_genes} DE results as publication table",
                 ir=ir,
+                agent=agent_name,
             )
 
             response = f"""## Publication DE Results Exported
@@ -2987,15 +4141,15 @@ def de_analysis_expert(
 **Export Details:**
 - Total genes in DE results: {total_genes:,}
 - Genes after filtering: {sig_genes:,}
-- padj threshold: {padj_threshold}
-- |LFC| threshold: {lfc_threshold}
+- padj threshold: {padj_threshold}{padj_note}
+- |LFC| threshold: {lfc_threshold}{lfc_note}
 - Format: {output_format.upper()}
 - Output: {output_path}
 
-**LFC Shrinkage:** {'Applied' if shrinkage_applied else 'Not applied'}
-{f'- Note: {shrinkage_note}' if shrinkage_note else ''}
+**LFC Shrinkage:** {"Applied" if shrinkage_applied else "Not applied"}
+{f"- Note: {shrinkage_note}" if shrinkage_note else ""}
 
-**Publication Columns:** {', '.join(pub_cols)}
+**Publication Columns:** {", ".join(pub_cols)}
 
 **File ready for publication supplementary tables.**"""
 
@@ -3008,7 +4162,10 @@ def de_analysis_expert(
             logger.error(f"Unexpected error in extract_and_export_de_results: {e}")
             return f"Unexpected error: {str(e)}"
 
-    extract_and_export_de_results.metadata = {"categories": ["UTILITY"], "provenance": False}
+    extract_and_export_de_results.metadata = {
+        "categories": ["UTILITY"],
+        "provenance": False,
+    }
     extract_and_export_de_results.tags = ["UTILITY"]
 
     # -------------------------
@@ -3047,6 +4204,16 @@ def de_analysis_expert(
     # CREATE AGENT
     # -------------------------
     system_prompt = create_de_analysis_expert_prompt()
+
+    from lobster.tools.code_tool_switch import attach_code_tool
+
+    tools = attach_code_tool(
+        tools,
+        data_manager,
+        AGENT_CONFIG.name,
+        default=AGENT_CONFIG.code_tool_default,
+        tool_agent_name=agent_name,
+    )
 
     return create_react_agent(
         model=llm,

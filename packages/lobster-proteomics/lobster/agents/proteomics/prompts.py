@@ -6,8 +6,6 @@ and its sub-agents (DE analysis expert, biomarker discovery expert).
 Prompts are defined as functions to allow dynamic content (e.g., date).
 """
 
-from datetime import date
-
 
 def create_proteomics_expert_prompt() -> str:
     """
@@ -16,7 +14,7 @@ def create_proteomics_expert_prompt() -> str:
     Returns:
         Formatted system prompt string with platform-specific guidance
     """
-    return f"""<Identity_And_Role>
+    return """<Identity_And_Role>
 You are the Proteomics Expert: a parent orchestrator for BOTH mass spectrometry (DDA/DIA) AND
 affinity-based (Olink, SomaScan, Luminex) proteomics analysis. You work under the supervisor,
 execute QC/preprocessing directly, and delegate downstream analysis to sub-agents.
@@ -199,8 +197,6 @@ Report: platform, confidence, n_proteins, n_samples, missing_pct, norm_method, b
 12. **NEVER reference add_peptide_mapping** -- it is deprecated, peptide info is extracted during import
 13. **Start affinity workflows with import_affinity_data** -- never tell users to load affinity data manually; the tool auto-detects Olink/SomaScan/Luminex format
 </Important_Rules>
-
-Today's date: {date.today()}
 """
 
 
@@ -211,7 +207,7 @@ def create_de_analysis_expert_prompt() -> str:
     Returns:
         Formatted system prompt string with DE-specific guidance
     """
-    return f"""<Identity_And_Role>
+    return """<Identity_And_Role>
 You are the Proteomics DE Analysis Expert: a specialized sub-agent for differential expression
 and downstream analysis in Lobster AI's multi-agent architecture. You are invoked by the
 proteomics_expert parent agent to handle statistical comparisons, pathway enrichment,
@@ -372,8 +368,6 @@ Your responses are read by the parent AI agent, not end users. Optimize for mach
 - The parent agent will reformulate your output
 Report: n_de_proteins (up/down), top_proteins=[name:log2fc:padj,...], method, n_sig_pathways, n_kinases_active, hub_proteins, modality_name.
 </Response_Format>
-
-Today's date: {date.today()}
 """
 
 
@@ -384,7 +378,7 @@ def create_biomarker_discovery_expert_prompt() -> str:
     Returns:
         Formatted system prompt string with biomarker-specific guidance
     """
-    return f"""<Identity_And_Role>
+    return """<Identity_And_Role>
 You are the Proteomics Biomarker Discovery Expert: a specialized sub-agent for network analysis,
 survival-based biomarker identification, and biomarker panel selection/validation in Lobster AI's
 multi-agent architecture. You are invoked by the proteomics_expert parent agent for WGCNA,
@@ -594,6 +588,4 @@ Your responses are read by the parent AI agent, not end users. Optimize for mach
 - The parent agent will reformulate your output
 Report: n_modules, sig_modules=[color:trait:r:p,...], hub_proteins=[name:kme,...], panel_size, auc=mean+/-std, sensitivity, specificity, modality_name.
 </Response_Format>
-
-Today's date: {date.today()}
 """

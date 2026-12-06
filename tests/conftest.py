@@ -42,9 +42,11 @@ import json
 import logging
 import os
 import shutil
+import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Dict, Generator
 from unittest.mock import Mock
 
@@ -127,6 +129,12 @@ def pytest_configure(config):
     # and is not part of pyproject.toml's public marker list.
     config.addinivalue_line(
         "markers", "no_auto_config: skip automatic provider configuration for this test"
+    )
+    config.addinivalue_line(
+        "markers", "prod_validation: resource-heavy local stress tests (opt-in)"
+    )
+    config.addinivalue_line(
+        "markers", "nexus_e2e: resource-heavy local end-to-end stress tests (opt-in)"
     )
 
 
@@ -264,7 +272,7 @@ def isolated_environment(
     test_env = {
         "LOBSTER_WORKSPACE": str(temp_workspace),
         "AWS_BEDROCK_ACCESS_KEY": "test-aws-access-key",
-        "AWS_BEDROCK_SECRET_ACCESS_KEY": "test-aws-secret-key",
+        "AWS_BEDROCK_SECRET_ACCESS_KEY": "test-aws-secret-key",  # nosec B105 # Fake test credential.
         "NCBI_API_KEY": "test-ncbi-key",
         "ANTHROPIC_API_KEY": "test-anthropic-key",
     }
@@ -314,7 +322,7 @@ def mock_agent_environment(
     mock_settings = mocker.patch("lobster.config.settings.get_settings")
     mock_settings_instance = Mock()
     mock_settings_instance.AWS_BEDROCK_ACCESS_KEY = "test-aws-access-key"
-    mock_settings_instance.AWS_BEDROCK_SECRET_ACCESS_KEY = "test-aws-secret-key"
+    mock_settings_instance.AWS_BEDROCK_SECRET_ACCESS_KEY = "test-aws-secret-key"  # nosec B105 # Fake credential on a mocked settings object.
     mock_settings_instance.ANTHROPIC_API_KEY = "test-anthropic-key"
     mock_settings_instance.NCBI_API_KEY = "test-ncbi-key"
     mock_settings_instance.llm_provider = "anthropic"
@@ -330,18 +338,38 @@ def mock_agent_environment(
     )
     mock_get_instance.return_value = mock_resolver_instance
 
+    from lobster.config import llm_factory
+
+    original_create_llm = llm_factory.create_llm
     # Mock LLM creation to prevent any real API calls
     mock_llm = Mock()
     mock_llm.with_config.return_value = mock_llm
     mock_create_llm = mocker.patch("lobster.config.llm_factory.create_llm")
     mock_create_llm.return_value = mock_llm
 
-    return {
-        "workspace": isolated_environment,
-        "settings": mock_settings_instance,
-        "llm": mock_llm,
-        "config_resolver": mock_resolver_instance,
-    }
+    try:
+        yield {
+            "workspace": isolated_environment,
+            "settings": mock_settings_instance,
+            "llm": mock_llm,
+            "config_resolver": mock_resolver_instance,
+        }
+    finally:
+        _restore_llm_import_aliases(mock_create_llm, original_create_llm)
+
+
+def _restore_llm_import_aliases(mocked, original):
+    """Undo exact aliases imported during a mock fixture, without importing code.
+
+    Restoring only the source attribute leaves `from ... import create_llm`
+    references in freshly imported consumers pointing at an expired test mock.
+    Do not overwrite unrelated replacements or pre-load consumers to hide this.
+    """
+    for name, module in tuple(sys.modules.items()):
+        if name.startswith("lobster.") and isinstance(module, ModuleType):
+            for attribute, value in tuple(vars(module).items()):
+                if value is mocked:
+                    setattr(module, attribute, original)
 
 
 @pytest.fixture(
@@ -373,7 +401,8 @@ def auto_mock_provider_config(
     """
     # Skip if test is marked with no_auto_config
     if "no_auto_config" in request.keywords:
-        return {}
+        yield {}
+        return
     # Set environment variable to enable provider
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-anthropic-key")
     monkeypatch.setenv("LOBSTER_LLM_PROVIDER", "anthropic")
@@ -390,6 +419,9 @@ def auto_mock_provider_config(
     )
     mock_get_instance.return_value = mock_resolver_instance
 
+    from lobster.config import llm_factory
+
+    original_create_llm = llm_factory.create_llm
     # Mock LLM creation to prevent any real API calls
     mock_llm = Mock()
     mock_llm.with_config.return_value = mock_llm
@@ -403,12 +435,15 @@ def auto_mock_provider_config(
     )
     mock_factory_create.return_value = mock_llm
 
-    return {
-        "provider": "anthropic",
-        "model": "claude-sonnet-4",
-        "config_resolver": mock_resolver_instance,
-        "llm": mock_llm,
-    }
+    try:
+        yield {
+            "provider": "anthropic",
+            "model": "claude-sonnet-4",
+            "config_resolver": mock_resolver_instance,
+            "llm": mock_llm,
+        }
+    finally:
+        _restore_llm_import_aliases(mock_create_llm, original_create_llm)
 
 
 @pytest.fixture(scope="function")
@@ -1153,6 +1188,11 @@ def cleanup_test_artifacts() -> Generator[None, None, None]:
     """
     yield
 
+    # Under xdist another worker may still be using its lobster_test_* folder;
+    # temp_workspace removes its own.
+    if os.environ.get("PYTEST_XDIST_WORKER"):
+        return
+
     # Cleanup any remaining temporary files
     temp_dir = Path(tempfile.gettempdir())
     for path in temp_dir.glob(f"{TEST_WORKSPACE_PREFIX}*"):
@@ -1233,3 +1273,136 @@ def malformed_sra_samples():
     fixture_path = Path(__file__).parent / "fixtures" / "sra_malformed_samples.json"
     with open(fixture_path) as f:
         return json.load(f)
+
+
+@pytest.fixture(autouse=True)
+def _engine_log_level_baseline():
+    """Start every test with the engine's own ``lobster`` logger level.
+
+    Importing ``lobster.cli`` builds the console manager, which lowers the
+    ``lobster`` namespace logger to the CLI level (WARNING by default) for the
+    rest of the process. Tests that capture engine INFO records via
+    ``caplog.at_level(logging.INFO)`` (root only) would otherwise depend on
+    whether an earlier test happened to import the CLI.
+    """
+    from lobster.utils.logger import _resolve_level, get_logger
+
+    engine_logger = get_logger("lobster")
+    previous = engine_logger.level
+    engine_logger.setLevel(_resolve_level())
+    try:
+        yield
+    finally:
+        engine_logger.setLevel(previous)
+
+
+@pytest.fixture(autouse=True)
+def _root_log_levels_restored():
+    """Leave the root logger and its handlers at the levels the test found.
+
+    ``lobster.ui.setup_logging`` (run by ``chat_impl`` and the client start-up)
+    sets root and every root handler to the CLI level, WARNING by default.
+    During a test those handlers include pytest's ``caplog`` handler, which
+    pytest keeps for the whole process and never resets. A test that ran the
+    CLI in-process left every later ``caplog`` test in that worker without
+    INFO records.
+    """
+    root = logging.getLogger()
+    level = root.level
+    handler_levels = [(handler, handler.level) for handler in root.handlers]
+    try:
+        yield
+    finally:
+        root.setLevel(level)
+        for handler, handler_level in handler_levels:
+            handler.setLevel(handler_level)
+
+
+@pytest.fixture(autouse=True)
+def _console_files_follow_the_process_streams():
+    """Leave the shared Rich consoles following ``sys.stdout`` and ``sys.stderr``.
+
+    Code under test assigns ``console.file`` or calls ``restore_terminal_output``
+    with pytest's per-test capture file, and Rich keeps that file after the test
+    ends. The next test that prints through the shared manager then fails with
+    "I/O operation on closed file". ``_file`` is None while a console follows the
+    process streams. The manager is not created here, only reset if a test built it.
+    """
+    yield
+    module = sys.modules.get("lobster.ui.console_manager")
+    manager = getattr(module, "_console_manager", None)
+    if manager is not None:
+        for console in (manager._console, manager._error_console):
+            console._file = None
+
+
+@pytest.fixture(autouse=True)
+def isolated_config_dir(request, tmp_path_factory, monkeypatch):
+    """No test writes the user's own config folder (the project list first of
+    all: every init_project registers its folder there). A test that sets its own
+    CONFIG_DIR still does so after this one. A real_api test keeps the user's
+    folder: it may need the provider set there. The session guard still runs,
+    so a real_api test that writes the user's config fails the run."""
+    if request.node.get_closest_marker("real_api"):
+        return
+    from lobster.config import global_config
+
+    monkeypatch.setattr(
+        global_config, "CONFIG_DIR", tmp_path_factory.mktemp("config") / "lobster"
+    )
+
+
+def _user_files(folder: Path) -> dict:
+    """Size, modification and status-change times, and inode of every file below
+    ``folder``. A process can set the modification time back but not the
+    status-change time; the inode tells a replaced file where that time is
+    counted in whole seconds. A folder that is missing or empty holds none:
+    importing lobster.cli makes ~/.lobster empty."""
+    found = {}
+    for root, _dirs, names in os.walk(folder):
+        for name in names:
+            try:
+                stat = os.stat(os.path.join(root, name))
+            except OSError:
+                continue
+            key = os.path.relpath(os.path.join(root, name), folder)
+            found[key] = (
+                stat.st_size,
+                stat.st_mtime_ns,
+                stat.st_ctime_ns,
+                stat.st_ino,
+            )
+    return found
+
+
+def _user_folders():
+    from lobster.config import global_config
+
+    return [global_config.CONFIG_DIR, Path.home() / ".lobster"]
+
+
+def pytest_sessionstart(session):
+    session.config._user_files_before = {
+        folder: _user_files(folder) for folder in _user_folders()
+    }
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Fail the run when it changed a file in the user's own Lobster folders.
+
+    A lobster command run by hand during the tests changes them too: a lobster
+    session in another terminal that writes its history fails the run. The
+    message names the file."""
+    for folder, before in getattr(session.config, "_user_files_before", {}).items():
+        after = _user_files(folder)
+        changed = sorted(
+            name
+            for name in set(before) | set(after)
+            if before.get(name) != after.get(name)
+        )
+        if changed:
+            sys.stderr.write(
+                f"\nThe tests changed the user's folder {folder}: "
+                f"{', '.join(changed)}\n"
+            )
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED

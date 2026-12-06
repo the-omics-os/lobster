@@ -8,11 +8,13 @@ executable code without manual mapping registries.
 """
 
 import logging
+import math
+import operator
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from jinja2 import Environment
+from jinja2.sandbox import SandboxedEnvironment, SecurityError
 
 logger = logging.getLogger(__name__)
 
@@ -33,8 +35,121 @@ logger = logging.getLogger(__name__)
 # custom object with a hostile ``__repr__`` could inject into a generated
 # notebook cell; current callers only pass literal-shaped params. A
 # python-literal-hardening filter is tracked as separate future work.
-_JINJA_ENV = Environment(autoescape=False)
-_JINJA_ENV.filters["repr"] = repr
+# Generates Python source, not HTML; HTML escaping would corrupt Python literals.
+# Sandboxed: text that reaches a template through an f-string must not be able to
+# reach this process's objects (its environment holds the provider keys).
+_MAX_TEMPLATE_INT_BITS = 333  # about 10**100
+_MAX_TEMPLATE_SEQUENCE = 100_000
+
+
+class _BoundedTemplateEnvironment(SandboxedEnvironment):
+    """Template environment that refuses ``**`` and ``*`` results too large to build.
+
+    Python computes ``10**10**10`` or ``'a' * 10**12`` without a limit, so a
+    template holding one hangs or exhausts the memory of the exporting process.
+    Intercepted operators are also never folded at compile time.
+    """
+
+    intercepted_binops = frozenset({"*", "**"})
+
+    def call_binop(self, context, operator, left, right):
+        lint, rint = _as_int(left), _as_int(right)
+        if operator == "**":
+            if (
+                lint is not None
+                and rint is not None
+                and rint > 0
+                and abs(lint) > 1
+                # rint is checked alone first: a huge int cannot become a float
+                and (
+                    rint > _MAX_TEMPLATE_INT_BITS
+                    or rint * math.log2(abs(lint)) > _MAX_TEMPLATE_INT_BITS
+                )
+            ):
+                raise SecurityError("the power in this template is too large")
+        elif lint is not None and rint is not None:
+            if (
+                abs(lint).bit_length() + abs(rint).bit_length() - 1
+                > _MAX_TEMPLATE_INT_BITS
+            ):
+                raise SecurityError("the product in this template is too large")
+        else:
+            sequence, count = (left, rint) if rint is not None else (right, lint)
+            if (
+                count is not None
+                and isinstance(sequence, (str, bytes, list, tuple))
+                and len(sequence) * count > _MAX_TEMPLATE_SEQUENCE
+            ):
+                raise SecurityError("the repeated value in this template is too long")
+        return super().call_binop(context, operator, left, right)
+
+
+def _as_int(value: Any) -> Optional[int]:
+    """The int an integer operand stands for (NumPy integers too, via ``__index__``)."""
+    try:
+        return operator.index(value)
+    except TypeError:
+        return None
+
+
+_JINJA_ENV = _BoundedTemplateEnvironment(autoescape=False)  # nosec B701
+
+
+def _python_literal(value: Any) -> str:
+    """Render ``value`` as Python source that evaluates back to it.
+
+    Identical to ``repr`` for plain str/int/float/bool/None and containers of
+    them. It differs only where ``repr`` produces source that does not run in a
+    notebook: non-finite floats (``inf``/``nan`` are undefined names), NumPy
+    scalars (``np.float64(1.0)`` needs numpy imported under that alias) and
+    NumPy arrays (``array([...])``), which become plain Python values/lists.
+    """
+    if type(value).__module__ == "numpy" and hasattr(value, "tolist"):
+        # ndarray or numpy scalar (np.float64 subclasses float, so check first).
+        # Only bool/int/float/complex/str convert to plain Python; datetimes,
+        # objects and extended precision (whose tolist() stays numpy) keep repr.
+        if getattr(getattr(value, "dtype", None), "kind", "") not in "biufcUS":
+            return repr(value)
+        converted = value.tolist()
+        if type(converted).__module__ == "numpy":
+            return repr(value)
+        return _python_literal(converted)
+    if isinstance(value, float):
+        if math.isnan(value):
+            return "float('nan')"
+        if math.isinf(value):
+            return "float('inf')" if value > 0 else "float('-inf')"
+        return repr(value)
+    if isinstance(value, (str, bytes, bool, int)) or value is None:
+        return repr(value)
+    if isinstance(value, dict):
+        items = ", ".join(
+            f"{_python_literal(k)}: {_python_literal(v)}" for k, v in value.items()
+        )
+        return "{" + items + "}"
+    if isinstance(value, list):
+        return "[" + ", ".join(_python_literal(v) for v in value) + "]"
+    if isinstance(value, tuple):
+        if len(value) == 1:
+            return "(" + _python_literal(value[0]) + ",)"
+        return "(" + ", ".join(_python_literal(v) for v in value) + ")"
+    return repr(value)
+
+
+_JINJA_ENV.filters["repr"] = _python_literal
+# Templates also use ``| tojson``, whose built-in JSON is not Python: True, None
+# and NaN would render as the undefined names true, null and NaN.
+_JINJA_ENV.filters["tojson"] = _python_literal
+
+
+def _comment(value: Any) -> str:
+    """Render text as Python comment lines: every line, split at each break
+    ``str.splitlines`` knows (\\r, \\x0b, \\x85, \\u2028 among them), starts
+    with ``# `` so no part of it runs."""
+    return "\n".join("# " + line for line in str(value).splitlines()) or "#"
+
+
+_JINJA_ENV.filters["comment"] = _comment
 
 
 @dataclass
@@ -147,7 +262,9 @@ class AnalysisStep:
         execution_context: Random seeds, versions, timestamps, etc.
         validates_on_export: Whether to run AST syntax validation on export
         requires_validation: Whether full execution validation is recommended
-        exportable: Whether to include in notebook export (default True)
+        exportable: Whether to include in a curated notebook export (default True)
+        replayable: Whether this step is required to reproduce the result
+            (default True)
 
     Example:
         >>> ir = AnalysisStep(
@@ -198,8 +315,17 @@ class AnalysisStep:
     validates_on_export: bool = True
     requires_validation: bool = False
 
-    # Export control
+    # Export control — curation. Answers "should this appear in a notebook a
+    # user might publish?" Services commonly derive it from a `persist` flag.
     exportable: bool = True  # Whether to include in notebook export
+
+    # Replay control — reproducibility. Answers the unrelated question "is this
+    # step required to reproduce the result?" Deliberately independent of
+    # `exportable`/`persist`: a step can be too ad-hoc to publish and still be
+    # indispensable to a faithful replay. Default True, so anything that
+    # computes or mutates state is replayable unless a service opts out, and IR
+    # rehydrated from provenance written before this field existed replays.
+    replayable: bool = True
 
     # Helper code (shared functions injected into notebook helper cell)
     helper_code: List[str] = field(default_factory=list)
@@ -570,6 +696,161 @@ print(f"Loaded data: {{adata.n_obs}} cells × {{adata.n_vars}} genes")
     )
 
 
+def _is_plain_literal(value: Any) -> bool:
+    """True if ``value`` is built only from exact str/int/float/bool/None/list/dict.
+
+    Exact types only (subclasses such as NumPy scalars or ``str`` subclasses are
+    rejected), and dict keys must be ``str``. For such values ``_python_literal``
+    yields source that evaluates back to an equal value.
+    """
+    value_type = type(value)
+    if value is None or value_type in (str, int, float, bool):
+        return True
+    if value_type is list:
+        return all(_is_plain_literal(item) for item in value)
+    if value_type is dict:
+        return all(
+            type(key) is str and _is_plain_literal(item) for key, item in value.items()
+        )
+    return False
+
+
+def create_adapter_loading_ir(
+    adapter_name: str,
+    adapter_kwargs: Optional[Dict[str, Any]] = None,
+    input_param_name: str = "input_data",
+    description: str = "Load input data through its modality adapter",
+    file_format: Optional[str] = None,
+) -> AnalysisStep:
+    """
+    Create IR for loading a file through a named modality adapter.
+
+    Adapters change the data on load (metadata, QC columns, preprocessing), so
+    a plain ``read_h5ad`` would start the notebook from a different object than
+    the session. The rendered code calls
+    ``lobster.core.adapters.factory.load_with_adapter``, the same constructor
+    the data manager registers its adapters with.
+
+    The adapter name and keyword arguments are passed as template parameters
+    and rendered with the ``repr`` filter as Python literals. Only plain
+    str/int/float/bool/None/list/dict values are accepted; if any keyword
+    argument is something else, the IR refuses to reproduce the load and its
+    code raises instead of silently loading a different object.
+
+    Args:
+        adapter_name: Registered adapter name (e.g. "transcriptomics_single_cell")
+        adapter_kwargs: Keyword arguments the session passed to ``from_source``
+        input_param_name: Name of the Papermill parameter holding the file path
+        description: Human-readable description of the loading operation
+        file_format: File extension of the loaded file, if known
+
+    Returns:
+        AnalysisStep with the adapter loading code template
+    """
+    if type(adapter_name) is not str:
+        raise TypeError("adapter_name must be a str")
+    if not input_param_name.isidentifier():
+        raise ValueError(f"Invalid input parameter name: {input_param_name!r}")
+
+    adapter_kwargs = dict(adapter_kwargs or {})
+    unrenderable = sorted(
+        str(key)
+        for key, value in adapter_kwargs.items()
+        if type(key) is not str or not _is_plain_literal(value)
+    )
+
+    parameter_schema = {
+        input_param_name: ParameterSpec(
+            param_type="str",
+            papermill_injectable=True,
+            default_value="dataset.h5ad",
+            required=True,
+            validation_rule=(
+                f"{input_param_name}.endswith('.h5ad')"
+                if file_format == "h5ad"
+                else None
+            ),
+            description="Path to input data file",
+        ),
+        "adapter": ParameterSpec(
+            param_type="str",
+            papermill_injectable=False,
+            default_value=adapter_name,
+            required=True,
+            description="Adapter the session loaded the file with",
+        ),
+    }
+    parameters: Dict[str, Any] = {
+        input_param_name: "dataset.h5ad",
+        "adapter": adapter_name,
+    }
+
+    if unrenderable:
+        parameters["unrenderable_kwargs"] = unrenderable
+        code_template = (
+            "# Load input data\n"
+            "# The session loaded this file through the {{ adapter | repr }} adapter\n"
+            "# with arguments that cannot be written as Python literals, so the\n"
+            "# load cannot be reproduced here.\n"
+            "raise NotImplementedError(\n"
+            '    "Input load through adapter {!r} not reproducible: arguments {!r} "\n'
+            '    "are not plain Python literals".format(\n'
+            "        {{ adapter | repr }}, {{ unrenderable_kwargs | repr }}\n"
+            "    )\n"
+            ")\n"
+        )
+    else:
+        parameters["adapter_kwargs"] = adapter_kwargs
+        parameter_schema["adapter_kwargs"] = ParameterSpec(
+            param_type="Dict[str, Any]",
+            papermill_injectable=False,
+            default_value=adapter_kwargs,
+            required=False,
+            description="Keyword arguments the session passed to the adapter",
+        )
+        # input_param_name is a variable reference (validated identifier), not
+        # Jinja2 substitution: it is the Papermill-injected path parameter.
+        code_template = (
+            "# Load input data through the adapter the session used, so the\n"
+            "# notebook starts from the same object (adapters add metadata and\n"
+            "# QC columns on load).\n"
+            "from lobster.core.adapters.factory import load_with_adapter\n"
+            "\n"
+            "adata = load_with_adapter(\n"
+            "    {{ adapter | repr }},\n"
+            f"    {input_param_name},\n"
+            "{% if adapter_kwargs %}"
+            "    **{{ adapter_kwargs | repr }},\n"
+            "{% endif %}"
+            ")\n"
+            'print(f"Loaded data: {adata.n_obs} observations × {adata.n_vars} variables")\n'
+        )
+
+    return AnalysisStep(
+        operation="lobster.core.adapters.factory.load_with_adapter",
+        tool_name="load_dataset",
+        description=description,
+        library="lobster",
+        code_template=code_template,
+        imports=[
+            "import anndata as ad",
+            "from lobster.core.adapters.factory import load_with_adapter",
+        ],
+        parameters=parameters,
+        parameter_schema=parameter_schema,
+        input_entities=["file"],
+        output_entities=["adata"],
+        execution_context={
+            "operation_type": "data_io",
+            "io_direction": "input",
+            "file_format": file_format,
+            "adapter": adapter_name,
+        },
+        validates_on_export=False,  # Data loading doesn't require validation
+        requires_validation=False,
+    )
+
+
 def create_data_saving_ir(
     output_prefix_param: str = "output_prefix",
     filename_suffix: str = "processed",
@@ -608,9 +889,10 @@ def create_data_saving_ir(
         ),
     }
 
-    # Jinja2 template with parameter placeholders
+    # Jinja2 template with parameter placeholders. filename_suffix reaches Jinja
+    # as a parameter so it is written as a Python literal, not as source text.
     code_template = f"""# Save processed data
-output_path = f"{{{output_prefix_param}}}_{filename_suffix}.h5ad"
+output_path = f"{{{output_prefix_param}}}_{{ {{{{ filename_suffix | repr }}}} }}.h5ad"
 adata.write_h5ad(output_path, compression={{% if compression %}}{{{{ compression | tojson }}}}{{% else %}}None{{% endif %}})
 print(f"Saved processed data to: {{output_path}}")
 """
@@ -625,6 +907,7 @@ print(f"Saved processed data to: {{output_path}}")
         parameters={
             output_prefix_param: "results",
             "compression": compression,
+            "filename_suffix": filename_suffix,
         },
         parameter_schema=parameter_schema,
         input_entities=["adata"],

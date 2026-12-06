@@ -11,6 +11,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/the-omics-os/lobster-tui/internal/biocomp"
+	"github.com/the-omics-os/lobster-tui/internal/i18n"
 )
 
 func init() {
@@ -119,9 +120,15 @@ func (t *TextInputComponent) Mode() string { return "overlay" }
 
 func (t *TextInputComponent) KeyBindings() []key.Binding {
 	return []key.Binding{
-		key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "submit")),
-		key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "cancel")),
+		key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", i18n.P("submit"))),
+		key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", i18n.P("cancel"))),
 	}
 }
 
 func (t *TextInputComponent) ChangeEvent() map[string]any { return nil }
+
+// Draft returns the text on screen in the reply's shape, so a dashboard can
+// tell an edit from the answer it recorded.
+func (t *TextInputComponent) Draft() map[string]any {
+	return map[string]any{"answer": t.input.Value()}
+}

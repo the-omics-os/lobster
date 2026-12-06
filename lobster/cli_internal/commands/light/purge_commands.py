@@ -6,8 +6,9 @@ This module provides a comprehensive cleanup command that removes:
 - License and history (~/.lobster/)
 - Workspace data (.lobster_workspace/)
 
-SAFETY: Only removes directories that contain Lobster AI specific marker files
-to avoid removing files from other software named "lobster".
+SAFETY: Only removes global directories that contain Lobster AI specific marker
+files, to avoid removing files from other software named "lobster", and only a
+workspace folder named .lobster_workspace.
 """
 
 import os
@@ -17,6 +18,16 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, List, Optional, Tuple
+
+from rich.markup import escape
+
+from lobster.core.runtime.workspace import (
+    WORKSPACE_FOLDER_NAME,
+    _is_project_workspace,
+    _named_workspace,
+    find_project_root,
+)
+from lobster.i18n import h
 
 if TYPE_CHECKING:
     from lobster.cli_internal.commands.output_adapter import OutputAdapter
@@ -46,10 +57,10 @@ class LobsterPaths:
     def get_global_config_dir() -> Path:
         """Get the global configuration directory."""
         if platform.system() == "Windows":
-            return Path(os.environ.get("APPDATA", Path.home())) / "lobster"
+            return Path(os.environ.get("APPDATA") or Path.home()) / "lobster"
         else:
             return (
-                Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+                Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
                 / "lobster"
             )
 
@@ -60,19 +71,29 @@ class LobsterPaths:
 
     @staticmethod
     def get_workspace_dir(workspace_path: Optional[Path] = None) -> Path:
-        """Get the workspace directory."""
+        """Get the workspace directory (a project folder names its own workspace)."""
         if workspace_path:
-            return workspace_path
+            return _named_workspace(Path(workspace_path))
         # Check LOBSTER_WORKSPACE env var
         env_workspace = os.environ.get("LOBSTER_WORKSPACE")
         if env_workspace:
-            return Path(env_workspace)
-        return Path.cwd() / ".lobster_workspace"
+            return _named_workspace(Path(env_workspace))
+        root = find_project_root()  # inside a project: its workspace, as elsewhere
+        return (Path.cwd() if root is None else root) / WORKSPACE_FOLDER_NAME
 
     # Marker files that identify Lobster AI directories
-    GLOBAL_CONFIG_MARKERS = ["providers.json", "credentials.env"]
+    # the project list alone marks it too: lobster init <folder> writes only that
+    GLOBAL_CONFIG_MARKERS = ["providers.json", "credentials.env", "projects.json"]
     HOME_DIR_MARKERS = ["license.json", "lobster_history", ".version_check_cache.json"]
     WORKSPACE_MARKERS = ["provider_config.json", ".session.json"]
+    # What Lobster writes in its global folders, taken from the writers; the rest is
+    # kept. ~/.lobster: the history (ui/console_manager.py), the version cache
+    # (config/version_check.py), lobster-vector's vector_store and ontology_cache, and
+    # license.json from older releases. The config folder: config/global_config.py
+    # and the project registry (core/projects.py).
+    HOME_DIR_ENTRIES = HOME_DIR_MARKERS + ["vector_store", "ontology_cache"]
+    GLOBAL_CONFIG_ENTRIES = GLOBAL_CONFIG_MARKERS
+    OS_FILES = [".DS_Store", "Thumbs.db", "desktop.ini"]
     WORKSPACE_SUBDIRS = ["data", "cache", "plots", "exports", "metadata", ".lobster"]
 
 
@@ -86,6 +107,8 @@ class PurgeTarget:
     file_count: int = 0
     is_verified: bool = False  # True if contains Lobster AI marker files
     marker_found: Optional[str] = None
+    refusal: Optional[str] = None  # why an unverified workspace is never removed
+    kept: List[Path] = field(default_factory=list)  # entries of a global folder kept
 
 
 @dataclass
@@ -164,34 +187,177 @@ def _verify_lobster_directory(
     return False, None
 
 
+# Folders checked for a project inside a folder to remove; more is refused unchecked.
+_SCAN_LIMIT = 5000
+
+
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
+def _reached_through_link(path: Path) -> bool:
+    """The folder, the folder named to find its ``.lobster_workspace``, or any
+    ``.lobster_workspace`` above it is a link.
+
+    Other links above (``/tmp`` on macOS, a linked home) are the system's, not a redirect.
+    """
+    named = [path.parent] if path.name == WORKSPACE_FOLDER_NAME else []
+    above = [p for p in path.parents if p.name == WORKSPACE_FOLDER_NAME]
+    return any(_is_link(p) for p in [path, *named, *above])
+
+
+def _project_inside(path: Path) -> Optional[str]:
+    """A project or workspace inside ``path``; ``""`` when there are too many folders to
+    check; None when there is none."""
+    from lobster.core.projects import _same, registered_projects
+
+    for entry in registered_projects():
+        if not entry.missing and any(
+            _same(path, parent) for parent in Path(entry.root).parents
+        ):
+            return entry.root
+    # Projects never registered (moved, copied): every level, without following links.
+    level, seen = [path], 0
+    while level:
+        below = []
+        for folder in level:
+            try:
+                entries = list(os.scandir(folder))
+            except OSError:
+                continue
+            for entry in entries:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                seen += 1
+                if seen > _SCAN_LIMIT:
+                    return ""
+                inner = Path(entry.path)
+                if os.path.lexists(inner / WORKSPACE_FOLDER_NAME):
+                    return str(inner)
+                below.append(inner)
+        level = below
+    return None
+
+
+def _never_removed(path: Path) -> Optional[str]:
+    """Why ``path`` must never be removed, whatever it holds; None if it may be."""
+    from lobster.core.projects import is_home_or_above
+
+    if is_home_or_above(path):
+        return h("Not removed: {path} is your home folder or contains it").format(
+            path=path
+        )
+    if _reached_through_link(path):
+        return h(
+            "Not removed: {path} is reached through a link; name the real folder instead"
+        ).format(path=path)
+    nested = path / WORKSPACE_FOLDER_NAME
+    if _is_project_workspace(nested):
+        return h(
+            "Not removed: {path} is a project folder; its workspace is {workspace}"
+        ).format(path=path, workspace=nested)
+    # A folder that holds a workspace is never itself the workspace, whatever that is.
+    if os.path.lexists(nested):
+        return h(
+            "Not removed: {path} holds a Lobster workspace; name {workspace} instead"
+        ).format(path=path, workspace=nested)
+    inner = _project_inside(path)
+    # A big workspace has many folders; its name already proves Lobster made it.
+    if inner == "" and path.name != WORKSPACE_FOLDER_NAME:
+        return h(
+            "Not removed: {path} holds too many folders to check for projects"
+        ).format(path=path)
+    if inner:
+        return h(
+            "Not removed: {path} contains a project or workspace ({inner})"
+        ).format(path=path, inner=inner)
+    return None
+
+
+def _workspace_refusal(path: Path) -> Optional[str]:
+    """Why ``path`` is not removed as a workspace; None if it is one."""
+    if refusal := _never_removed(path):
+        return refusal
+    if path.name == WORKSPACE_FOLDER_NAME:
+        return None
+    # A marker file proves only that Lobster once used the folder, not that
+    # everything in it is Lobster's: the user's own files may sit beside it.
+    return h(
+        "Not removed: {path} is not a standard Lobster workspace (.lobster_workspace). "
+        "Check what it holds and delete it yourself if it is yours to delete."
+    ).format(path=path)
+
+
+def _global_entries(path: Path) -> Optional[List[str]]:
+    """The names Lobster writes in ``path`` when it is a global folder; else None."""
+    from lobster.core.projects import _same
+
+    for folder, entries in (
+        (LobsterPaths.get_lobster_home_dir(), LobsterPaths.HOME_DIR_ENTRIES),
+        (LobsterPaths.get_global_config_dir(), LobsterPaths.GLOBAL_CONFIG_ENTRIES),
+    ):
+        if _same(path, folder):
+            return entries + LobsterPaths.OS_FILES
+    return None
+
+
+def _global_refusal(path: Path) -> Optional[str]:
+    """Why the global folder ``path`` is not touched; None if its files may go."""
+    from lobster.core.projects import is_home_or_above
+
+    if is_home_or_above(path):
+        return h("Not removed: {path} is your home folder or contains it").format(
+            path=path
+        )
+    if _is_link(path):
+        return h(
+            "Not removed: {path} is reached through a link; name the real folder instead"
+        ).format(path=path)
+    return None
+
+
+def _split_entries(path: Path, known: List[str]) -> Tuple[List[Path], List[Path]]:
+    """The entries of ``path`` Lobster wrote, and the ones it did not."""
+    try:
+        entries = sorted(path.iterdir())
+    except OSError:  # not a folder, or unreadable: nothing is listed, nothing goes
+        return [], []
+    return (
+        [e for e in entries if e.name in known],
+        [e for e in entries if e.name not in known],
+    )
+
+
+def _global_target(path: Path, markers: List[str], description: str) -> PurgeTarget:
+    is_verified, marker = _verify_lobster_directory(path, markers)
+    refusal = _global_refusal(path)
+    removed, kept = _split_entries(path, _global_entries(path) or [])
+    sizes = [_get_dir_size(e) for e in removed] if is_verified and not refusal else []
+    return PurgeTarget(
+        path=path,
+        description=description,
+        size_bytes=sum(size for size, _ in sizes),
+        file_count=sum(count for _, count in sizes),
+        is_verified=is_verified and refusal is None,
+        marker_found=marker,
+        refusal=refusal,
+        kept=kept,
+    )
+
+
 def _verify_workspace_directory(path: Path) -> Tuple[bool, Optional[str]]:
     """
     Verify a workspace directory belongs to Lobster AI.
 
-    Checks for:
-    1. Marker files (provider_config.json, .session.json)
-    2. Standard subdirectory structure (data/, cache/, plots/)
+    It must be named .lobster_workspace, and must not be reached through a link,
+    hold or contain a project, or be the home folder.
     """
-    if not path.exists() or not path.is_dir():
+    if not path.exists() or not path.is_dir() or _workspace_refusal(path):
         return False, None
-
-    # Check marker files
     for marker in LobsterPaths.WORKSPACE_MARKERS:
-        marker_path = path / marker
-        if marker_path.exists():
+        if (path / marker).exists():
             return True, marker
-
-    # Check for characteristic subdirectory structure
-    # If at least 2 of these exist, it's likely our workspace
-    found_subdirs = 0
-    for subdir in LobsterPaths.WORKSPACE_SUBDIRS:
-        if (path / subdir).exists():
-            found_subdirs += 1
-
-    if found_subdirs >= 2:
-        return True, f"{found_subdirs} standard subdirs"
-
-    return False, None
+    return True, WORKSPACE_FOLDER_NAME
 
 
 def discover_purge_targets(
@@ -217,36 +383,22 @@ def discover_purge_targets(
         # ~/.lobster/ (license, history, version cache)
         home_dir = LobsterPaths.get_lobster_home_dir()
         if home_dir.exists():
-            is_verified, marker = _verify_lobster_directory(
-                home_dir, LobsterPaths.HOME_DIR_MARKERS
-            )
-            size, count = _get_dir_size(home_dir)
             targets.append(
-                PurgeTarget(
-                    path=home_dir,
-                    description="License, history, and version cache",
-                    size_bytes=size,
-                    file_count=count,
-                    is_verified=is_verified,
-                    marker_found=marker,
+                _global_target(
+                    home_dir,
+                    LobsterPaths.HOME_DIR_MARKERS,
+                    h("License, history, and version cache"),
                 )
             )
 
         # ~/.config/lobster/ (global config)
         config_dir = LobsterPaths.get_global_config_dir()
         if config_dir.exists():
-            is_verified, marker = _verify_lobster_directory(
-                config_dir, LobsterPaths.GLOBAL_CONFIG_MARKERS
-            )
-            size, count = _get_dir_size(config_dir)
             targets.append(
-                PurgeTarget(
-                    path=config_dir,
-                    description="Global configuration and credentials",
-                    size_bytes=size,
-                    file_count=count,
-                    is_verified=is_verified,
-                    marker_found=marker,
+                _global_target(
+                    config_dir,
+                    LobsterPaths.GLOBAL_CONFIG_MARKERS,
+                    h("Global configuration and credentials"),
                 )
             )
 
@@ -255,15 +407,17 @@ def discover_purge_targets(
         workspace_dir = LobsterPaths.get_workspace_dir(workspace_path)
         if workspace_dir.exists():
             is_verified, marker = _verify_workspace_directory(workspace_dir)
-            size, count = _get_dir_size(workspace_dir)
+            # Never walk a folder that is not removed (it may be the whole disk).
+            size, count = _get_dir_size(workspace_dir) if is_verified else (0, 0)
             targets.append(
                 PurgeTarget(
                     path=workspace_dir,
-                    description="Current workspace (data, cache, sessions)",
+                    description=h("Current workspace (data, cache, sessions)"),
                     size_bytes=size,
                     file_count=count,
                     is_verified=is_verified,
                     marker_found=marker,
+                    refusal=None if is_verified else _workspace_refusal(workspace_dir),
                 )
             )
 
@@ -291,14 +445,40 @@ def execute_purge(
             result.targets_skipped.append(target)
             continue
 
+        # Holds under --force too: --force skips only the prompt.
+        known = _global_entries(target.path)
+        if refusal := (
+            _workspace_refusal(target.path)
+            if known is None
+            else _global_refusal(target.path)
+        ):
+            result.errors.append(refusal)
+            result.success = False
+            continue
+
         if dry_run:
             result.targets_removed.append(target)
             result.total_size_freed += target.size_bytes
             continue
 
         try:
-            if target.path.is_dir():
+            if known is not None:
+                # A global folder: only what Lobster wrote goes; the folder only if empty.
+                removed, target.kept = _split_entries(target.path, known)
+                for entry in removed:
+                    if entry.is_dir() and not _is_link(entry):
+                        shutil.rmtree(entry)
+                    else:
+                        entry.unlink()
+                if not target.kept:
+                    target.path.rmdir()
+            elif target.path.is_dir():
                 shutil.rmtree(target.path)
+                # a project's project.json went with its workspace; a folder no
+                # project registered is left as it is
+                from lobster.core.projects import forget_project
+
+                forget_project(target.path.parent)
             else:
                 target.path.unlink()
 
@@ -306,13 +486,63 @@ def execute_purge(
             result.total_size_freed += target.size_bytes
 
         except PermissionError:
-            result.errors.append(f"Permission denied: {target.path}")
+            result.errors.append(
+                h("Permission denied: {path}").format(path=target.path)
+            )
             result.success = False
         except Exception as e:
-            result.errors.append(f"Failed to remove {target.path}: {str(e)}")
+            result.errors.append(
+                h("Failed to remove {path}: {error}").format(
+                    path=target.path, error=str(e)
+                )
+            )
             result.success = False
 
     return result
+
+
+def _skipped_line(target: PurgeTarget, unmarked: str) -> str:
+    if target.refusal:
+        return f"  [yellow]{escape(target.refusal)}[/yellow]"
+    return unmarked.format(path=escape(str(target.path)))
+
+
+def _print_uninstall_hint(output: "OutputAdapter") -> None:
+    """Print the uninstall command for the way lobster-ai was installed."""
+    import sys
+
+    from lobster.cli_internal.provider_hint import quote
+    from lobster.core import self_upgrade
+
+    # Name this install's interpreter, as `lobster upgrade` does, so the
+    # command works without activating the virtual environment.
+    python = quote(sys.executable)
+
+    ways = {
+        "uv-tool": (
+            h("\n  [bold]Using uv tool (official installer):[/bold]"),
+            "uv tool uninstall lobster-ai",
+        ),
+        "uv-pip": (
+            h("\n  [bold]Using uv pip (virtual environment):[/bold]"),
+            f"uv pip uninstall --python {python} lobster-ai",
+        ),
+        "pip": (
+            h("\n  [bold]Using pip:[/bold]"),
+            f"{python} -m pip uninstall lobster-ai",
+        ),
+        "pipx": (
+            h("\n  [bold]Using pipx (if installed via pipx):[/bold]"),
+            "pipx uninstall lobster-ai",
+        ),
+    }
+    try:
+        method = self_upgrade.detect_upgrade_plan().method
+    except Exception:
+        method = "manual"
+    for heading, command in [ways[method]] if method in ways else ways.values():
+        output.print(heading)
+        output.print(f"    [white]{escape(command)}[/white]")
 
 
 def purge(
@@ -346,15 +576,15 @@ def purge(
     try:
         purge_scope = PurgeScope(scope.lower())
     except ValueError:
-        output.print(f"[red]Invalid scope: {scope}[/red]")
-        output.print("[dim]Valid options: global, workspace, all[/dim]")
+        output.print(h("[red]Invalid scope: {scope}[/red]").format(scope=scope))
+        output.print(h("[dim]Valid options: global, workspace, all[/dim]"))
         return None
 
     # Discover targets
     targets = discover_purge_targets(purge_scope, workspace_path)
 
     if not targets:
-        output.print("[yellow]No Lobster AI files found to purge.[/yellow]")
+        output.print(h("[yellow]No Lobster AI files found to purge.[/yellow]"))
         return "No files to purge"
 
     # Check if any targets are verified
@@ -363,11 +593,17 @@ def purge(
 
     if not verified_targets:
         output.print(
-            "[yellow]Found directories but none verified as Lobster AI:[/yellow]"
+            h("[yellow]Found directories but none verified as Lobster AI:[/yellow]")
         )
         for target in unverified_targets:
-            output.print(f"  • [dim]{target.path}[/dim] - No marker files found")
-        output.print("\n[dim]These may belong to other software. Not removing.[/dim]")
+            output.print(
+                _skipped_line(
+                    target, h("  • [dim]{path}[/dim] - No marker files found")
+                )
+            )
+        output.print(
+            h("\n[dim]These may belong to other software. Not removing.[/dim]")
+        )
         return "No verified Lobster AI files found"
 
     # Calculate totals
@@ -375,68 +611,90 @@ def purge(
     total_files = sum(t.file_count for t in verified_targets)
 
     # Display what will be removed
-    mode_label = "[bold yellow]DRY RUN[/bold yellow] - " if dry_run else ""
-    output.print(f"\n{mode_label}[bold cyan]🧹 Lobster AI Purge[/bold cyan]")
+    mode_label = h("[bold yellow]DRY RUN[/bold yellow] - ") if dry_run else ""
+    output.print(
+        h("\n{mode}[bold cyan]🧹 Lobster AI Purge[/bold cyan]").format(mode=mode_label)
+    )
     output.print("[dim]" + "─" * 60 + "[/dim]")
 
     # Show verified targets
-    output.print("\n[bold green]✓ Verified Lobster AI directories:[/bold green]")
+    output.print(h("\n[bold green]✓ Verified Lobster AI directories:[/bold green]"))
     for target in verified_targets:
         size_str = _format_size(target.size_bytes)
-        output.print(f"\n  [cyan]{target.path}[/cyan]")
+        output.print(f"\n  [cyan]{escape(str(target.path))}[/cyan]")
         output.print(f"    {target.description}")
-        output.print(f"    [dim]{size_str}, {target.file_count} files[/dim]")
-        output.print(f"    [dim]Verified by: {target.marker_found}[/dim]")
+        output.print(
+            h("    [dim]{size}, {count} files[/dim]").format(
+                size=size_str, count=target.file_count
+            )
+        )
+        output.print(
+            h("    [dim]Verified by: {marker}[/dim]").format(marker=target.marker_found)
+        )
+        for entry in target.kept:
+            output.print(
+                h("    [yellow]kept: {entry}[/yellow]").format(entry=escape(entry.name))
+            )
 
     # Show unverified targets (won't be removed)
     if unverified_targets:
-        output.print("\n[bold yellow]⚠ Skipping unverified directories:[/bold yellow]")
+        output.print(
+            h("\n[bold yellow]⚠ Skipping unverified directories:[/bold yellow]")
+        )
         for target in unverified_targets:
-            output.print(f"  [dim]{target.path}[/dim] - No marker files")
+            output.print(
+                _skipped_line(target, h("  [dim]{path}[/dim] - No marker files"))
+            )
 
     # Summary
     output.print("\n[dim]" + "─" * 60 + "[/dim]")
     output.print(
-        f"[bold]Total to remove:[/bold] {_format_size(total_size)} across {total_files} files"
+        h("[bold]Total to remove:[/bold] {size} across {count} files").format(
+            size=_format_size(total_size), count=total_files
+        )
     )
 
     # Dry run - don't actually delete
     if dry_run:
-        output.print("\n[yellow]Dry run complete. No files were deleted.[/yellow]")
-        output.print("[dim]Remove --dry-run to execute the purge.[/dim]")
+        output.print(h("\n[yellow]Dry run complete. No files were deleted.[/yellow]"))
+        output.print(h("[dim]Remove --dry-run to execute the purge.[/dim]"))
         return f"Dry run: would remove {_format_size(total_size)}"
 
     # Confirmation unless --force
     if not force:
-        output.print("\n[bold red]⚠️  This action cannot be undone![/bold red]")
+        output.print(h("\n[bold red]⚠️  This action cannot be undone![/bold red]"))
         # Note: Interactive confirmation would go here in CLI
         # For now, require --force flag
-        output.print("[yellow]Use --force to confirm deletion.[/yellow]")
+        output.print(h("[yellow]Use --force to confirm deletion.[/yellow]"))
         return "Purge cancelled - use --force to confirm"
 
     # Execute purge
-    output.print("\n[bold]Purging...[/bold]")
+    output.print(h("\n[bold]Purging...[/bold]"))
     result = execute_purge(verified_targets, dry_run=False)
 
     # Report results
     if result.success:
-        output.print("\n[bold green]✓ Purge complete![/bold green]")
+        output.print(h("\n[bold green]✓ Purge complete![/bold green]"))
         for target in result.targets_removed:
-            output.print(f"  [green]✓[/green] Removed {target.path}")
-        output.print(f"\n[dim]Freed {_format_size(result.total_size_freed)}[/dim]")
+            removed = (
+                h("  [green]✓[/green] Removed Lobster's files from {path}")
+                if target.kept
+                else h("  [green]✓[/green] Removed {path}")
+            )
+            output.print(removed.format(path=escape(str(target.path))))
+        output.print(
+            h("\n[dim]Freed {size}[/dim]").format(
+                size=_format_size(result.total_size_freed)
+            )
+        )
     else:
-        output.print("\n[bold yellow]⚠ Purge completed with errors:[/bold yellow]")
+        output.print(h("\n[bold yellow]⚠ Purge completed with errors:[/bold yellow]"))
         for error in result.errors:
-            output.print(f"  [red]✗[/red] {error}")
+            output.print(f"  [red]✗[/red] {escape(error)}")
 
     # Show uninstall instructions
     output.print("\n[dim]" + "─" * 60 + "[/dim]")
-    output.print("\n[bold cyan]📦 To completely uninstall Lobster AI:[/bold cyan]")
-    output.print("\n  [bold]Using uv (recommended):[/bold]")
-    output.print("    [white]uv pip uninstall lobster-ai[/white]")
-    output.print("\n  [bold]Using pip:[/bold]")
-    output.print("    [white]pip uninstall lobster-ai[/white]")
-    output.print("\n  [bold]Using pipx (if installed via pipx):[/bold]")
-    output.print("    [white]pipx uninstall lobster-ai[/white]")
+    output.print(h("\n[bold cyan]📦 To completely uninstall Lobster AI:[/bold cyan]"))
+    _print_uninstall_hint(output)
 
     return f"Purged {_format_size(result.total_size_freed)} from {len(result.targets_removed)} locations"

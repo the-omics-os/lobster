@@ -11,9 +11,9 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from anndata import AnnData
 
+from lobster.core.utils.dtype_guards import is_text_dtype
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.services.ml.sparse_utils import (
-    SparseConversionError,
     check_sparse_conversion_safe,
 )
 from lobster.utils.logger import get_logger
@@ -253,15 +253,15 @@ print("=" * 60)
 # ============================================================
 # Input Validation
 # ============================================================
-if "{{ target_column }}" not in adata.obs.columns:
-    raise ValueError(f"Target column '{{ target_column }}' not found in adata.obs")
+if {{ target_column | string | repr }} not in adata.obs.columns:
+    raise ValueError(f"Target column '{ {{ target_column | repr }} }' not found in adata.obs")
 
 # Prepare data
 {% if feature_space_key %}
-# Using integrated feature space: {{ feature_space_key }}
-X = adata.obsm["{{ feature_space_key }}"]
+# Using integrated feature space: {{ feature_space_key | string | repr }}
+X = adata.obsm[{{ feature_space_key | string | repr }}]
 feature_names = [f"Factor_{i+1}" for i in range(X.shape[1])]
-print(f"Feature space: {X.shape[1]} factors from '{{ feature_space_key }}'")
+print(f"Feature space: {X.shape[1]} factors from '{ {{ feature_space_key | repr }} }'")
 {% else %}
 X = adata.X
 if hasattr(X, "toarray"):
@@ -269,15 +269,15 @@ if hasattr(X, "toarray"):
 feature_names = adata.var_names.tolist()
 {% endif %}
 
-y = adata.obs["{{ target_column }}"].values
+y = adata.obs[{{ target_column | string | repr }}].values
 n_samples = X.shape[0]
 n_total_features = X.shape[1]
 
 print(f"\\nInput: {n_samples} samples x {n_total_features} features")
-print(f"Target: '{{ target_column }}'")
+print(f"Target: '{ {{ target_column | repr }} }'")
 
 # Encode categorical target if needed
-if y.dtype == object or str(y.dtype) == "category":
+if y.dtype.kind in "OSU" or str(y.dtype) == "category":
     le = LabelEncoder()
     y = le.fit_transform(y)
     print(f"Encoded {len(le.classes_)} target classes: {list(le.classes_)}")
@@ -540,15 +540,15 @@ from sklearn.linear_model import LogisticRegression, Lasso
 from sklearn.preprocessing import StandardScaler, LabelEncoder
 
 # Validate target column
-if "{{ target_column }}" not in adata.obs.columns:
-    raise ValueError(f"Target column '{{ target_column }}' not found in adata.obs")
+if {{ target_column | string | repr }} not in adata.obs.columns:
+    raise ValueError(f"Target column '{ {{ target_column | repr }} }' not found in adata.obs")
 
 # Prepare data
 {% if feature_space_key %}
-# Using integrated feature space: {{ feature_space_key }}
-X = adata.obsm["{{ feature_space_key }}"]
+# Using integrated feature space: {{ feature_space_key | string | repr }}
+X = adata.obsm[{{ feature_space_key | string | repr }}]
 feature_names = [f"Factor_{i+1}" for i in range(X.shape[1])]
-print(f"Feature space: {X.shape[1]} factors from '{{ feature_space_key }}'")
+print(f"Feature space: {X.shape[1]} factors from '{ {{ feature_space_key | repr }} }'")
 {% else %}
 X = adata.X
 if hasattr(X, "toarray"):
@@ -556,18 +556,18 @@ if hasattr(X, "toarray"):
 feature_names = adata.var_names.tolist()
 {% endif %}
 
-y = adata.obs["{{ target_column }}"].values
+y = adata.obs[{{ target_column | string | repr }}].values
 
 # Scale features for L1 regularization
 scaler = StandardScaler()
 X_scaled = scaler.fit_transform(X)
 
 # Determine task type (classification vs regression)
-is_classification = y.dtype == object or str(y.dtype) == "category" or len(np.unique(y)) < 10
+is_classification = y.dtype.kind in "OSU" or str(y.dtype) == "category" or len(np.unique(y)) < 10
 
 if is_classification:
     # Encode target for classification
-    if y.dtype == object or str(y.dtype) == "category":
+    if y.dtype.kind in "OSU" or str(y.dtype) == "category":
         le = LabelEncoder()
         y = le.fit_transform(y)
 
@@ -609,7 +609,7 @@ selected_features = [feature_names[i] for i in np.where(selected_mask)[0]]
 adata.var["lasso_coefficient"] = coef
 adata.var["lasso_selected"] = selected_mask
 
-print(f"LASSO selected {n_selected}/{len(feature_names)} features (alpha={{ alpha }})")
+print(f"LASSO selected {n_selected}/{len(feature_names)} features (alpha={ {{ alpha | repr }} })")
 """
 
         return AnalysisStep(
@@ -709,9 +709,9 @@ print("=" * 60)
 
 # Extract data matrix
 {% if feature_space_key %}
-# Using integrated feature space: {{ feature_space_key }}
-X = adata.obsm["{{ feature_space_key }}"]
-print(f"Feature space: {X.shape[1]} factors from '{{ feature_space_key }}'")
+# Using integrated feature space: {{ feature_space_key | string | repr }}
+X = adata.obsm[{{ feature_space_key | string | repr }}]
+print(f"Feature space: {X.shape[1]} factors from '{ {{ feature_space_key | repr }} }'")
 {% else %}
 X = adata.X
 {% endif %}
@@ -795,7 +795,7 @@ percentile_equivalent = (variances < threshold_value).sum() / len(variances) * 1
 print(f"  This threshold is at the {percentile_equivalent:.1f}th percentile")
 {% else %}
 threshold_value = np.percentile(variances, {{ percentile }})
-print(f"\\nUsing {{ percentile }}th percentile threshold: {threshold_value:.6f}")
+print(f"\\nUsing { {{ percentile | repr }} }th percentile threshold: {threshold_value:.6f}")
 {% endif %}
 
 # ============================================================
@@ -1106,7 +1106,7 @@ print(f"{'=' * 60}")
         n_total_features = X.shape[1]
 
         # Encode categorical target if needed
-        if y.dtype == object or str(y.dtype) == "category":
+        if is_text_dtype(y) or str(y.dtype) == "category":
             from sklearn.preprocessing import LabelEncoder
 
             le = LabelEncoder()
@@ -1261,11 +1261,11 @@ print(f"{'=' * 60}")
             "probability_threshold": probability_threshold,
             "n_total_features": n_total_features,
             "n_selected_features": n_selected,
-            "avg_selection_probability": float(
-                np.mean(selection_probability[selected_mask])
-            )
-            if n_selected > 0
-            else 0.0,
+            "avg_selection_probability": (
+                float(np.mean(selection_probability[selected_mask]))
+                if n_selected > 0
+                else 0.0
+            ),
             "used_fallback": n_selected_by_threshold == 0,
             "top_features": top_features_info,
         }
@@ -1331,12 +1331,12 @@ print(f"{'=' * 60}")
 
         # Determine task type
         is_classification = (
-            y.dtype == object or str(y.dtype) == "category" or len(np.unique(y)) < 10
+            is_text_dtype(y) or str(y.dtype) == "category" or len(np.unique(y)) < 10
         )
 
         if is_classification:
             # Encode target
-            if y.dtype == object or str(y.dtype) == "category":
+            if is_text_dtype(y) or str(y.dtype) == "category":
                 le = LabelEncoder()
                 y = le.fit_transform(y)
 
@@ -1446,7 +1446,6 @@ print(f"{'=' * 60}")
                     f"If using integrated factors, ensure integration was run first."
                 )
             X = adata.obsm[feature_space_key]
-            feature_names = [f"Factor_{i + 1}" for i in range(X.shape[1])]
 
             if X.shape[0] != len(adata.obs):
                 raise ValueError(
@@ -1455,7 +1454,6 @@ print(f"{'=' * 60}")
                 )
         else:
             X = adata.X
-            feature_names = adata.var_names.tolist()
 
         # Calculate variances with chunked or standard approach
         if issparse(X):
@@ -1499,12 +1497,12 @@ print(f"{'=' * 60}")
             "n_selected_features": int(n_selected),
             "n_removed_features": int(n_removed),
             "removal_rate": float(n_removed / len(selected_mask)),
-            "min_variance_kept": float(variances[selected_mask].min())
-            if n_selected > 0
-            else None,
-            "max_variance_removed": float(variances[~selected_mask].max())
-            if n_removed > 0
-            else None,
+            "min_variance_kept": (
+                float(variances[selected_mask].min()) if n_selected > 0 else None
+            ),
+            "max_variance_removed": (
+                float(variances[~selected_mask].max()) if n_removed > 0 else None
+            ),
             "chunked": chunked,
         }
 

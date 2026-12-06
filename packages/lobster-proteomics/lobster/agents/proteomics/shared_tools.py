@@ -18,11 +18,17 @@ from lobster.agents.proteomics.config import (
     detect_platform_type,
     get_platform_config,
 )
+from lobster.core import session_inputs
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.core.utils.dtype_guards import boolean_flag_mask
 from lobster.services.analysis.proteomics_analysis_service import (
     ProteomicsAnalysisService,
+)
+from lobster.services.quality.intensity_space import (
+    intensity_space,
+    space_line,
+    space_stats,
 )
 from lobster.services.quality.proteomics_preprocessing_service import (
     ProteomicsPreprocessingService,
@@ -38,12 +44,72 @@ logger = get_logger(__name__)
 # =============================================================================
 
 
+def _quality_assessment_ir(
+    sample_threshold: float, protein_threshold: float, cv_threshold: float
+) -> AnalysisStep:
+    """IR for ``assess_proteomics_quality``: the four checks the tool runs, in order,
+    each on the result of the one before."""
+    thresholds = {
+        "sample_threshold": "Threshold for high missing value samples (fraction)",
+        "protein_threshold": "Threshold for high missing value proteins (fraction)",
+        "cv_threshold": "Coefficient of variation threshold (fraction)",
+    }
+    return AnalysisStep(
+        operation="proteomics.qc.assess_quality",
+        tool_name="assess_proteomics_quality",
+        description=(
+            "Assess proteomics quality: missing values, coefficient of variation, "
+            "contaminants and dynamic range"
+        ),
+        library="lobster.services.quality.proteomics_quality_service",
+        code_template="""# Quality assessment: the four checks the tool ran, in order
+from lobster.services.quality.proteomics_quality_service import ProteomicsQualityService
+
+service = ProteomicsQualityService()
+adata_qc, stats, _ = service.assess_missing_value_patterns(
+    adata,
+    sample_threshold={{ sample_threshold }},
+    protein_threshold={{ protein_threshold }}
+)
+adata_qc, _, _ = service.assess_coefficient_variation(
+    adata_qc, cv_threshold={{ cv_threshold }}
+)
+adata_qc, _, _ = service.detect_contaminants(adata_qc)
+adata_qc, _, _ = service.evaluate_dynamic_range(adata_qc)
+print(f"Missing: {stats['total_missing_percentage']:.1f}%")""",
+        imports=[
+            "from lobster.services.quality.proteomics_quality_service import ProteomicsQualityService"
+        ],
+        parameters={
+            "sample_threshold": sample_threshold,
+            "protein_threshold": protein_threshold,
+            "cv_threshold": cv_threshold,
+        },
+        parameter_schema={
+            name: ParameterSpec(
+                param_type="float",
+                papermill_injectable=True,
+                default_value=value,
+                required=False,
+                description=text,
+            )
+            for (name, text), value in zip(
+                thresholds.items(),
+                (sample_threshold, protein_threshold, cv_threshold),
+            )
+        },
+        input_entities=["adata"],
+        output_entities=["adata_qc"],
+    )
+
+
 def create_shared_tools(
     data_manager: DataManagerV2,
     quality_service: ProteomicsQualityService,
     preprocessing_service: ProteomicsPreprocessingService,
     analysis_service: ProteomicsAnalysisService,
     force_platform_type: Optional[str] = None,
+    agent_name: str = "proteomics_expert",
 ) -> List[Callable]:
     """
     Create shared proteomics tools with platform auto-detection.
@@ -110,9 +176,15 @@ def create_shared_tools(
                 orientation=classification.orientation,
                 sample_metadata_path=sample_metadata_path,
             )
+            # An export never overwrites the files this read.
+            read_files = session_inputs.note_import(
+                data_manager, file_path, sample_metadata_path
+            )
 
             # Generate modality name
-            name = modality_name or f"{modality_prefix}_generic_{Path(file_path).stem}"
+            name = modality_name or data_manager.unloaded_name(
+                f"{modality_prefix}_generic_{Path(file_path).stem}"
+            )
 
             # Tag as generic import in uns
             adata.uns["import_method"] = "generic_matrix"
@@ -124,6 +196,8 @@ def create_shared_tools(
                 "confidence": classification.confidence,
             }
 
+            if save_result:  # refused before the modality in memory changes
+                data_manager.assert_save_target(name)
             data_manager.store_modality(
                 name=name,
                 adata=adata,
@@ -184,23 +258,29 @@ adata = ad.AnnData(df.select_dtypes(include='number').values.astype('float32'),
                     "file_path": file_path,
                     "format": "generic_matrix",
                     "orientation": classification.orientation,
+                    "read_files": read_files,
                 },
                 description=f"Imported generic expression matrix from {Path(file_path).name}",
                 ir=ir,
+                agent=agent_name,
             )
 
             X = adata.X.toarray() if hasattr(adata.X, "toarray") else adata.X
             missing_pct = np.isnan(X).sum() / X.size * 100 if X.size > 0 else 0
 
             response = f"Successfully imported generic expression matrix from '{Path(file_path).name}'!\n\n"
-            response += f"**Format:** Generic CSV/TSV matrix\n"
-            response += f"**Orientation:** {classification.orientation} (auto-detected)\n"
+            response += "**Format:** Generic CSV/TSV matrix\n"
+            response += (
+                f"**Orientation:** {classification.orientation} (auto-detected)\n"
+            )
             response += f"**Samples:** {adata.n_obs}\n"
             response += f"**Proteins/Features:** {adata.n_vars}\n"
             response += f"**Missing values:** {missing_pct:.1f}%\n"
 
             if sample_metadata_path:
-                response += f"**Metadata:** merged from {Path(sample_metadata_path).name}\n"
+                response += (
+                    f"**Metadata:** merged from {Path(sample_metadata_path).name}\n"
+                )
 
             response += (
                 f"\n**Modality created:** '{name}'\n"
@@ -209,7 +289,7 @@ adata = ad.AnnData(df.select_dtypes(include='number').values.astype('float32'),
             )
 
             if save_result:
-                response += f"\n**Saved to:** {name}.h5ad"
+                response += f"\n**Saved to:** {data_manager.shown_path(name + '.h5ad')}"
 
             return response
 
@@ -452,7 +532,12 @@ adata = ad.AnnData(df.select_dtypes(include='number').values.astype('float32'),
                     "platform_type": platform_config.platform_type,
                 },
                 description=f"Quality assessment for {platform_config.display_name} data",
-                ir=missing_ir,  # Use the first IR as representative
+                ir=_quality_assessment_ir(
+                    sample_threshold=platform_config.max_missing_per_sample,
+                    protein_threshold=platform_config.max_missing_per_protein,
+                    cv_threshold=platform_config.cv_threshold / 100,
+                ),
+                agent=agent_name,
             )
 
             # Generate response
@@ -680,7 +765,7 @@ adata = ad.AnnData(df.select_dtypes(include='number').values.astype('float32'),
                     adata_filtered = adata_filtered[:, quality_filter].copy()
 
             # Update modality
-            filtered_name = f"{modality_name}_filtered"
+            filtered_name = data_manager.unloaded_name(f"{modality_name}_filtered")
             data_manager.store_modality(
                 name=filtered_name,
                 adata=adata_filtered,
@@ -690,7 +775,7 @@ adata = ad.AnnData(df.select_dtypes(include='number').values.astype('float32'),
 
             # Save if requested
             if save_result:
-                save_path = f"{modality_name}_filtered.h5ad"
+                save_path = f"{filtered_name}.h5ad"
                 data_manager.save_modality(filtered_name, save_path)
 
             # Create IR for provenance tracking
@@ -753,6 +838,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
                 },
                 description=f"Filtered {platform_config.display_name} data",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Generate summary
@@ -777,7 +863,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
 
             response += f"\n**New modality created**: '{filtered_name}'"
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             analysis_results["details"]["filtering"] = response
             return response
@@ -800,6 +886,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
         log_transform: bool = None,
         handle_missing: str = None,
         save_result: bool = True,
+        space: str = "auto",
     ) -> str:
         """
         Normalize proteomics data using platform-appropriate methods.
@@ -811,6 +898,8 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
             log_transform: Override log transformation setting
             handle_missing: Override imputation method (keep, impute_knn, impute_min)
             save_result: Whether to save the normalized modality
+            space: "auto" detects whether the values are log or linear; "log" or
+                "linear" states it when the detection reads them wrong
 
         Returns:
             str: Normalization report with processing details
@@ -861,11 +950,12 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
                     processed_adata,
                     method=norm_method,
                     log_transform=do_log,
+                    space=space,
                 )
             )
 
             # Update modality
-            normalized_name = f"{modality_name}_normalized"
+            normalized_name = data_manager.unloaded_name(f"{modality_name}_normalized")
             data_manager.store_modality(
                 name=normalized_name,
                 adata=normalized_adata,
@@ -875,7 +965,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
 
             # Save if requested
             if save_result:
-                save_path = f"{modality_name}_normalized.h5ad"
+                save_path = f"{normalized_name}.h5ad"
                 data_manager.save_modality(normalized_name, save_path)
 
             # Log operation
@@ -888,9 +978,11 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
                     "normalization_method": norm_method,
                     "log_transform": do_log,
                     "handle_missing": impute_method,
+                    "space": space,
                 },
                 description=f"Normalized {platform_config.display_name} data",
                 ir=norm_ir,
+                agent=agent_name,
             )
 
             # Generate response
@@ -901,7 +993,8 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
             response += "**Normalization Settings:**\n"
             response += f"- Method: {norm_method}\n"
             response += f"- Log transformation: {do_log}\n"
-            response += f"- Missing value handling: {impute_method}\n\n"
+            response += f"- Missing value handling: {impute_method}\n"
+            response += space_line(norm_stats) + "\n"
 
             response += "**Processing Details:**\n"
             if combined_stats.get("imputation_applied", False):
@@ -921,7 +1014,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
 
             response += f"\n**New modality created**: '{normalized_name}'"
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             analysis_results["details"]["normalization"] = response
             return response
@@ -930,7 +1023,10 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
             logger.error(f"Error normalizing proteomics data: {e}")
             return f"Error in normalization: {str(e)}"
 
-    normalize_proteomics_data.metadata = {"categories": ["PREPROCESS"], "provenance": True}
+    normalize_proteomics_data.metadata = {
+        "categories": ["PREPROCESS"],
+        "provenance": True,
+    }
     normalize_proteomics_data.tags = ["PREPROCESS"]
 
     # -------------------------
@@ -996,7 +1092,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
                 ir = pca_ir
 
             # Update modality
-            analyzed_name = f"{modality_name}_analyzed"
+            analyzed_name = data_manager.unloaded_name(f"{modality_name}_analyzed")
             data_manager.store_modality(
                 name=analyzed_name,
                 adata=final_adata,
@@ -1006,7 +1102,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
 
             # Save if requested
             if save_result:
-                save_path = f"{modality_name}_analyzed.h5ad"
+                save_path = f"{analyzed_name}.h5ad"
                 data_manager.save_modality(analyzed_name, save_path)
 
             # Log operation
@@ -1021,6 +1117,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
                 },
                 description=f"Pattern analysis for {platform_config.display_name} data",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Generate response
@@ -1047,7 +1144,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
 
             response += f"\n**New modality created**: '{analyzed_name}'"
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             analysis_results["details"]["pattern_analysis"] = response
             return response
@@ -1056,7 +1153,10 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
             logger.error(f"Error analyzing proteomics patterns: {e}")
             return f"Error in pattern analysis: {str(e)}"
 
-    analyze_proteomics_patterns.metadata = {"categories": ["ANALYZE"], "provenance": True}
+    analyze_proteomics_patterns.metadata = {
+        "categories": ["ANALYZE"],
+        "provenance": True,
+    }
     analyze_proteomics_patterns.tags = ["ANALYZE"]
 
     # -------------------------
@@ -1099,7 +1199,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
                 preprocessing_service.impute_missing_values(adata, method=method)
             )
 
-            imputed_name = f"{modality_name}_imputed"
+            imputed_name = data_manager.unloaded_name(f"{modality_name}_imputed")
             data_manager.store_modality(
                 name=imputed_name,
                 adata=imputed_adata,
@@ -1108,7 +1208,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
             )
 
             if save_result:
-                save_path = f"{modality_name}_imputed.h5ad"
+                save_path = f"{imputed_name}.h5ad"
                 data_manager.save_modality(imputed_name, save_path)
 
             data_manager.log_tool_usage(
@@ -1120,6 +1220,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
                 },
                 description=f"Imputed missing values using {method}",
                 ir=impute_ir,
+                agent=agent_name,
             )
 
             response = f"Successfully imputed missing values in '{modality_name}'!\n\n"
@@ -1139,7 +1240,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
 
             response += f"\n**New modality created**: '{imputed_name}'"
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             analysis_results["details"]["imputation"] = response
             return response
@@ -1193,7 +1294,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
                 min_detection_rate=min_detection_rate,
             )
 
-            result_name = f"{modality_name}_hvp_selected"
+            result_name = data_manager.unloaded_name(f"{modality_name}_hvp_selected")
             data_manager.store_modality(
                 name=result_name,
                 adata=result_adata,
@@ -1202,7 +1303,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
             )
 
             if save_result:
-                save_path = f"{modality_name}_hvp_selected.h5ad"
+                save_path = f"{result_name}.h5ad"
                 data_manager.save_modality(result_name, save_path)
 
             data_manager.log_tool_usage(
@@ -1215,6 +1316,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
                 },
                 description=f"Selected {stats['n_selected']} variable proteins using {method}",
                 ir=ir,
+                agent=agent_name,
             )
 
             response = f"Variable protein selection complete for '{modality_name}'!\n\n"
@@ -1231,7 +1333,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
 
             response += f"\n**New modality created**: '{result_name}'"
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             response += (
                 "\n\n**Next steps**: analyze_proteomics_patterns() for PCA/clustering"
@@ -1347,6 +1449,8 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
             except TypeError:
                 # Parser may not accept all kwargs; fall back to minimal call
                 result = parser.parse(file_path)
+            # An export never overwrites the file (or files of the folder) this read.
+            read_files = session_inputs.note_import(data_manager, file_path)
 
             # Handle both 2-tuple and 3-tuple returns
             if isinstance(result, tuple) and len(result) == 3:
@@ -1371,7 +1475,6 @@ adata, stats = parser.parse({{ file_path | tojson }})""",
             else:
                 # Single AnnData return
                 adata = result
-                stats = {}
                 ir = AnalysisStep(
                     operation="proteomics.import.parse_file",
                     tool_name="import_proteomics_data",
@@ -1390,8 +1493,12 @@ adata = parser.parse({{ file_path | tojson }})""",
 
             # Generate modality name if not provided
             parser_name = parser.__class__.__name__.replace("Parser", "").lower()
-            name = modality_name or f"ms_{parser_name}_{Path(file_path).stem}"
+            name = modality_name or data_manager.unloaded_name(
+                f"ms_{parser_name}_{Path(file_path).stem}"
+            )
 
+            if save_result:  # refused before the modality in memory changes
+                data_manager.assert_save_target(name)
             data_manager.store_modality(
                 name=name,
                 adata=adata,
@@ -1410,9 +1517,11 @@ adata = parser.parse({{ file_path | tojson }})""",
                     "intensity_type": intensity_type,
                     "filter_contaminants": filter_contaminants,
                     "filter_reverse": filter_reverse,
+                    "read_files": read_files,
                 },
                 description=f"Imported proteomics data from {Path(file_path).name}",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Build response
@@ -1435,7 +1544,7 @@ adata = parser.parse({{ file_path | tojson }})""",
 
             response += f"\n**Modality created:** '{name}'"
             if save_result:
-                response += f"\n**Saved to:** {name}.h5ad"
+                response += f"\n**Saved to:** {data_manager.shown_path(save_path)}"
 
             return response
 
@@ -1482,9 +1591,15 @@ adata = parser.parse({{ file_path | tojson }})""",
                 localization_threshold=localization_threshold,
                 filter_contaminants=filter_contaminants,
             )
+            # An export never overwrites the file this read.
+            read_files = session_inputs.note_import(data_manager, file_path)
 
-            name = modality_name or f"ptm_{ptm_type}_{Path(file_path).stem}"
+            name = modality_name or data_manager.unloaded_name(
+                f"ptm_{ptm_type}_{Path(file_path).stem}"
+            )
 
+            if save_result:  # refused before the modality in memory changes
+                data_manager.assert_save_target(name)
             data_manager.store_modality(
                 name=name,
                 adata=adata,
@@ -1502,9 +1617,11 @@ adata = parser.parse({{ file_path | tojson }})""",
                     "ptm_type": ptm_type,
                     "localization_threshold": localization_threshold,
                     "filter_contaminants": filter_contaminants,
+                    "read_files": read_files,
                 },
                 description=f"Imported {ptm_type} PTM site data",
                 ir=ir,
+                agent=agent_name,
             )
 
             response = f"Successfully imported {ptm_type} PTM sites from '{Path(file_path).name}'!\n\n"
@@ -1522,7 +1639,7 @@ adata = parser.parse({{ file_path | tojson }})""",
 
             response += f"\n**Modality created:** '{name}'"
             if save_result:
-                response += f"\n**Saved to:** {name}.h5ad"
+                response += f"\n**Saved to:** {data_manager.shown_path(save_path)}"
 
             return response
 
@@ -1543,6 +1660,7 @@ adata = parser.parse({{ file_path | tojson }})""",
         method: str = "combat",
         reference_batch: str = "",
         save_result: bool = True,
+        space: str = "auto",
     ) -> str:
         """Correct batch effects in MS proteomics data using ComBat or median centering.
 
@@ -1555,6 +1673,8 @@ adata = parser.parse({{ file_path | tojson }})""",
             method: Correction method ("combat", "median_centering", "reference_based")
             reference_batch: Reference batch for reference_based method (empty for auto)
             save_result: Whether to save corrected modality
+            space: "auto" detects whether the values are log or linear; "log" or
+                "linear" states it when the detection reads them wrong
 
         Returns:
             str: Batch correction report with before/after metrics
@@ -1577,10 +1697,13 @@ adata = parser.parse({{ file_path | tojson }})""",
                     batch_key=batch_column,
                     method=method,
                     reference_batch=reference_batch or None,
+                    space=space,
                 )
             )
 
-            corrected_name = f"{modality_name}_batch_corrected"
+            corrected_name = data_manager.unloaded_name(
+                f"{modality_name}_batch_corrected"
+            )
             data_manager.store_modality(
                 name=corrected_name,
                 adata=corrected_adata,
@@ -1589,7 +1712,7 @@ adata = parser.parse({{ file_path | tojson }})""",
             )
 
             if save_result:
-                save_path = f"{modality_name}_batch_corrected.h5ad"
+                save_path = f"{corrected_name}.h5ad"
                 data_manager.save_modality(corrected_name, save_path)
 
             data_manager.log_tool_usage(
@@ -1599,14 +1722,17 @@ adata = parser.parse({{ file_path | tojson }})""",
                     "batch_column": batch_column,
                     "method": method,
                     "reference_batch": reference_batch,
+                    "space": space,
                 },
                 description=f"Corrected batch effects using {method}",
                 ir=batch_ir,
+                agent=agent_name,
             )
 
             response = f"Successfully corrected batch effects in '{modality_name}'!\n\n"
             response += f"**Method:** {method}\n"
             response += f"**Batch column:** {batch_column}\n"
+            response += space_line(batch_stats)
 
             if "n_batches_corrected" in batch_stats:
                 response += (
@@ -1617,7 +1743,7 @@ adata = parser.parse({{ file_path | tojson }})""",
 
             response += f"\n**New modality created:** '{corrected_name}'"
             if save_result:
-                response += f"\n**Saved to:** {modality_name}_batch_corrected.h5ad"
+                response += f"\n**Saved to:** {data_manager.shown_path(save_path)}"
 
             return response
 
@@ -1666,7 +1792,7 @@ adata = parser.parse({{ file_path | tojson }})""",
                 )
             )
 
-            rollup_name = f"{modality_name}_protein_rollup"
+            rollup_name = data_manager.unloaded_name(f"{modality_name}_protein_rollup")
             data_manager.store_modality(
                 name=rollup_name,
                 adata=protein_adata,
@@ -1675,7 +1801,7 @@ adata = parser.parse({{ file_path | tojson }})""",
             )
 
             if save_result:
-                save_path = f"{modality_name}_protein_rollup.h5ad"
+                save_path = f"{rollup_name}.h5ad"
                 data_manager.save_modality(rollup_name, save_path)
 
             data_manager.log_tool_usage(
@@ -1687,6 +1813,7 @@ adata = parser.parse({{ file_path | tojson }})""",
                 },
                 description=f"Rolled up peptides to proteins using {method}",
                 ir=rollup_ir,
+                agent=agent_name,
             )
 
             response = f"Successfully rolled up peptide data to protein level for '{modality_name}'!\n\n"
@@ -1702,7 +1829,7 @@ adata = parser.parse({{ file_path | tojson }})""",
 
             response += f"\n**New modality created:** '{rollup_name}'"
             if save_result:
-                response += f"\n**Saved to:** {modality_name}_protein_rollup.h5ad"
+                response += f"\n**Saved to:** {data_manager.shown_path(save_path)}"
 
             return response
 
@@ -1710,7 +1837,10 @@ adata = parser.parse({{ file_path | tojson }})""",
             logger.error(f"Error in peptide-to-protein summarization: {e}")
             return f"Error in peptide-to-protein rollup: {str(e)}"
 
-    summarize_peptide_to_protein.metadata = {"categories": ["PREPROCESS"], "provenance": True}
+    summarize_peptide_to_protein.metadata = {
+        "categories": ["PREPROCESS"],
+        "provenance": True,
+    }
     summarize_peptide_to_protein.tags = ["PREPROCESS"]
 
     # -------------------------
@@ -1722,6 +1852,7 @@ adata = parser.parse({{ file_path | tojson }})""",
         protein_modality_name: str,
         method: str = "ratio",
         save_result: bool = True,
+        space: str = "auto",
     ) -> str:
         """Normalize PTM site abundances against total protein levels.
 
@@ -1732,8 +1863,11 @@ adata = parser.parse({{ file_path | tojson }})""",
         Args:
             ptm_modality_name: Name of the PTM site-level modality
             protein_modality_name: Name of the protein-level modality
-            method: "ratio" (log subtraction) or "regression" (residuals)
+            method: "ratio" (a subtraction on log values, a division on linear
+                values) or "regression" (residuals)
             save_result: Whether to save normalized modality
+            space: "auto" detects whether each input is log or linear; "log" or
+                "linear" states it for both when the detection reads them wrong
 
         Returns:
             str: Normalization report with matching statistics
@@ -1754,10 +1888,13 @@ adata = parser.parse({{ file_path | tojson }})""",
                     ptm_adata=ptm_adata,
                     protein_adata=protein_adata,
                     method=method,
+                    space=space,
                 )
             )
 
-            normalized_name = f"{ptm_modality_name}_ptm_normalized"
+            normalized_name = data_manager.unloaded_name(
+                f"{ptm_modality_name}_ptm_normalized"
+            )
             data_manager.store_modality(
                 name=normalized_name,
                 adata=normalized_adata,
@@ -1766,7 +1903,7 @@ adata = parser.parse({{ file_path | tojson }})""",
             )
 
             if save_result:
-                save_path = f"{ptm_modality_name}_ptm_normalized.h5ad"
+                save_path = f"{normalized_name}.h5ad"
                 data_manager.save_modality(normalized_name, save_path)
 
             data_manager.log_tool_usage(
@@ -1775,15 +1912,18 @@ adata = parser.parse({{ file_path | tojson }})""",
                     "ptm_modality_name": ptm_modality_name,
                     "protein_modality_name": protein_modality_name,
                     "method": method,
+                    "space": space,
                 },
                 description=f"Normalized PTM sites against protein levels ({method})",
                 ir=norm_ir,
+                agent=agent_name,
             )
 
-            response = f"Successfully normalized PTM sites against protein levels!\n\n"
+            response = "Successfully normalized PTM sites against protein levels!\n\n"
             response += f"**PTM modality:** {ptm_modality_name}\n"
             response += f"**Protein modality:** {protein_modality_name}\n"
             response += f"**Method:** {method}\n"
+            response += space_line(norm_stats)
 
             if "n_matched_sites" in norm_stats:
                 response += f"**Matched sites:** {norm_stats['n_matched_sites']}\n"
@@ -1794,7 +1934,7 @@ adata = parser.parse({{ file_path | tojson }})""",
 
             response += f"\n**New modality created:** '{normalized_name}'"
             if save_result:
-                response += f"\n**Saved to:** {ptm_modality_name}_ptm_normalized.h5ad"
+                response += f"\n**Saved to:** {data_manager.shown_path(save_path)}"
 
             return response
 
@@ -1802,7 +1942,10 @@ adata = parser.parse({{ file_path | tojson }})""",
             logger.error(f"Error normalizing PTM to protein: {e}")
             return f"Error in PTM-to-protein normalization: {str(e)}"
 
-    normalize_ptm_to_protein.metadata = {"categories": ["PREPROCESS"], "provenance": True}
+    normalize_ptm_to_protein.metadata = {
+        "categories": ["PREPROCESS"],
+        "provenance": True,
+    }
     normalize_ptm_to_protein.tags = ["PREPROCESS"]
 
     # =========================================================================
@@ -1841,7 +1984,6 @@ adata = parser.parse({{ file_path | tojson }})""",
 
             from lobster.services.data_access.proteomics_parsers import (
                 FileClassifier,
-                get_parser_for_file,
             )
 
             file_p = Path(file_path)
@@ -1857,15 +1999,22 @@ adata = parser.parse({{ file_path | tojson }})""",
 
                 # Extension-based shortcuts for native formats
                 if classification.format == "somascan_adat":
-                    from lobster.services.data_access.somascan_parser import SomaScanParser
+                    from lobster.services.data_access.somascan_parser import (
+                        SomaScanParser,
+                    )
+
                     parser = SomaScanParser()
                     detected_platform = "somascan"
                 elif classification.format == "olink_npx":
                     from lobster.services.data_access.olink_parser import OlinkParser
+
                     parser = OlinkParser()
                     detected_platform = "olink"
                 elif classification.format == "luminex":
-                    from lobster.services.data_access.luminex_parser import LuminexParser
+                    from lobster.services.data_access.luminex_parser import (
+                        LuminexParser,
+                    )
+
                     parser = LuminexParser()
                     detected_platform = "luminex"
                 elif classification.format == "generic_matrix":
@@ -1881,9 +2030,13 @@ adata = parser.parse({{ file_path | tojson }})""",
                     )
                 else:
                     # Try vendor parser validation as fallback
-                    from lobster.services.data_access.luminex_parser import LuminexParser
+                    from lobster.services.data_access.luminex_parser import (
+                        LuminexParser,
+                    )
                     from lobster.services.data_access.olink_parser import OlinkParser
-                    from lobster.services.data_access.somascan_parser import SomaScanParser
+                    from lobster.services.data_access.somascan_parser import (
+                        SomaScanParser,
+                    )
 
                     for parser_cls, pname in [
                         (OlinkParser, "olink"),
@@ -1896,7 +2049,9 @@ adata = parser.parse({{ file_path | tojson }})""",
                                 parser = p
                                 detected_platform = pname
                                 break
-                        except Exception:
+                        except (
+                            Exception
+                        ):  # nosec B112 # Try the next supported workspace data source after a failed probe.
                             continue
 
                 if parser is None:
@@ -1935,7 +2090,6 @@ adata = parser.parse({{ file_path | tojson }})""",
                 adata, stats, _ = result
             else:
                 adata = result
-                stats = {}
 
             # Merge external sample metadata if provided
             metadata_merged = False
@@ -1960,6 +2114,10 @@ adata = parser.parse({{ file_path | tojson }})""",
                             )
                     except Exception as e:
                         logger.warning(f"Failed to merge sample metadata: {e}")
+            # An export never overwrites the files this read.
+            read_files = session_inputs.note_import(
+                data_manager, file_path, sample_metadata_path
+            )
 
             # Generate modality name
             name = modality_name
@@ -1970,7 +2128,10 @@ adata = parser.parse({{ file_path | tojson }})""",
                     name = f"{platform_prefix}_{panel_info}".replace(" ", "_").lower()
                 else:
                     name = f"{platform_prefix}_{file_p.stem}".lower()
+                name = data_manager.unloaded_name(name)
 
+            if save_result:  # refused before the modality in memory changes
+                data_manager.assert_save_target(name)
             data_manager.store_modality(
                 name=name,
                 adata=adata,
@@ -2007,9 +2168,11 @@ adata, stats = parser.parse({{{{ file_path | tojson }}}})""",
                     "file_path": file_path,
                     "platform": detected_platform,
                     "sample_metadata_path": sample_metadata_path,
+                    "read_files": read_files,
                 },
                 description=f"Imported {detected_platform} affinity data from {file_p.name}",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Build response
@@ -2027,7 +2190,7 @@ adata, stats = parser.parse({{{{ file_path | tojson }}}})""",
 
             response += f"\n**Modality created:** '{name}'"
             if save_result:
-                response += f"\n**Saved to:** {name}.h5ad"
+                response += f"\n**Saved to:** {data_manager.shown_path(save_path)}"
 
             return response
 
@@ -2181,7 +2344,7 @@ adata, stats = parser.parse({{{{ file_path | tojson }}}})""",
                 code_template="""# LOD quality assessment
 import numpy as np
 X = adata.X.toarray() if hasattr(adata.X, 'toarray') else adata.X
-lod_values = adata.var['{{ lod_column }}'].values
+lod_values = adata.var[{{ lod_column | string | repr }}].values
 below_lod_pct = np.zeros(adata.n_vars)
 for j in range(adata.n_vars):
     col = X[:, j]
@@ -2218,6 +2381,7 @@ adata.var['lod_pass'] = below_lod_pct <= {{ max_below_lod_pct }}""",
                 },
                 description=f"LOD quality assessment: {n_passing} passing, {n_flagged} flagged",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Build response
@@ -2266,12 +2430,15 @@ adata.var['lod_pass'] = below_lod_pct <= {{ max_below_lod_pct }}""",
         plate_column: str = "plate_id",
         remove_bridges: bool = True,
         save_result: bool = True,
+        space: str = "auto",
     ) -> str:
         """Normalize affinity proteomics data across plates using bridge/reference samples.
 
         Bridge samples are run on every plate and used to compute plate-specific
-        normalization factors. For each plate, the correction factor per protein
-        is: global_bridge_median - plate_bridge_median (in log or linear space).
+        normalization factors. For each plate, the correction per protein is
+        global_bridge_median - plate_bridge_median, added, in log space (Olink
+        NPX, log2 intensities), and global_bridge_median / plate_bridge_median,
+        multiplied, in linear space.
 
         Args:
             modality_name: Name of the affinity proteomics modality
@@ -2279,6 +2446,8 @@ adata.var['lod_pass'] = below_lod_pct <= {{ max_below_lod_pct }}""",
             plate_column: Column in obs containing plate identifiers
             remove_bridges: Remove bridge samples from final output (default True)
             save_result: Whether to save the normalized modality
+            space: "auto" detects whether the values are log or linear; "log" or
+                "linear" states it when the detection reads them wrong
 
         Returns:
             str: Normalization report with plate factors and correction statistics
@@ -2289,7 +2458,6 @@ adata.var['lod_pass'] = below_lod_pct <= {{ max_below_lod_pct }}""",
             return f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
 
         try:
-            import pandas as pd
 
             # Validate required columns
             if bridge_column not in adata.obs.columns:
@@ -2327,14 +2495,14 @@ adata.var['lod_pass'] = below_lod_pct <= {{ max_below_lod_pct }}""",
                     "Bridge normalization requires at least 2 plates."
                 )
 
-            # Detect if data is log-transformed (Olink NPX is log2, others may be linear)
-            platform = adata.uns.get("platform", "")
-            is_log_space = platform == "olink"  # Olink NPX is already log2
-            if not is_log_space:
-                # Check if data looks log-transformed (values in typical log range)
-                valid_vals = X[~np.isnan(X)]
-                if len(valid_vals) > 0 and np.median(valid_vals) < 30:
-                    is_log_space = True
+            # An unknown space is taken as log, the space of Olink NPX
+            verdict = intensity_space(adata, space)
+            is_log_space = verdict.space != "linear"
+            bridge_space = space_stats(
+                verdict,
+                "log" if is_log_space else "linear",
+                "difference" if is_log_space else "ratio",
+            )
 
             # Compute per-plate bridge medians for each protein
             plate_factors = {}
@@ -2346,29 +2514,27 @@ adata.var['lod_pass'] = below_lod_pct <= {{ max_below_lod_pct }}""",
 
                 if plate_bridge_mask.sum() == 0:
                     logger.warning(f"No bridge samples on plate '{plate}', skipping")
-                    plate_factors[str(plate)] = np.zeros(X.shape[1])
+                    plate_factors[str(plate)] = np.full(
+                        X.shape[1], 0.0 if is_log_space else 1.0
+                    )
                     continue
 
                 plate_bridge_medians = np.nanmedian(X[plate_bridge_mask, :], axis=0)
 
                 if is_log_space:
-                    # In log space: additive correction
+                    # In log space a plate effect is a shift: add the difference
                     factors = global_bridge_medians - plate_bridge_medians
-                else:
-                    # In linear space: multiplicative correction (as ratio)
-                    with np.errstate(divide="ignore", invalid="ignore"):
-                        factors = global_bridge_medians - plate_bridge_medians
                     factors = np.nan_to_num(factors, nan=0.0)
+                    X[plate_mask, :] = X[plate_mask, :] + factors
+                else:
+                    # In linear space a plate effect is a factor: multiply by the
+                    # ratio (1, no change, where a median is missing or zero)
+                    with np.errstate(divide="ignore", invalid="ignore"):
+                        factors = global_bridge_medians / plate_bridge_medians
+                    factors = np.where(np.isfinite(factors), factors, 1.0)
+                    X[plate_mask, :] = X[plate_mask, :] * factors
 
                 plate_factors[str(plate)] = factors
-
-                # Apply correction to all samples on this plate
-                sample_mask = plate_mask & (
-                    ~bridge_mask
-                    if remove_bridges
-                    else np.ones_like(plate_mask, dtype=bool)
-                )
-                X[plate_mask, :] = X[plate_mask, :] + factors
 
             # Remove bridge samples if requested
             if remove_bridges:
@@ -2389,7 +2555,9 @@ adata.var['lod_pass'] = below_lod_pct <= {{ max_below_lod_pct }}""",
             }
 
             # Store result
-            result_name = f"{modality_name}_bridge_normalized"
+            result_name = data_manager.unloaded_name(
+                f"{modality_name}_bridge_normalized"
+            )
             data_manager.store_modality(
                 name=result_name,
                 adata=adata_result,
@@ -2398,7 +2566,7 @@ adata.var['lod_pass'] = below_lod_pct <= {{ max_below_lod_pct }}""",
             )
 
             if save_result:
-                save_path = f"{modality_name}_bridge_normalized.h5ad"
+                save_path = f"{result_name}.h5ad"
                 data_manager.save_modality(result_name, save_path)
 
             # Create IR
@@ -2410,25 +2578,38 @@ adata.var['lod_pass'] = below_lod_pct <= {{ max_below_lod_pct }}""",
                 code_template="""# Bridge sample normalization
 import numpy as np
 
-bridge_mask = adata.obs['{{ bridge_column }}'].astype(bool).values
-plates = adata.obs['{{ plate_column }}'].unique()
-X = adata.X.copy()
+bridge_mask = adata.obs[{{ bridge_column | string | repr }}].astype(bool).values
+plates = adata.obs[{{ plate_column | string | repr }}].unique()
+X = adata.X.toarray() if hasattr(adata.X, "toarray") else adata.X.copy()
 
 global_bridge_medians = np.nanmedian(X[bridge_mask, :], axis=0)
 for plate in plates:
-    plate_mask = (adata.obs['{{ plate_column }}'] == plate).values
+    plate_mask = (adata.obs[{{ plate_column | string | repr }}] == plate).values
     plate_bridge = plate_mask & bridge_mask
     if plate_bridge.sum() > 0:
         plate_medians = np.nanmedian(X[plate_bridge, :], axis=0)
-        factors = global_bridge_medians - plate_medians
-        X[plate_mask, :] += factors
+{% if is_log_space %}
+        # Log space: a plate effect is a shift, so add the difference
+        factors = np.nan_to_num(global_bridge_medians - plate_medians, nan=0.0)
+        X[plate_mask, :] = X[plate_mask, :] + factors
+{% else %}
+        # Linear space: a plate effect is a factor, so multiply by the ratio
+        with np.errstate(divide="ignore", invalid="ignore"):
+            factors = global_bridge_medians / plate_medians
+        X[plate_mask, :] = X[plate_mask, :] * np.where(np.isfinite(factors), factors, 1.0)
+{% endif %}
+{% if remove_bridges %}
 
-adata.X = X""",
+adata = adata[~bridge_mask, :].copy()
+X = X[~bridge_mask, :]
+{% endif %}
+adata.X = X.astype(np.float32)""",
                 imports=["import numpy as np"],
                 parameters={
                     "bridge_column": bridge_column,
                     "plate_column": plate_column,
                     "remove_bridges": remove_bridges,
+                    "is_log_space": is_log_space,
                 },
                 parameter_schema={},
             )
@@ -2440,18 +2621,22 @@ adata.X = X""",
                     "bridge_column": bridge_column,
                     "plate_column": plate_column,
                     "remove_bridges": remove_bridges,
+                    "space": space,
                 },
                 description=f"Bridge normalization: {len(plates)} plates, {n_bridges} bridges",
                 ir=ir,
+                agent=agent_name,
             )
 
-            # Compute correction magnitude summary
-            all_factors = np.concatenate(list(plate_factors.values()))
-            median_correction = (
-                float(np.median(np.abs(all_factors[~np.isnan(all_factors)])))
-                if len(all_factors) > 0
-                else 0
-            )
+            # Correction size as a shift: the difference in log space, the log2
+            # of the ratio in linear space
+            def magnitude(factors):
+                shift = factors if is_log_space else np.log2(factors)
+                shift = shift[np.isfinite(shift)]
+                return float(np.median(np.abs(shift))) if shift.size else 0.0
+
+            unit = "log units" if is_log_space else "log2 fold change"
+            median_correction = magnitude(np.concatenate(list(plate_factors.values())))
 
             response = (
                 f"Successfully normalized '{modality_name}' using bridge samples!\n\n"
@@ -2460,24 +2645,24 @@ adata.X = X""",
             response += f"- Plates: {len(plates)}\n"
             response += f"- Bridge samples: {n_bridges}\n"
             response += f"- Correction space: {'log' if is_log_space else 'linear'}\n"
-            response += f"- Median correction magnitude: {median_correction:.3f}\n"
+            response += "- " + space_line(bridge_space)
+            response += (
+                f"- Median correction magnitude: {median_correction:.3f} ({unit})\n"
+            )
             response += f"- Bridges removed from output: {remove_bridges}\n"
 
             if remove_bridges:
                 response += f"- Final samples: {adata_result.n_obs} (after removing {n_bridges} bridges)\n"
 
-            response += "\n**Per-Plate Factors (median absolute correction):**\n"
+            response += (
+                f"\n**Per-Plate Factors (median absolute correction, {unit}):**\n"
+            )
             for plate, factors in plate_factors.items():
-                plate_median = (
-                    float(np.median(np.abs(factors[~np.isnan(factors)])))
-                    if len(factors) > 0
-                    else 0
-                )
-                response += f"- Plate {plate}: {plate_median:.3f}\n"
+                response += f"- Plate {plate}: {magnitude(factors):.3f}\n"
 
             response += f"\n**New modality created:** '{result_name}'"
             if save_result:
-                response += f"\n**Saved to:** {modality_name}_bridge_normalized.h5ad"
+                response += f"\n**Saved to:** {data_manager.shown_path(save_path)}"
 
             analysis_results["details"]["bridge_normalization"] = response
             return response
@@ -2486,7 +2671,10 @@ adata.X = X""",
             logger.error(f"Error in bridge sample normalization: {e}")
             return f"Error in bridge normalization: {str(e)}"
 
-    normalize_bridge_samples.metadata = {"categories": ["PREPROCESS"], "provenance": True}
+    normalize_bridge_samples.metadata = {
+        "categories": ["PREPROCESS"],
+        "provenance": True,
+    }
     normalize_bridge_samples.tags = ["PREPROCESS"]
 
     # -------------------------
@@ -2511,6 +2699,8 @@ adata.X = X""",
         Returns:
             str: Concordance report with per-protein correlations and summary statistics
         """
+        if method not in ("spearman", "pearson"):
+            return f"Unknown method {method!r}: use 'spearman' or 'pearson'."
         try:
             adata1 = data_manager.get_modality(modality_name_1)
         except ValueError:
@@ -2651,7 +2841,7 @@ for protein in common_proteins:
     v2 = adata2[common_samples, protein].X.flatten()
     valid = ~np.isnan(v1) & ~np.isnan(v2)
     if valid.sum() >= 3:
-        r, p = stats.{{ method }}r(v1[valid], v2[valid])
+        r, p = stats.{% if method == 'pearson' %}pearsonr{% else %}spearmanr{% endif %}(v1[valid], v2[valid])
         correlations.append({'protein': protein, 'r': r, 'p': p})""",
                 imports=["from scipy import stats", "import numpy as np"],
                 parameters={
@@ -2660,6 +2850,9 @@ for protein in common_proteins:
                     "method": method,
                 },
                 parameter_schema={},
+                # a replay starts from one input; no cell binds adata1 and adata2
+                execution_context={"reads_modalities": 2, "replay_incomplete": True},
+                replayable=False,
             )
 
             data_manager.log_tool_usage(
@@ -2671,6 +2864,7 @@ for protein in common_proteins:
                 },
                 description=f"Cross-platform concordance: median r={median_corr:.3f}",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Sort by correlation for reporting
@@ -2715,7 +2909,10 @@ for protein in common_proteins:
             logger.error(f"Error in cross-platform concordance: {e}")
             return f"Error in concordance assessment: {str(e)}"
 
-    assess_cross_platform_concordance.metadata = {"categories": ["ANALYZE"], "provenance": True}
+    assess_cross_platform_concordance.metadata = {
+        "categories": ["ANALYZE"],
+        "provenance": True,
+    }
     assess_cross_platform_concordance.tags = ["ANALYZE"]
 
     # -------------------------
@@ -2750,7 +2947,10 @@ for protein in common_proteins:
         analysis_results["summary"] = summary
         return summary
 
-    create_proteomics_summary.metadata = {"categories": ["UTILITY"], "provenance": False}
+    create_proteomics_summary.metadata = {
+        "categories": ["UTILITY"],
+        "provenance": False,
+    }
     create_proteomics_summary.tags = ["UTILITY"]
 
     # Return all shared tools

@@ -5,6 +5,11 @@ This stateless service wraps sgkit for performing GWAS on genomic data,
 following the Lobster 3-tuple pattern (AnnData, stats, IR).
 """
 
+import importlib.metadata
+import importlib.util
+import sys
+import types
+import warnings
 from typing import Any, Dict, List, Optional, Tuple
 
 import anndata
@@ -18,14 +23,75 @@ from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
+
+def _import_sgkit():
+    """Import sgkit whether or not setuptools still ships ``pkg_resources``.
+
+    sgkit <= 0.9 runs ``from pkg_resources import DistributionNotFound,
+    get_distribution`` at import, only to read its own version. setuptools 81
+    deprecates ``pkg_resources`` (a warning on every start) and 82 removes it
+    (``import sgkit`` fails). sgkit 0.10 drops the import but pins numpy < 2.2.
+
+    With a real ``pkg_resources`` the deprecation warning is filtered for this
+    import. Without one, those two names are provided from
+    ``importlib.metadata`` for the duration of the import and removed again, so
+    no other code sees a stand-in ``pkg_resources``. If the import needs any
+    other ``pkg_resources`` name, ``ImportError(name="pkg_resources")`` is
+    raised.
+    """
+    try:
+        has_pkg_resources = importlib.util.find_spec("pkg_resources") is not None
+    except (ImportError, ValueError):
+        has_pkg_resources = False
+
+    if has_pkg_resources:
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                message="pkg_resources is deprecated",
+                category=UserWarning,
+            )
+            import sgkit
+        return sgkit
+
+    class DistributionNotFound(Exception):
+        pass
+
+    def get_distribution(name):
+        try:
+            return types.SimpleNamespace(version=importlib.metadata.version(name))
+        except importlib.metadata.PackageNotFoundError as exc:
+            raise DistributionNotFound(name) from exc
+
+    stand_in = types.ModuleType("pkg_resources")
+    stand_in.DistributionNotFound = DistributionNotFound
+    stand_in.get_distribution = get_distribution
+    sys.modules["pkg_resources"] = stand_in
+    try:
+        import sgkit
+    except AttributeError as exc:
+        # Something in the import used a part of pkg_resources the stand-in
+        # lacks. Report it as the missing dependency it is, so GWAS degrades
+        # like any other broken optional install instead of crashing the import.
+        if getattr(exc, "obj", None) is not stand_in:
+            raise
+        raise ImportError(
+            f"sgkit needs pkg_resources.{exc.name}, which this setuptools "
+            "no longer provides",
+            name="pkg_resources",
+        ) from exc
+    finally:
+        if sys.modules.get("pkg_resources") is stand_in:
+            del sys.modules["pkg_resources"]
+    return sgkit
+
+
 # Optional sgkit dependency (install with: pip install sgkit)
 SGKIT_AVAILABLE = False
 sg = None
 
 try:
-    import sgkit as _sg
-
-    sg = _sg
+    sg = _import_sgkit()
     SGKIT_AVAILABLE = True
 except ImportError as exc:
     # Distinguish a deliberate opt-out from a broken install. Both used to be
@@ -36,8 +102,7 @@ except ImportError as exc:
     else:
         logger.warning(
             "sgkit is installed but failed to import (missing %r); GWAS tools "
-            "will be unavailable. Known cause: setuptools >=82 removed "
-            "pkg_resources, which sgkit imports at module load.",
+            "will be unavailable.",
             getattr(exc, "name", None),
             exc_info=True,
         )
@@ -442,7 +507,7 @@ class GWASService:
             # sgkit's window_by_variant needs both variant_contig indices AND
             # a contig_id variable (or contigs attr) to resolve contig metadata.
             if "CHROM" in adata.var.columns:
-                chroms = adata.var["CHROM"].astype(str).values
+                chroms = adata.var["CHROM"].astype(str).to_numpy()
                 unique_chroms = np.unique(chroms)
                 chrom_to_idx = {c: i for i, c in enumerate(unique_chroms)}
                 variant_contig = np.array([chrom_to_idx[c] for c in chroms], dtype=int)
@@ -891,8 +956,8 @@ class GWASService:
         ds = xr.Dataset(
             {
                 "call_genotype": (["variants", "samples", "ploidy"], gt_diploid),
-                "sample_id": (["samples"], adata.obs.index.values),
-                "variant_id": (["variants"], adata.var.index.values),
+                "sample_id": (["samples"], adata.obs.index.to_numpy()),
+                "variant_id": (["variants"], adata.var.index.to_numpy()),
             },
             # Add the 'alleles' coordinate as required by sgkit
             coords={
@@ -916,12 +981,12 @@ class GWASService:
 
         # Add phenotype if provided
         if phenotype:
-            ds[phenotype] = (["samples"], adata.obs[phenotype].values)
+            ds[phenotype] = (["samples"], adata.obs[phenotype].to_numpy())
 
         # Add covariates if provided
         if covariates:
             for cov in covariates:
-                ds[cov] = (["samples"], adata.obs[cov].values)
+                ds[cov] = (["samples"], adata.obs[cov].to_numpy())
 
         return ds
 
@@ -1128,18 +1193,18 @@ gt_diploid[:, :, 0][mask_missing] = -1; gt_diploid[:, :, 1][mask_missing] = -1
 
 ds = xr.Dataset({
     'call_genotype': (['samples', 'variants', 'ploidy'], gt_diploid),
-    'sample_id': (['samples'], adata.obs.index.values),
-    'variant_id': (['variants'], adata.var.index.values),
+    'sample_id': (['samples'], adata.obs.index.to_numpy()),
+    'variant_id': (['variants'], adata.var.index.to_numpy()),
 })
 
 # Compute dosage (sum of alleles)
 ds['call_dosage'] = ds['call_genotype'].sum(dim='ploidy')
 
 # Add phenotype and covariates
-ds[{{ phenotype | repr }}] = (['samples'], adata.obs[{{ phenotype | repr }}].values)
+ds[{{ phenotype | repr }}] = (['samples'], adata.obs[{{ phenotype | repr }}].to_numpy())
 {% if covariates %}
 {% for cov in covariates %}
-ds[{{ cov | repr }}] = (['samples'], adata.obs[{{ cov | repr }}].values)
+ds[{{ cov | repr }}] = (['samples'], adata.obs[{{ cov | repr }}].to_numpy())
 {% endfor %}
 {% endif %}
 
@@ -1302,8 +1367,8 @@ gt_diploid[:, :, 0][mask_missing] = -1; gt_diploid[:, :, 1][mask_missing] = -1
 
 ds = xr.Dataset({
     'call_genotype': (['samples', 'variants', 'ploidy'], gt_diploid),
-    'sample_id': (['samples'], adata.obs.index.values),
-    'variant_id': (['variants'], adata.var.index.values),
+    'sample_id': (['samples'], adata.obs.index.to_numpy()),
+    'variant_id': (['variants'], adata.var.index.to_numpy()),
 })
 
 {% if ld_prune %}
@@ -1396,7 +1461,7 @@ import numpy as np
 # ... (genotype conversion as in GWAS code template)
 
 # Add variant_contig for windowing
-chroms = adata.var['CHROM'].astype(str).values
+chroms = adata.var['CHROM'].astype(str).to_numpy()
 unique_chroms = np.unique(chroms)
 chrom_to_idx = {c: i for i, c in enumerate(unique_chroms)}
 ds['variant_contig'] = ('variants', np.array([chrom_to_idx[c] for c in chroms], dtype=int))
@@ -1492,7 +1557,7 @@ for i in range(grm.shape[0]):
 
 adata.uns['related_pairs'] = related_pairs
 adata.uns['kinship_threshold'] = {{ kinship_threshold }}
-print(f"Kinship: {len(related_pairs)} related pairs (threshold={{ kinship_threshold }})")
+print(f"Kinship: {len(related_pairs)} related pairs (threshold={ {{ kinship_threshold | repr }} })")
 """
 
         return AnalysisStep(

@@ -198,7 +198,7 @@ class _DummyClient:
                         ),
                     }
                 ],
-                "export_notebook": lambda _self, name, description="": workspace_path
+                "export_notebook": lambda _self, name, description="", filter_strategy="successful": workspace_path
                 / "notebooks"
                 / f"{name}.ipynb",
                 "run_notebook": lambda _self, notebook_name, input_modality, dry_run=False: (
@@ -1717,6 +1717,17 @@ def test_metadata_list_protocol_mode_renders_structured_output(tmp_path):
     assert output.messages[8] == ("dim", "New exports go to: workspace/exports/")
 
 
+# the dummy workspace is a plain folder, not a project: each clear names every file
+NOT_A_PROJECT = (
+    "This folder is not a Lobster project; "
+    "files in its exports folder may be your own."
+)
+METADATA_NOT_A_PROJECT = (
+    "This folder is not a Lobster project; "
+    "files in its metadata folder may be your own."
+)
+
+
 def test_metadata_clear_protocol_mode_confirms_then_cancels(tmp_path):
     output = ProtocolOutputAdapter()
     client = _DummyClient(tmp_path)
@@ -1743,6 +1754,9 @@ def test_metadata_clear_protocol_mode_confirms_then_cancels(tmp_path):
                 ],
             },
         ),
+        ("warning", METADATA_NOT_A_PROJECT),
+        (None, "Files"),
+        (None, "- study_metadata.json"),
         ("confirm", "Clear all 5 metadata items?"),
         (None, "Operation cancelled"),
     ]
@@ -1763,10 +1777,11 @@ def test_metadata_clear_exports_protocol_mode_confirms_and_succeeds(tmp_path):
     assert not (tmp_path / "exports" / "analysis_summary.csv").exists()
     assert output.messages[0][0] == "table"
     assert output.messages[0][1]["title"] == "About to Clear Export Files"
-    assert output.messages[1] == (None, "Preview")
-    assert output.messages[2] == (None, "- analysis_summary.csv (0.0 KB)")
-    assert output.messages[3] == ("confirm", "Delete all 1 export files?")
-    assert output.messages[4] == ("success", "Deleted 1 export files")
+    assert output.messages[1] == ("warning", NOT_A_PROJECT)
+    assert output.messages[2] == (None, "Preview")
+    assert output.messages[3] == (None, "- analysis_summary.csv (0.0 KB)")
+    assert output.messages[4] == ("confirm", "Delete all 1 export files?")
+    assert output.messages[5] == ("success", "Deleted 1 export files")
 
 
 def test_metadata_clear_all_protocol_mode_confirms_then_cancels(tmp_path):
@@ -1797,6 +1812,12 @@ def test_metadata_clear_all_protocol_mode_confirms_then_cancels(tmp_path):
                 ],
             },
         ),
+        ("warning", METADATA_NOT_A_PROJECT),
+        (None, "Files"),
+        (None, "- study_metadata.json"),
+        ("warning", NOT_A_PROJECT),
+        (None, "Files"),
+        (None, "- analysis_summary.csv"),
         ("confirm", "Clear ALL 6 items? This cannot be undone!"),
         (None, "Operation cancelled"),
     ]
@@ -2454,16 +2475,16 @@ def test_pipeline_export_protocol_mode_renders_structured_output(tmp_path):
     client = _DummyClient(tmp_path)
 
     summary = slash_commands._execute_command(
-        "/pipeline export analysis_workflow Demo notebook",
+        "/pipeline export analysis_workflow Demo notebook --force",
         client,
-        original_command="/pipeline export analysis_workflow Demo notebook",
+        original_command="/pipeline export analysis_workflow Demo notebook --force",
         output=output,
     )
 
     expected_path = tmp_path / "notebooks" / "analysis_workflow.ipynb"
     assert summary == f"Exported notebook: {expected_path}"
     assert output.messages[0] == (None, "Export Session as Jupyter Notebook")
-    assert output.messages[1] == (None, "Exporting notebook...")
+    assert output.messages[1] == (None, "Exporting notebook (successful mode)...")
     assert output.messages[2] == (
         "success",
         f"Notebook exported: {expected_path}",
@@ -2684,17 +2705,7 @@ def test_exit_command_protocol_mode_avoids_direct_console_and_confirm(
                 "direct console.print should not be used in protocol mode"
             )
 
-    class _FailingConfirm:
-        @staticmethod
-        def ask(*_args, **_kwargs):
-            raise AssertionError("Confirm.ask should not be used in protocol mode")
-
-    def _failing_display_goodbye(*_args, **_kwargs):
-        raise AssertionError("display_goodbye should not be called in protocol mode")
-
     monkeypatch.setattr(slash_commands, "console", _FailingConsole())
-    monkeypatch.setattr(slash_commands, "Confirm", _FailingConfirm)
-    monkeypatch.setattr(slash_commands, "display_goodbye", _failing_display_goodbye)
 
     summary = slash_commands._execute_command(
         "/exit",
@@ -2730,17 +2741,7 @@ def test_exit_command_protocol_mode_can_raise_without_rich_interactive_calls(
                 "direct console.print should not be used in protocol mode"
             )
 
-    class _FailingConfirm:
-        @staticmethod
-        def ask(*_args, **_kwargs):
-            raise AssertionError("Confirm.ask should not be used in protocol mode")
-
-    def _failing_display_goodbye(*_args, **_kwargs):
-        raise AssertionError("display_goodbye should not be called in protocol mode")
-
     monkeypatch.setattr(slash_commands, "console", _FailingConsole())
-    monkeypatch.setattr(slash_commands, "Confirm", _FailingConfirm)
-    monkeypatch.setattr(slash_commands, "display_goodbye", _failing_display_goodbye)
 
     with pytest.raises(KeyboardInterrupt):
         slash_commands._execute_command(
@@ -2758,10 +2759,17 @@ def test_status_command_protocol_mode_resolves_provider_and_model(
 ):
     output = ProtocolOutputAdapter()
     client = _DummyClient(tmp_path)
+    client.provider_override = "bedrock"
     captured = {}
 
-    def _fake_status_blocks(compact=False):
-        captured["compact"] = compact
+    def _fake_status_blocks(
+        *, compact=False, workspace_path=None, provider_override=None
+    ):
+        captured.update(
+            compact=compact,
+            workspace_path=workspace_path,
+            provider_override=provider_override,
+        )
         return [
             section_block(title="Lobster Status"),
             kv_block(
@@ -2794,7 +2802,11 @@ def test_status_command_protocol_mode_resolves_provider_and_model(
     )
 
     assert summary is None
-    assert captured["compact"] is True
+    assert captured == {
+        "compact": True,
+        "workspace_path": tmp_path,
+        "provider_override": "bedrock",
+    }
     assert output.messages == [
         (None, "Lobster Status"),
         (

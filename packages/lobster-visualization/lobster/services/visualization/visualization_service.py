@@ -16,6 +16,18 @@ import plotly.io as pio
 from plotly.subplots import make_subplots
 from scipy.sparse import issparse
 
+from lobster.figure_templates._style import (
+    DIVERGING,
+    GRID,
+    HOUSE_COLORS,
+    INK,
+    KEY,
+    NO_CALL,
+    SEQUENTIAL,
+    SEQUENTIAL_EXPRESSION,
+    TICK,
+    value_scale,
+)
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -25,6 +37,32 @@ class VisualizationError(Exception):
     """Base exception for visualization operations."""
 
     pass
+
+
+def _add_centroid_labels(fig: go.Figure) -> None:
+    """Label each category of an embedding with 3 to 30 categories in place.
+
+    One trace per category; the label sits at the median, not the mean, so a
+    split cluster still gets its label inside its own points. Above 30, labels
+    would cover the points.
+    """
+    traces = [trace for trace in fig.data if trace.x is not None and len(trace.x)]
+    if not 3 <= len(traces) <= 30:
+        return
+    for trace in traces:
+        xs = np.asarray(trace.x, dtype=float)
+        ys = np.asarray(trace.y, dtype=float)
+        finite = np.isfinite(xs) & np.isfinite(ys)
+        if not finite.any():
+            continue  # no finite position to put the label at
+        fig.add_annotation(
+            x=float(np.median(xs[finite])),
+            y=float(np.median(ys[finite])),
+            text=str(trace.name),
+            showarrow=False,
+            font=dict(color=INK, size=12),
+            bgcolor="rgba(255,255,255,0.7)",
+        )
 
 
 class SingleCellVisualizationService:
@@ -46,10 +84,9 @@ class SingleCellVisualizationService:
         """
         logger.debug("Initializing SingleCellVisualizationService")
 
-        # Color palettes for consistency
-        self.cluster_colors = px.colors.qualitative.Set1
-        self.continuous_colors = px.colors.sequential.Viridis
-        self.diverging_colors = px.colors.diverging.RdBu_r
+        # Categories take the house colours in order (Plotly cycles above 14).
+        # Other colour scales and backgrounds come from the omics_os template.
+        self.cluster_colors = HOUSE_COLORS
 
         # Default plot settings
         self.default_width = 800
@@ -57,15 +94,8 @@ class SingleCellVisualizationService:
         self.default_marker_size = 3
         self.default_opacity = 0.8
 
-        # Scientific color scales for gene expression
-        self.expression_colorscale = [
-            [0, "lightgray"],
-            [0.01, "lightblue"],
-            [0.1, "blue"],
-            [0.5, "red"],
-            [0.8, "darkred"],
-            [1.0, "black"],
-        ]
+        # Gene expression: grey at zero, then the house sequential scale
+        self.expression_colorscale = SEQUENTIAL_EXPRESSION
 
         logger.debug("SingleCellVisualizationService initialized successfully")
 
@@ -159,6 +189,10 @@ class SingleCellVisualizationService:
                     f"(improves performance, preserves structure)"
                 )
 
+                # Seeded so the same data always yields the same figure (an
+                # exported notebook must redraw what the tool showed).
+                rng = np.random.default_rng(0)
+
                 # Stratified sampling by color_by variable (preserves cluster proportions)
                 if is_categorical and isinstance(color_data, pd.Series):
                     # Calculate cells per category
@@ -186,7 +220,7 @@ class SingleCellVisualizationService:
                             ),
                         )
                         if len(category_indices) > n_to_sample:
-                            sampled_cat = np.random.choice(
+                            sampled_cat = rng.choice(
                                 category_indices, size=n_to_sample, replace=False
                             )
                         else:
@@ -196,7 +230,7 @@ class SingleCellVisualizationService:
                     sampled_indices = np.array(sampled_indices)
                 else:
                     # Random sampling for continuous variables
-                    sampled_indices = np.random.choice(
+                    sampled_indices = rng.choice(
                         adata.n_obs, size=target_n_points, replace=False
                     )
 
@@ -218,11 +252,21 @@ class SingleCellVisualizationService:
 
             # Create the plot
             if is_categorical:
-                # Categorical coloring
+                # Categorical coloring. Colour and symbol map the same column, so
+                # px cycles the template's symbols in step with the colours and
+                # keeps one legend entry per category.
                 fig = px.scatter(
-                    x=umap_coords[:, 0],
-                    y=umap_coords[:, 1],
-                    color=color_data.astype(str),
+                    pd.DataFrame(
+                        {
+                            "x": umap_coords[:, 0],
+                            "y": umap_coords[:, 1],
+                            "color": np.asarray(color_data.astype(str)),
+                        }
+                    ),
+                    x="x",
+                    y="y",
+                    color="color",
+                    symbol="color",
                     title=title or f"UMAP colored by {color_by}",
                     labels={"x": "UMAP 1", "y": "UMAP 2", "color": color_by},
                     width=width or self.default_width,
@@ -230,7 +274,16 @@ class SingleCellVisualizationService:
                     color_discrete_sequence=self.cluster_colors,
                 )
             else:
-                # Continuous coloring
+                # Continuous coloring: grey-start scale (visible on white), or
+                # diverging around 0 when the values are signed.
+                scale, limit = value_scale(
+                    color_data, unsigned=self.expression_colorscale
+                )
+                signed = (
+                    dict(range_color=[-limit, limit], color_continuous_midpoint=0)
+                    if limit
+                    else {}
+                )
                 fig = px.scatter(
                     x=umap_coords[:, 0],
                     y=umap_coords[:, 1],
@@ -239,7 +292,8 @@ class SingleCellVisualizationService:
                     labels={"x": "UMAP 1", "y": "UMAP 2", "color": color_by},
                     width=width or self.default_width,
                     height=height or self.default_height,
-                    color_continuous_scale=self.continuous_colors,
+                    color_continuous_scale=scale,
+                    **signed,
                 )
 
             # Update traces
@@ -298,10 +352,9 @@ class SingleCellVisualizationService:
                     else None
                 ),
                 hovermode="closest",
-                plot_bgcolor="white",
-                xaxis=dict(showgrid=True, gridcolor="lightgray", zeroline=True),
-                yaxis=dict(showgrid=True, gridcolor="lightgray", zeroline=True),
             )
+            if is_categorical:
+                _add_centroid_labels(fig)
 
             # FIX ISSUE 1: Increase legend marker size for categorical plots (e.g., sample_id)
             if show_legend and is_categorical:
@@ -374,11 +427,19 @@ class SingleCellVisualizationService:
             else:
                 color_data = pd.Series(["All"] * adata.n_obs, index=adata.obs_names)
 
-            # Create plot
+            # Create plot (colour and symbol map the same column: see UMAP)
             fig = px.scatter(
-                x=pca_coords[:, pc1],
-                y=pca_coords[:, pc2],
-                color=color_data,
+                pd.DataFrame(
+                    {
+                        "x": pca_coords[:, pc1],
+                        "y": pca_coords[:, pc2],
+                        "color": color_data.to_numpy(),
+                    }
+                ),
+                x="x",
+                y="y",
+                color="color",
+                symbol="color",
                 title=title or f"PCA Plot - PC{pc1 + 1} vs PC{pc2 + 1}{var_explained}",
                 labels={
                     "x": f"PC{pc1 + 1}{var_explained.split('/')[0] if var_explained else ''}",
@@ -425,6 +486,7 @@ class SingleCellVisualizationService:
                         adata.obs_names.tolist(),
                     )
                 )
+            _add_centroid_labels(fig)
 
             return fig
 
@@ -477,7 +539,7 @@ class SingleCellVisualizationService:
                     mode="lines+markers",
                     name="Cumulative variance",
                     marker=dict(size=6),
-                    line=dict(width=2, dash="dash"),
+                    line=dict(width=2),  # the cycle gives it dot; dash is for green
                 ),
                 secondary_y=True,
             )
@@ -492,9 +554,6 @@ class SingleCellVisualizationService:
                 width=self.default_width,
                 height=self.default_height,
                 hovermode="x unified",
-                plot_bgcolor="white",
-                xaxis=dict(showgrid=True, gridcolor="lightgray"),
-                yaxis=dict(showgrid=True, gridcolor="lightgray"),
             )
 
             return fig
@@ -560,8 +619,9 @@ class SingleCellVisualizationService:
                 else:
                     expr_data = data_source.X[:, gene_loc]
 
-                # Create violin for each group
-                for group in groups:
+                # Create violin for each group; a group keeps its colour in
+                # every gene panel, matching the legend
+                for group_idx, group in enumerate(groups):
                     mask = adata.obs[groupby].astype(str) == group
                     group_expr = expr_data[mask]
 
@@ -574,6 +634,9 @@ class SingleCellVisualizationService:
                             y=group_expr,
                             name=f"{groupby} {group}",
                             x=[group] * len(group_expr),
+                            marker_color=self.cluster_colors[
+                                group_idx % len(self.cluster_colors)
+                            ],
                             box_visible=True,
                             meanline_visible=True,
                             showlegend=(gene_idx == 0),
@@ -594,7 +657,6 @@ class SingleCellVisualizationService:
                 width=max(800, 400 * n_genes),
                 height=600,
                 violinmode="group",
-                plot_bgcolor="white",
             )
 
             return fig
@@ -679,6 +741,19 @@ class SingleCellVisualizationService:
                 if vmax is not None:
                     expr_data = np.minimum(expr_data, vmax)
 
+                # Scaled expression is signed: diverging around 0
+                scale, limit = value_scale(
+                    expr_data, unsigned=self.expression_colorscale
+                )
+                given = [abs(v) for v in (vmin, vmax) if v is not None]
+                if limit:  # white stays at 0, also with a user range
+                    # Data is clipped to vmin/vmax first; a free side keeps its extent
+                    high = max([limit, *given])
+                    low = -high
+                else:
+                    low = vmin if vmin is not None else expr_data.min()
+                    high = vmax if vmax is not None else expr_data.max()
+
                 # Create scatter plot
                 scatter = go.Scatter(
                     x=umap_coords[:, 0],
@@ -686,14 +761,18 @@ class SingleCellVisualizationService:
                     mode="markers",
                     marker=dict(
                         size=point_size,
+                        # Panels are one gene each, not series: no symbol cycle
+                        symbol="circle",
                         color=expr_data,
-                        colorscale=self.expression_colorscale,
+                        colorscale=scale,
                         showscale=(idx == 0),  # Show colorbar only for first plot
                         colorbar=dict(
-                            title="Expression", x=1.15 if ncols == 1 else 1.05
+                            title="Expression",
+                            x=1.15 if ncols == 1 else 1.05,
+                            outlinewidth=0,
                         ),
-                        cmin=vmin if vmin is not None else expr_data.min(),
-                        cmax=vmax if vmax is not None else expr_data.max(),
+                        cmin=low,
+                        cmax=high,
                     ),
                     customdata=list(
                         zip(
@@ -723,7 +802,6 @@ class SingleCellVisualizationService:
                 title="Feature Plot - Gene Expression",
                 width=400 * min(ncols, n_genes),
                 height=400 * nrows,
-                plot_bgcolor="white",
                 showlegend=False,
             )
 
@@ -842,6 +920,17 @@ class SingleCellVisualizationService:
                         f"% Expressing: {pct_expr[i, j]:.1f}%"
                     )
 
+            # Scaled means are signed z-scores: diverging around 0, symmetric range
+            scale, limit = value_scale(colors, unsigned=self.expression_colorscale)
+            if limit:
+                color_range = dict(colorscale=scale, cmid=0, cmin=-limit, cmax=limit)
+            else:
+                color_range = dict(
+                    colorscale=scale,
+                    cmin=np.min(colors) if len(colors) > 0 else 0,
+                    cmax=np.max(colors) if len(colors) > 0 else 1,
+                )
+
             # Add single trace with all dots (enables continuous color mapping)
             fig.add_trace(
                 go.Scatter(
@@ -850,15 +939,14 @@ class SingleCellVisualizationService:
                     mode="markers",
                     marker=dict(
                         size=sizes,  # Array of sizes
+                        symbol="circle",
                         color=colors,  # Array of colors → continuous gradient!
-                        colorscale=self.expression_colorscale,
                         showscale=True,
-                        colorbar=dict(title="Mean<br>Expression", x=1.15),
-                        cmin=(
-                            np.min(colors) if len(colors) > 0 else 0
-                        ),  # Explicit color range
-                        cmax=np.max(colors) if len(colors) > 0 else 1,
-                        line=dict(width=0.5, color="black"),
+                        colorbar=dict(
+                            title="Mean<br>Expression", x=1.15, outlinewidth=0
+                        ),
+                        line=dict(width=0.5, color=INK),
+                        **color_range,
                     ),
                     text=hover_texts,
                     hovertemplate="%{text}<extra></extra>",
@@ -875,8 +963,9 @@ class SingleCellVisualizationService:
                         mode="markers",
                         marker=dict(
                             size=size_pct / 100 * 30,
-                            color="gray",
-                            line=dict(width=0.5, color="black"),
+                            symbol="circle",
+                            color=NO_CALL,
+                            line=dict(width=0.5, color=INK),
                         ),
                         text=f"{size_pct}%",
                         showlegend=False,
@@ -900,7 +989,6 @@ class SingleCellVisualizationService:
                 ),
                 width=max(600, 50 * len(groups)),
                 height=max(400, 30 * len(genes)),
-                plot_bgcolor="white",
                 hovermode="closest",
             )
 
@@ -993,23 +1081,26 @@ class SingleCellVisualizationService:
                     if std_val > 0:
                         group_means[i] = (group_means[i] - mean_val) / std_val
 
+            # z-scores are signed: diverging around 0 with a symmetric range
+            scale, limit = value_scale(group_means, unsigned=self.expression_colorscale)
+            color_range = dict(colorscale=scale)
+            if limit:
+                color_range.update(zmid=0, zmin=-limit, zmax=limit)
+
             # Create heatmap
             fig = go.Figure(
                 data=go.Heatmap(
                     z=group_means,
                     x=groups,
                     y=genes,
-                    colorscale=(
-                        self.diverging_colors
-                        if standard_scale
-                        else self.continuous_colors
-                    ),
+                    **color_range,
                     colorbar=dict(
                         title=(
                             "Expression<br>(z-score)"
                             if standard_scale
                             else "Expression"
-                        )
+                        ),
+                        outlinewidth=0,
                     ),
                     hovertemplate="Gene: %{y}<br>Group: %{x}<br>Expression: %{z:.2f}<extra></extra>",
                 )
@@ -1022,7 +1113,6 @@ class SingleCellVisualizationService:
                 yaxis=dict(title="Genes", tickmode="linear"),
                 width=max(600, 40 * len(groups)),
                 height=max(400, 20 * len(genes)),
-                plot_bgcolor="white",
             )
 
             return fig
@@ -1048,84 +1138,23 @@ class SingleCellVisualizationService:
             go.Figure: Professional multi-panel QC figure
         """
         try:
-            # Calculate all QC metrics upfront
-            logger.debug("Computing comprehensive QC metrics for single-cell data")
-
-            # Basic metrics
-            if "n_genes" not in adata.obs.columns:
-                adata.obs["n_genes"] = (adata.X > 0).sum(axis=1)
-            if "n_counts" not in adata.obs.columns:
-                if issparse(adata.X):
-                    adata.obs["n_counts"] = adata.X.sum(axis=1).A1
-                else:
-                    adata.obs["n_counts"] = adata.X.sum(axis=1)
-
-            # Calculate gene detection rate (complexity)
-            adata.obs["gene_detection_rate"] = adata.obs["n_genes"] / adata.n_vars * 100
-
-            # Calculate log10 counts for better visualization
-            adata.obs["log10_counts"] = np.log10(adata.obs["n_counts"] + 1)
-            adata.obs["log10_genes"] = np.log10(adata.obs["n_genes"] + 1)
-
-            # Mitochondrial percentage
-            if "percent_mito" not in adata.obs.columns:
-                mito_genes = adata.var_names.str.startswith(
-                    "MT-"
-                ) | adata.var_names.str.startswith("mt-")
-                if mito_genes.sum() > 0:
-                    if issparse(adata.X):
-                        adata.obs["percent_mito"] = (
-                            np.sum(adata[:, mito_genes].X, axis=1).A1
-                            / adata.obs["n_counts"]
-                            * 100
-                        )
-                    else:
-                        adata.obs["percent_mito"] = (
-                            np.sum(adata[:, mito_genes].X, axis=1)
-                            / adata.obs["n_counts"]
-                            * 100
-                        )
-                else:
-                    adata.obs["percent_mito"] = 0
-
-            # Ribosomal percentage
-            if "percent_ribo" not in adata.obs.columns:
-                ribo_genes = adata.var_names.str.startswith(
-                    ("RPS", "RPL", "rps", "rpl")
+            # QC is computed by assess_data_quality, not by drawing a figure.
+            required = {
+                "n_genes",
+                "n_counts",
+                "gene_detection_rate",
+                "log10_counts",
+                "log10_genes",
+                "percent_mito",
+                "percent_ribo",
+                "percent_hb",
+            }
+            missing = sorted(required.difference(adata.obs.columns))
+            if missing:
+                raise VisualizationError(
+                    "Run assess_data_quality before drawing QC; missing metrics: "
+                    + ", ".join(missing)
                 )
-                if ribo_genes.sum() > 0:
-                    if issparse(adata.X):
-                        adata.obs["percent_ribo"] = (
-                            np.sum(adata[:, ribo_genes].X, axis=1).A1
-                            / adata.obs["n_counts"]
-                            * 100
-                        )
-                    else:
-                        adata.obs["percent_ribo"] = (
-                            np.sum(adata[:, ribo_genes].X, axis=1)
-                            / adata.obs["n_counts"]
-                            * 100
-                        )
-                else:
-                    adata.obs["percent_ribo"] = 0
-
-            # Hemoglobin percentage (important for blood samples)
-            hb_genes = adata.var_names.str.startswith(("HBA", "HBB", "hba", "hbb"))
-            if hb_genes.sum() > 0:
-                if issparse(adata.X):
-                    adata.obs["percent_hb"] = (
-                        np.sum(adata[:, hb_genes].X, axis=1).A1
-                        / adata.obs["n_counts"]
-                        * 100
-                    )
-                else:
-                    adata.obs["percent_hb"] = (
-                        np.sum(adata[:, hb_genes].X, axis=1)
-                        / adata.obs["n_counts"]
-                        * 100
-                    )
-            else:
-                adata.obs["percent_hb"] = 0
 
             # Calculate doublet scores if available
             has_doublet = "doublet_score" in adata.obs.columns
@@ -1202,10 +1231,12 @@ class SingleCellVisualizationService:
                 row_heights=[0.25, 0.25, 0.25, 0.25],
             )
 
-            # Define professional color scheme
-            color_quality = px.colors.sequential.Viridis
-            color_mito = px.colors.sequential.Reds
-            color_discrete = px.colors.qualitative.Set2
+            # House colour roles; threshold lines take dashed Ink from the template.
+            # Markers use the grey-start scale so the lowest values stay visible.
+            color_quality = SEQUENTIAL_EXPRESSION
+            color_mito = SEQUENTIAL_EXPRESSION
+            color_discrete = HOUSE_COLORS
+            kept_color = HOUSE_COLORS[2]
 
             # Calculate QC thresholds using MAD-based approach
             def calculate_outlier_thresholds(values, nmads=3):
@@ -1273,7 +1304,6 @@ class SingleCellVisualizationService:
             fig.add_hline(
                 y=genes_lower,
                 line_dash="dash",
-                line_color="red",
                 opacity=0.5,
                 row=1,
                 col=1,
@@ -1281,7 +1311,6 @@ class SingleCellVisualizationService:
             fig.add_hline(
                 y=genes_upper,
                 line_dash="dash",
-                line_color="red",
                 opacity=0.5,
                 row=1,
                 col=1,
@@ -1310,7 +1339,6 @@ class SingleCellVisualizationService:
             fig.add_hline(
                 y=mito_upper,
                 line_dash="dash",
-                line_color="red",
                 opacity=0.5,
                 row=1,
                 col=2,
@@ -1363,7 +1391,10 @@ class SingleCellVisualizationService:
             # G. Library saturation curve (row 2, col 3)
             # Sample cells for performance
             n_sample = min(1000, adata.n_obs)
-            sample_idx = np.random.choice(adata.n_obs, n_sample, replace=False)
+            # Seeded so the figure is reproducible from the same data.
+            sample_idx = np.random.default_rng(0).choice(
+                adata.n_obs, n_sample, replace=False
+            )
 
             saturation_x = adata.obs["n_counts"].iloc[sample_idx]
             saturation_y = adata.obs["gene_detection_rate"].iloc[sample_idx]
@@ -1373,7 +1404,7 @@ class SingleCellVisualizationService:
                     x=saturation_x,
                     y=saturation_y,
                     mode="markers",
-                    marker=dict(size=2, color="steelblue", opacity=0.5),
+                    marker=dict(size=2, color=color_discrete[0], opacity=0.5),
                     showlegend=False,
                 ),
                 row=2,
@@ -1395,7 +1426,7 @@ class SingleCellVisualizationService:
                     labels=["High Quality", "Low Genes", "High MT%", "Other"],
                     values=[n_high_quality, n_low_genes, n_high_mito, n_other],
                     hole=0.3,
-                    marker=dict(colors=color_discrete[:4]),
+                    marker=dict(colors=[kept_color, KEY, HOUSE_COLORS[3], NO_CALL]),
                     textinfo="label+percent",
                     showlegend=False,
                 ),
@@ -1408,7 +1439,7 @@ class SingleCellVisualizationService:
                 go.Histogram(
                     x=adata.obs["gene_detection_rate"],
                     nbinsx=50,
-                    marker_color="teal",
+                    marker_color=color_discrete[0],
                     opacity=0.7,
                     showlegend=False,
                 ),
@@ -1423,7 +1454,7 @@ class SingleCellVisualizationService:
                     go.Bar(
                         x=sample_counts.index.astype(str),
                         y=sample_counts.values,
-                        marker_color=color_discrete[4],
+                        marker_color=color_discrete[0],
                         showlegend=False,
                         text=sample_counts.values,
                         textposition="outside",
@@ -1445,7 +1476,7 @@ class SingleCellVisualizationService:
                     go.Bar(
                         x=top_genes[:10],
                         y=top_counts[:10],
-                        marker_color=color_discrete[5],
+                        marker_color=color_discrete[0],
                         showlegend=False,
                     ),
                     row=3,
@@ -1467,8 +1498,10 @@ class SingleCellVisualizationService:
                     z=corr_data.values,
                     x=[m.replace("_", " ").replace("percent", "%") for m in qc_metrics],
                     y=[m.replace("_", " ").replace("percent", "%") for m in qc_metrics],
-                    colorscale="RdBu_r",
+                    colorscale=DIVERGING,
                     zmid=0,
+                    zmin=-1,
+                    zmax=1,
                     showscale=False,
                     text=np.round(corr_data.values, 2),
                     texttemplate="%{text}",
@@ -1508,7 +1541,7 @@ class SingleCellVisualizationService:
                         align="left",
                         font=dict(size=11),
                         height=25,
-                        fill_color=["lightgray", "white"],
+                        fill_color=[GRID, "#FFFFFF"],
                     )
                 ),
                 row=3,
@@ -1525,7 +1558,7 @@ class SingleCellVisualizationService:
                         marker=dict(
                             size=3,
                             color=adata.obs["doublet_score"],
-                            colorscale="Hot",
+                            colorscale=SEQUENTIAL_EXPRESSION,
                             showscale=False,
                             opacity=0.6,
                         ),
@@ -1539,7 +1572,7 @@ class SingleCellVisualizationService:
                     go.Histogram(
                         x=adata.obs["percent_ribo"],
                         nbinsx=50,
-                        marker_color="royalblue",
+                        marker_color=color_discrete[0],
                         opacity=0.7,
                         showlegend=False,
                     ),
@@ -1553,7 +1586,7 @@ class SingleCellVisualizationService:
                 go.Histogram2d(
                     x=adata.obs["n_genes"],
                     y=adata.obs["percent_mito"],
-                    colorscale="Blues",
+                    colorscale=SEQUENTIAL,
                     showscale=False,
                     opacity=0.8,
                 ),
@@ -1568,8 +1601,8 @@ class SingleCellVisualizationService:
                 x1=genes_upper,
                 y0=0,
                 y1=mito_upper,
-                line=dict(color="green", width=2),
-                fillcolor="green",
+                line=dict(color=kept_color, width=2, dash="solid"),
+                fillcolor=kept_color,
                 opacity=0.1,
                 row=4,
                 col=2,
@@ -1584,7 +1617,7 @@ class SingleCellVisualizationService:
                 go.Bar(
                     x=filtering_data["Stage"],
                     y=filtering_data["Cells"],
-                    marker_color=["gray", "green"],
+                    marker_color=[NO_CALL, kept_color],
                     text=filtering_data["Cells"],
                     textposition="outside",
                     showlegend=False,
@@ -1616,7 +1649,8 @@ class SingleCellVisualizationService:
                         y=batch_data["n_counts"],
                         mode="lines+markers",
                         name="nUMIs",
-                        marker=dict(size=8),
+                        marker=dict(size=8, color=color_discrete[0]),
+                        line=dict(color=color_discrete[0]),
                         showlegend=False,
                     ),
                     row=4,
@@ -1634,14 +1668,16 @@ class SingleCellVisualizationService:
                         gauge={
                             "axis": {"range": [None, 100]},
                             "bar": {
-                                "color": "darkgreen" if quality_score > 70 else "orange"
+                                "color": kept_color
+                                if quality_score > 70
+                                else HOUSE_COLORS[3]
                             },
                             "steps": [
-                                {"range": [0, 50], "color": "lightgray"},
-                                {"range": [50, 80], "color": "gray"},
+                                {"range": [0, 50], "color": NO_CALL},
+                                {"range": [50, 80], "color": HOUSE_COLORS[13]},
                             ],
                             "threshold": {
-                                "line": {"color": "red", "width": 4},
+                                "line": {"color": KEY, "width": 4},
                                 "thickness": 0.75,
                                 "value": 90,
                             },
@@ -1835,18 +1871,13 @@ class SingleCellVisualizationService:
                 title={
                     "text": title
                     or "Comprehensive Single-Cell RNA-seq Quality Control Report",
-                    "font": {
-                        "size": 24,
-                        "family": "Arial, sans-serif",
-                    },  # FIX ISSUE 3: Increased from 18 to 24
+                    "font": {"size": 24},  # FIX ISSUE 3: Increased from 18 to 24
                     "x": 0.5,
                     "xanchor": "center",
                 },
                 width=1400,
                 height=1200,
                 showlegend=False,
-                plot_bgcolor="white",
-                paper_bgcolor="white",
                 font=dict(size=9),
                 margin=dict(
                     l=50, r=50, t=80, b=100
@@ -1869,7 +1900,14 @@ class SingleCellVisualizationService:
                 y=-0.02,
                 xanchor="center",
                 showarrow=False,
-                font=dict(size=11, color="gray"),
+                font=dict(size=11, color=TICK),
+            )
+
+            # Each panel is one series: no symbol or dash cycle across panels
+            fig.update_traces(
+                marker_symbol="circle",
+                line_dash="solid",
+                selector=dict(type="scattergl"),
             )
 
             logger.debug(f"Created comprehensive QC plot with {adata.n_obs:,} cells")
@@ -1921,7 +1959,9 @@ class SingleCellVisualizationService:
                         go.Bar(
                             x=cluster_counts.index.astype(str),
                             y=cluster_counts.values,
-                            marker_color="steelblue",
+                            marker_color=HOUSE_COLORS[0],
+                            text=cluster_counts.values,
+                            textposition="outside",
                         )
                     ]
                 )
@@ -1945,21 +1985,8 @@ class SingleCellVisualizationService:
                 if normalize:
                     composition = composition * 100
 
-                # Create extended color palette for 12+ samples
-                import plotly.colors as pc
-
-                n_clusters = len(composition.columns)
-                if n_clusters <= 12:
-                    # Use Set3 (12 distinct colors)
-                    colors = pc.qualitative.Set3[:n_clusters]
-                elif n_clusters <= 24:
-                    # Combine Set3 + Paired
-                    colors = (pc.qualitative.Set3 + pc.qualitative.Paired)[:n_clusters]
-                else:
-                    # Sample from continuous colorscale for many clusters
-                    colors = pc.sample_colorscale("viridis", n_clusters)
-
-                # Create stacked bar plot
+                # Create stacked bar plot: house colours in order, cycled above 14,
+                # and each segment labelled directly with its value.
                 fig = go.Figure()
 
                 for idx, cluster in enumerate(composition.columns):
@@ -1968,7 +1995,10 @@ class SingleCellVisualizationService:
                             name=f"Cluster {cluster}",
                             x=composition.index,
                             y=composition[cluster],
-                            marker_color=colors[idx],
+                            marker_color=HOUSE_COLORS[idx % len(HOUSE_COLORS)],
+                            texttemplate="%{y:.0f}%" if normalize else "%{y}",
+                            textposition="inside",
+                            insidetextanchor="middle",
                         )
                     )
 
@@ -1977,6 +2007,8 @@ class SingleCellVisualizationService:
                     xaxis_title=sample_col,
                     yaxis_title="Percentage" if normalize else "Number of Cells",
                     barmode="stack",
+                    # Segments too thin for their label hide it instead of overflowing
+                    uniformtext=dict(minsize=9, mode="hide"),
                     width=max(800, 50 * len(composition.index)),
                     height=600,
                     legend=dict(
@@ -2056,7 +2088,7 @@ class SingleCellVisualizationService:
                             color_palette[trace.name] = trace.marker.color
                         elif hasattr(trace.marker, "colorscale"):
                             # For continuous color scales, use a representative color
-                            color_palette[trace.name] = "#1f77b4"  # Default blue
+                            color_palette[trace.name] = HOUSE_COLORS[0]
 
                 # Handle text annotations or hover data that might contain cluster IDs
                 if hasattr(trace, "customdata") and trace.customdata:
@@ -2066,11 +2098,8 @@ class SingleCellVisualizationService:
 
             # If no colors found, generate default colors
             if not color_palette:
-                import plotly.express as px
-
-                default_colors = px.colors.qualitative.Set1
                 color_palette = {
-                    f"cluster_{i}": default_colors[i % len(default_colors)]
+                    f"cluster_{i}": HOUSE_COLORS[i % len(HOUSE_COLORS)]
                     for i in range(10)
                 }
 
@@ -2129,21 +2158,17 @@ class SingleCellVisualizationService:
             if not color_palette:
                 color_palette = self._generate_cluster_colors(unique_clusters)
 
-            # Add color information to figure metadata
-            fig.update_layout(
-                annotations=[
-                    dict(
-                        text="Colors synchronized with Rich terminal interface",
-                        showarrow=False,
-                        xref="paper",
-                        yref="paper",
-                        x=0.02,
-                        y=0.98,
-                        xanchor="left",
-                        yanchor="top",
-                        font=dict(size=10, color="gray"),
-                    )
-                ]
+            # Add color information to figure metadata (keeps the centroid labels)
+            fig.add_annotation(
+                text="Colors synchronized with Rich terminal interface",
+                showarrow=False,
+                xref="paper",
+                yref="paper",
+                x=0.02,
+                y=0.98,
+                xanchor="left",
+                yanchor="top",
+                font=dict(size=10, color=TICK),
             )
 
             return fig, color_palette
@@ -2161,89 +2186,41 @@ class SingleCellVisualizationService:
         self, color_data: List, n_colors: int
     ) -> List[str]:
         """
-        Extract discrete colors from continuous color data.
+        Pick discrete colors for clusters drawn on a continuous scale.
+
+        Categories never sample a value scale: they take the house colours in
+        order, cycled above 14.
 
         Args:
-            color_data: Continuous color data from plotly trace
+            color_data: Continuous color data from plotly trace (unused)
             n_colors: Number of discrete colors needed
 
         Returns:
             List of hex color codes
         """
-        try:
-            import numpy as np
-
-            # Convert color data to numpy array
-            color_array = np.array(color_data)
-
-            # Get unique values and map to discrete colors
-            unique_values = np.unique(color_array)
-
-            # Use plotly's default color scale
-            import plotly.express as px
-
-            colors = px.colors.sample_colorscale(
-                "viridis",
-                [i / (len(unique_values) - 1) for i in range(len(unique_values))],
-            )
-
-            return colors[:n_colors]
-
-        except Exception as e:
-            logger.error(f"Error extracting discrete colors: {e}")
-            return self._generate_cluster_colors(list(range(n_colors)))
+        return [HOUSE_COLORS[i % len(HOUSE_COLORS)] for i in range(n_colors)]
 
     def _generate_cluster_colors(self, cluster_ids: List) -> Dict[str, str]:
         """
-        Generate colors for clusters using plotly's default palette.
+        Generate colors for clusters from the house palette.
 
         Args:
             cluster_ids: List of cluster identifiers
 
         Returns:
-            Dict mapping cluster IDs to hex colors
+            Dict mapping cluster IDs to hex colors (cycled above 14 clusters)
         """
-        try:
-            import matplotlib.pyplot as plt
-            import numpy as np
-
-            # Use matplotlib's tab20 colormap for consistency with scanpy
-            n_clusters = len(cluster_ids)
-            colors = plt.cm.tab20(np.linspace(0, 1, n_clusters))
-
-            color_palette = {}
-            for i, cluster_id in enumerate(cluster_ids):
-                hex_color = f"#{int(colors[i][0] * 255):02x}{int(colors[i][1] * 255):02x}{int(colors[i][2] * 255):02x}"
-                color_palette[str(cluster_id)] = hex_color
-
-            return color_palette
-
-        except Exception as e:
-            logger.error(f"Error generating cluster colors: {e}")
-            # Fallback to simple colors
-            simple_colors = [
-                "#1f77b4",
-                "#ff7f0e",
-                "#2ca02c",
-                "#d62728",
-                "#9467bd",
-                "#8c564b",
-                "#e377c2",
-                "#7f7f7f",
-                "#bcbd22",
-                "#17becf",
-            ]
-            return {
-                str(cluster_id): simple_colors[i % len(simple_colors)]
-                for i, cluster_id in enumerate(cluster_ids)
-            }
+        return {
+            str(cluster_id): HOUSE_COLORS[i % len(HOUSE_COLORS)]
+            for i, cluster_id in enumerate(cluster_ids)
+        }
 
     def rich_color_from_hex(self, hex_color: str) -> str:
         """
         Convert hex color to Rich terminal color format.
 
         Args:
-            hex_color: Hex color code (e.g., "#1f77b4")
+            hex_color: Hex color code (e.g., "#CC2C18")
 
         Returns:
             Rich-compatible color string

@@ -29,6 +29,7 @@ from lobster.cli_internal.startup_diagnostics import (
     raise_startup_diagnostic,
     render_startup_diagnostic_rich,
 )
+from lobster.i18n import h
 from lobster.ui.console_manager import get_console_manager
 
 if TYPE_CHECKING:
@@ -189,7 +190,9 @@ def should_show_progress(client_arg: Optional["AgentClient"] = None) -> bool:
             from lobster import cli as _cli_mod
 
             c = _cli_mod.client
-        except Exception:
+        except (
+            Exception
+        ):  # nosec B110 # no CLI module loaded: fall back to the default below
             pass
     if not c:
         return True  # Default to showing progress if no client
@@ -280,7 +283,9 @@ class LobsterClientAdapter:
                 return []
         except Exception as e:
             # Graceful fallback for any errors
-            console.print(f"[dim red]Error getting workspace files: {e}[/dim red]")
+            console.print(
+                f"[dim red]{h('Error getting workspace files: {e}').format(e=e)}[/dim red]"
+            )
             return []
 
     def _normalize_file_info(self, file_info: Dict[str, Any]) -> Dict[str, Any]:
@@ -348,7 +353,7 @@ class CloudAwareCache:
                     # For cloud connection errors, return stale cache if available
                     if key in self.cache:
                         console.print(
-                            "[dim yellow]Using cached data due to connection issue[/dim yellow]"
+                            f"[dim yellow]{h('Using cached data due to connection issue')}[/dim yellow]"
                         )
                         return self.cache[key]["data"]
                 raise e
@@ -503,6 +508,15 @@ class CommandClient:
             workspace_path=workspace_path,
             session_dir=session_dir,
         )
+        if session_dir is not None:
+            from lobster.core.session_identity import bind_client_session
+
+            # The concrete session this command reads is the export identity.
+            bind_client_session(self.data_manager, session_id)
+        # Optional workspace catalog: one run per command invocation.
+        from lobster.core.catalog.factory import begin_command_run
+
+        begin_command_run(self.data_manager, workspace_path, session_id, session_dir)
         self.messages: list = []
         self.graph = None
         self.token_tracker = None
@@ -577,10 +591,10 @@ def _maybe_print_timings(client: "AgentClient", context: str) -> None:
     if not timing_sources:
         return
 
-    table = Table(title=f"{context} Timings", box=box.ROUNDED)
-    table.add_column("Component", style="cyan", no_wrap=True)
-    table.add_column("Step", style="white")
-    table.add_column("Seconds", justify="right")
+    table = Table(title=h("{context} Timings").format(context=context), box=box.ROUNDED)
+    table.add_column(h("Component"), style="cyan", no_wrap=True)
+    table.add_column(h("Step"), style="white")
+    table.add_column(h("Seconds"), justify="right")
 
     for component, entries in timing_sources.items():
         for step, value in sorted(
@@ -604,21 +618,21 @@ def build_session_blocks(client: "AgentClient") -> List[OutputBlock]:
     current_mode = get_current_profile()
 
     rows = [
-        ("Session ID", status["session_id"]),
-        ("Mode", current_mode),
-        ("Messages", status["message_count"]),
-        ("Workspace", status["workspace"]),
-        ("Data Loaded", status["has_data"]),
+        (h("Session ID"), status["session_id"]),
+        (h("Mode"), current_mode),
+        (h("Messages"), status["message_count"]),
+        (h("Workspace"), status["workspace"]),
+        (h("Data Loaded"), status["has_data"]),
     ]
 
     if status["has_data"] and status["data_summary"]:
         summary = status["data_summary"]
-        rows.append(("Data Shape", summary.get("shape", "N/A")))
-        rows.append(("Memory Usage", summary.get("memory_usage", "N/A")))
+        rows.append((h("Data Shape"), summary.get("shape", "N/A")))
+        rows.append((h("Memory Usage"), summary.get("memory_usage", "N/A")))
 
     return [
-        kv_block(rows, title="Session Status"),
-        hint_block("Use `/workspace list` to inspect available datasets."),
+        kv_block(rows, title=h("Session Status")),
+        hint_block(h("Use `/workspace list` to inspect available datasets.")),
     ]
 
 
@@ -696,21 +710,26 @@ def validate_startup_or_raise_startup_diagnostic(
     workspace: Optional[Path] = None,
     *,
     provider_override: Optional[str] = None,
+    credentials_from: Optional[Path] = None,
 ) -> Path:
-    """Validate provider startup prerequisites without binding a UI renderer."""
+    """Validate provider startup prerequisites without binding a UI renderer.
+
+    *credentials_from*: the project workspace of an MCP run, whose session folder
+    lies outside it; its keys are read, only the names ``lobster init`` writes."""
     from lobster.config.settings import settings
     from lobster.core.config_resolver import ConfigResolver, ConfigurationError
     from lobster.core.workspace import resolve_workspace
 
     workspace_path = resolve_workspace(explicit_path=workspace, create=True)
     _maybe_seed_workspace_provider_config(workspace_path)
-    settings.reload_credentials(workspace_path)
+    if credentials_from is None:
+        settings.reload_credentials(workspace_path)
+    else:
+        settings.reload_credentials(credentials_from, lobster_names_only=True)
 
     resolver = ConfigResolver.get_instance(workspace_path)
     try:
-        provider_name, _ = resolver.resolve_provider(
-            runtime_override=provider_override
-        )
+        provider_name, _ = resolver.resolve_provider(runtime_override=provider_override)
     except ConfigurationError as exc:
         raise_startup_diagnostic(
             exc,
@@ -744,6 +763,7 @@ def _create_local_agent_client(
     provider_override: Optional[str],
     model_override: Optional[str],
     interactive: bool = True,
+    typed_questions: Optional[bool] = None,
 ) -> "AgentClient":
     from lobster.core.client import AgentClient
 
@@ -756,6 +776,7 @@ def _create_local_agent_client(
         provider_override=provider_override,
         model_override=model_override,
         interactive=interactive,
+        typed_questions=typed_questions,
     )
 
 
@@ -769,136 +790,26 @@ def init_client_or_raise_startup_diagnostic(
     model_override: Optional[str] = None,
     session_id: Optional[str] = None,
     interactive: bool = True,
+    credentials_from: Optional[Path] = None,
+    typed_questions: Optional[bool] = None,
 ) -> "AgentClient":
-    """Initialize either local or cloud client, raising structured diagnostics."""
+    """Initialize the local client, raising structured diagnostics."""
     from lobster.core.config_resolver import ConfigurationError
     from lobster.ui import setup_logging
 
     workspace_path = validate_startup_or_raise_startup_diagnostic(
         workspace=workspace,
         provider_override=provider_override,
+        credentials_from=credentials_from,
     )
 
-    # Check for cloud API key
-    cloud_key = os.environ.get("LOBSTER_CLOUD_KEY")
-    cloud_endpoint = os.environ.get("LOBSTER_ENDPOINT")
-
-    if cloud_key:
-        _startup_console_print("[bold blue]Cloud API key detected...[/bold blue]")
-
-        try:
-            from lobster.lobster_cloud.client import CloudLobsterClient
-
-            _startup_console_print(
-                "[bold blue]   Initializing Lobster Cloud...[/bold blue]"
+    # The client LOBSTER_CLOUD_KEY selected called a retired service.
+    if os.environ.get("LOBSTER_CLOUD_KEY"):
+        _startup_console_print(
+            h(
+                "[yellow]LOBSTER_CLOUD_KEY is no longer used; Lobster runs with your provider. Connect your Omics-OS Cloud account: lobster cloud login --api-key <key>[/yellow]"
             )
-            if cloud_endpoint:
-                _startup_console_print(
-                    f"[dim blue]   Endpoint: {cloud_endpoint}[/dim blue]"
-                )
-
-            client_kwargs = {"api_key": cloud_key}
-            if cloud_endpoint:
-                client_kwargs["endpoint"] = cloud_endpoint
-
-            cloud_client = CloudLobsterClient(**client_kwargs)
-
-            max_retries = 3
-            retry_delay = 2
-
-            for attempt in range(max_retries):
-                try:
-                    status_result = cloud_client.get_status()
-
-                    if status_result.get("success", False):
-                        _startup_console_print(
-                            "[bold green]Cloud connection established[/bold green]"
-                        )
-                        _startup_console_print(
-                            f"[dim blue]   Status: {status_result.get('status', 'unknown')}[/dim blue]"
-                        )
-                        if status_result.get("version"):
-                            _startup_console_print(
-                                f"[dim blue]   Version: {status_result.get('version')}[/dim blue]"
-                            )
-                        return cloud_client
-                    else:
-                        error_msg = status_result.get("error", "Unknown error")
-                        if attempt < max_retries - 1:
-                            _startup_console_print(
-                                f"[yellow]Connection test failed (attempt {attempt + 1}): {error_msg}[/yellow]"
-                            )
-                            _startup_console_print(
-                                f"[yellow]   Retrying in {retry_delay} seconds...[/yellow]"
-                            )
-                            time.sleep(retry_delay)
-                        else:
-                            _startup_console_print(
-                                f"[red]Cloud connection failed after {max_retries} attempts: {error_msg}[/red]"
-                            )
-                            raise Exception(f"Connection test failed: {error_msg}")
-
-                except Exception as e:
-                    if "timeout" in str(e).lower():
-                        error_type = "Connection timeout"
-                        suggestion = "Check your internet connection and endpoint URL"
-                    elif "401" in str(e) or "unauthorized" in str(e).lower():
-                        error_type = "Authentication failed"
-                        suggestion = "Verify your LOBSTER_CLOUD_KEY is correct"
-                    elif "404" in str(e) or "not found" in str(e).lower():
-                        error_type = "Endpoint not found"
-                        suggestion = "Check your LOBSTER_ENDPOINT URL"
-                    else:
-                        error_type = "Connection error"
-                        suggestion = "Check network connectivity and service status"
-
-                    if attempt < max_retries - 1:
-                        _startup_console_print(
-                            f"[yellow]{error_type} (attempt {attempt + 1}): {e}[/yellow]"
-                        )
-                        _startup_console_print(
-                            f"[yellow]   Retrying in {retry_delay} seconds...[/yellow]"
-                        )
-                        time.sleep(retry_delay)
-                    else:
-                        _startup_console_print(
-                            f"[red]{error_type} after {max_retries} attempts[/red]"
-                        )
-                        _startup_console_print(f"[red]   Error: {e}[/red]")
-                        _startup_console_print(
-                            f"[yellow]   Suggestion: {suggestion}[/yellow]"
-                        )
-                        raise Exception(f"{error_type}: {e}")
-
-        except ImportError:
-            _startup_console_print(
-                "[bold yellow]Lobster Cloud Not Available Locally[/bold yellow]"
-            )
-            _startup_console_print(
-                "[cyan]━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━[/cyan]"
-            )
-            _startup_console_print(
-                "[white]You have a [bold blue]LOBSTER_CLOUD_KEY[/bold blue] set, but this is the open-source version.[/white]"
-            )
-            _startup_console_print("")
-            _startup_console_print("[bold white]Get Lobster Cloud Access:[/bold white]")
-            _startup_console_print(
-                "   Visit: [bold blue]https://cloud.lobster.ai[/bold blue]"
-            )
-            _startup_console_print(
-                "   Email: [bold blue]cloud@omics-os.com[/bold blue]"
-            )
-            _startup_console_print("")
-            _startup_console_print(
-                "[bold white]For now, using local mode with full functionality:[/bold white]"
-            )
-            _startup_console_print(
-                "[cyan]━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━[/cyan]"
-            )
-
-        except Exception as e:
-            _startup_console_print(f"[red]Cloud connection error: {e}[/red]")
-            _startup_console_print("[yellow]   Falling back to local mode...[/yellow]")
+        )
 
     # Use local client (existing code)
     import logging as _logging
@@ -959,6 +870,7 @@ def init_client_or_raise_startup_diagnostic(
             provider_override=provider_override,
             model_override=model_override,
             interactive=interactive,
+            typed_questions=typed_questions,
         )
     except (ImportError, ValueError, ConfigurationError) as exc:
         raise_startup_diagnostic(

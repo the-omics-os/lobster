@@ -21,6 +21,7 @@ Schema (adata.uns['lineage']):
     }
 """
 
+import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, Optional
@@ -42,7 +43,9 @@ CANONICAL_STEPS: set[str] = {
     "normalized",
     "filtered_normalized",
     "batch_corrected",
+    "feature_selected",
     "reduced",
+    "embedded",
     "clustered",
     "subclustered",
     "annotated",
@@ -60,6 +63,7 @@ SUFFIX_PATTERNS = [
     "_quality_evaluated",  # 18
     "_quality_assessed",  # 17
     "_batch_corrected",  # 16
+    "_hvg_selected",  # 13
     "_subclustered",  # 13
     "_concatenated",  # 13
     "_de_results",  # 11
@@ -68,10 +72,12 @@ SUFFIX_PATTERNS = [
     "_annotated",  # 10
     "_clustered",  # 10
     "_autosave",  # 9
+    "_embedded",  # 9
     "_filtered",  # 9
     "_reduced",  # 8
     "_markers",  # 8
     "_custom",  # 7
+    "_pca",  # 4
 ]
 
 # Mapping from suffix to processing step string
@@ -92,6 +98,12 @@ SUFFIX_TO_STEP: Dict[str, str] = {
     "_concatenated": "custom",
     "_autosave": "custom",
     "_custom": "custom",
+    # Dimensionality-reduction / feature-selection suffixes emitted by analysis tools.
+    # Matching uses the terminal suffix, so these entries must be recognized before
+    # the fallback to `raw` can misclassify processed modalities.
+    "_hvg_selected": "feature_selected",
+    "_pca": "reduced",
+    "_embedded": "embedded",
 }
 
 
@@ -105,10 +117,16 @@ class LineageMetadata:
     parent_modality: Optional[str]
     step_summary: Optional[str]
     created_at: str
+    #: Identity of this store event (figure contract §5.2). Fresh per ``create_lineage_metadata``;
+    #: persisted with the h5ad so a reload keeps it; ``None`` for legacy records (never invented).
+    instance_id: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for storage in adata.uns."""
-        return asdict(self)
+        data = asdict(self)
+        if data.get("instance_id") is None:
+            data.pop("instance_id", None)  # h5ad uns cannot hold None; absence = legacy
+        return data
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "LineageMetadata":
@@ -121,6 +139,7 @@ class LineageMetadata:
             "parent_modality",
             "step_summary",
             "created_at",
+            "instance_id",
         }
         filtered_data = {k: v for k, v in data.items() if k in valid_keys}
         return cls(**filtered_data)
@@ -232,6 +251,7 @@ def create_lineage_metadata(
         parent_modality=parent_modality,
         step_summary=step_summary,
         created_at=datetime.now().isoformat(),
+        instance_id=uuid.uuid4().hex,
     )
 
 

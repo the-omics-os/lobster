@@ -14,7 +14,9 @@ import anndata as ad
 from scipy import sparse
 
 from lobster.core.data_manager_v2 import DataManagerV2
+from lobster.core.exceptions import HdfReadRefusal
 from lobster.core.provenance.analysis_ir import AnalysisStep
+from lobster.core.utils.layer_keys import layer_names
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -132,7 +134,7 @@ class ModalityManagementService:
                 "shape": {"n_obs": adata.n_obs, "n_vars": adata.n_vars},
                 "obs_columns": list(adata.obs.columns),
                 "var_columns": list(adata.var.columns),
-                "layers": list(adata.layers.keys()) if hasattr(adata, "layers") else [],
+                "layers": layer_names(adata),
                 "obsm_keys": list(adata.obsm.keys()) if hasattr(adata, "obsm") else [],
                 "varm_keys": list(adata.varm.keys()) if hasattr(adata, "varm") else [],
                 "uns_keys": list(adata.uns.keys()) if hasattr(adata, "uns") else [],
@@ -219,6 +221,76 @@ class ModalityManagementService:
         except Exception as e:
             logger.error(f"Error removing modality '{modality_name}': {e}")
             raise
+
+    def save_target(self, filename: str) -> Tuple[Path, str]:
+        """Where ``save_modality(name, filename)`` writes: the path, and the path as
+        the user finds it from the folder they work in (``data/x.h5ad``, or in a
+        project ``.lobster_workspace/data/x.h5ad``). Raises ValueError like the save."""
+        relative = _data_folder_name(filename)
+        return self.data_manager.data_dir / relative, self.data_manager.shown_path(
+            relative
+        )
+
+    def save_modality(
+        self, modality_name: str, filename: str
+    ) -> Tuple[str, Dict[str, Any], AnalysisStep]:
+        """Save a loaded modality as ``filename`` in the workspace's data folder.
+
+        ``filename`` is relative to the data folder; ``.h5ad`` is added when it has
+        no suffix. The save goes through ``DataManagerV2.save_modality``, so the
+        workspace catalog, when it is on, records the file, and a save under a
+        recorded name adds a version and keeps the earlier one.
+
+        Returns:
+            Tuple of the absolute path written, statistics and the AnalysisStep.
+
+        ``stats["catalog"]`` says what the catalog did with the save: ``state`` is
+        ``off``, ``not_recorded``, ``unconfirmed`` (no answer in time), ``recorded``
+        (a new version), ``unchanged`` (the bytes of the latest version) or
+        ``same_bytes`` (already recorded under ``recorded_as``).
+
+        Raises:
+            ValueError: an unknown modality, or a name outside the data folder.
+            RecordedInputError: the name is a file this session loaded.
+        """
+        from lobster.core.catalog.null import NullCatalog
+        from lobster.core.runtime.data_manager import RecordedInputError
+
+        if modality_name not in self.data_manager.list_modalities():
+            raise ValueError(
+                f"Modality '{modality_name}' not found. "
+                f"Available: {', '.join(self.data_manager.list_modalities())}"
+            )
+        relative = _data_folder_name(filename)
+        loaded_as = self.data_manager.recorded_input(relative)
+        if loaded_as is not None:
+            shown = self.data_manager.shown_path(relative)
+            raise RecordedInputError(
+                f"{shown} is the file this session loaded as modality "
+                f"'{loaded_as}'. Lobster never saves over a file this session loaded, "
+                "even after the modality is removed, so it is unchanged. Save under "
+                "another file name."
+            )
+        path = self.data_manager.save_modality(modality_name, relative)
+        adata = self.data_manager.get_modality(modality_name)
+        catalog = getattr(self.data_manager, "catalog", None)
+        stats = {
+            "modality_name": modality_name,
+            "path": str(path),
+            "shape": {"n_obs": adata.n_obs, "n_vars": adata.n_vars},
+            "catalog": _catalog_outcome(
+                catalog is not None and not isinstance(catalog, NullCatalog),
+                getattr(self.data_manager, "last_catalog_save", None),
+            ),
+        }
+        facts = getattr(self.data_manager, "reply_facts", None)
+        if facts is not None:
+            # The save reports itself, so a reply can be checked against it
+            facts.add_save(
+                self.data_manager.shown_path(path), catalog_line(stats["catalog"])
+            )
+        ir = self._create_save_ir(modality_name=modality_name, filename=filename)
+        return str(path), stats, ir
 
     def validate_compatibility(
         self, modality_names: List[str]
@@ -493,6 +565,8 @@ class ModalityManagementService:
 
             return adata, stats, ir
 
+        except HdfReadRefusal:
+            raise
         except Exception as e:
             logger.error(f"Error loading modality '{modality_name}': {e}")
             raise
@@ -512,17 +586,11 @@ class ModalityManagementService:
                 + (f" matching pattern '{filter_pattern}'" if filter_pattern else "")
             ),
             library="lobster",
-            imports=[
-                "from lobster.services.data_management.modality_management_service import ModalityManagementService"
-            ],
-            code_template="""# List modalities
-service = ModalityManagementService(data_manager)
-modality_info, stats, ir = service.list_modalities(
-    filter_pattern={{ filter_pattern if filter_pattern else 'None' }}
-)
-print(f"Found {stats['matched_modalities']} modalities")
-for info in modality_info:
-    print(f"  - {info['name']}: {info['n_obs']} × {info['n_vars']}")
+            imports=[],
+            code_template="""# List modalities{{ (" matching " ~ (filter_pattern | string | repr)) if filter_pattern else "" }}
+# Read-only introspection recorded from the original session. It changed no state,
+# so the replay has nothing to re-run: the session's registry does not exist here.
+print("provenance: modalities listed here (read-only, no-op in replay)")
 """,
             parameters={"filter_pattern": filter_pattern},
             parameter_schema={
@@ -544,15 +612,12 @@ for info in modality_info:
             tool_name="ModalityManagementService.get_modality_info",
             description=f"Retrieve detailed information for modality '{modality_name}'",
             library="lobster",
-            imports=[
-                "from lobster.services.data_management.modality_management_service import ModalityManagementService"
-            ],
-            code_template="""# Get modality info
-service = ModalityManagementService(data_manager)
-info, stats, ir = service.get_modality_info(modality_name="{{ modality_name }}")
-print(f"Modality: {info['name']}")
-print(f"Shape: {info['shape']['n_obs']} × {info['shape']['n_vars']}")
-print(f"Layers: {', '.join(info['layers'])}")
+            imports=[],
+            code_template="""# Inspect modality: {{ modality_name | string | repr }}
+# Read-only introspection recorded from the original session. It changed no state.
+# The closest equivalent available here is the working object's own shape.
+print({{ ("provenance: modality '" ~ modality_name ~ "' inspected here (read-only)") | repr }})
+print(f"current working object: {adata.n_obs} x {adata.n_vars}")
 """,
             parameters={"modality_name": modality_name},
             parameter_schema={
@@ -571,18 +636,25 @@ print(f"Layers: {', '.join(info['layers'])}")
         return AnalysisStep(
             operation="modality_management.remove_modality",
             exportable=False,
+            # State mutation: required to reproduce the session even though it is not
+            # published in a curated notebook. Must never be coupled to `exportable`
+            # or a replay silently diverges — the artefact still exists afterwards.
+            replayable=True,
             tool_name="ModalityManagementService.remove_modality",
             description=f"Remove modality '{modality_name}' from workspace",
             library="lobster",
-            imports=[
-                "from lobster.services.data_management.modality_management_service import ModalityManagementService"
-            ],
-            code_template="""# Remove modality
-service = ModalityManagementService(data_manager)
-success, stats, ir = service.remove_modality(modality_name="{{ modality_name }}")
-if success:
-    print(f"Removed modality: {stats['removed_modality']}")
-    print(f"Remaining modalities: {stats['remaining_modalities']}")
+            imports=[],
+            code_template="""# Remove modality: {{ modality_name | string | repr }}
+# Recorded state change from the original session.
+#
+# remove_modality() drops a NAMED REGISTRY ENTRY from the session's modality
+# registry. This notebook works on a single `adata` object, which is not that
+# entry, so there is nothing here to delete — and deleting `adata` would destroy
+# the object the remaining cells need.
+#
+# Effect in the original session: {{ modality_name | string | repr }} was unavailable from this
+# point on. If you are re-deriving the session's artefact set, do not expect it.
+print({{ ("provenance: modality '" ~ modality_name ~ "' removed here (no-op in replay)") | repr }})
 """,
             parameters={"modality_name": modality_name},
             parameter_schema={
@@ -596,6 +668,42 @@ if success:
             output_entities=[],
         )
 
+    def _create_save_ir(self, modality_name: str, filename: str) -> AnalysisStep:
+        """Create provenance IR for save_modality operation."""
+        return AnalysisStep(
+            operation="modality_management.save_modality",
+            exportable=False,
+            # A state change (a file written): replayed, not curated output.
+            replayable=True,
+            tool_name="ModalityManagementService.save_modality",
+            description=f"Save modality '{modality_name}' as '{filename}'",
+            library="lobster",
+            imports=[],
+            code_template="""# Save modality: {{ modality_name | string | repr }} as {{ filename | string | repr }}
+# Recorded state change from the original session.
+#
+# The session wrote that NAMED REGISTRY ENTRY to the workspace's data folder. This
+# notebook works on a single `adata` object, which need not be that entry, so
+# nothing is written here.
+print({{ ("provenance: modality '" ~ modality_name ~ "' saved as '" ~ filename ~ "' here (no-op in replay)") | repr }})
+""",
+            parameters={"modality_name": modality_name, "filename": filename},
+            parameter_schema={
+                "modality_name": {
+                    "type": "string",
+                    "required": True,
+                    "description": "Name of the modality to save",
+                },
+                "filename": {
+                    "type": "string",
+                    "required": True,
+                    "description": "File name in the workspace's data folder",
+                },
+            },
+            input_entities=[modality_name],
+            output_entities=[],
+        )
+
     def _create_validate_ir(self, modality_names: List[str]) -> AnalysisStep:
         """Create provenance IR for validate_compatibility operation."""
         return AnalysisStep(
@@ -604,17 +712,11 @@ if success:
             tool_name="ModalityManagementService.validate_compatibility",
             description=f"Validate compatibility between {len(modality_names)} modalities",
             library="lobster",
-            imports=[
-                "from lobster.services.data_management.modality_management_service import ModalityManagementService"
-            ],
-            code_template="""# Validate modality compatibility
-service = ModalityManagementService(data_manager)
-validation, stats, ir = service.validate_compatibility(
-    modality_names={{ modality_names }}
-)
-print(f"Compatibility: {'Compatible' if validation['compatible'] else 'Issues detected'}")
-print(f"Observation overlap: {validation['observation_overlap_rate']:.1%}")
-print(f"Recommendations: {', '.join(validation['recommendations'])}")
+            imports=[],
+            code_template="""# Validate modality compatibility: {{ modality_names | string | repr }}
+# Read-only check recorded from the original session. It changed no state, and it
+# compared registry entries that do not exist in this notebook.
+print({{ ("provenance: compatibility checked here for " ~ modality_names ~ " (read-only)") | repr }})
 """,
             parameters={"modality_names": modality_names},
             parameter_schema={
@@ -638,21 +740,29 @@ print(f"Recommendations: {', '.join(validation['recommendations'])}")
             tool_name="ModalityManagementService.load_modality",
             description=f"Load data file as modality '{modality_name}' using {adapter} adapter",
             library="lobster",
-            imports=[
-                "from lobster.services.data_management.modality_management_service import ModalityManagementService"
-            ],
-            code_template="""# Load modality from file
-service = ModalityManagementService(data_manager)
-adata, stats, ir = service.load_modality(
-    modality_name="{{ modality_name }}",
-    file_path="{{ file_path }}",
-    adapter="{{ adapter }}",
-    dataset_type="{{ dataset_type }}",
-    validate=True
-)
-print(f"Loaded modality: {stats['modality_name']}")
-print(f"Shape: {stats['shape']['n_obs']} × {stats['shape']['n_vars']}")
-print(f"Adapter: {stats['adapter']}")
+            # State change: brings data into the session, so it belongs in a replay
+            # regardless of whether a curated notebook would publish it.
+            replayable=True,
+            imports=["import anndata as ad", "from pathlib import Path"],
+            code_template="""# Load modality {{ modality_name | string | repr }} from file
+# Recorded data entry point from the original session, loaded with the
+# {{ adapter | string | repr }} adapter (dataset_type={{ dataset_type | string | repr }}).
+#
+# The read is attempted directly rather than through the adapter, because a
+# notebook has no live session to hold the modality registry. It is guarded: a
+# missing file prints and continues instead of aborting the replay, since the
+# original path is specific to the machine the session ran on.
+_src = Path({{ file_path | string | repr }})
+if _src.exists() and _src.suffix == ".h5ad":
+    _loaded = ad.read_h5ad(_src)
+    print(f"Loaded '{ {{ modality_name | repr }} }': {_loaded.n_obs} x {_loaded.n_vars}")
+elif _src.exists():
+    print({{ ("provenance: '" ~ modality_name ~ "' came from ") | repr }}
+          f"{_src.name} via the '{ {{ adapter | repr }} }' adapter; "
+          "load it with that adapter to reproduce this step")
+else:
+    print(f"provenance: '{ {{ modality_name | repr }} }' was loaded here from {_src} "
+          "(not present; supply it to reproduce this step)")
 """,
             parameters={
                 "modality_name": modality_name,
@@ -686,3 +796,84 @@ print(f"Adapter: {stats['adapter']}")
             input_entities=[file_path],
             output_entities=[modality_name],
         )
+
+
+def catalog_line(catalog: dict) -> str:
+    """The reply's catalog line: what the catalog did with this save, no more."""
+    state = catalog["state"]
+    key, version = catalog.get("key"), catalog.get("version")
+    if state == "recorded":
+        return f"**Catalog**: recorded as `{key}`" + (
+            f", version {version}." if version else "."
+        )
+    if state == "unchanged":
+        since = f"its recorded version {version}" if version else "it was recorded"
+        return (
+            f"**Catalog**: `{key}` is unchanged since {since}, so no new version "
+            "was made."
+        )
+    if state == "same_bytes":
+        return (
+            f"**Catalog**: these bytes are already recorded as "
+            f"`{catalog['recorded_as']}`. The catalog keeps one record for the same "
+            f"bytes, so `{key}` has no record of its own."
+        )
+    if state == "unconfirmed":
+        return (
+            "**Catalog**: the catalog did not confirm this save in time; "
+            f"`lobster lamin ls` shows whether `{key}` is recorded."
+        )
+    if state == "not_recorded":
+        return (
+            "**Catalog**: on, but this save is not recorded. "
+            "`lobster lamin status` shows the catalog's state."
+        )
+    return (
+        "**Catalog**: the LaminDB catalog is off here, so this save is not recorded "
+        "and no earlier version is kept."
+    )
+
+
+def _catalog_outcome(catalog_on: bool, last_save: Any) -> Dict[str, Any]:
+    """What the catalog did with a save (see ``save_modality``)."""
+    if not catalog_on:
+        return {"state": "off"}
+    if last_save is None:
+        return {"state": "not_recorded"}
+    key, ref = last_save
+    if ref is None:
+        return {"state": "unconfirmed", "key": key}
+    if not ref.existing:
+        state = "recorded"
+    else:
+        state = "unchanged" if ref.key == key else "same_bytes"
+    return {"state": state, "key": key, "recorded_as": ref.key, "version": ref.version}
+
+
+def _data_folder_name(filename: str) -> str:
+    """``filename`` as a path inside the data folder (POSIX), ``.h5ad`` added if none.
+
+    Refuses an absolute path, a ``..`` part, an empty name and any suffix other
+    than ``.h5ad``: the file lands in the workspace's data folder or nowhere. A
+    name spelled from the workspace or the project (``data/x.h5ad``,
+    ``.lobster_workspace/data/x.h5ad``) means that file, not a ``data`` folder
+    inside the data folder.
+    """
+    from lobster.core.runtime.workspace import WORKSPACE_FOLDER_NAME
+
+    text = (filename or "").strip().replace("\\", "/")
+    for prefix in (f"{WORKSPACE_FOLDER_NAME}/data/", "./data/", "data/"):
+        if text.startswith(prefix):
+            text = text[len(prefix) :]
+            break
+    path = Path(text)
+    if not text or path.is_absolute() or text.startswith("/") or ".." in path.parts:
+        raise ValueError(
+            f"'{filename}' is not a name inside the workspace's data folder: "
+            "give a file name such as 'pbmc_clustered.h5ad'"
+        )
+    if not path.suffix:
+        path = path.with_suffix(".h5ad")
+    if path.suffix.lower() != ".h5ad":
+        raise ValueError(f"'{filename}': only .h5ad files can be saved this way")
+    return path.as_posix()

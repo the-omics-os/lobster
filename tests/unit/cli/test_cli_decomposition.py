@@ -6,6 +6,7 @@ the correct symbols after extraction from cli.py.
 
 import importlib
 import sys
+import types
 
 
 def test_heavy_modules_importable():
@@ -149,31 +150,75 @@ def test_cli_is_wiring_only():
             )
 
 
+def _put_modules_back(saved, cleared):
+    """Restore sys.modules from a snapshot and the attributes imports replaced."""
+    sys.modules.clear()
+    sys.modules.update(saved)
+    # importing sets each module as an attribute of its parent package; point the
+    # cleared ones back, and leave any attribute that is not a module alone
+    for name in cleared:
+        parent, _, child = name.rpartition(".")
+        current = getattr(saved.get(parent), child, None)
+        if isinstance(current, types.ModuleType) and current is not saved[name]:
+            setattr(saved[parent], child, saved[name])
+
+
+def test_module_restore_leaves_attributes_that_are_not_modules():
+    """A parent attribute that shadows a submodule name keeps its own value."""
+    parent = types.ModuleType("restore_probe")
+    original = types.ModuleType("restore_probe.plain")
+    shadowed = types.ModuleType("restore_probe.shadowed")
+    parent.plain = original
+    parent.shadowed = shadow = lambda: "kept"
+    saved = {
+        "restore_probe": parent,
+        "restore_probe.plain": original,
+        "restore_probe.shadowed": shadowed,
+    }
+    # what a fresh import leaves behind
+    parent.plain = types.ModuleType("restore_probe.plain")
+    snapshot = dict(sys.modules)
+    try:
+        _put_modules_back(saved, ["restore_probe.plain", "restore_probe.shadowed"])
+        assert sys.modules["restore_probe.plain"] is original
+        assert parent.plain is original
+        assert parent.shadowed is shadow
+    finally:
+        sys.modules.clear()
+        sys.modules.update(snapshot)
+
+
 def test_no_circular_imports():
     """Importing any heavy module must not trigger import of lobster.cli."""
-    # Clear cli from sys.modules if already loaded
-    modules_to_clear = [
-        k
-        for k in sys.modules
-        if k.startswith("lobster.cli") and k != "lobster.cli_internal"
-    ]
-    for mod in modules_to_clear:
-        del sys.modules[mod]
+    # The test removes modules and imports them again. Put the original module
+    # objects back afterwards, so later tests keep patching the code they imported.
+    saved = dict(sys.modules)
+    try:
+        # Clear cli from sys.modules if already loaded
+        modules_to_clear = [
+            k
+            for k in sys.modules
+            if k.startswith("lobster.cli") and k != "lobster.cli_internal"
+        ]
+        for mod in modules_to_clear:
+            del sys.modules[mod]
 
-    # Import heavy modules
-    heavy_modules = [
-        "lobster.cli_internal.commands.heavy.slash_commands",
-        "lobster.cli_internal.commands.heavy.session_infra",
-        "lobster.cli_internal.commands.heavy.animations",
-    ]
+        # Import heavy modules
+        heavy_modules = [
+            "lobster.cli_internal.commands.heavy.slash_commands",
+            "lobster.cli_internal.commands.heavy.session_infra",
+            "lobster.cli_internal.commands.heavy.animations",
+        ]
 
-    for mod_name in heavy_modules:
-        importlib.import_module(mod_name)
+        for mod_name in heavy_modules:
+            importlib.import_module(mod_name)
 
-    # Check that lobster.cli was NOT imported
-    assert (
-        "lobster.cli" not in sys.modules
-    ), "Importing heavy modules triggered import of lobster.cli -- circular import detected"
+        # Check that lobster.cli was NOT imported
+        assert (
+            "lobster.cli" not in sys.modules
+        ), "Importing heavy modules triggered import of lobster.cli -- circular import detected"
+    finally:
+        _put_modules_back(saved, modules_to_clear)
 
 
 def test_cli_help_outputs():

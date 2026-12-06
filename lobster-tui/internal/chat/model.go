@@ -8,6 +8,7 @@ package chat
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"math/rand"
@@ -19,7 +20,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"charm.land/bubbles/v2/textarea"
@@ -27,14 +27,21 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/glamour"
-	"github.com/muesli/reflow/wordwrap"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/the-omics-os/lobster-tui/internal/biocomp"
 	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/bioselect"
 	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/celltype"
+	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/choice"
+	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/choicelist"
 	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/confirm"
+	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/dashboard"
+	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/ontologyterm"
 	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/qcdash"
+	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/sampleplate"
+	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/sequenceview"
 	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/textinput"
 	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/threshold"
+	"github.com/the-omics-os/lobster-tui/internal/i18n"
 	"github.com/the-omics-os/lobster-tui/internal/protocol"
 	"github.com/the-omics-os/lobster-tui/internal/theme"
 )
@@ -61,7 +68,7 @@ var usdCostRe = regexp.MustCompile(`\$(\d+(?:\.\d+)?)`)
 // tipInterval controls how often loading tips rotate.
 const tipInterval = 5 * time.Second
 
-// welcome animation timing aligned with .planning/charm-tui/animated_logo.md.
+// Welcome animation timing.
 const welcomeAnimInterval = 50 * time.Millisecond
 const welcomeInitialScrambleFrames = 24
 const welcomeFadeStepDuration = 200 * time.Millisecond
@@ -83,15 +90,18 @@ const completionRequestTimeout = 700 * time.Millisecond
 const localExitConfirmID = "__local_exit__"
 
 // loadingTips are shown during init to keep users engaged.
-var loadingTips = []string{
-	"Lobster AI has 22 specialist agents across 10 domains",
-	"Try /help for available commands",
-	"Use /data to inspect loaded modalities",
-	"Sessions auto-save — use --session-id latest to resume",
-	"Supports scRNA-seq, bulk RNA, proteomics, genomics, metabolomics",
-	"Agent transitions show which specialist is working",
-	"Press Ctrl+C to exit cleanly at any time",
-	"Export reproducible Jupyter notebooks with /pipeline export",
+// It is a function so tips follow runtime language changes.
+func loadingTips() []string {
+	return []string{
+		i18n.P("Lobster AI has 22 specialist agents across 10 domains"),
+		i18n.P("Try /help for available commands"),
+		i18n.P("Use /data to inspect loaded modalities"),
+		i18n.P("Sessions auto-save — use --session-id latest to resume"),
+		i18n.P("Supports scRNA-seq, bulk RNA, proteomics, genomics, metabolomics"),
+		i18n.P("Agent transitions show which specialist is working"),
+		i18n.P("Press Ctrl+C to exit cleanly at any time"),
+		i18n.P("Export reproducible Jupyter notebooks with /pipeline export"),
+	}
 }
 
 // spinnerTick fires periodically to advance the spinner animation frame.
@@ -111,14 +121,18 @@ type tipRotate struct{}
 type welcomeTick struct{}
 
 // inlinePrintComplete forces a repaint after inline scrollback writes.
-type inlinePrintComplete struct{}
+// The id is the outbox segment it acknowledges (zero for none).
+type inlinePrintComplete struct{ id uint64 }
 
 // inlinePrintReset clears the temporary repaint spacer after one frame.
 type inlinePrintReset struct{}
 
-// inlinePrintReady carries pre-rendered scrollback text deferred by one frame
-// tick so BubbleTea can flush the cleared viewport before tea.Println runs.
-type inlinePrintReady struct{ body string }
+// inlinePrintReady releases a deferred outbox segment after one frame tick so
+// BubbleTea can flush the cleared viewport before tea.Println runs.
+type inlinePrintReady struct {
+	id    uint64
+	epoch uint64
+}
 
 // protocolErr wraps an error read from the protocol handler's Errs() channel.
 type protocolErr struct{ err error }
@@ -138,6 +152,8 @@ type ChatMessage struct {
 	// IsStreaming is true when the message is actively being streamed.
 	// Streaming messages are never cached.
 	IsStreaming bool
+	// printed counts leading blocks already handed to terminal scrollback.
+	printed int
 	// cache stores width-keyed rendered output for finalized messages.
 	cache renderCache
 }
@@ -256,6 +272,12 @@ type Model struct {
 	inlineRepaintPad    bool
 	mouseCapture        bool
 	quitting            bool
+	inlinePrintEpoch    uint64 // Bumped when the transcript is cleared; stale deferred output is dropped.
+	nextPrintID         uint64 // Monotonic outbox segment IDs, never reused.
+	printScan           int    // First message that may still hold unprinted blocks.
+	outbox              []printSegment
+	inflightPrints      map[uint64]struct{}
+	printStats          printStats
 	isCanceling         bool // Two-phase cancel: first Ctrl+C arms, second fires.
 	styles              theme.Styles
 
@@ -301,7 +323,7 @@ func NewModel(handler *protocol.Handler, styles theme.Styles, width, height int,
 	if inline {
 		ti.Placeholder = ""
 	} else {
-		ti.Placeholder = "Initializing..."
+		ti.Placeholder = i18n.P("Initializing...")
 	}
 	ti.Focus()
 	ti.CharLimit = 4096
@@ -383,8 +405,31 @@ func (m Model) Init() tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-// Update handles all incoming messages (protocol events, key presses, window resize).
+// Update handles all incoming messages (protocol events, key presses, window
+// resize) and then drains the scrollback outbox. Draining here, and only here,
+// guarantees queued output is dispatched exactly once and can never be lost by
+// a handler that drops its returned command.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	next, cmd := m.update(msg)
+	nm, ok := next.(Model)
+	if !ok {
+		return next, cmd
+	}
+	if nm.quitting {
+		// Exiting: write everything still queued first (deferred output is
+		// released immediately; its tick would never run), then quit.
+		if printCmd := nm.drainOutbox(true); printCmd != nil {
+			return nm, tea.Sequence(printCmd, cmd)
+		}
+		return nm, cmd
+	}
+	if printCmd := nm.drainOutbox(false); printCmd != nil {
+		cmd = tea.Batch(cmd, printCmd)
+	}
+	return nm, cmd
+}
+
+func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 
 	switch msg := msg.(type) {
@@ -393,11 +438,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleProtocol(msg)
 
 	case protocolEOF:
+		// The backend is gone. Anything it already sent must reach scrollback
+		// before we exit (Update drains the outbox on the way out): settle a
+		// turn left open as incomplete.
 		m.quitting = true
+		if m.activeTurn != activeTurnNone || m.streamBuf.Len() > 0 {
+			m.queueTurnOutput(true)
+		}
 		return m, tea.Quit
 
 	case protocolErr:
-		// Log but don't crash — keep draining the error channel.
+		// Log but don't crash — keep draining the error channel. A message
+		// skipped for its size is told: its text would otherwise just be missing.
+		if errors.Is(msg.err, protocol.ErrMessageTooLarge) {
+			m.appendMessage(ChatMessage{
+				Role: "alert_warning",
+				Blocks: []ContentBlock{BlockAlert{
+					Level:   "warning",
+					Message: i18n.P("A message from Lobster was too large to show and was skipped."),
+				}},
+			}, false)
+		}
 		return m, waitForProtocolErr(m.handler)
 
 	case changeEventTick:
@@ -414,6 +475,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case inlinePrintComplete:
+		m.commitPrint(msg.id)
 		if m.inlineFlowMode() {
 			// Keep a trailing spacer row alive long enough for at least one
 			// renderer flush after unmanaged scrollback prints. Inline user and
@@ -433,11 +495,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case inlinePrintReady:
-		if strings.TrimSpace(msg.body) == "" || m.isCanceling || m.activeTurn == activeTurnNone {
-			return m, nil
-		}
-		redrawCmd := func() tea.Msg { return inlinePrintComplete{} }
-		return m, tea.Sequence(tea.Println(msg.body), redrawCmd)
+		// Release the deferred segment; Update dispatches it (and anything
+		// queued behind it) in order. Ticks for segments dropped by a clear
+		// are ignored, whatever turn is active now.
+		m.markPrintReady(msg.id, msg.epoch)
+		return m, nil
 
 	case spinnerTick:
 		if !m.spinnerActive || (m.quietStartup && !m.ready) {
@@ -450,7 +512,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.spinnerActive || m.ready {
 			return m, nil // Stop rotating once ready or spinner stopped.
 		}
-		m.tipIndex = (m.tipIndex + 1) % len(loadingTips)
+		m.tipIndex = (m.tipIndex + 1) % len(loadingTips())
 		return m, tea.Tick(tipInterval, func(time.Time) tea.Msg { return tipRotate{} })
 
 	case welcomeTick:
@@ -545,7 +607,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		elapsed := time.Since(m.lastHeartbeat)
 		if elapsed > 15*time.Second {
-			m.statusText = "Backend not responding..."
+			m.statusText = i18n.P("Backend not responding...")
 		}
 		return m, tea.Tick(5*time.Second, func(time.Time) tea.Msg { return heartbeatCheck{} })
 
@@ -622,9 +684,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if cmd != nil {
 		cmds = append(cmds, cmd)
 	}
-	m.input, cmd = m.input.Update(msg)
-	if cmd != nil {
-		cmds = append(cmds, cmd)
+	// Not while a question is on screen: a paste meant for it would also
+	// land in the hidden chat box and be sent with the next message.
+	if m.activeComponent == nil {
+		m.input, cmd = m.input.Update(msg)
+		if cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	}
 
 	return m, tea.Batch(cmds...)
@@ -692,7 +758,7 @@ func (m Model) viewInline() tea.View {
 	}
 
 	// Tool feed (inline renders between viewport and input).
-	tf := renderToolFeed(m.toolFeed, m.styles, m.width, true)
+	tf := renderToolFeed(m.toolFeed, m.styles, m.inlineRowWidth(), true)
 	if tf != "" {
 		b.WriteString(tf)
 		b.WriteByte('\n')
@@ -703,7 +769,7 @@ func (m Model) viewInline() tea.View {
 	// declared mode — there is no overlay layer to composite onto.
 	if m.activeComponent != nil {
 		comp := m.activeComponent.Component
-		inlineView, panicked := safeView(comp, m.width, m.height)
+		inlineView, panicked := m.inlineQuestion(comp, m.inlineComponentHeight())
 		if panicked {
 			m.sendComponentResponse(m.activeComponent.MsgID, "error", map[string]any{"error": "view_panic"})
 			m.activeComponent = nil
@@ -715,7 +781,7 @@ func (m Model) viewInline() tea.View {
 
 	// Progress bar.
 	if m.progressActive {
-		b.WriteString(renderProgressBar(m.progressLabel, m.progressCurrent, m.progressTotal, m.width, m.styles))
+		b.WriteString(renderProgressBar(m.progressLabel, m.progressCurrent, m.progressTotal, m.inlineRowWidth(), m.styles))
 		b.WriteByte('\n')
 	}
 
@@ -725,11 +791,12 @@ func (m Model) viewInline() tea.View {
 		b.WriteByte('\n')
 	}
 
-	// Input / confirm.
+	// Input / confirm. No composer while a question is on screen: keys and
+	// pastes go to the question, so a prompt there would only mislead.
 	if m.pendingConfirm != nil {
 		b.WriteString(renderConfirmPrompt(m.pendingConfirm, m.styles, m.width))
 		b.WriteByte('\n')
-	} else {
+	} else if m.activeComponent == nil {
 		if m.inlineHasPromptSpacer() {
 			b.WriteByte('\n')
 		}
@@ -768,12 +835,12 @@ func (m Model) handleProtocol(msg protocolMsg) (tea.Model, tea.Cmd) {
 		var p protocol.TextPayload
 		if err := protocol.DecodePayload(msg.Message, &p); err == nil {
 			m.isStreaming = true
-			printCmd := m.flushPendingSegment()
+			m.flushPendingSegment()
 			m.appendStreamText(p.Content, p.Markdown)
 			if m.shouldRenderStreamingTranscript() {
 				m.rebuildViewport()
 			}
-			return m, tea.Batch(waitForProtocolMsg(m.handler), printCmd)
+			return m, waitForProtocolMsg(m.handler)
 		}
 		return m, waitForProtocolMsg(m.handler)
 
@@ -782,12 +849,12 @@ func (m Model) handleProtocol(msg protocolMsg) (tea.Model, tea.Cmd) {
 		var p protocol.MarkdownPayload
 		if err := protocol.DecodePayload(msg.Message, &p); err == nil {
 			m.isStreaming = true
-			printCmd := m.flushPendingSegment()
+			m.flushPendingSegment()
 			m.appendStreamText(p.Content, true)
 			if m.shouldRenderStreamingTranscript() {
 				m.rebuildViewport()
 			}
-			return m, tea.Batch(waitForProtocolMsg(m.handler), printCmd)
+			return m, waitForProtocolMsg(m.handler)
 		}
 		return m, waitForProtocolMsg(m.handler)
 
@@ -796,13 +863,13 @@ func (m Model) handleProtocol(msg protocolMsg) (tea.Model, tea.Cmd) {
 		var p protocol.CodePayload
 		if err := protocol.DecodePayload(msg.Message, &p); err == nil {
 			m.isStreaming = true
-			printCmd := m.flushPendingSegment()
+			m.flushPendingSegment()
 			m.flushStreamBuffer()
 			m.appendBlock(BlockCode{Language: p.Language, Content: p.Content})
 			if m.shouldRenderStreamingTranscript() {
 				m.rebuildViewport()
 			}
-			return m, tea.Batch(waitForProtocolMsg(m.handler), printCmd)
+			return m, waitForProtocolMsg(m.handler)
 		}
 		return m, waitForProtocolMsg(m.handler)
 
@@ -816,10 +883,10 @@ func (m Model) handleProtocol(msg protocolMsg) (tea.Model, tea.Cmd) {
 
 			task := strings.TrimSpace(p.Reason)
 			if task == "" {
-				task = fmt.Sprintf("handoff to %s", p.To)
+				task = fmt.Sprintf(i18n.P("handoff to %s"), p.To)
 			}
-			printCmd := m.recordHandoff(task, p.To)
-			return m, tea.Batch(waitForProtocolMsg(m.handler), printCmd)
+			m.recordHandoff(task, p.To)
+			return m, waitForProtocolMsg(m.handler)
 		}
 		return m, waitForProtocolMsg(m.handler)
 
@@ -843,11 +910,22 @@ func (m Model) handleProtocol(msg protocolMsg) (tea.Model, tea.Cmd) {
 		var dp protocol.DonePayload
 		_ = protocol.DecodePayload(msg.Message, &dp)
 
+		if dp.Summary != "interrupt" && m.activeComponent != nil {
+			// The turn is over, so nothing reads this screen's reply any
+			// more: never leave it drawn to be answered into the void.
+			m.dropComponent()
+			m.appendMessage(alertMessage("warning", i18n.P(staleComponentNotice)), false)
+		}
+
 		if dp.Summary == "cancelled" {
-			// Cancel: discard partial stream, don't append to chat history.
+			// Cancel: discard the unfinished turn. Its partial stream and any
+			// block that was never handed to scrollback must neither print now
+			// nor resurface with a later turn. Output already queued or printed
+			// belongs to finished segments and is left alone.
 			m.streamBuf.Reset()
 			m.streamBufMarkdown = false
 			m.pendingHandoffs = m.pendingHandoffs[:0]
+			m.discardUnprinted()
 			m.isStreaming = false
 			m.activeTurn = activeTurnNone
 			m.isCanceling = false
@@ -860,51 +938,24 @@ func (m Model) handleProtocol(msg protocolMsg) (tea.Model, tea.Cmd) {
 		if dp.Summary == "interrupt" {
 			// HITL interrupt: flush streamed text + pending handoffs to
 			// scrollback so the supervisor's question is visible while the
-			// component renders. Handoffs must be flushed here to prevent
-			// duplicate printing when resumed text triggers flushPendingSegment.
-			hadLiveStream := m.inlineFlowMode() &&
-				m.shouldRenderStreamingTranscript() &&
-				m.streamBuf.Len() > 0
-			m.flushStreamBuffer()
-			toPrint := m.collectLastAssistantMessage()
-			if len(m.pendingHandoffs) > 0 {
-				m.messages = append(m.messages, m.pendingHandoffs...)
-				toPrint = append(toPrint, m.pendingHandoffs...)
-				m.pendingHandoffs = m.pendingHandoffs[:0]
-			}
+			// component renders. The turn stays open: this pauses it, and the
+			// per-message print cursor keeps the resumed text from re-printing
+			// what was just flushed.
+			m.queueTurnOutput(false)
 			m.rebuildViewportWithMode(true)
-			printCmd := m.inlinePrintCmd(toPrint, hadLiveStream)
-			return m, tea.Batch(waitForProtocolMsg(m.handler), printCmd)
+			return m, waitForProtocolMsg(m.handler)
 		}
 
-		// Snapshot whether live streaming text was visible in viewport
-		// before flush. If so, we must defer tea.Println by one frame
-		// tick so BubbleTea flushes the cleared viewport first —
-		// otherwise the old viewport content gets pushed into scrollback
-		// as a ghost duplicate.
-		hadLiveStream := m.inlineFlowMode() &&
-			m.shouldRenderStreamingTranscript() &&
-			m.streamBuf.Len() > 0
-
-		// Flush any remaining streamed text into typed blocks, then append
-		// buffered handoff lines that belong directly beneath the response.
-		m.flushStreamBuffer()
-
-		// Collect the finalized assistant message for printing. In inline
-		// flow mode, flushStreamBuffer puts text into m.messages in-place
-		// but nothing prints it to scrollback — we must do that explicitly.
-		toPrint := m.collectLastAssistantMessage()
-		if len(m.pendingHandoffs) > 0 {
-			m.messages = append(m.messages, m.pendingHandoffs...)
-			toPrint = append(toPrint, m.pendingHandoffs...)
-			m.pendingHandoffs = m.pendingHandoffs[:0]
-		}
+		// Normal completion ("") or abnormal end ("error"). Either way the turn
+		// is over: flush what streamed, and mark it as incomplete when the
+		// backend reported a failure so a truncated answer is not shown as a
+		// finished one.
+		m.queueTurnOutput(dp.Summary == "error")
 		m.isStreaming = false
 		m.activeTurn = activeTurnNone
 		m.isCanceling = false
 		m.rebuildViewportWithMode(true)
-		printCmd := m.inlinePrintCmd(toPrint, hadLiveStream)
-		return m, tea.Batch(waitForProtocolMsg(m.handler), printCmd)
+		return m, waitForProtocolMsg(m.handler)
 
 	case protocol.TypeStatus:
 		var p protocol.StatusPayload
@@ -937,11 +988,11 @@ func (m Model) handleProtocol(msg protocolMsg) (tea.Model, tea.Cmd) {
 	case protocol.TypeAlert:
 		var p protocol.AlertPayload
 		if err := protocol.DecodePayload(msg.Message, &p); err == nil {
-			printCmd := m.appendMessage(ChatMessage{
+			m.appendMessage(ChatMessage{
 				Role:   "alert_" + string(p.Level),
 				Blocks: []ContentBlock{BlockAlert{Level: string(p.Level), Message: p.Message}},
 			}, false)
-			return m, tea.Batch(waitForProtocolMsg(m.handler), printCmd)
+			return m, waitForProtocolMsg(m.handler)
 		}
 		return m, waitForProtocolMsg(m.handler)
 
@@ -952,7 +1003,7 @@ func (m Model) handleProtocol(msg protocolMsg) (tea.Model, tea.Cmd) {
 				m.spinnerActive = true
 				m.spinnerLabel = p.Label
 				if m.spinnerLabel == "" {
-					m.spinnerLabel = "thinking"
+					m.spinnerLabel = i18n.P("thinking")
 				}
 				m.spinnerFrame = 0
 				m.recalculateViewportHeight()
@@ -986,10 +1037,17 @@ func (m Model) handleProtocol(msg protocolMsg) (tea.Model, tea.Cmd) {
 		if m.inline {
 			m.input.Placeholder = ""
 		} else {
-			m.input.Placeholder = "Ask Lobster anything..."
+			m.input.Placeholder = i18n.P("Ask Lobster anything...")
 		}
 		m.input.Focus()
 		m.recalculateViewportHeight()
+		return m, waitForProtocolMsg(m.handler)
+
+	case protocol.TypeSetLang:
+		var p protocol.SetLangPayload
+		if err := protocol.DecodePayload(msg.Message, &p); err == nil {
+			m.applyLang(p.Lang)
+		}
 		return m, waitForProtocolMsg(m.handler)
 
 	case protocol.TypeHeartbeat:
@@ -1050,16 +1108,16 @@ func (m Model) handleProtocol(msg protocolMsg) (tea.Model, tea.Cmd) {
 	case protocol.TypeModalityLoaded:
 		var p protocol.ModalityLoadedPayload
 		if err := protocol.DecodePayload(msg.Message, &p); err == nil {
-			info := fmt.Sprintf("📊 Loaded: %s", p.Name)
+			info := fmt.Sprintf(i18n.P("📊 Loaded: %s"), p.Name)
 			if p.Shape != "" {
 				info += fmt.Sprintf(" (%s)", p.Shape)
 			}
-			printCmd := m.appendMessage(ChatMessage{
+			m.appendMessage(ChatMessage{
 				Role:   "system",
 				Blocks: textBlocks(m.styles.ModalityLoaded.Render(info)),
 			}, false)
 			m.modalities = append(m.modalities, ModalityInfo{Name: p.Name, Shape: p.Shape})
-			return m, tea.Batch(waitForProtocolMsg(m.handler), printCmd)
+			return m, waitForProtocolMsg(m.handler)
 		}
 		return m, waitForProtocolMsg(m.handler)
 
@@ -1085,7 +1143,7 @@ func (m Model) handleProtocol(msg protocolMsg) (tea.Model, tea.Cmd) {
 		var p protocol.TablePayload
 		if err := protocol.DecodePayload(msg.Message, &p); err == nil && len(p.Headers) > 0 {
 			m.isStreaming = true
-			printCmd := m.flushPendingSegment()
+			m.flushPendingSegment()
 			m.flushStreamBuffer()
 			columns := make([]BlockTableColumn, 0, len(p.Columns))
 			for _, col := range p.Columns {
@@ -1102,7 +1160,7 @@ func (m Model) handleProtocol(msg protocolMsg) (tea.Model, tea.Cmd) {
 			if m.shouldRenderStreamingTranscript() {
 				m.rebuildViewport()
 			}
-			return m, tea.Batch(waitForProtocolMsg(m.handler), printCmd)
+			return m, waitForProtocolMsg(m.handler)
 		}
 		return m, waitForProtocolMsg(m.handler)
 
@@ -1149,6 +1207,17 @@ func (m Model) handleProtocol(msg protocolMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, waitForProtocolMsg(m.handler)
 
+	case protocol.TypeComponentClose:
+		var p protocol.ComponentClosePayload
+		_ = protocol.DecodePayload(msg.Message, &p)
+		if m.activeComponent != nil && (msg.ID == "" || msg.ID == m.activeComponent.MsgID) {
+			m.dropComponent()
+		}
+		if p.Message != "" {
+			m.appendMessage(alertMessage("warning", p.Message), false)
+		}
+		return m, waitForProtocolMsg(m.handler)
+
 	case protocol.TypeComponentSetData:
 		var p protocol.ComponentSetDataPayload
 		if err := protocol.DecodePayload(msg.Message, &p); err == nil {
@@ -1177,13 +1246,14 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Global keys that must ALWAYS work, even with an active component.
+	// ctrl+c on a question cancels only the question: the supervisor gets the
+	// cancel and replies. Cancelling the turn too would drop that cancel from
+	// the conversation. A second ctrl+c (no question now) cancels the turn.
 	if msg.String() == "ctrl+c" && m.activeComponent != nil {
 		m.sendComponentResponse(m.activeComponent.MsgID, "cancel", map[string]any{"reason": "ctrl+c"})
-		m.activeComponent = nil
-		m.pendingChangeEvent = nil
-		m.changeDebounceActive = false
-		m.recalculateViewportHeight()
-		// Fall through to the normal ctrl+c handler below.
+		m.dropComponent()
+		m.appendMessage(alertMessage("warning", i18n.P(questionCancelledNotice)), false)
+		return m, nil
 	}
 
 	// Intercept keys for active BioComp overlay component.
@@ -1269,7 +1339,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			// First press: send cancel immediately.
 			m.isCanceling = true
-			m.statusText = "Cancelling…"
+			m.statusText = i18n.P("Cancelling…")
 			if m.handler != nil {
 				_ = m.handler.SendTyped(protocol.TypeCancel, protocol.CancelPayload{}, "")
 			}
@@ -1294,7 +1364,17 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 
 		if !m.ready {
-			return m, nil // Silently ignore input until backend is ready.
+			// Startup can be slow; /exit and /quit still leave, without the
+			// confirm (nothing has run yet). Other input waits in the box.
+			switch strings.ToLower(strings.TrimSpace(m.input.Value())) {
+			case "/exit", "/quit":
+				if m.handler != nil {
+					_ = m.handler.SendTyped(protocol.TypeQuit, protocol.QuitPayload{}, "")
+				}
+				m.quitting = true
+				return m, tea.Quit
+			}
+			return m, nil
 		}
 		val := strings.TrimSpace(m.input.Value())
 		if val == "" {
@@ -1319,28 +1399,28 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				return m, m.refreshSuggestions()
 			case "exit", "quit":
 				m.pendingConfirm = &protocol.ConfirmPayload{
-					Title:   "Confirm Exit",
-					Message: "Exit Lobster session?",
+					Title:   i18n.P("Confirm Exit"),
+					Message: i18n.P("Exit Lobster session?"),
 					Default: false,
 				}
 				m.pendingConfirmID = localExitConfirmID
 				return m, nil
 			case "dashboard":
-				userCmd := m.appendMessage(ChatMessage{
+				m.appendMessage(ChatMessage{
 					Role:   "user",
 					Blocks: textBlocks(val),
 				}, false)
-				printCmd := m.appendMessage(ChatMessage{
+				m.appendMessage(ChatMessage{
 					Role: "alert_warning",
 					Blocks: []ContentBlock{BlockAlert{
 						Level:   "warning",
-						Message: "/dashboard is not available in Go TUI mode. Use `lobster chat --ui classic` for the Textual dashboard.",
+						Message: i18n.P("/dashboard is not available in Go TUI mode. Use `lobster chat --ui classic` for the Textual dashboard."),
 					}},
 				}, false)
 				m.input.SetValue("")
 				m.recalculateViewportHeight()
 				cmd := m.refreshSuggestions()
-				return m, tea.Batch(cmd, userCmd, printCmd)
+				return m, cmd
 			default:
 				// Forward to Python for handling.
 				m.activeTurn = activeTurnSlashCommand
@@ -1360,7 +1440,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 
-		printCmd := m.appendMessage(ChatMessage{
+		m.appendMessage(ChatMessage{
 			Role:   "user",
 			Blocks: textBlocks(val),
 		}, false)
@@ -1369,7 +1449,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.recalculateViewportHeight()
 		cmd := m.refreshSuggestions()
 
-		return m, tea.Batch(cmd, printCmd)
+		return m, cmd
 
 	case "tab":
 		if m.applySelectedCompletionSuggestion() {
@@ -1666,26 +1746,73 @@ func (m *Model) getMarkdownRenderer() *glamour.TermRenderer {
 	return r
 }
 
+// applyLang switches the UI language at runtime. Text already printed to
+// terminal scrollback stays as it was; everything rendered afterwards uses
+// the new language.
+func (m *Model) applyLang(code string) {
+	i18n.Set(code)
+	for i := range m.messages {
+		m.messages[i].cache.clear()
+	}
+	if m.ready && !m.inline {
+		m.input.Placeholder = i18n.P("Ask Lobster anything...")
+	} else if !m.ready && !m.inline {
+		m.input.Placeholder = i18n.P("Initializing...")
+	}
+	m.recalculateViewportHeight()
+	m.rebuildViewportWithMode(false)
+}
+
 // rebuildViewport reconstructs the viewport content from messages + active stream.
 func (m *Model) rebuildViewport() {
 	m.rebuildViewportWithMode(false)
 }
 
-func (m *Model) appendMessage(msg ChatMessage, forceBottom bool) tea.Cmd {
-	return m.appendMessages([]ChatMessage{msg}, forceBottom)
+// staleComponentNotice is shown when a turn ends with a question still drawn.
+const staleComponentNotice = "This question was closed; nothing was sent."
+
+// questionCancelledNotice is shown when ctrl+c cancels the question on screen.
+const questionCancelledNotice = "Question cancelled"
+
+// dropComponent removes the active component without replying for it.
+func (m *Model) dropComponent() {
+	m.activeComponent = nil
+	m.pendingChangeEvent = nil
+	m.changeDebounceActive = false
+	m.recalculateViewportHeight()
 }
 
-func (m *Model) appendMessages(msgs []ChatMessage, forceBottom bool) tea.Cmd {
+func alertMessage(level, message string) ChatMessage {
+	return ChatMessage{
+		Role:   "alert_" + level,
+		Blocks: []ContentBlock{BlockAlert{Level: level, Message: message}},
+	}
+}
+
+func (m *Model) appendMessage(msg ChatMessage, forceBottom bool) {
+	m.appendMessages([]ChatMessage{msg}, forceBottom)
+}
+
+// appendMessages adds whole messages to the transcript and queues them for
+// scrollback in the outbox. Delivery happens when Model.Update drains it.
+func (m *Model) appendMessages(msgs []ChatMessage, forceBottom bool) {
 	if len(msgs) == 0 {
 		if forceBottom {
 			m.rebuildViewportWithMode(true)
 		}
-		return nil
+		return
 	}
 
+	// Blocks of an unfinished turn that are still waiting for its completion
+	// (flushed code, tables) precede this message in the transcript, so they
+	// are queued first to keep scrollback in transcript order.
+	earlier := m.takeUnprinted()
+	from := len(m.messages)
 	m.messages = append(m.messages, msgs...)
+	m.markMessagesPrinted(from)
 	m.rebuildViewportWithMode(forceBottom)
-	return m.inlinePrintMessagesCmd(msgs)
+	m.enqueuePrint(earlier, false)
+	m.enqueuePrint(msgs, false)
 }
 
 // rebuildViewportWithMode reconstructs the viewport while preserving user
@@ -1731,79 +1858,12 @@ func (m *Model) rebuildViewportWithMode(forceBottom bool) {
 	}
 }
 
-// buildInlinePrintBody renders messages into a single string for scrollback
-// printing. It handles the one-time banner (header + runtime summary) on first
-// print. Returns empty string if nothing to print.
-func (m *Model) buildInlinePrintBody(msgs []ChatMessage) string {
-	if !m.inlineFlowMode() {
-		return ""
-	}
-
-	renderedParts := make([]string, 0, len(msgs))
-	renderer := m.getMarkdownRenderer()
-	for _, msg := range msgs {
-		rendered := strings.TrimRight(renderMessage(msg, m.styles, m.width, renderer, true), "\n")
-		if strings.TrimSpace(rendered) == "" {
-			continue
-		}
-		renderedParts = append(renderedParts, rendered)
-	}
-	if len(renderedParts) == 0 {
-		return ""
-	}
-
-	if !m.inlineBannerPrinted {
-		m.inlineBannerPrinted = true
-		header := strings.TrimSpace(renderHeader(*m))
-		runtimeSummary := strings.TrimSpace(renderRuntimeSummary(*m))
-		parts := make([]string, 0, 3)
-		if header != "" {
-			parts = append(parts, header)
-		}
-		if runtimeSummary != "" {
-			parts = append(parts, runtimeSummary)
-		}
-		parts = append(parts, renderedParts...)
-		return strings.Join(parts, "\n")
-	}
-
-	return strings.Join(renderedParts, "\n")
-}
-
-// inlinePrintMessagesCmd renders messages and prints them to scrollback
-// immediately. Used for user messages and other non-streaming prints.
-func (m *Model) inlinePrintMessagesCmd(msgs []ChatMessage) tea.Cmd {
-	body := m.buildInlinePrintBody(msgs)
-	if strings.TrimSpace(body) == "" {
-		return nil
-	}
-	redrawCmd := func() tea.Msg { return inlinePrintComplete{} }
-	return tea.Sequence(tea.Println(body), redrawCmd)
-}
-
-// inlinePrintCmd chooses between immediate and deferred scrollback printing.
-// When hadLiveStream is true, the viewport was showing live streaming text
-// that has now been flushed. We must defer tea.Println by one frame tick so
-// BubbleTea can flush the cleared viewport first — otherwise the old viewport
-// content gets pushed into scrollback as a ghost duplicate.
-func (m *Model) inlinePrintCmd(msgs []ChatMessage, hadLiveStream bool) tea.Cmd {
-	body := m.buildInlinePrintBody(msgs)
-	if strings.TrimSpace(body) == "" {
-		return nil
-	}
-	if hadLiveStream {
-		return tea.Tick(50*time.Millisecond, func(time.Time) tea.Msg {
-			return inlinePrintReady{body: body}
-		})
-	}
-	redrawCmd := func() tea.Msg { return inlinePrintComplete{} }
-	return tea.Sequence(tea.Println(body), redrawCmd)
-}
-
 func (m *Model) applyClearTarget(target string) {
 	switch target {
 	case "output", "all", "":
+		m.invalidatePrints()
 		m.messages = m.messages[:0]
+		m.printScan = 0
 		m.pendingHandoffs = m.pendingHandoffs[:0]
 		m.streamBuf.Reset()
 		m.streamBufMarkdown = false
@@ -1826,7 +1886,7 @@ func (m *Model) applyClearTarget(target string) {
 
 // renderHelp appends a help message listing available commands.
 func (m *Model) renderHelp() {
-	help := `## Quick Help
+	help := i18n.P(`## Quick Help
 Ask in natural language, or use a slash command:
 
 - /workspace
@@ -1848,7 +1908,8 @@ Ask in natural language, or use a slash command:
 - Fullscreen mode supports PgUp and PgDn
 - Ctrl+G toggles mouse capture
 
-Use ` + "`lobster command \"/help\"`" + ` for the full slash-command catalog.`
+`) +
+		i18n.P("Use `lobster command \"/help\"` for the full slash-command catalog.")
 
 	m.appendMessage(ChatMessage{
 		Role:   "assistant",
@@ -1861,13 +1922,13 @@ func (m *Model) renderDataSummary() {
 	if len(m.modalities) == 0 {
 		m.appendMessage(ChatMessage{
 			Role:   "system",
-			Blocks: textBlocks("No data loaded. Use /read <file> or ask Lobster to load data."),
+			Blocks: textBlocks(i18n.P("No data loaded. Use /read <file> or ask Lobster to load data.")),
 		}, false)
 		return
 	}
 	var tb strings.Builder
-	tb.WriteString("## Loaded Data\n\n")
-	tb.WriteString("| Modality | Shape |\n| --- | --- |\n")
+	tb.WriteString("## " + i18n.P("Loaded Data") + "\n\n")
+	tb.WriteString("| " + i18n.P("Modality") + " | " + i18n.P("Shape") + " |\n| --- | --- |\n")
 	for _, mod := range m.modalities {
 		tb.WriteString(fmt.Sprintf("| %s | %s |\n", mod.Name, mod.Shape))
 	}
@@ -1972,6 +2033,11 @@ func lineCount(text string) int {
 	return strings.Count(text, "\n") + 1
 }
 
+// inlineStatusMaxCells caps the inline status line. Most terminals re-wrap long
+// rows when the window narrows; the inline renderer then miscounts the frame and
+// leaves a copy of its top row on every resize step (charmbracelet/bubbletea#1867).
+const inlineStatusMaxCells = 40
+
 func renderInlineStatusLine(text string, styles theme.Styles, width int) string {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
@@ -1981,7 +2047,16 @@ func renderInlineStatusLine(text string, styles theme.Styles, width int) string 
 	if width < 1 {
 		return rendered
 	}
-	return strings.TrimRight(wordwrap.String(rendered, width), "\n")
+	return ansi.Truncate(rendered, max(min(width-1, inlineStatusMaxCells), 1), "…")
+}
+
+// inlineRowWidth is the width inline blocks draw to: one cell short of the
+// window, so no row is exactly full width and none re-wraps first on a resize.
+func (m Model) inlineRowWidth() int {
+	if !m.inline {
+		return m.width
+	}
+	return max(m.width-1, 1)
 }
 
 func (m Model) shouldRenderStreamingTranscript() bool {
@@ -1998,8 +2073,8 @@ func (m Model) currentStatusLine() string {
 		if m.quietStartup && !m.ready {
 			spinnerText = "· " + m.spinnerLabel + "..."
 		}
-		if !m.ready && len(loadingTips) > 0 && !m.quietStartup {
-			spinnerText += "  ·  " + m.styles.Muted.Render("💡 "+loadingTips[m.tipIndex])
+		if tips := loadingTips(); !m.ready && len(tips) > 0 && !m.quietStartup {
+			spinnerText += "  ·  " + m.styles.Muted.Render("💡 "+tips[m.tipIndex%len(tips)])
 		}
 		statusText = spinnerText
 	}
@@ -2008,30 +2083,18 @@ func (m Model) currentStatusLine() string {
 		return joinStatusParts(statusText, workerStatus)
 	}
 	if m.completionMenuVisible() {
-		return joinStatusParts(statusText, workerStatus, "Tab accept", "↑/↓ or Ctrl+N/Ctrl+P move", "Esc dismiss")
+		return joinStatusParts(statusText, workerStatus, i18n.P("Tab accept"), i18n.P("↑/↓ or Ctrl+N/Ctrl+P move"), i18n.P("Esc dismiss"))
 	}
 
 	if m.inlineFlowMode() {
-		modelLabel := m.modelLabel()
-		guidance := "inline flow via terminal scrollback"
-		if m.isStreaming && m.activeTurn == activeTurnChat {
-			guidance = "inline flow: live response + terminal scrollback"
-		}
-		if strings.TrimSpace(statusText) == "" {
-			return joinStatusParts(
-				workerStatus,
-				modelLabel,
-				"inline flow: use terminal scrollback",
-				"Ctrl+G optional mouse capture",
-			)
-		}
-		return joinStatusParts(statusText, workerStatus, modelLabel, guidance)
+		// Kept short (see inlineStatusMaxCells); the guidance is in the intro.
+		return joinStatusParts(statusText, workerStatus, m.modelLabel())
 	}
 
 	mouseLabel := m.mouseModeLabel()
 	modelLabel := m.modelLabel()
 	if strings.TrimSpace(statusText) == "" {
-		return joinStatusParts(workerStatus, modelLabel, mouseLabel, "Ctrl+G toggles")
+		return joinStatusParts(workerStatus, modelLabel, mouseLabel, i18n.P("Ctrl+G toggles"))
 	}
 	return joinStatusParts(statusText, workerStatus, modelLabel, mouseLabel)
 }
@@ -2070,7 +2133,7 @@ func (m Model) activeWorkerSummary() string {
 		return names[0]
 	}
 	if len(names) > 3 {
-		return fmt.Sprintf("%d agents active", len(names))
+		return fmt.Sprintf(i18n.P("%d agents active"), len(names))
 	}
 	return fmt.Sprintf("%s +%d", names[0], len(names)-1)
 }
@@ -2127,23 +2190,41 @@ func (m *Model) applyWorkerActivity(p protocol.AgentTransitionPayload) {
 // handoff was buffered. This prevents handoffs from accumulating across an
 // entire multi-agent pipeline and appearing only at the very end.
 // Returns nil if nothing to flush.
-func (m *Model) flushPendingSegment() tea.Cmd {
+func (m *Model) flushPendingSegment() {
 	if len(m.pendingHandoffs) == 0 {
-		return nil
+		return
 	}
+	m.queueTurnOutput(false)
+	m.rebuildViewportWithMode(true)
+}
+
+// queueTurnOutput flushes streamed text and buffered handoffs into the
+// transcript and queues every block not yet handed to scrollback. Selection is
+// by per-message print cursor, so an empty or repeated call queues nothing and
+// output already delivered is never printed again. When live streaming text was
+// visible in the viewport the segment is deferred by one frame tick so
+// BubbleTea clears the viewport first; otherwise the old viewport content
+// would be pushed into scrollback as a ghost duplicate. incomplete marks the
+// output as the unfinished remainder of a turn that ended abnormally.
+func (m *Model) queueTurnOutput(incomplete bool) {
 	hadLiveStream := m.inlineFlowMode() &&
 		m.shouldRenderStreamingTranscript() &&
 		m.streamBuf.Len() > 0
 	m.flushStreamBuffer()
-	toPrint := m.collectLastAssistantMessage()
-	m.messages = append(m.messages, m.pendingHandoffs...)
-	toPrint = append(toPrint, m.pendingHandoffs...)
-	m.pendingHandoffs = m.pendingHandoffs[:0]
-	m.rebuildViewportWithMode(true)
-	return m.inlinePrintCmd(toPrint, hadLiveStream)
+	if len(m.pendingHandoffs) > 0 {
+		m.messages = append(m.messages, m.pendingHandoffs...)
+		m.pendingHandoffs = m.pendingHandoffs[:0]
+	}
+	if incomplete && m.hasUnprintedAssistant() {
+		m.messages = append(m.messages, ChatMessage{
+			Role:   "alert_warning",
+			Blocks: []ContentBlock{BlockAlert{Level: "warning", Message: incompleteResponseNotice()}},
+		})
+	}
+	m.enqueuePrint(m.takeUnprinted(), hadLiveStream)
 }
 
-func (m *Model) recordHandoff(task string, agent string) tea.Cmd {
+func (m *Model) recordHandoff(task string, agent string) {
 	msg := ChatMessage{
 		Role:   "handoff",
 		Blocks: []ContentBlock{BlockHandoff{From: "", To: agent, Reason: task}},
@@ -2155,10 +2236,10 @@ func (m *Model) recordHandoff(task string, agent string) tea.Cmd {
 		if m.shouldRenderStreamingTranscript() {
 			m.rebuildViewport()
 		}
-		return nil
+		return
 	}
 
-	return m.appendMessage(msg, false)
+	m.appendMessage(msg, false)
 }
 
 func (m Model) modelLabel() string {
@@ -2170,9 +2251,9 @@ func (m Model) modelLabel() string {
 
 func (m Model) mouseModeLabel() string {
 	if m.mouseCapture {
-		return "mouse: scroll"
+		return i18n.P("mouse: scroll")
 	}
-	return "mouse: select"
+	return i18n.P("mouse: select")
 }
 
 func (m Model) inlineHasPromptSpacer() bool {
@@ -2211,30 +2292,32 @@ func (m Model) layoutReservedRowsLegacy() int {
 		}
 	}
 
-	if tf := renderToolFeed(m.toolFeed, m.styles, m.width, m.inline); tf != "" {
+	if tf := renderToolFeed(m.toolFeed, m.styles, m.inlineRowWidth(), m.inline); tf != "" {
 		rows += lineCount(tf)
 	}
 	if m.activeComponent != nil {
 		if m.inline {
 			// In inline mode, all components render as inline blocks.
-			inlineView := m.activeComponent.Component.View(m.width, m.height)
+			inlineView, _ := m.inlineQuestion(m.activeComponent.Component, m.inlineComponentHeight())
 			if inlineView != "" {
 				rows += lineCount(inlineView)
 			}
 		} else if m.activeComponent.Component.Mode() == "inline" {
-			inlineView := m.activeComponent.Component.View(m.width, m.height)
+			inlineView, _ := m.inlineQuestion(m.activeComponent.Component, m.height)
 			if inlineView != "" {
 				rows += lineCount(inlineView)
 			}
 		}
 	}
 	if m.progressActive {
-		rows += lineCount(renderProgressBar(m.progressLabel, m.progressCurrent, m.progressTotal, m.width, m.styles))
+		rows += lineCount(renderProgressBar(m.progressLabel, m.progressCurrent, m.progressTotal, m.inlineRowWidth(), m.styles))
 	}
 
 	if m.activeComponent != nil && m.activeComponent.Component.Mode() == "overlay" && !m.inline {
 		_, oh := biocomp.OverlaySize(m.width, m.height, "small")
 		rows += oh
+	} else if m.activeComponent != nil && m.inline {
+		// No composer while a question is on screen (see View).
 	} else if m.pendingConfirm != nil {
 		rows += lineCount(renderConfirmPrompt(m.pendingConfirm, m.styles, m.width))
 	} else {
@@ -2504,7 +2587,7 @@ func (m Model) renderCompletionMenu() string {
 
 	lines := make([]string, 0, (end-start)+2)
 	if hiddenAbove := count - end; hiddenAbove > 0 {
-		lines = append(lines, indent+m.styles.Dimmed.Render(fmt.Sprintf("+%d more", hiddenAbove)))
+		lines = append(lines, indent+m.styles.Dimmed.Render(fmt.Sprintf(i18n.P("+%d more"), hiddenAbove)))
 	}
 	for i := end - 1; i >= start; i-- {
 		label := truncateMiddle(m.completionSuggestions[i], menuWidth-2)
@@ -2517,7 +2600,7 @@ func (m Model) renderCompletionMenu() string {
 		lines = append(lines, indent+style.Render(line))
 	}
 	if hiddenBelow := start; hiddenBelow > 0 {
-		lines = append(lines, indent+m.styles.Dimmed.Render(fmt.Sprintf("+%d earlier", hiddenBelow)))
+		lines = append(lines, indent+m.styles.Dimmed.Render(fmt.Sprintf(i18n.P("+%d earlier"), hiddenBelow)))
 	}
 
 	return strings.Join(lines, "\n")
@@ -2588,6 +2671,22 @@ func safeHandleMsg(comp biocomp.BioComponent, msg tea.Msg) (result *biocomp.Comp
 	return result, cmd, false
 }
 
+// inlineQuestion draws a component inline: its screen, then its guide (a
+// short instruction and the key legend, see biocomp.Guide), all within
+// height. The screen gets the rows the guide doesn't need.
+func (m Model) inlineQuestion(comp biocomp.BioComponent, height int) (string, bool) {
+	guide := biocomp.Guide(comp, m.inlineRowWidth(), height)
+	budget := height
+	if guide != "" {
+		budget = max(height-lineCount(guide), 3)
+	}
+	view, panicked := safeView(comp, m.inlineRowWidth(), budget)
+	if panicked || view == "" || guide == "" {
+		return view, panicked
+	}
+	return view + "\n" + guide, false
+}
+
 // safeView wraps comp.View in a recover boundary. Returns empty string on panic.
 func safeView(comp biocomp.BioComponent, w, h int) (content string, panicked bool) {
 	defer func() {
@@ -2630,17 +2729,19 @@ func (m Model) resolveConfirm(confirm bool) (tea.Model, tea.Cmd) {
 		m.quitting = true
 		return m, tea.Quit
 	}
-	printCmd := m.appendMessage(ChatMessage{
+	m.appendMessage(ChatMessage{
 		Role:   "system",
-		Blocks: textBlocks("Exit cancelled."),
+		Blocks: textBlocks(i18n.P("Exit cancelled.")),
 	}, false)
-	return m, printCmd
+	return m, nil
 }
 
 // handleComponentRender routes a generic HITL component_render to a
 // BioComp component from the registry. Unknown components fall back to
 // text_input with the fallback prompt.
 func (m Model) handleComponentRender(p protocol.ComponentRenderPayload, msgID string) (tea.Model, tea.Cmd) {
+	// The question is answered on what was sent before it: print that first.
+	m.queueTurnOutput(false)
 	// Close existing component if any.
 	if m.activeComponent != nil {
 		m.sendComponentResponse(m.activeComponent.MsgID, "cancel", map[string]any{"reason": "replaced"})
@@ -2661,7 +2762,7 @@ func (m Model) handleComponentRender(p protocol.ComponentRenderPayload, msgID st
 			if q, ok := p.Data["question"].(string); ok && q != "" {
 				prompt = q
 			} else {
-				prompt = "Please provide input"
+				prompt = i18n.P("Please provide input")
 			}
 		}
 		p.Data = map[string]any{"question": prompt}
@@ -2794,6 +2895,8 @@ func providerIcon(provider string) string {
 		return "🦙"
 	case "openrouter":
 		return "🔵"
+	case "ollama-cloud":
+		return "☁️"
 	case "nebius":
 		return "🔹"
 	case "azure":
@@ -2869,11 +2972,10 @@ func detectFreeStorageGB(path string) int {
 	if strings.TrimSpace(path) == "" {
 		return -1
 	}
-	var stat syscall.Statfs_t
-	if err := syscall.Statfs(path, &stat); err != nil {
+	free, ok := freeDiskBytes(path)
+	if !ok {
 		return -1
 	}
-	free := stat.Bavail * uint64(stat.Bsize)
 	return int(free / (1024 * 1024 * 1024))
 }
 

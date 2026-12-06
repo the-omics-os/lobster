@@ -15,6 +15,7 @@ import urllib.parse
 import urllib.request
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
+from lobster.core.exceptions import InferenceRefused, reraise_inference_refusal
 from lobster.core.interfaces.queue_preparer import (
     IQueuePreparer,
     QueuePreparationResult,
@@ -111,18 +112,6 @@ def _create_recommended_strategy(
         concatenation_strategy = "auto"
         use_intersecting_genes_only = None
 
-    # Execution parameters scaled by file count
-    file_count = url_data.file_count
-    if file_count > 100:
-        timeout = 7200
-        max_retries = 5
-    elif file_count > 20:
-        timeout = 3600
-        max_retries = 3
-    else:
-        timeout = 1800
-        max_retries = 3
-
     return StrategyConfig(
         strategy_name=strategy_name,
         concatenation_strategy=concatenation_strategy,
@@ -130,10 +119,7 @@ def _create_recommended_strategy(
         rationale=rationale,
         strategy_params={"use_intersecting_genes_only": use_intersecting_genes_only},
         execution_params={
-            "timeout": timeout,
-            "max_retries": max_retries,
             "verify_checksum": True,
-            "resume_enabled": False,
         },
     )
 
@@ -207,10 +193,7 @@ def _create_fallback_strategy(
         rationale=rationale,
         strategy_params={"use_intersecting_genes_only": None},
         execution_params={
-            "timeout": 3600,
-            "max_retries": 3,
             "verify_checksum": True,
-            "resume_enabled": False,
         },
     )
 
@@ -257,7 +240,7 @@ class GEOQueuePreparer(IQueuePreparer):
         if self._data_expert is None:
             from lobster.agents.data_expert.assistant import DataExpertAssistant
 
-            self._data_expert = DataExpertAssistant()
+            self._data_expert = DataExpertAssistant(data_manager=self.data_manager)
             logger.debug("Lazy-loaded DataExpertAssistant for GEOQueuePreparer")
         return self._data_expert
 
@@ -330,7 +313,13 @@ class GEOQueuePreparer(IQueuePreparer):
         except Exception:
             ssl_ctx = None
 
-        response = urllib.request.urlopen(url, context=ssl_ctx, timeout=30)
+        if urllib.parse.urlsplit(url).scheme != "https":
+            raise ValueError("NCBI metadata URL must use HTTPS")
+        response = (
+            urllib.request.urlopen(  # nosec B310 # Scheme validated to HTTPS above.
+                url, context=ssl_ctx, timeout=30
+            )
+        )
         data = json.loads(response.read().decode("utf-8"))
 
         if "result" not in data or gds_number not in data["result"]:
@@ -457,7 +446,10 @@ class GEOQueuePreparer(IQueuePreparer):
                     cached_strategy_config, analysis, metadata, url_data
                 )
 
+        except InferenceRefused:
+            raise
         except Exception as e:
+            reraise_inference_refusal(e)
             logger.warning(
                 f"LLM strategy extraction failed for {accession}: {e}, "
                 "using URL-based fallback"

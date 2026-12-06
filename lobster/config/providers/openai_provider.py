@@ -9,7 +9,7 @@ Architecture:
     - Implements ILLMProvider interface for consistency
     - Uses static model catalog with pricing
     - Creates ChatOpenAI instances via LangChain
-    - Special handling for o1/o3 reasoning models (no temperature/max_tokens)
+    - Temperature and max_tokens sent only when explicitly set
 
 Example:
     >>> from lobster.config.providers.openai_provider import OpenAIProvider
@@ -21,9 +21,14 @@ Example:
 
 import logging
 import os
-from typing import Any, List
+from typing import Any, List, Optional
 
 from lobster.config.providers.base_provider import ILLMProvider, ModelInfo
+from lobster.config.providers.request_bounds import (
+    chat_openai_kwargs,
+    with_request_bounds,
+)
+from lobster.config.providers.stream_usage_hint import with_stream_usage_hint
 
 logger = logging.getLogger(__name__)
 
@@ -51,68 +56,111 @@ class OpenAIProvider(ILLMProvider):
 
     _default_context_window = 128_000
 
-    # Static model catalog with pricing
-    # Source: https://openai.com/api/pricing/ (February 2026)
+    # Models and prices, read 2026-11-27: https://developers.openai.com/api/docs/pricing
+    # Shutdown dates in descriptions: OpenAI deprecations page, read 2026-12-06.
+    # and /api/docs/models/<id>.
+    # Prices are for prompts up to 272K tokens; the window is 1,050,000 tokens.
+    # Shut-down IDs: https://developers.openai.com/api/docs/deprecations
     KNOWN_MODELS = [
         ModelInfo(
-            name="gpt-4o",
-            display_name="GPT-4o",
-            description="Most capable GPT model - best for complex tasks",
+            name="gpt-6.2-sol",
+            display_name="GPT-6.2 Sol",
+            description="Default - best balance of capability, speed and cost",
             provider="openai",
-            context_window=128000,
+            context_window=1050000,
             is_default=True,
-            input_cost_per_million=2.50,
-            output_cost_per_million=10.00,
+            input_cost_per_million=2.0,
+            output_cost_per_million=10.0,
         ),
         ModelInfo(
-            name="gpt-4o-mini",
-            display_name="GPT-4o Mini",
-            description="Fast and affordable - good for simple tasks",
+            name="gpt-6.2-astra",
+            display_name="GPT-6.2 Astra",
+            description="Most capable model for demanding reasoning and long agentic work",
             provider="openai",
-            context_window=128000,
+            context_window=1050000,
             is_default=False,
-            input_cost_per_million=0.15,
-            output_cost_per_million=0.60,
+            input_cost_per_million=8.0,
+            output_cost_per_million=40.0,
         ),
         ModelInfo(
-            name="o1",
-            display_name="o1 (Reasoning)",
-            description="Advanced reasoning model - complex problem solving",
+            name="gpt-6.1-sol",
+            display_name="GPT-6.1 Sol",
+            description="Previous generation",
             provider="openai",
-            context_window=200000,
+            context_window=1050000,
             is_default=False,
-            input_cost_per_million=15.00,
-            output_cost_per_million=60.00,
+            input_cost_per_million=2.0,
+            output_cost_per_million=10.0,
         ),
         ModelInfo(
-            name="o1-mini",
-            display_name="o1 Mini",
-            description="Smaller reasoning model - fast reasoning tasks",
+            name="gpt-6.1-terra",
+            display_name="GPT-6.1 Terra",
+            description="Lower-cost option for everyday work",
             provider="openai",
-            context_window=128000,
+            context_window=1050000,
             is_default=False,
-            input_cost_per_million=3.00,
-            output_cost_per_million=12.00,
+            input_cost_per_million=1.0,
+            output_cost_per_million=5.0,
         ),
         ModelInfo(
-            name="o3-mini",
-            display_name="o3 Mini",
-            description="Latest compact reasoning model - efficient reasoning",
+            name="gpt-6-luna",
+            display_name="GPT-6 Luna",
+            description="Fast and low-cost",
             provider="openai",
-            context_window=200000,
+            context_window=1050000,
             is_default=False,
-            input_cost_per_million=1.10,
-            output_cost_per_million=4.40,
+            input_cost_per_million=0.1,
+            output_cost_per_million=0.5,
+        ),
+        ModelInfo(
+            name="gpt-6-sol",
+            display_name="GPT-6 Sol",
+            description="Previous generation",
+            provider="openai",
+            context_window=1050000,
+            is_default=False,
+            input_cost_per_million=2.0,
+            output_cost_per_million=10.0,
+        ),
+        ModelInfo(
+            name="gpt-6-astra",
+            display_name="GPT-6 Astra",
+            description="Previous generation",
+            provider="openai",
+            context_window=1050000,
+            is_default=False,
+            input_cost_per_million=10.0,
+            output_cost_per_million=50.0,
         ),
         ModelInfo(
             name="gpt-5.5-2026-04-23",
             display_name="GPT-5.5",
-            description="Most capable GPT model - multimodal reasoning",
+            description="Previous generation",
             provider="openai",
-            context_window=1048576,
+            context_window=1050000,
             is_default=False,
-            input_cost_per_million=5.00,
-            output_cost_per_million=30.00,
+            input_cost_per_million=5.0,
+            output_cost_per_million=30.0,
+        ),
+        ModelInfo(
+            name="gpt-4o",
+            display_name="GPT-4o",
+            description="Deprecated by the vendor; shuts down 2027-01-14",
+            provider="openai",
+            context_window=128000,
+            is_default=False,
+            input_cost_per_million=2.5,
+            output_cost_per_million=10.0,
+        ),
+        ModelInfo(
+            name="gpt-4o-mini",
+            display_name="GPT-4o Mini",
+            description="Deprecated by the vendor; shuts down 2027-01-14",
+            provider="openai",
+            context_window=128000,
+            is_default=False,
+            input_cost_per_million=0.15,
+            output_cost_per_million=0.6,
         ),
     ]
 
@@ -216,23 +264,11 @@ class OpenAIProvider(ILLMProvider):
                 return model.name
         return self.KNOWN_MODELS[0].name  # Fallback to first model
 
-    def _is_reasoning_model(self, model_id: str) -> bool:
-        """
-        Check if model doesn't support temperature/max_tokens params.
-
-        Args:
-            model_id: Model identifier
-
-        Returns:
-            bool: True if model rejects temperature/max_tokens
-        """
-        return model_id.startswith(("o1", "o3", "o4-mini", "gpt-5.5"))
-
     def create_chat_model(
         self,
         model_id: str,
-        temperature: float = 1.0,
-        max_tokens: int = 4096,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
         **kwargs: Any,
     ) -> Any:
         """
@@ -241,15 +277,15 @@ class OpenAIProvider(ILLMProvider):
         Instantiates a LangChain ChatOpenAI model with the specified
         parameters. Uses OPENAI_API_KEY from environment.
 
-        For o1/o3 reasoning models, temperature and max_tokens parameters
-        are omitted as these models don't support them.
+        Temperature and max_tokens are sent only when set. Reasoning models
+        (o-series, GPT-5.5 and GPT-6) accept only their default sampling, so
+        leaving them unset keeps every model valid.
 
         Args:
             model_id: Model identifier (must be valid OpenAI model)
-            temperature: Sampling temperature (0.0-2.0, default 1.0)
-                Ignored for o1/o3 reasoning models.
-            max_tokens: Maximum tokens in response (default 4096)
-                Ignored for o1/o3 reasoning models.
+            temperature: Sampling temperature. None (default) sends none and
+                the model default applies.
+            max_tokens: Maximum tokens in response. None (default) sends none.
             **kwargs: Additional ChatOpenAI parameters (api_key, etc.)
 
         Returns:
@@ -271,7 +307,6 @@ class OpenAIProvider(ILLMProvider):
         Notes:
             - Reads OPENAI_API_KEY from environment by default
             - Override with api_key kwarg if needed
-            - o1/o3 models ignore temperature and max_tokens
         """
         try:
             from langchain_openai import ChatOpenAI
@@ -297,20 +332,20 @@ class OpenAIProvider(ILLMProvider):
             "api_key": api_key,
         }
 
-        # o1/o3 reasoning models don't support temperature or max_tokens
-        if self._is_reasoning_model(model_id):
-            logger.debug(
-                f"Model '{model_id}' is a reasoning model - "
-                "skipping temperature and max_tokens parameters."
-            )
-        else:
+        # Send sampling and output limits only when explicitly requested.
+        if temperature is not None:
             model_kwargs["temperature"] = temperature
+        if max_tokens is not None:
             model_kwargs["max_tokens"] = max_tokens
 
         # Merge any additional kwargs (excluding already-handled ones)
         model_kwargs.update(kwargs)
+        # langchain-openai asks for streamed usage only on the default OpenAI base URL;
+        # behind OPENAI_BASE_URL (a proxy) it would return none.
+        model_kwargs.setdefault("stream_usage", True)
 
-        return ChatOpenAI(**model_kwargs)
+        llm = ChatOpenAI(**chat_openai_kwargs(model_kwargs))
+        return with_stream_usage_hint(with_request_bounds(llm))
 
     def get_configuration_help(self) -> str:
         """
@@ -333,7 +368,7 @@ class OpenAIProvider(ILLMProvider):
             "   OPENAI_API_KEY=sk-...\n\n"
             f"Default model: {self.get_default_model()}\n"
             f"Available models: {', '.join(self.get_model_names())}\n\n"
-            "Note: o1/o3 reasoning models don't support temperature parameter."
+            "Note: reasoning models accept only their default temperature."
         )
 
 

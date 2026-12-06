@@ -10,11 +10,69 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, find_dotenv, load_dotenv
 
 from lobster.config.supervisor_config import SupervisorConfig
 
 logger = logging.getLogger(__name__)
+
+# The catalog reads these from the workspace .env itself, so that a value set in
+# the shell wins over the workspace (LOBSTER_LAMIN=0 lobster chat records nothing).
+# Loading a .env must therefore never leave them in os.environ.
+_SHELL_ONLY_KEYS = ("LOBSTER_LAMIN", "LOBSTER_LAMIN_INSTANCE")
+
+# Where Settings records what a .env load set: by a project's workspace, or at process start.
+_PROJECT_KEYS = "_project_applied"
+_START_KEYS = "_start_applied"
+
+# The names `lobster init` writes into a project's .env files: each provider's key
+# variables (_PROVIDER_ENV_KEYS in lobster/ui/bridge/init_adapter.py), the Ollama
+# settings of provider_setup.py, NCBI_API_KEY, and Lobster's and Omics-OS's own
+# settings. An MCP run reads only these from a project, so a key the file holds for
+# another tool never reaches the run; tests/unit/mcp/test_run_project_env.py fails
+# when init writes a name this misses.
+_LOBSTER_WRITTEN_NAMES = frozenset(
+    {
+        "ANTHROPIC_API_KEY",
+        "AWS_BEDROCK_ACCESS_KEY",
+        "AWS_BEDROCK_SECRET_ACCESS_KEY",
+        "AZURE_AI_CREDENTIAL",
+        "AZURE_AI_ENDPOINT",
+        "GOOGLE_API_KEY",
+        "NCBI_API_KEY",
+        "NEBIUS_API_KEY",
+        "OLLAMA_API_KEY",
+        "OLLAMA_BASE_URL",
+        "OLLAMA_DEFAULT_MODEL",
+        "OPENAI_API_KEY",
+        "OPENROUTER_API_KEY",
+    }
+)
+
+
+def _lobster_written(name: str) -> bool:
+    """Whether ``lobster init`` writes *name* into a project's .env files."""
+    return name in _LOBSTER_WRITTEN_NAMES or name.startswith(("LOBSTER_", "OMICS_OS_"))
+
+
+def _dotenv_disabled() -> bool:
+    """python-dotenv's own off switch, which load_dotenv obeys (same test)."""
+    value = os.environ.get("PYTHON_DOTENV_DISABLED", "").casefold()
+    return value in {"1", "true", "t", "yes", "y"}
+
+
+def _is_project_workspace(workspace: Path) -> bool:
+    """A workspace holding a ``project.json`` (a regular file, never a link) is a project.
+
+    Same test as lobster.core.runtime.workspace._is_project_workspace; the literal is kept
+    here because settings must not import the runtime. Keep the two in step.
+    """
+    project_file = workspace / "project.json"
+    return (
+        not workspace.is_symlink()
+        and project_file.is_file()
+        and not project_file.is_symlink()
+    )
 
 
 class Settings:
@@ -25,12 +83,17 @@ class Settings:
     and environment variable overrides for easier configuration
     in different environments, especially in containers.
 
-    Credential Loading Priority (lowest to highest):
-    1. Global credentials (~/.config/lobster/credentials.env)
-    2. Workspace credentials (./.env or workspace/.env)
-    3. Environment variables (explicit exports)
+    Credential Loading Priority (highest first):
+    1. Workspace credentials (workspace/.env, else ./.env; a project reads only
+       workspace/.env then the .env beside its workspace folder); these override the
+       environment
+    2. Environment variables (explicit exports)
+    3. A .env found upward from the installed package (only when no workspace .env)
+    4. Global credentials (~/.config/lobster/credentials.env)
 
-    Higher priority sources override lower priority ones.
+    The last two only fill variables that are still unset. A workspace ``.env`` loaded by
+    ``reload_credentials`` is undone when the next workspace is loaded; for a project
+    workspace so is what ./.env and the upward file gave this process at its start.
     """
 
     def __init__(self):
@@ -91,9 +154,11 @@ class Settings:
         # AWS region (fallback for backward compatibility)
         self.REGION = os.environ.get("AWS_REGION", "us-east-1")
 
-        # Web server settings (for 'lobster serve' FastAPI server)
+        # Web server settings: reserved, no current consumer. `lobster serve`
+        # takes --host/--port (localhost:8000 by default); these only mirror it.
         self.PORT = int(os.environ.get("PORT", "8000"))
-        self.HOST = os.environ.get("HOST", "0.0.0.0")
+        # Localhost by default; containers set HOST=0.0.0.0 explicitly.
+        self.HOST = os.environ.get("HOST", "127.0.0.1")
         self.DEBUG = os.environ.get("DEBUG", "False").lower() == "true"
 
         # Data processing settings
@@ -193,63 +258,214 @@ class Settings:
         """
         return getattr(self, name, default)
 
-    def _load_credentials(self, workspace_path: Path = None) -> None:
+    def _load_credentials(
+        self, workspace_path: Path = None, lobster_names_only: bool = False
+    ) -> None:
         """
-        Load credentials from global and workspace sources.
+        Load credentials from the ``.env`` files, in this order (highest first):
 
-        Loading Order (lowest to highest priority):
-        1. Global credentials (~/.config/lobster/credentials.env)
-        2. Workspace credentials (workspace/.env or ./.env)
-
-        Higher priority sources override lower priority ones.
-        Environment variables (explicit exports) always take highest priority.
+        1. The workspace ``.env``, else ``./.env`` (also when no workspace is given).
+           For a project (a ``.lobster_workspace`` holding ``project.json``) the
+           candidates are only the workspace ``.env`` then the ``.env`` beside the
+           workspace folder, where ``lobster init`` writes the key, and step 3 below is
+           skipped: ``./.env`` and the upward file belong to the server's folder or
+           venv, not to a project, so what they gave this process at its start is
+           undone first. All override the environment.
+        2. Real environment variables (explicit exports).
+        3. A ``.env`` found upward from the installed package, read only when
+           step 1 found no workspace ``.env``. It never overrides anything.
+        4. Global credentials (~/.config/lobster/credentials.env). Never overrides.
 
         Args:
             workspace_path: Optional explicit workspace path. If None, uses CWD.
+            lobster_names_only: Take from the workspace ``.env`` files only the names
+                ``lobster init`` writes (``_lobster_written``); an MCP run in a project.
 
         Example:
             >>> settings._load_credentials()  # Load from CWD
             >>> settings._load_credentials(Path("/path/to/workspace"))  # Explicit workspace
+
+        LOBSTER_LAMIN and LOBSTER_LAMIN_INSTANCE keep their shell values (or stay
+        unset): the catalog reads the workspace .env itself, below the shell. Neither
+        file loaded here (global credentials.env, workspace .env) can set them; the
+        global setting is ``lamin_enabled`` in providers.json.
         """
+        shell = {k: os.environ[k] for k in _SHELL_ONLY_KEYS if k in os.environ}
+        try:
+            self._load_credential_files(workspace_path, lobster_names_only)
+        finally:
+            for key in _SHELL_ONLY_KEYS:
+                if key in shell:
+                    os.environ[key] = shell[key]
+                else:
+                    os.environ.pop(key, None)
+
+    def _load_credential_files(
+        self, workspace_path: Path = None, lobster_names_only: bool = False
+    ) -> None:
         from lobster.config.global_config import (
             get_global_credentials_path,
             global_credentials_exist,
         )
 
-        # Step 1: Load global credentials (lowest priority, override=False preserves existing env vars)
+        if workspace_path:
+            workspace_env = workspace_path / ".env"
+        else:
+            workspace_env = Path.cwd() / ".env"
+        cwd_env = Path.cwd() / ".env"
+        # `lobster init` writes a project's key beside its workspace folder, so that file
+        # is the project's own, found from any working folder. Same rank as workspace_env.
+        # The folder is named like the runtime names it, so a stray project.json in some
+        # other folder cannot make its parent (say $HOME) a credentials source.
+        project_env = None
+        if workspace_path:
+            lexical = Path(os.path.abspath(workspace_path))  # "." and ".." resolve
+            if lexical.name == ".lobster_workspace" and _is_project_workspace(lexical):
+                project_env = lexical.parent / ".env"
+        # A project reads ONLY its own files: the upward search starts in the folder of
+        # the installed package (a venv inside project A's folder) or, under a tracer, in
+        # the cwd, and ./.env is the folder the server was started in; either would hand
+        # project A's file to project B, and neither is ever undone. What the process
+        # already has from its start (shell, the import-time load) is the server's own.
+        is_project = project_env is not None
+        # Undo what the last project loaded; for a project also what this process got at
+        # its own start from ./.env and the upward file. Any other load re-reads those
+        # files by the old rules, so nothing changes for it.
+        self._undo_credentials(_PROJECT_KEYS)
+        if is_project:
+            self._undo_credentials(_START_KEYS)
+        # A project reads both its files: the project .env first, then the workspace
+        # .env, which wins a conflict (it may hold only the catalog switch that
+        # `lobster lamin init` writes). Any other load takes the first that exists.
+        candidates = (
+            (project_env, workspace_env) if is_project else (workspace_env, cwd_env)
+        )
+        # A run that may read only a project's own files reads none when the folder is
+        # not a project (its project.json went away since the run was asked for).
+        only_project = lobster_names_only and not is_project
+        if only_project:
+            candidates = ()
+
+        # override=False keeps what is already set (a real export, or a .env loaded
+        # above it), so the .env next to the installation only fills gaps. It is
+        # read before the global file because it has always ranked above it.
+        if not is_project and not only_project and not workspace_env.exists():
+            upward = find_dotenv()
+            if upward:
+                before = {k: os.environ.get(k) for k in dotenv_values(upward)}
+                load_dotenv(upward, override=False)
+                for key, old in before.items():
+                    if old is None and key in os.environ:  # only the gaps it filled
+                        self._remember(_START_KEYS, key, os.environ[key], None)
+                logger.debug(f"Loaded credentials from {upward}")
+
         if global_credentials_exist():
             global_creds_path = get_global_credentials_path()
             load_dotenv(global_creds_path, override=False)
             logger.debug(f"Loaded global credentials from {global_creds_path}")
 
-        # Step 2: Load workspace credentials (higher priority, overrides global)
-        # Determine workspace .env path
-        if workspace_path:
-            workspace_env = workspace_path / ".env"
-        else:
-            # Default: look in current working directory
-            workspace_env = Path.cwd() / ".env"
+        for env_file in candidates:
+            if env_file.exists():
+                # A reload for a named workspace is the project's; the no-workspace load
+                # is the server's own start.
+                self._load_workspace_credentials(
+                    env_file,
+                    _PROJECT_KEYS if workspace_path else _START_KEYS,
+                    lobster_names_only,
+                )
+                logger.debug(f"Loaded workspace credentials from {env_file}")
+                if not is_project:
+                    break
 
-        if workspace_env.exists():
-            load_dotenv(workspace_env, override=True)
-            logger.debug(f"Loaded workspace credentials from {workspace_env}")
-        else:
-            # Fallback: let load_dotenv find .env in default locations
-            load_dotenv(override=True)
+    def _load_workspace_credentials(
+        self, env_file: Path, store: str, lobster_names_only: bool = False
+    ) -> None:
+        """Load an overriding ``.env``; remember what each key replaced so a later load
+        can put it back (one process may serve several projects in turn)."""
+        values = dotenv_values(env_file)  # what load_dotenv(override=True) sets
+        names = [
+            k
+            for k, v in values.items()
+            if v is not None and (not lobster_names_only or _lobster_written(k))
+        ]
+        before = {k: os.environ.get(k) for k in names}
+        if not lobster_names_only:
+            load_dotenv(env_file, override=True)
+        elif not _dotenv_disabled():
+            for key in names:
+                os.environ[key] = values[key]
+        for key in names:
+            if key in os.environ:
+                self._remember(store, key, os.environ[key], before[key])
 
-    def reload_credentials(self, workspace_path: Path) -> None:
+    def _remember(self, store: str, key: str, applied: str, previous) -> None:
+        """Record that we set ``key`` to ``applied`` over ``previous`` (None = absent).
+
+        A key we already hold a record for, still at the value we set, keeps its original
+        ``previous``: reading the same file again must not make the shell's value forgotten.
+        """
+        held = self.__dict__.setdefault(store, {})
+        if key in held and held[key][0] == previous:
+            previous = held[key][1]
+        held[key] = (applied, previous)
+
+    def _undo_credentials(self, store: str) -> None:
+        """Put back what our loads replaced (the shell's value, the global file's, or
+        nothing), so the next project does not inherit it.
+
+        A variable that no longer holds the value we set was changed by someone since: left
+        alone. The global file and the shell are never recorded: every project shares them.
+        """
+        for key, (applied, previous) in self.__dict__.get(store, {}).items():
+            if os.environ.get(key) != applied:
+                continue
+            if previous is None:
+                del os.environ[key]
+            else:
+                os.environ[key] = previous
+        self.__dict__[store] = {}
+
+    def environment_for_project(self) -> Dict[str, str]:
+        """``os.environ`` as a project's load sees it before reading the project's files:
+        what this process's own ``.env`` loads set (at its start, or for the last project)
+        put back, as ``_undo_credentials`` does, without changing anything."""
+        env = dict(os.environ)
+        for store in (_PROJECT_KEYS, _START_KEYS):
+            for key, (applied, previous) in self.__dict__.get(store, {}).items():
+                if env.get(key) != applied:
+                    continue
+                if previous is None:
+                    env.pop(key, None)
+                else:
+                    env[key] = previous
+        return env
+
+    def set_by_env_file(self, key: str) -> bool:
+        """Whether a ``.env`` this process loaded (not the global file) set ``key``."""
+        return any(
+            key in self.__dict__.get(store, {})
+            for store in (_START_KEYS, _PROJECT_KEYS)
+        )
+
+    def reload_credentials(
+        self, workspace_path: Path, lobster_names_only: bool = False
+    ) -> None:
         """
         Reload credentials for a specific workspace.
 
         Call this when switching workspaces to ensure correct credentials are loaded.
+        What the previous workspace's ``.env`` set is undone first, so a long-lived process
+        serving several projects never lends one project's keys to the next.
 
         Args:
             workspace_path: Path to the workspace directory
+            lobster_names_only: Take from its ``.env`` files only the names
+                ``lobster init`` writes (an MCP run in a project)
 
         Example:
             >>> settings.reload_credentials(Path("/new/workspace"))
         """
-        self._load_credentials(workspace_path)
+        self._load_credentials(workspace_path, lobster_names_only)
         # Refresh API key attributes
         self.AWS_BEDROCK_ACCESS_KEY = os.environ.get("AWS_BEDROCK_ACCESS_KEY", "")
         self.AWS_BEDROCK_SECRET_ACCESS_KEY = os.environ.get(
@@ -324,7 +540,7 @@ class Settings:
         Resolution order (via agent_defaults):
         1. Environment variable overrides
         2. Workspace config.toml agent_settings
-        3. Defaults (temperature=1.0, thinking=disabled)
+        3. Defaults (temperature unset = model default, thinking=disabled)
 
         Never fails for unknown agents — they get sensible defaults.
 
@@ -395,7 +611,7 @@ def get_model_pricing() -> Dict[str, Any]:
 
     Example:
         >>> pricing = get_model_pricing()
-        >>> gemini_cost = pricing.get("gemini-3-pro-preview")
+        >>> gemini_cost = pricing.get("gemini-4-neon")
         >>> if gemini_cost:
         ...     print(f"Input: ${gemini_cost['input_per_million']}/M tokens")
     """
@@ -417,6 +633,30 @@ def reset_model_pricing_cache() -> None:
     """
     global _MODEL_PRICING_CACHE
     _MODEL_PRICING_CACHE = None
+
+
+def register_model_pricing(models) -> int:
+    """Merge priced ``ModelInfo`` entries into the live pricing table, in place.
+
+    Pricing is built from static catalogs at import (no network). Providers with a
+    live catalog call this after an explicit fetch so those models are priced too.
+    ``MODEL_PRICING`` is updated in place, so consumers holding a reference see it.
+    Existing entries are kept. Returns the number of entries added.
+    """
+    table = get_model_pricing()
+    added = 0
+    for model in models:
+        cost = getattr(model, "input_cost_per_million", None)
+        if not cost or cost <= 0 or model.name in table:
+            continue
+        table[model.name] = {
+            "input_per_million": cost,
+            "output_per_million": getattr(model, "output_cost_per_million", None)
+            or 0.0,
+            "display_name": model.display_name,
+        }
+        added += 1
+    return added
 
 
 # Backward compatibility: MODEL_PRICING as module-level dict

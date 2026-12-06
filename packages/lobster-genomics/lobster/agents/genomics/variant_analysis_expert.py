@@ -36,6 +36,11 @@ from typing import Optional
 from langchain_core.tools import tool
 from langgraph.prebuilt import create_react_agent
 
+from lobster.config.inference_context import (
+    BoundModelFactory,
+    InferenceContext,
+    validate_inference_binding,
+)
 from lobster.config.llm_factory import create_llm
 from lobster.config.settings import get_settings
 from lobster.core.runtime.data_manager import DataManagerV2
@@ -71,6 +76,8 @@ def variant_analysis_expert(
     workspace_path: Optional[Path] = None,
     provider_override: Optional[str] = None,
     model_override: Optional[str] = None,
+    inference_context: Optional[InferenceContext] = None,
+    model_factory: Optional[BoundModelFactory] = None,
 ):
     """
     Factory function for variant analysis expert sub-agent.
@@ -91,14 +98,22 @@ def variant_analysis_expert(
     Returns:
         Configured ReAct agent with variant analysis capabilities
     """
-    settings = get_settings()
-    model_params = settings.get_agent_llm_params("variant_analysis_expert")
+    strict_binding = validate_inference_binding(inference_context, model_factory)
+    model_params = {}
+    if not strict_binding:
+        settings = get_settings()
+        model_params = settings.get_agent_llm_params("variant_analysis_expert")
     llm = create_llm(
         "variant_analysis_expert",
         model_params,
         provider_override=provider_override,
         model_override=model_override,
         workspace_path=workspace_path,
+        **(
+            {"inference_context": inference_context, "model_factory": model_factory}
+            if strict_binding
+            else {}
+        ),
     )
 
     # Normalize callbacks to a flat list
@@ -175,6 +190,7 @@ def variant_analysis_expert(
                 },
                 description=f"Normalized variants: {stats['n_variants_before']} -> {stats['n_variants_after']}",
                 ir=ir,
+                agent=agent_name,
             )
 
             response = f"""Variant normalization completed: '{norm_modality_name}'
@@ -265,6 +281,7 @@ def variant_analysis_expert(
                 },
                 description=f"Consequence prediction: {stats['n_variants_annotated']}/{stats['n_variants']} variants annotated",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -360,6 +377,7 @@ def variant_analysis_expert(
                 },
                 description=f"Population frequencies: {stats['n_with_frequency']}/{stats['n_variants']} with AF",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -390,7 +408,10 @@ def variant_analysis_expert(
             logger.error(f"Unexpected error in population frequency query: {e}")
             return f"Unexpected error: {str(e)}"
 
-    query_population_frequencies.metadata = {"categories": ["ANNOTATE"], "provenance": True}
+    query_population_frequencies.metadata = {
+        "categories": ["ANNOTATE"],
+        "provenance": True,
+    }
     query_population_frequencies.tags = ["ANNOTATE"]
 
     # =========================================================================
@@ -441,6 +462,7 @@ def variant_analysis_expert(
                 parameters={"modality_name": modality_name},
                 description=f"Clinical databases: {stats['n_with_clinvar']}/{stats['n_variants']} with ClinVar",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -530,6 +552,7 @@ def variant_analysis_expert(
                 parameters={"modality_name": modality_name},
                 description=f"Variant prioritization: {stats['n_high_priority']} high priority of {stats['n_variants_scored']}",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response with top 10 variants
@@ -697,7 +720,7 @@ def variant_analysis_expert(
                     clinvar_info.extend(clin_sig)
 
             if known_ids:
-                lines.append(f"\n### Known Variant IDs")
+                lines.append("\n### Known Variant IDs")
                 lines.append(f"- {', '.join(known_ids[:10])}")
 
             if gnomad_info:
@@ -727,6 +750,7 @@ def variant_analysis_expert(
                 },
                 description=f"Variant lookup for {notation}: {most_severe}",
                 ir=None,
+                agent=agent_name,
             )
 
             return "\n".join(lines)
@@ -735,8 +759,8 @@ def variant_analysis_expert(
             logger.error(f"Error in variant lookup: {e}")
             return f"Error looking up variant: {str(e)}"
 
-    lookup_variant.metadata = {"categories": ["ANNOTATE"], "provenance": True}
-    lookup_variant.tags = ["ANNOTATE"]
+    lookup_variant.metadata = {"categories": ["UTILITY"], "provenance": False}
+    lookup_variant.tags = ["UTILITY"]
 
     # =========================================================================
     # RELOCATED TOOLS (from parent via factories)
@@ -773,6 +797,16 @@ def variant_analysis_expert(
     from lobster.agents.genomics.prompts import create_variant_analysis_expert_prompt
 
     system_prompt = create_variant_analysis_expert_prompt()
+
+    from lobster.tools.code_tool_switch import attach_code_tool
+
+    tools = attach_code_tool(
+        tools,
+        data_manager,
+        AGENT_CONFIG.name,
+        default=AGENT_CONFIG.code_tool_default,
+        tool_agent_name=agent_name,
+    )
 
     return create_react_agent(
         model=llm,

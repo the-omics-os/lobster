@@ -85,9 +85,9 @@ def test_nebius_create_chat_model(mock_chat_openai):
 
 
 def test_nebius_known_models_shape():
-    """KNOWN_MODELS: exactly 20 entries, all nebius, positive input cost, single default."""
+    """KNOWN_MODELS: exactly 6 entries, all nebius, positive input cost, single default."""
     models = NebiusProvider.KNOWN_MODELS
-    assert len(models) == 20
+    assert len(models) == 6
     assert all(m.provider == "nebius" for m in models)
     assert all(m.input_cost_per_million is not None for m in models)
     assert all(m.input_cost_per_million > 0 for m in models)
@@ -100,7 +100,7 @@ def test_nebius_known_models_shape():
 def test_nebius_list_models_returns_known_models():
     """list_models() returns the static catalog (no network)."""
     models = NebiusProvider().list_models()
-    assert len(models) == 20
+    assert len(models) == 6
     assert [m.name for m in models] == [m.name for m in NebiusProvider.KNOWN_MODELS]
 
 
@@ -109,9 +109,9 @@ def test_nebius_registered_and_valid():
 
     This module imports NebiusProvider directly, and that import auto-registers
     the provider — so asserting ProviderRegistry.get("nebius") on a warm
-    registry would pass even if the _provider_specs entry were missing.
+    registry would pass even if the _PROVIDER_SPECS entry were missing.
     reset() clears the registry and forces _ensure_initialized() to re-resolve
-    from _provider_specs, which is the real integration point.
+    from _PROVIDER_SPECS, which is the real integration point.
     """
     assert "nebius" in VALID_PROVIDERS
 
@@ -234,7 +234,7 @@ def test_nebius_present_in_init_wizard_manifest():
     assert nebius.display_name == "Nebius AI Studio"
     assert nebius.model_selection == "explicit"
     assert [c.key for c in nebius.credentials] == ["NEBIUS_API_KEY"]
-    assert len(nebius.models) == 20
+    assert len(nebius.models) == 6
     assert any(m.is_default for m in nebius.models)
 
 

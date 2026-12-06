@@ -8,7 +8,13 @@ on:
 
 env:
   PYTHONPATH: ${{ github.workspace }}
-  PYTEST_ADDOPTS: "--color=yes --tb=short"
+  # pyproject's addopts always add --cov=lobster with three reports (~45 s per
+  # pytest call); no job reads them, so CI runs without coverage.
+  PYTEST_ADDOPTS: "--color=yes --tb=short --no-cov"
+  # Fresh resolves stay on the uv.lock versions listed there (pytest 9.2.0 vs
+  # pytest-benchmark 5.3.0).
+  PIP_CONSTRAINT: ${{ github.workspace }}/.github/ci-constraints.txt
+  UV_CONSTRAINT: ${{ github.workspace }}/.github/ci-constraints.txt
 
 jobs:
   # =====================================================================
@@ -38,7 +44,10 @@ jobs:
       id: install
       run: |
         python -m pip install --no-cache-dir --upgrade pip
-        pip install --no-cache-dir -e ".[dev]"
+        # lobster-ai-tui~=1.2 is a core dependency that is not on PyPI until the 1.2.0
+        # release, and pip ignores [tool.uv.sources]: install the in-repo package in
+        # the same resolve (pure setuptools, no Go needed).
+        pip install --no-cache-dir -e packages/lobster-ai-tui -e ".[dev,openai,server]"
 
     - name: Run linting
       # A failed step skipped the rest, hiding steps 7-12 from 2026-07-23 to 2026-09-16,
@@ -84,21 +93,61 @@ jobs:
           --durations=10 \
           -v
 
+    - name: Run language and upgrade regression tests
+      if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      run: |
+        python -m pytest tests/unit/i18n tests/unit/core/test_self_upgrade.py tests/unit/ci \
+          -m "not slow and not real_api" \
+          --import-mode=importlib \
+          --maxfail=10 \
+          -v
+
+    # verify_env's reporting contract. Stdlib-only, so it runs here even
+    # though the script's own checks need the scientific stack.
+    - name: Run env-verification contract tests
+      if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      run: |
+        python -m pytest tests/unit/test_verify_env.py tests/unit/test_ci_results.py \
+          tests/unit/test_contract_callable_selection.py tests/unit/test_contract_discovery.py \
+          --import-mode=importlib \
+          --no-cov \
+          -v
+
+    - name: Set up uv for release contract tests
+      if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
+
+    - name: Run release publication contract tests
+      id: release-contracts
+      if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      env:
+        # This venv has no pytest-cov, so it cannot take the job's --no-cov.
+        PYTEST_ADDOPTS: "--color=yes --tb=short"
+      run: |
+        uv venv --python 3.12 .venv
+        uv pip install --python .venv/bin/python pytest pytest-timeout pyyaml
+        uv run --no-project --python .venv/bin/python python -m pytest tests/unit/release \
+          --confcutdir=tests/unit/release \
+          --import-mode=importlib \
+          -o addopts='' \
+          --junitxml=release-contract-results.xml
+        uv run --no-project --python .venv/bin/python python scripts/check_test_results.py --require-no-skips release-contract-results.xml
+
+    - name: Upload release contract results
+      if: ${{ !cancelled() && steps.release-contracts.outcome != 'skipped' }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: release-contract-results-${{ github.run_attempt }}
+        path: release-contract-results.xml
+        if-no-files-found: error
+        retention-days: 30
+
     - name: Run unit/backend tests
       if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       run: |
-        # TestMuDataGlobalObservations::test_global_obs_with_different_observation_names:
-        #   ValueError: The length of provided annotation 20 does not match the length 40 of MuData.obs.
-        #   Pre-existing and unrelated to any change on this branch; first visible in
-        #   run 35166529628 because 2067d416 let step 10 run for the first time since 2026-07-23.
-        #   Cause is production, not the assertion: MuData 0.4.0 flipped the
-        #   pull_on_update default to False, so global obs becomes (40, 0) and .empty
-        #   is True, and mudata_backend.py:409 then assigns one modality's 20 rows to
-        #   the 40-row union index. Bisected with AnnData held constant: passes on
-        #   MuData 0.3.10, fails on 0.4.0 and 0.4.1. Reproduces through the public
-        #   create_mudata_from_dict, so this is not a test-only problem. Remove this
-        #   deselect only after an authorized production fix makes this exact test
-        #   pass with CI's resolved dependencies.
+        # This known backend test is temporarily deselected because the current
+        # dependency combination produces a shape mismatch in global observations.
+        # Re-enable after the backend behavior is corrected.
         python -m pytest tests/unit/core/backends \
           -m "not slow and not real_api" \
           --import-mode=importlib \
@@ -131,19 +180,16 @@ jobs:
         # Each exclusion below is deliberate — do not drop one without checking:
         #   test_go_tui_launcher_completions.py — needs the CI-built Go binary,
         #     so it runs in the go-tui-verify job instead of here.
-        #   test_vector_search_commands.py — stale test: it patches the deprecated
-        #     lobster.services.vector.service shim, but vector_search_commands.py
-        #     imports lobster.vector.service, so the patch never takes effect.
         #   TestTTYGuard::test_non_tty_stdin_exits_with_error — passes alone, fails
         #     only after tests/unit/cli/test_command_cmd_impl.py has run in the same
         #     process (leaked global console breaks its capsys assertion).
         python -m pytest tests/unit/cli \
           --ignore=tests/unit/cli/test_go_tui_launcher_completions.py \
-          --ignore=tests/unit/cli/test_vector_search_commands.py \
           --deselect "tests/unit/cli/test_init_venv_safety.py::TestTTYGuard::test_non_tty_stdin_exits_with_error" \
           -m "not slow and not real_api" \
           --import-mode=importlib \
           --maxfail=10 \
+          -n auto --dist worksteal \
           --durations=10 \
           -v
 
@@ -166,7 +212,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
       with:
-        go-version: '1.24'
+        go-version: '1.26'
         cache-dependency-path: lobster-tui/go.sum
 
     - name: Set up Python 3.12
@@ -182,7 +228,7 @@ jobs:
 
     - name: Run Go tests
       working-directory: lobster-tui
-      run: go test ./internal/chat ./internal/protocol ./internal/initwizard -v
+      run: go test ./... -v
 
     - name: Build Go binary with version injection
       working-directory: lobster-tui
@@ -195,7 +241,10 @@ jobs:
     - name: Install Python dependencies
       run: |
         python -m pip install --no-cache-dir --upgrade pip
-        pip install --no-cache-dir -e ".[dev]"
+        # lobster-ai-tui~=1.2 is a core dependency that is not on PyPI until the 1.2.0
+        # release, and pip ignores [tool.uv.sources]: install the in-repo package in
+        # the same resolve (pure setuptools, no Go needed).
+        pip install --no-cache-dir -e packages/lobster-ai-tui -e ".[dev]"
 
     - name: Python bridge smoke test
       env:
@@ -265,8 +314,51 @@ jobs:
         pip install --no-cache-dir build twine
         python -m build
         twine check dist/*
-        pip install --no-cache-dir dist/*.whl
-        python -c "from lobster.version import __version__; print(f'lobster-ai {__version__} installed')"
+        # The wheel requires lobster-ai-tui~=1.2 (not on PyPI before the release):
+        # build that wheel from the repo and let pip find it locally.
+        python -m build --wheel --outdir dist-tui packages/lobster-ai-tui
+        twine check dist-tui/*
+        # Install from outside the checkout. With the job-wide PYTHONPATH and the
+        # lobster_ai.egg-info written by the build, pip treats lobster-ai as
+        # already installed and silently skips the wheel.
+        wheel="$(ls "$PWD"/dist/lobster_ai-*.whl)"
+        tui_links="$PWD/dist-tui"
+        cd "$RUNNER_TEMP"
+        env -u PYTHONPATH python -I -m pip install --no-cache-dir --find-links "$tui_links" "$wheel"
+        env -u PYTHONPATH python -I -c "from lobster.version import __version__; print(f'lobster-ai {__version__} installed')"
+
+    - name: Verify installed wheel language catalogs and help
+      run: |
+        # The job-wide PYTHONPATH and checkout cwd would otherwise mask a wheel
+        # missing its catalogs. Isolated mode also excludes user/site overrides.
+        cd "$RUNNER_TEMP"
+        env -u PYTHONPATH python -I - <<'PY'
+        import json
+        import os
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        import lobster.i18n
+
+        checkout = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
+        installed = Path(lobster.i18n.__file__).resolve()
+        assert not installed.is_relative_to(checkout), installed
+        for name in ("en.json", "zh.json", "phrases.zh.json"):
+            catalog = json.loads(installed.with_name(name).read_text(encoding="utf-8"))
+            assert isinstance(catalog, dict) and catalog, name
+        for lang, expected in (
+            ("en", "Multi-Agent Bioinformatics Analysis System"),
+            ("zh", "用对话做生物信息分析"),
+        ):
+            result = subprocess.run(
+                [sys.executable, "-I", "-m", "lobster.cli", "--lang", lang, "--help"],
+                text=True, capture_output=True, timeout=120,
+            )
+            assert result.returncode == 0, result.stderr
+            assert expected in result.stdout, result.stdout
+        print(f"Installed wheel language smoke passed: {installed}")
+        PY
 
     - name: Upload build artifacts
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -15,13 +15,14 @@ Cross-package dependency:
 """
 
 import os
-import subprocess
+import subprocess  # nosec B404 - subprocess used with fixed argument lists
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import anndata
 import numpy as np
 import pandas as pd
+from scipy import sparse
 
 from lobster.core import FormulaError
 from lobster.core.provenance.analysis_ir import AnalysisStep
@@ -29,6 +30,7 @@ from lobster.core.sparse_utils import safe_toarray
 from lobster.services.analysis.differential_formula_service import (
     DifferentialFormulaService,
 )
+from lobster.services.analysis.mann_whitney import approximate_with_ties, mann_whitney
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -44,6 +46,39 @@ class PyDESeq2Error(BulkRNASeqError):
     """Exception for pyDESeq2-related operations."""
 
     pass
+
+
+def _shrinkage_coefficient(ds) -> Tuple[Optional[str], str]:
+    """The LFC column a DeseqStats contrast tests, or None and why it cannot be shrunk.
+
+    apeGLM shrinks one model coefficient. The contrast is that coefficient only
+    when its second level is the reference level; pyDESeq2 names it after the
+    design (``condition[T.treat]`` since 0.6). Shrinking it for any other contrast
+    would replace the contrast's fold changes with another coefficient's.
+    """
+    vector = np.asarray(ds.contrast_vector, dtype=float)
+    hits = np.flatnonzero(vector)
+    if len(hits) == 1 and vector[hits[0]] == 1:
+        return str(ds.LFC.columns[hits[0]]), ""
+    factor, level1, level2 = ds.contrast
+    return None, (
+        f"the contrast {level1} vs {level2} is not one model coefficient "
+        f"({level2} is not the reference level of {factor})"
+    )
+
+
+def _bh_over_finite(p_values) -> np.ndarray:
+    """Benjamini-Hochberg adjusted p-values over the finite p-values only, NaN
+    elsewhere. One NaN in the list made every adjusted value NaN, and statsmodels
+    0.14 divides by zero on an empty list."""
+    from statsmodels.stats.multitest import multipletests
+
+    p_values = np.asarray(p_values, dtype=float)
+    p_adjusted = np.full(p_values.shape, np.nan)
+    finite = np.isfinite(p_values)
+    if finite.any():
+        p_adjusted[finite] = multipletests(p_values[finite], method="fdr_bh")[1]
+    return p_adjusted
 
 
 class BulkRNASeqService:
@@ -129,7 +164,7 @@ class BulkRNASeqService:
             )
 
             # Run FastQC
-            result = subprocess.run(
+            result = subprocess.run(  # nosec B603 - argument list, no shell
                 cmd, capture_output=True, text=True, timeout=300
             )  # 5 minute timeout
 
@@ -203,7 +238,7 @@ Next suggested step: Run MultiQC to aggregate results or proceed with quantifica
             logger.info(f"Running MultiQC command: {' '.join(cmd)}")
 
             # Run MultiQC
-            result = subprocess.run(
+            result = subprocess.run(  # nosec B603 - argument list, no shell
                 cmd, capture_output=True, text=True, timeout=180
             )  # 3 minute timeout
 
@@ -343,7 +378,7 @@ Next suggested step: Proceed with quantification if quality looks good, or inves
                 )
 
                 # Run Salmon with timeout
-                result = subprocess.run(
+                result = subprocess.run(  # nosec B603 - argument list, no shell
                     cmd, capture_output=True, text=True, timeout=600
                 )  # 10 minute timeout
 
@@ -413,6 +448,7 @@ Next suggested step: Import quantification data with tximport for differential e
         min_fold_change: float = 1.5,
         min_pct_expressed: float = 0.1,
         max_out_pct_expressed: float = 0.5,
+        alpha: float = 0.05,
     ) -> Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]:
         """
         Run differential expression analysis on bulk RNA-seq data.
@@ -427,6 +463,7 @@ Next suggested step: Import quantification data with tximport for differential e
             min_fold_change: Minimum fold-change threshold for biological significance (default: 1.5)
             min_pct_expressed: Minimum fraction expressing in group1 (default: 0.1)
             max_out_pct_expressed: Maximum fraction expressing in group2 (default: 0.5)
+            alpha: Adjusted p-value below which a gene is counted significant
 
         Returns:
             Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]:
@@ -507,8 +544,47 @@ Next suggested step: Import quantification data with tximport for differential e
                     f"Unknown differential expression method: {method}"
                 )
 
+            # A gene whose fold change is not a number, or with no p-value (a
+            # t-test gives none for a gene with the same value in every sample),
+            # is not reported; the second are counted apart. A t-test gene with
+            # no variance within either group is reported, flagged, without one.
+            flagged = results_df.get(
+                "zero_within_group_variance", pd.Series(False, index=results_df.index)
+            )
+            n_genes_without_pvalue = int(
+                (
+                    results_df["pvalue"].isna()
+                    & results_df["log2FoldChange"].notna()
+                    & ~flagged
+                ).sum()
+            )
+            # A missing value makes a gene's fold change not a number; counted
+            # apart from a group mean below -1, the other cause
+            n_genes_with_missing_value = int(
+                np.isnan(
+                    np.vstack(
+                        [safe_toarray(group1_data.X), safe_toarray(group2_data.X)]
+                    )
+                )
+                .any(axis=0)
+                .sum()
+            )
+            # lfcSE is not estimated by these tests: its NaN drops no gene
+            estimated = results_df.drop(columns=["lfcSE"], errors="ignore")
+            complete = (
+                estimated.drop(columns=["stat", "pvalue", "padj"], errors="ignore")
+                .notna()
+                .all(axis=1)
+            )
+            results_df = results_df[
+                estimated.notna().all(axis=1) | (flagged & complete)
+            ]
+
             # Add results to AnnData
-            adata_de.uns[f"de_results_{group1}_vs_{group2}"] = results_df.to_dict()
+            # the shape every DE result reader expects, as the DESeq2 path stores
+            adata_de.uns[f"de_results_{group1}_vs_{group2}"] = {
+                "results_df": results_df
+            }
 
             # Add results columns to adata_de.var for filtering
             for col in results_df.columns:
@@ -563,6 +639,20 @@ Next suggested step: Import quantification data with tximport for differential e
 
             # Update results_df to match filtered genes
             results_df = results_df.loc[adata_de.var_names]
+            # of the genes reported, as n_genes_tested is
+            n_zero_within_group_variance = (
+                int(results_df["zero_within_group_variance"].sum())
+                if "zero_within_group_variance" in results_df
+                else 0
+            )
+
+            rough = results_df.get(
+                "approximate_with_ties", pd.Series(False, index=results_df.index)
+            ).astype(bool)
+            n_approximate_with_ties = int(rough.sum())
+            n_approximate_with_ties_significant = int(
+                (rough & (results_df["padj"] < 0.05)).sum()
+            )
 
             # Calculate gene confidence scores
             logger.info("Calculating gene confidence scores...")
@@ -601,7 +691,7 @@ Next suggested step: Import quantification data with tximport for differential e
                 )
 
             # Count significant genes
-            significant_genes = results_df[results_df["padj"] < 0.05]
+            significant_genes = results_df[results_df["padj"] < alpha]
             upregulated = significant_genes[significant_genes["log2FoldChange"] > 0]
             downregulated = significant_genes[significant_genes["log2FoldChange"] < 0]
 
@@ -615,6 +705,13 @@ Next suggested step: Import quantification data with tximport for differential e
                 "n_samples_group1": group1_data.n_obs,
                 "n_samples_group2": group2_data.n_obs,
                 "n_genes_tested": len(results_df),
+                "n_genes_without_pvalue": n_genes_without_pvalue,
+                "n_zero_within_group_variance": n_zero_within_group_variance,
+                "n_approximate_with_ties": n_approximate_with_ties,
+                "n_approximate_with_ties_significant": (
+                    n_approximate_with_ties_significant
+                ),
+                "n_genes_with_missing_value": n_genes_with_missing_value,
                 "n_significant_genes": len(significant_genes),
                 "n_upregulated": len(upregulated),
                 "n_downregulated": len(downregulated),
@@ -870,34 +967,35 @@ Next suggested step: Import quantification data with tximport for differential e
         from scipy import stats
 
         p_values = []
+        t_stats = []
         for i in range(n_genes):
             if group1_expr.shape[0] > 1 and group2_expr.shape[0] > 1:
-                _, p_val = stats.ttest_ind(group1_expr[:, i], group2_expr[:, i])
+                t_stat, p_val = stats.ttest_ind(group2_expr[:, i], group1_expr[:, i])
+                t_stats.append(t_stat)
                 p_values.append(p_val)
             else:
+                t_stats.append(0.0)
                 p_values.append(1.0)  # No test possible with single sample
 
         p_values = np.array(p_values)
 
         # Multiple testing correction (Benjamini-Hochberg)
-        from statsmodels.stats.multitest import multipletests
-
-        _, p_adjusted, _, _ = multipletests(p_values, method="fdr_bh")
+        p_adjusted = _bh_over_finite(p_values)
 
         # Create results DataFrame
         results_df = pd.DataFrame(
             {
                 "baseMean": (group1_mean + group2_mean) / 2,
                 "log2FoldChange": log2_fold_change,
-                "lfcSE": np.ones(n_genes),  # Simplified
-                "stat": log2_fold_change / np.ones(n_genes),  # Simplified
+                "lfcSE": np.full(n_genes, np.nan),  # not estimated
+                "stat": np.array(t_stats),
                 "pvalue": p_values,
                 "padj": p_adjusted,
             },
             index=gene_names,
         )
 
-        return results_df.dropna()
+        return results_df
 
     def _run_wilcoxon_test(
         self,
@@ -913,8 +1011,6 @@ Next suggested step: Import quantification data with tximport for differential e
 
         logger.info(f"Running Wilcoxon test: {group1_name} vs {group2_name}")
 
-        from scipy import stats
-
         # Extract expression matrices
         group1_expr = safe_toarray(group1_data.X)
         group2_expr = safe_toarray(group2_data.X)
@@ -927,35 +1023,43 @@ Next suggested step: Import quantification data with tximport for differential e
         group2_mean = np.mean(group2_expr, axis=0)
         log2_fold_change = np.log2((group2_mean + 1) / (group1_mean + 1))
 
-        # Wilcoxon test for each gene
-        p_values = []
-        for i in range(n_genes):
-            if group1_expr.shape[0] > 1 and group2_expr.shape[0] > 1:
-                _, p_val = stats.ranksums(group1_expr[:, i], group2_expr[:, i])
-                p_values.append(p_val)
-            else:
-                p_values.append(1.0)
+        # Wilcoxon rank-sum (Mann-Whitney) test, group2 against group1
+        if group1_expr.shape[0] > 1 and group2_expr.shape[0] > 1:
+            z_stats, p_values = mann_whitney(
+                group2_expr.astype(np.float64), group1_expr.astype(np.float64)
+            )
+            rough = approximate_with_ties(
+                group2_expr.astype(np.float64), group1_expr.astype(np.float64)
+            )
+        else:
+            z_stats = np.zeros(n_genes)
+            p_values = np.ones(n_genes)
+            rough = np.zeros(n_genes, dtype=bool)
 
-        p_values = np.array(p_values)
+        # With one value in every sample all ranks tie: the rank sum has no
+        # variance, so z is 0 / 0, not 0 with p = 1. No p-value, as the t-test.
+        one_value = np.ptp(np.vstack([group1_expr, group2_expr]), axis=0) == 0
+        p_values[one_value] = np.nan  # so the gene is not reported
 
         # Multiple testing correction
-        from statsmodels.stats.multitest import multipletests
-
-        _, p_adjusted, _, _ = multipletests(p_values, method="fdr_bh")
+        p_adjusted = _bh_over_finite(p_values)
 
         results_df = pd.DataFrame(
             {
                 "baseMean": (group1_mean + group2_mean) / 2,
                 "log2FoldChange": log2_fold_change,
-                "lfcSE": np.ones(n_genes),
-                "stat": log2_fold_change / np.ones(n_genes),
+                "lfcSE": np.full(n_genes, np.nan),  # not estimated
+                "stat": z_stats,
                 "pvalue": p_values,
                 "padj": p_adjusted,
+                # p-value of the normal approximation with many ties: can be far
+                # below the exact one
+                "approximate_with_ties": rough,
             },
             index=gene_names,
         )
 
-        return results_df.dropna()
+        return results_df
 
     def _run_ttest_analysis(
         self,
@@ -990,7 +1094,7 @@ Next suggested step: Import quantification data with tximport for differential e
         t_stats = []
         for i in range(n_genes):
             if group1_expr.shape[0] > 1 and group2_expr.shape[0] > 1:
-                t_stat, p_val = stats.ttest_ind(group1_expr[:, i], group2_expr[:, i])
+                t_stat, p_val = stats.ttest_ind(group2_expr[:, i], group1_expr[:, i])
                 t_stats.append(t_stat)
                 p_values.append(p_val)
             else:
@@ -1000,24 +1104,39 @@ Next suggested step: Import quantification data with tximport for differential e
         p_values = np.array(p_values)
         t_stats = np.array(t_stats)
 
-        # Multiple testing correction
-        from statsmodels.stats.multitest import multipletests
+        # A gene with the same value within each group has no variance to test
+        # against: with a different value between them t is inf and p is 0 (it
+        # is flagged); with one value everywhere t is 0 / 0, or rounding noise
+        # for a value like 1.1. It gets no p-value, so it stays out of the
+        # correction.
+        one_value_per_group = (
+            (min(group1_expr.shape[0], group2_expr.shape[0]) > 1)
+            & (np.ptp(group1_expr, axis=0) == 0)
+            & (np.ptp(group2_expr, axis=0) == 0)
+        )
+        no_variance = one_value_per_group & (
+            group1_expr[0] != group2_expr[0]  # exact: each group is one value
+        )
+        p_values[one_value_per_group] = np.nan
+        t_stats[no_variance] = np.nan  # not +-inf: it would top a table sorted by it
 
-        _, p_adjusted, _, _ = multipletests(p_values, method="fdr_bh")
+        # Multiple testing correction
+        p_adjusted = _bh_over_finite(p_values)
 
         results_df = pd.DataFrame(
             {
                 "baseMean": (group1_mean + group2_mean) / 2,
                 "log2FoldChange": log2_fold_change,
-                "lfcSE": np.ones(n_genes),
+                "lfcSE": np.full(n_genes, np.nan),  # not estimated
                 "stat": t_stats,
                 "pvalue": p_values,
                 "padj": p_adjusted,
+                "zero_within_group_variance": no_variance,
             },
             index=gene_names,
         )
 
-        return results_df.dropna()
+        return results_df
 
     def _parse_fastqc_results(self, qc_dir: Path) -> str:
         """Parse FastQC results and create summary."""
@@ -1493,6 +1612,12 @@ Next suggested step: Import quantification data with tximport for differential e
             # Validate inputs
             self._validate_deseq2_inputs(count_matrix, metadata, formula, contrast)
 
+            # A level with no sample (an unused category) would be a design
+            # column of zeros: a singular fit. Drop it, on a copy.
+            metadata = metadata.copy()
+            for column in metadata.select_dtypes("category"):
+                metadata[column] = metadata[column].cat.remove_unused_categories()
+
             # Parse formula and validate design
             design_info = self.formula_service.parse_formula(formula, metadata)
             self.formula_service.construct_design_matrix(
@@ -1512,11 +1637,14 @@ Next suggested step: Import quantification data with tximport for differential e
 
             # Initialize DESeq2 dataset
             logger.info("Initializing DESeq2 dataset...")
+            # quiet: pyDESeq2 prints results tables to stdout, which
+            # `lobster query --json` keeps for its JSON document
             dds = DeseqDataSet(
                 counts=count_matrix_int,
                 metadata=aligned_metadata,
                 design=formula,
                 inference=inference,
+                quiet=True,
             )
 
             # Fit dispersion and log fold changes
@@ -1525,19 +1653,26 @@ Next suggested step: Import quantification data with tximport for differential e
 
             # Perform statistical testing
             logger.info(f"Running statistical tests for contrast: {contrast}")
-            ds = DeseqStats(dds, contrast=contrast, alpha=alpha, inference=inference)
+            ds = DeseqStats(
+                dds, contrast=contrast, alpha=alpha, inference=inference, quiet=True
+            )
             ds.summary()
 
             # Optional LFC shrinkage for better estimates
+            shrinkage_applied, shrinkage_note = False, ""
             if shrink_lfc:
                 logger.info("Applying log fold change shrinkage...")
                 try:
-                    # Construct coefficient name for shrinkage
-                    factor, level1, level2 = contrast
-                    coeff_name = f"{factor}_{level1}_vs_{level2}"
-                    ds.lfc_shrink(coeff=coeff_name)
+                    coeff_name, reason = _shrinkage_coefficient(ds)
+                    if coeff_name is None:
+                        shrinkage_note = f"not applied: {reason}"
+                    else:
+                        ds.lfc_shrink(coeff=coeff_name)
+                        shrinkage_applied = True
                 except Exception as e:
-                    logger.warning(f"LFC shrinkage failed, continuing without: {e}")
+                    shrinkage_note = f"not applied: {e}"
+                if shrinkage_note:
+                    logger.warning(f"LFC shrinkage {shrinkage_note}")
 
             # Extract results
             results_df = ds.results_df.copy()
@@ -1570,7 +1705,8 @@ Next suggested step: Import quantification data with tximport for differential e
                 "n_significant_genes": n_significant,
                 "up_regulated": n_up,
                 "down_regulated": n_down,
-                "lfc_shrinkage_applied": shrink_lfc,
+                "lfc_shrinkage_applied": shrinkage_applied,
+                "lfc_shrinkage_note": shrinkage_note,
             }
 
             # Create provenance IR
@@ -1618,19 +1754,16 @@ Next suggested step: Import quantification data with tximport for differential e
         try:
             logger.info("Running pyDESeq2 analysis on pseudobulk data")
 
-            # Extract count matrix
+            # Extract the selected counts without changing their dtype or labels.
             if count_layer and count_layer in pseudobulk_adata.layers:
-                count_matrix = pd.DataFrame(
-                    pseudobulk_adata.layers[count_layer].T,
-                    index=pseudobulk_adata.var_names,
-                    columns=pseudobulk_adata.obs_names,
-                )
+                counts = pseudobulk_adata.layers[count_layer]
             else:
-                count_matrix = pd.DataFrame(
-                    pseudobulk_adata.X.T,
-                    index=pseudobulk_adata.var_names,
-                    columns=pseudobulk_adata.obs_names,
-                )
+                counts = pseudobulk_adata.X
+            count_matrix = pd.DataFrame(
+                safe_toarray(counts.T) if sparse.issparse(counts) else counts.T,
+                index=pseudobulk_adata.var_names,
+                columns=pseudobulk_adata.obs_names,
+            )
 
             # Extract metadata
             metadata = pseudobulk_adata.obs.copy()
@@ -1657,6 +1790,10 @@ Next suggested step: Import quantification data with tximport for differential e
                 "n_upregulated": len(upregulated),
                 "n_downregulated": len(downregulated),
                 "significance_threshold": kwargs.get("alpha", 0.05),
+                "lfc_shrinkage_applied": pydeseq2_stats.get(
+                    "lfc_shrinkage_applied", False
+                ),
+                "lfc_shrinkage_note": pydeseq2_stats.get("lfc_shrinkage_note", ""),
                 "top_upregulated": upregulated.nlargest(
                     10, "log2FoldChange"
                 ).index.tolist(),
@@ -2019,8 +2156,8 @@ else:
     adata_de = adata.copy()
 
 # Subset groups
-group1_data = adata_de[adata_de.obs['{{ groupby }}'] == '{{ group1 }}']
-group2_data = adata_de[adata_de.obs['{{ groupby }}'] == '{{ group2 }}']
+group1_data = adata_de[adata_de.obs[{{ groupby | string | repr }}] == {{ group1 | string | repr }}]
+group2_data = adata_de[adata_de.obs[{{ groupby | string | repr }}] == {{ group2 | string | repr }}]
 
 # Extract expression matrices
 group1_expr = group1_data.X.toarray() if hasattr(group1_data.X, 'toarray') else group1_data.X
@@ -2040,7 +2177,11 @@ for i in range(adata_de.n_vars):
     p_values.append(p_val)
 
 # Multiple testing correction (Benjamini-Hochberg FDR)
-_, p_adjusted, _, _ = multipletests(p_values, method='fdr_bh')
+p_values = np.asarray(p_values, dtype=float)
+p_adjusted = np.full(p_values.shape, np.nan)
+finite = np.isfinite(p_values)  # a t-test gives no p-value for a constant gene
+if finite.any():
+    p_adjusted[finite] = multipletests(p_values[finite], method='fdr_bh')[1]
 
 # Create results DataFrame
 results_df = pd.DataFrame({
@@ -2051,7 +2192,7 @@ results_df = pd.DataFrame({
 }, index=adata_de.var_names)
 
 # Store results in AnnData
-adata_de.uns['de_results_{{ group1 }}_vs_{{ group2 }}'] = results_df.to_dict()
+adata_de.uns[{{ ('de_results_' ~ group1 ~ '_vs_' ~ group2) | repr }}] = {'results_df': results_df}
 """
             library = "scipy"
             imports = [
@@ -2060,95 +2201,27 @@ adata_de.uns['de_results_{{ group1 }}_vs_{{ group2 }}'] = results_df.to_dict()
                 "from scipy import stats",
                 "from statsmodels.stats.multitest import multipletests",
             ]
-        elif method == "wilcoxon":
+        else:  # wilcoxon, t_test: the analysis itself, so the filters and the
+            # correction are the ones the analysis ran
             code_template = """
-# Wilcoxon rank-sum test for differential expression
-import numpy as np
-import pandas as pd
-from scipy import stats
-from statsmodels.stats.multitest import multipletests
+from lobster.services.analysis.bulk_rnaseq_service import BulkRNASeqService
 
-# Filter and subset groups
-group1_data = adata[adata.obs['{{ groupby }}'] == '{{ group1 }}']
-group2_data = adata[adata.obs['{{ groupby }}'] == '{{ group2 }}']
-
-group1_expr = group1_data.X.toarray() if hasattr(group1_data.X, 'toarray') else group1_data.X
-group2_expr = group2_data.X.toarray() if hasattr(group2_data.X, 'toarray') else group2_data.X
-
-# Calculate log fold change
-group1_mean = np.mean(group1_expr, axis=0)
-group2_mean = np.mean(group2_expr, axis=0)
-log2_fold_change = np.log2((group2_mean + 1) / (group1_mean + 1))
-
-# Wilcoxon rank-sum test
-p_values = []
-for i in range(adata.n_vars):
-    _, p_val = stats.ranksums(group1_expr[:, i], group2_expr[:, i])
-    p_values.append(p_val)
-
-# FDR correction
-_, p_adjusted, _, _ = multipletests(p_values, method='fdr_bh')
-
-# Results DataFrame
-results_df = pd.DataFrame({
-    'baseMean': (group1_mean + group2_mean) / 2,
-    'log2FoldChange': log2_fold_change,
-    'pvalue': p_values,
-    'padj': p_adjusted
-}, index=adata.var_names)
+bulk_service = BulkRNASeqService(results_dir='bulk_results')
+adata_de, de_stats, _ = bulk_service.run_differential_expression_analysis(
+    adata=adata,
+    groupby={{ groupby | string | repr }},
+    group1={{ group1 | string | repr }},
+    group2={{ group2 | string | repr }},
+    method={{ method | repr }},
+    min_expression_threshold={{ min_expression_threshold | repr }},
+    min_fold_change={{ min_fold_change | repr }},
+    min_pct_expressed={{ min_pct_expressed | repr }},
+    max_out_pct_expressed={{ max_out_pct_expressed | repr }},
+)
 """
-            library = "scipy"
+            library = "lobster"
             imports = [
-                "import numpy as np",
-                "import pandas as pd",
-                "from scipy import stats",
-                "from statsmodels.stats.multitest import multipletests",
-            ]
-        else:  # t-test
-            code_template = """
-# Student's t-test for differential expression
-import numpy as np
-import pandas as pd
-from scipy import stats
-from statsmodels.stats.multitest import multipletests
-
-# Subset groups
-group1_data = adata[adata.obs['{{ groupby }}'] == '{{ group1 }}']
-group2_data = adata[adata.obs['{{ groupby }}'] == '{{ group2 }}']
-
-group1_expr = group1_data.X.toarray() if hasattr(group1_data.X, 'toarray') else group1_data.X
-group2_expr = group2_data.X.toarray() if hasattr(group2_data.X, 'toarray') else group2_data.X
-
-# Calculate statistics
-group1_mean = np.mean(group1_expr, axis=0)
-group2_mean = np.mean(group2_expr, axis=0)
-log2_fold_change = np.log2((group2_mean + 1) / (group1_mean + 1))
-
-# T-test
-t_stats = []
-p_values = []
-for i in range(adata.n_vars):
-    t_stat, p_val = stats.ttest_ind(group1_expr[:, i], group2_expr[:, i])
-    t_stats.append(t_stat)
-    p_values.append(p_val)
-
-# FDR correction
-_, p_adjusted, _, _ = multipletests(p_values, method='fdr_bh')
-
-results_df = pd.DataFrame({
-    'baseMean': (group1_mean + group2_mean) / 2,
-    'log2FoldChange': log2_fold_change,
-    'stat': t_stats,
-    'pvalue': p_values,
-    'padj': p_adjusted
-}, index=adata.var_names)
-"""
-            library = "scipy"
-            imports = [
-                "import numpy as np",
-                "import pandas as pd",
-                "from scipy import stats",
-                "from statsmodels.stats.multitest import multipletests",
+                "from lobster.services.analysis.bulk_rnaseq_service import BulkRNASeqService"
             ]
 
         return AnalysisStep(
@@ -2233,7 +2306,7 @@ gene_sets = {{ databases }}
 enr_result = gp.enrichr(
     gene_list={{ gene_list }},
     gene_sets=gene_sets,
-    organism='{{ organism }}',
+    organism={{ organism | string | repr }},
     background={{ background_genes }},
     cutoff=0.05  # Adjusted p-value cutoff
 )
@@ -2312,6 +2385,7 @@ significant_terms = enrichment_df[enrichment_df['Adjusted P-value'] < 0.05]
 
         code_template = """
 # pyDESeq2 differential expression analysis
+import numpy as np
 from pydeseq2.dds import DeseqDataSet
 from pydeseq2.ds import DeseqStats
 from pydeseq2.default_inference import DefaultInference
@@ -2326,7 +2400,7 @@ inference = DefaultInference(n_cpus={{ n_cpus }})
 dds = DeseqDataSet(
     counts=count_matrix,  # samples x genes
     metadata=metadata,
-    design='{{ formula }}',
+    design={{ formula | string | repr }},
     inference=inference
 )
 
@@ -2340,8 +2414,12 @@ ds.summary()
 
 # Optional: LFC shrinkage for more accurate estimates
 {% if shrink_lfc %}
-coeff_name = f"{contrast[0]}_{contrast[1]}_vs_{contrast[2]}"
-ds.lfc_shrink(coeff=coeff_name)
+# Shrink only when the contrast is one model coefficient (its second level is
+# the reference level); pyDESeq2 names it after the design, e.g. 'condition[T.b]'
+vector = np.asarray(ds.contrast_vector, dtype=float)
+hits = np.flatnonzero(vector)
+if len(hits) == 1 and vector[hits[0]] == 1:
+    ds.lfc_shrink(coeff=ds.LFC.columns[hits[0]])
 {% endif %}
 
 # Extract results

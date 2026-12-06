@@ -126,7 +126,7 @@ class TestClientMemoryLeaks:
         with patch(
             "lobster.core.client.create_bioinformatics_graph",
             return_value=_mock_create_graph_return(mock_graph),
-        ):
+        ) as create_graph:
             warmup_client = AgentClient(workspace_path=temp_perf_workspace / "warmup")
             warmup_result = warmup_client.query("Warmup query")
             assert warmup_result["success"] is True
@@ -146,6 +146,10 @@ class TestClientMemoryLeaks:
                 # Perform operations
                 result = client.query(f"Test query {i}")
                 assert result["success"] is True
+                # The mocks record each call's arguments, whose callbacks reach the
+                # client; drop the records so only the client's own references count.
+                mock_graph.reset_mock()
+                create_graph.reset_mock()
 
                 # Store weak reference to track garbage collection
                 clients.append(weakref.ref(client))
@@ -460,6 +464,9 @@ class TestResourceCleanup:
 
                 client = AgentClient(workspace_path=workspace)
                 client.query(f"Test query {i}")
+                # The mock records each call's arguments, whose callbacks reach the
+                # client; drop the records so only the client's own references count.
+                mock_graph.reset_mock()
 
                 # Store weak reference
                 client_refs.append(weakref.ref(client))

@@ -7,22 +7,51 @@ import hashlib
 import json
 import logging
 import os
+import uuid
 from datetime import datetime
 from pathlib import Path
+from threading import RLock
 from typing import Any, Dict, Generator, List, Optional
 
 import pandas as pd
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    RemoveMessage,
+    messages_from_dict,
+    messages_to_dict,
+)
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.store.memory import InMemoryStore
 
 from lobster.agents.graph import create_bioinformatics_graph
+from lobster.core.session_identity import bind_client_session
 
 # ---------------------------------------------------------------------------
 # Stream speaker tracking
 # ---------------------------------------------------------------------------
 
 _SPECIALIST_SUFFIXES = ("_expert", "_agent", "_assistant")
+
+
+def _with_truncation_note(content: Any) -> Any:
+    """End a reply cut off at the output limit with the plain note."""
+    return _with_note(content, truncation_note())
+
+
+def _with_note(content: Any, note: str) -> Any:
+    """End a reply, plain or with reasoning, with a note."""
+    if not note:
+        return content
+    if isinstance(content, dict):
+        return {
+            **content,
+            "text": content.get("text", "") + note,
+            "combined": content.get("combined", "") + note,
+        }
+    return content + note
 
 
 def _detect_speaker_transition(message_chunk: Any) -> Optional[str]:
@@ -73,6 +102,18 @@ def _is_main_agent_namespace(namespace: Any) -> bool:
     return False
 
 
+from lobster.config.inference_context import (
+    BoundModelFactory,
+    InferenceContext,
+    InferenceModelSelection,
+    resolve_inference_model,
+    validate_inference_binding,
+)
+from lobster.config.output_bound import (
+    stop_reason_of,
+    stopped_at_length,
+    truncation_note,
+)
 from lobster.config.settings import MODEL_PRICING
 from lobster.config.workspace_agent_config import WorkspaceAgentConfig
 
@@ -87,6 +128,7 @@ from lobster.core.archive_utils import (
 # Import component registry (lazy - don't trigger load_components at import time)
 from lobster.core.component_registry import component_registry
 from lobster.core.data_manager_v2 import DataManagerV2
+from lobster.core.exceptions import InferenceRefused, reraise_inference_refusal
 
 # Extraction cache manager loaded lazily to avoid triggering all agent imports at startup
 _ExtractionCacheManager = None
@@ -102,12 +144,32 @@ def _get_extraction_cache_manager():
     return _ExtractionCacheManager
 
 
+from lobster.core.governance.reply_facts import ReplyFacts
 from lobster.core.interfaces.base_client import BaseClient
+from lobster.core.runtime.workspace import file_root
 from lobster.core.workspace import resolve_workspace
-from lobster.utils.callbacks import TokenTrackingCallback
+from lobster.utils.callbacks import TerminalCallbackHandler, TokenTrackingCallback
 
 # Configure logging
 logger = logging.getLogger(__name__)
+
+
+# A restored tool history grows with every turn, so it is kept and restored only
+# up to this many estimated tokens (the context trimmer's chars/4 estimate). The
+# 1.3.1 measurement sessions held 0.3-3k tokens of history after 4-5 turns, so
+# this is dozens of tool turns; it stays below the message budget the trimmer
+# leaves on a 128k-window model, so a restored history is not cut on arrival.
+SESSION_TOOL_HISTORY_MAX_TOKENS = 32_000
+
+
+def _context_digest(block: str) -> str:
+    return hashlib.sha256(block.encode()).hexdigest()[:16]
+
+
+def _tool_history_tokens(messages: List[BaseMessage]) -> int:
+    from lobster.agents.context_management import _message_list_token_counter
+
+    return _message_list_token_counter(messages)
 
 
 class AgentClient(BaseClient):
@@ -123,6 +185,9 @@ class AgentClient(BaseClient):
         provider_override: Optional[str] = None,
         model_override: Optional[str] = None,
         interactive: bool = True,
+        inference_context: Optional[InferenceContext] = None,
+        model_factory: Optional[BoundModelFactory] = None,
+        typed_questions: Optional[bool] = None,
     ):
         """
         Initialize the agent client with DataManagerV2.
@@ -140,7 +205,16 @@ class AgentClient(BaseClient):
             model_override: Optional explicit model name (e.g., "llama3:70b-instruct", "claude-4-sonnet")
             interactive: Whether running in interactive mode (chat). When False (query mode),
                 HITL tools like ask_user are excluded and the supervisor uses best-judgment.
+            inference_context: Optional immutable generation identity for one run.
+            model_factory: Paired factory. Bind a fresh run before the next query;
+                interrupted execution resumes with its original binding.
         """
+        validate_inference_binding(inference_context, model_factory)
+        self._inference_context = inference_context
+        self._model_factory = model_factory
+        self._inference_client_lock = RLock()
+        self._inference_run_consumed = False
+
         # Set up session
         self.session_id = (
             session_id or f"session_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
@@ -152,6 +226,11 @@ class AgentClient(BaseClient):
         self.workspace_path = resolve_workspace(
             explicit_path=workspace_path, create=True
         )
+        # Read once: a rebuild in this session keeps the tools it started with.
+        if typed_questions is None:
+            from lobster.config.typed_questions import typed_questions_on
+
+            typed_questions = typed_questions_on(self.workspace_path)
 
         # Compute session directory for provenance persistence
         self._session_dir = (
@@ -175,6 +254,41 @@ class AgentClient(BaseClient):
         else:
             self.data_manager = data_manager
 
+            # An INJECTED data manager was almost certainly built as
+            # `DataManagerV2(workspace_path=...)` with no `session_dir`, which disables
+            # provenance persistence silently: activities accumulate in memory and are lost
+            # at process exit, with no warning and no error. Attach the session directory so
+            # provenance records are persisted for sessions using an injected manager.
+            #
+            # The client is the only party that knows the session identity, so it is the
+            # right place to wire this. Fail-open: provenance is observability, and a
+            # failure to persist it must never prevent a session from running.
+            attach = getattr(self.data_manager, "attach_session_dir", None)
+            if callable(attach):
+                try:
+                    self._session_dir.mkdir(parents=True, exist_ok=True)
+                    attach(self._session_dir)
+                except Exception as exc:  # pragma: no cover - defensive
+                    logger.warning(
+                        "Could not enable provenance persistence on the injected data "
+                        "manager (%s); this session will not write provenance.jsonl",
+                        exc,
+                    )
+            else:
+                logger.warning(
+                    "Injected data manager has no attach_session_dir(); provenance will "
+                    "not be persisted for session %s",
+                    self.session_id,
+                )
+
+        # This client owns the session identity that notebook exports show; a data
+        # manager already bound to another session shows it as unknown.
+        bind_client_session(self.data_manager, self.session_id)
+        # Set up callbacks (the catalog adds its own below)
+        self.callbacks = []
+        # Optional workspace catalog: one run per session (off unless switched on).
+        self._begin_catalog_run()
+
         self.profile_timings_enabled = getattr(
             self.data_manager, "profile_timings_enabled", False
         )
@@ -185,14 +299,27 @@ class AgentClient(BaseClient):
         self.provider_override = provider_override
         self.model_override = model_override
 
-        # Set up callbacks
-        self.callbacks = []
-
         # Initialize token tracking (always enabled)
+        def _active_provider() -> Optional[str]:
+            # Read per call, so a runtime provider switch is honoured.
+            from lobster.config.llm_factory import LLMFactory
+
+            return self.provider_override or LLMFactory.get_current_provider(
+                self.workspace_path
+            )
+
         self.token_tracker = TokenTrackingCallback(
-            session_id=self.session_id, pricing_config=MODEL_PRICING
+            session_id=self.session_id,
+            pricing_config=MODEL_PRICING,
+            provider_for_pricing=_active_provider,
         )
         self.callbacks.append(self.token_tracker)
+
+        # Catalog records and saved paths a reply names are checked against what
+        # tools reported; a save reports itself through the data manager.
+        self.reply_facts = ReplyFacts(file_root(self.workspace_path))
+        self.token_tracker.reply_facts = self.reply_facts
+        self.data_manager.reply_facts = self.reply_facts
 
         # AQUADIF runtime monitoring (opt-in, fail-open)
         # Constructed with empty tool_metadata_map; graph.py populates it after tool creation.
@@ -201,6 +328,51 @@ class AgentClient(BaseClient):
         self.aquadif_monitor = AquadifMonitor(tool_metadata_map={})
         self.token_tracker.aquadif_monitor = self.aquadif_monitor
 
+        # Routing telemetry records the ordered tool sequence and splits code
+        # execution into pre- vs post-handoff, so the escalation claim can be checked on
+        # real sessions instead of assumed. Observational and fail-open, attached at the
+        # same injection point as the AQUADIF monitor. Opt-in via LOBSTER_ROUTING_TELEMETRY
+        # so it costs nothing unless requested.
+        self.routing_telemetry = None
+        if os.getenv("LOBSTER_ROUTING_TELEMETRY", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }:
+            from lobster.core.governance.routing_telemetry import (
+                RoutingTelemetryRecorder,
+            )
+
+            self.routing_telemetry = RoutingTelemetryRecorder(
+                session_dir=getattr(self.data_manager.provenance, "session_dir", None),
+                data_manager=self.data_manager,
+            )
+            self.token_tracker.routing_telemetry = self.routing_telemetry
+
+        # Unsupported-claim detection checks the supervisor's outward claim
+        # against the artifact manifest, so "successfully calculated..." with nothing
+        # written is recorded rather than passing silently. A DETECTOR, not a gate — it
+        # cannot stop the claim reaching the user; enforcement needs a graph edge the
+        # single-node graph does not have. Needs handoff manifests (on by default via
+        # LOBSTER_HANDOFF_MANIFEST); without them every check is 'undetermined' rather than 'clean'.
+        self.claim_verification = None
+        if os.getenv("LOBSTER_CLAIM_VERIFICATION", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }:
+            from lobster.core.governance.claim_verification import (
+                ClaimVerificationRecorder,
+            )
+
+            self.claim_verification = ClaimVerificationRecorder(
+                session_dir=getattr(self.data_manager.provenance, "session_dir", None),
+            )
+            # Turn on delegation-return capture: manifests live only in handoff returns.
+            self.token_tracker.handoff_returns = []
+
         if enable_langfuse and os.getenv("LANGFUSE_PUBLIC_KEY"):
             # Lazy import to avoid requiring langchain when langfuse is not used
             from langfuse.langchain import CallbackHandler as LangfuseCallback
@@ -208,6 +380,9 @@ class AgentClient(BaseClient):
             self.callbacks.append(LangfuseCallback())
         if custom_callbacks:
             self.callbacks.extend(custom_callbacks)
+            for callback in custom_callbacks:
+                if isinstance(callback, TerminalCallbackHandler):
+                    callback.provider_in_use = _active_provider
 
         self.checkpointer = InMemorySaver()
         self.store = InMemoryStore()
@@ -218,32 +393,116 @@ class AgentClient(BaseClient):
         if self.workspace_path:
             try:
                 agent_config = WorkspaceAgentConfig.load(self.workspace_path)
-            except Exception:
+            except (
+                Exception
+            ):  # nosec B110 # Missing optional workspace preferences use the documented defaults.
                 pass  # No config file or invalid - will use all agents
 
-        self.graph, self.graph_metadata = create_bioinformatics_graph(
+        self._graph_options = dict(
             data_manager=self.data_manager,
             checkpointer=self.checkpointer,
             store=self.store,
-            callback_handler=self.callbacks,  # Pass the list of callbacks
-            manual_model_params=manual_model_params,  # Placeholder for future manual model params
-            provider_override=provider_override,  # Pass provider override to graph
-            model_override=model_override,  # Pass model override to graph
-            workspace_path=self.workspace_path,  # Use resolved workspace path (always set)
-            config=agent_config,  # Phase 5: filter agents based on config.toml
-            aquadif_monitor=self.aquadif_monitor,  # AQUADIF monitoring wiring
+            callback_handler=self.callbacks,
+            manual_model_params=manual_model_params,
+            provider_override=provider_override,
+            model_override=model_override,
+            workspace_path=self.workspace_path,
+            config=agent_config,
+            aquadif_monitor=self.aquadif_monitor,
             interactive=self.interactive,
+            typed_questions=typed_questions,
+        )
+        self.graph, self.graph_metadata = create_bioinformatics_graph(
+            **self._graph_options,
+            **(
+                {"inference_context": inference_context, "model_factory": model_factory}
+                if inference_context is not None
+                else {}
+            ),
         )
 
         # Conversation state
         self.messages: List[BaseMessage] = []
+        # Hash of the last <Session context> block sent in this thread; None
+        # sends the block with the next question.
+        self._session_context_hash: Optional[str] = None
+        # The block each question was sent with, by message id, so the session
+        # file can restore the question as the model received it.
+        self._session_context_by_id: Dict[str, str] = {}
         self.metadata: Dict[str, Any] = {
             "created_at": datetime.now().isoformat(),
             "session_id": self.session_id,
             "workspace": str(self.workspace_path),
         }
 
+    def bind_inference_run(
+        self,
+        *,
+        inference_context: InferenceContext,
+        model_factory: BoundModelFactory,
+        model_selection: InferenceModelSelection | None = None,
+    ) -> None:
+        """Rebuild for a new run after prior work drains, even with equal identity.
+
+        No selection inherits the host-resolved context and clears stale initial
+        overrides. Explicit selection must match that canonical pair before any
+        state mutation or model creation; aliases/policy are resolved by the host.
+        The host supplies fresh authorization/accounting closures. Data, history,
+        callbacks, store and checkpoint objects are retained; active or interrupted
+        graphs cannot be replaced. Construction failure never restores an ambient
+        model or makes a consumed binding reusable.
+        """
+        if not validate_inference_binding(inference_context, model_factory):
+            raise InferenceRefused("context")
+        provider, model_id = resolve_inference_model(inference_context, model_selection)
+        with self._inference_client_lock:
+            self._inference_run_consumed = True
+            options = {
+                **self._graph_options,
+                "provider_override": provider,
+                "model_override": model_id,
+                "manual_model_params": None,
+            }
+            graph, metadata = create_bioinformatics_graph(
+                **options,
+                inference_context=inference_context,
+                model_factory=model_factory,
+            )
+            self.graph, self.graph_metadata = graph, metadata
+            self._inference_context = inference_context
+            self._model_factory = model_factory
+            self.provider_override = provider
+            self.model_override = model_id
+            self._inference_run_consumed = False
+
     def query(
+        self, user_input: str, stream: bool = False, cancel_event=None
+    ) -> Dict[str, Any]:
+        """Process one query; supplied mode requires a fresh binding per new run."""
+        if getattr(self, "_inference_context", None) is None:
+            return self._query(user_input, stream, cancel_event)
+        with self._inference_client_lock:
+            if self._inference_run_consumed:
+                raise InferenceRefused("context")
+            graph = self.graph
+            binding = graph._binding
+            with binding.use():
+                self._inference_run_consumed = True
+                result = self._query(user_input, stream, cancel_event)
+        if not stream:
+            return result
+
+        def consume():
+            # If replacement happened before consumption, this lease refuses.
+            try:
+                with binding.use():
+                    yield from result
+            finally:
+                result.close()
+
+        return consume()
+
+    def _query(
         self, user_input: str, stream: bool = False, cancel_event=None
     ) -> Dict[str, Any]:
         """
@@ -255,17 +514,19 @@ class AgentClient(BaseClient):
             cancel_event: Optional threading.Event — set to cooperatively cancel streaming
 
         Returns:
-            Dictionary with response and metadata
+            With stream=False, a dictionary: success=True with response on
+            completion; success=False with error on failure; or success=False
+            with interrupts on pause (no response or error keys). Each interrupt
+            contains data and interrupt_id; resume with {interrupt_id: answer}.
+            With stream=True, an event generator (see _stream_query). Drain the
+            current batch before resuming; a pause emits no complete event.
         """
         # Capture pre-query state so cancellation can cleanly rollback.
         pre_query_msg_count = len(self.messages)
 
-        # Add user message
-        self.messages.append(HumanMessage(content=user_input))
-
-        # Prepare graph input with full conversation history
-        # This enables session continuity by providing all previous messages
-        graph_input = {"messages": self.messages}
+        # Add user message. The copy sent to the model may carry the session
+        # context; one id makes both the same message in the thread.
+        self.messages.append(HumanMessage(content=user_input, id=str(uuid.uuid4())))
 
         config = {
             "configurable": {"thread_id": self.session_id},
@@ -273,15 +534,105 @@ class AgentClient(BaseClient):
             "recursion_limit": 1000,  # High limit to support complex multi-agent analyses
         }
 
+        # The thread holds the earlier turns, including the model's own answers
+        # and tool results (load_session and reset keep it in step with
+        # self.messages); self.messages keeps id-less copies of those answers,
+        # so resending it would give the model each answer twice. Only an empty
+        # or unreadable thread gets the whole history.
+        thread_count = self._thread_message_count(config)
+        if thread_count is None:
+            # The whole history goes again and its plain questions replace the
+            # ones sent with a block, so this question carries it.
+            self._session_context_hash = None
+            logger.warning(
+                "Could not read the conversation thread; sending the whole history"
+            )
+        turn_messages = [self.messages[-1]] if thread_count else self.messages
+        # The date and the workspace data go into the new question, only when
+        # they changed, so the system prompt and earlier messages stay as sent.
+        # self.messages keeps the question as the user wrote it.
+        context = self._new_session_context()
+        if context:
+            self._session_context_by_id[self.messages[-1].id] = context
+            turn_messages = [
+                *turn_messages[:-1],
+                HumanMessage(
+                    content=f"{context}\n\n{user_input}", id=self.messages[-1].id
+                ),
+            ]
+        graph_input = {"messages": turn_messages}
+
+        # Reset per-turn delegation capture so one turn's manifests cannot be
+        # credited to the next. Without this, a turn that wrote nothing would inherit
+        # the previous turn's artifacts and its fabricated claim would look supported.
+        if self.claim_verification is not None and (
+            self.token_tracker.handoff_returns is not None
+        ):
+            self.token_tracker.handoff_returns.clear()
+        self.reply_facts.start_turn(user_input)
+
         if stream:
             return self._stream_query(
                 graph_input,
                 config,
                 cancel_event=cancel_event,
                 pre_query_msg_count=pre_query_msg_count,
+                pre_query_thread_count=thread_count,
             )
-        else:
-            return self._run_query(graph_input, config)
+
+        result = self._run_query(graph_input, config)
+        self._verify_response_claims(user_input, result)
+        self._flush_routing_telemetry()
+        return result
+
+    def _flush_routing_telemetry(self) -> None:
+        """Persist routing events after each turn.
+
+        Fail-open, matching every other observability hook here: a telemetry write must never
+        affect the response the user receives.
+        """
+        if self.routing_telemetry is None:
+            return
+        try:
+            self.routing_telemetry.flush()
+        except Exception as exc:  # noqa: BLE001 - telemetry never breaks a query
+            logger.debug(f"Routing telemetry flush failed: {exc}")
+
+    def _verify_response_claims(self, user_input: str, result: Dict[str, Any]) -> None:
+        """Check this turn's response against the artifacts actually written.
+
+        Observational and fail-open: a verification error must never affect the response
+        the user receives, so the result dict is annotated at most, never altered.
+        """
+        if self.claim_verification is None:
+            return
+        if (
+            result.get("success") is not True
+            or result.get("interrupts")
+            or result.get("error")
+            or result.get("cancelled")
+        ):
+            return
+        response = result.get("response")
+        if not isinstance(response, str) or not response.strip():
+            return
+        try:
+            check = self.claim_verification.record(
+                user_request=user_input,
+                response_text=response,
+                handoff_returns=list(self.token_tracker.handoff_returns or []),
+                tool_sequence=[
+                    event.tool_name
+                    for event in getattr(self.routing_telemetry, "events", [])
+                ],
+            )
+            self.claim_verification.flush()
+            if check is not None:
+                # Surfaced for callers that want it (benchmarks, cloud UI). Advisory
+                # only — nothing downstream branches on it.
+                result["claim_check"] = check.verdict
+        except Exception as exc:  # noqa: BLE001 - detection never breaks a query
+            logger.debug(f"Claim verification skipped: {exc}")
 
     @property
     def publication_queue(self):
@@ -412,6 +763,7 @@ class AgentClient(BaseClient):
             return response_data
 
         except Exception as e:
+            reraise_inference_refusal(e)
             # Enhanced error information for better debugging
             return {
                 "success": False,
@@ -428,6 +780,7 @@ class AgentClient(BaseClient):
         config: Dict,
         cancel_event=None,
         pre_query_msg_count: int | None = None,
+        pre_query_thread_count: int | None = None,
     ) -> Generator[Dict[str, Any], None, None]:
         """
         Stream query execution with token-by-token text streaming.
@@ -441,16 +794,24 @@ class AgentClient(BaseClient):
         - {"type": "content_delta", "delta": "...", "source": "supervisor"} - Supervisor text (user-visible)
         - {"type": "agent_content", "delta": "...", "source": "<agent>"} - Specialist text (activity lane, not shown by default)
         - {"type": "agent_change", "agent": "...", "status": "working|complete"} - Agent transitions
+        - {"type": "interrupt", "data": ..., "interrupt_id": "..."} - Paused for user input
         - {"type": "complete", ...} - Final completion event
         - {"type": "error", ...} - Error events
+
+        Interrupt events have no response or error keys. Drain the current batch
+        to collect pending interrupts before resuming with {interrupt_id: answer}.
+        A pause ends the batch without a complete event.
         """
         try:
             start_time = datetime.now()
             last_agent = None
             accumulated_text = ""
+            last_text_message_id = None
             seen_message_ids: set = set()
             seen_content_hashes: set = set()
             seen_compaction_signatures: set[tuple[str, Any, Any, Any]] = set()
+            # True while the supervisor's latest model call ended at the length limit.
+            reply_cut_off = False
             was_cancelled = False
             pending_interrupts = {}
 
@@ -551,6 +912,11 @@ class AgentClient(BaseClient):
                     else:
                         source = node_name or "specialist"
 
+                    # A final reply cut off at the output limit gets a note below.
+                    stop_metadata = getattr(message_chunk, "response_metadata", None)
+                    if source == "supervisor" and stop_reason_of(stop_metadata):
+                        reply_cut_off = stopped_at_length(stop_metadata)
+
                     # Emit agent change events for specialist agents
                     if source != "supervisor" and source != last_agent:
                         yield {
@@ -580,6 +946,17 @@ class AgentClient(BaseClient):
                     # Specialist → agent_content (future UI lanes)
                     for frag in text_fragments:
                         if source == "supervisor":
+                            # A new supervisor message (e.g. after a tool
+                            # call) starts a new paragraph; fragments of the
+                            # same message are joined as-is.
+                            if (
+                                accumulated_text
+                                and message_id
+                                and last_text_message_id
+                                and message_id != last_text_message_id
+                            ):
+                                frag = "\n\n" + frag
+                            last_text_message_id = message_id
                             accumulated_text += frag
                             yield {
                                 "type": "content_delta",
@@ -672,7 +1049,9 @@ class AgentClient(BaseClient):
             # On cancellation: rollback to pre-query state for a clean next turn.
             if was_cancelled:
                 if pre_query_msg_count is not None:
-                    self._rollback_cancelled_query(config, pre_query_msg_count)
+                    self._rollback_cancelled_query(
+                        config, pre_query_msg_count, pre_query_thread_count
+                    )
                 return
 
             if pending_interrupts:
@@ -710,6 +1089,26 @@ class AgentClient(BaseClient):
                     "timestamp": datetime.now().isoformat(),
                 }
 
+            if reply_cut_off:
+                note = truncation_note()
+                accumulated_text += note
+                yield {
+                    "type": "content_delta",
+                    "delta": note,
+                    "source": "supervisor",
+                    "timestamp": datetime.now().isoformat(),
+                }
+
+            correction = self.reply_facts.correction(accumulated_text)
+            if correction:
+                accumulated_text += correction
+                yield {
+                    "type": "content_delta",
+                    "delta": correction,
+                    "source": "supervisor",
+                    "timestamp": datetime.now().isoformat(),
+                }
+
             # Persist assistant response for multi-turn context (parity with _run_query).
             # Without this, streaming chat mode loses conversation history.
             if accumulated_text:
@@ -728,6 +1127,7 @@ class AgentClient(BaseClient):
             }
 
         except Exception as e:
+            reraise_inference_refusal(e)
             is_rate_limit = (
                 "RateLimitError" in type(e).__name__ or "rate limit" in str(e).lower()
             )
@@ -746,9 +1146,17 @@ class AgentClient(BaseClient):
         """Resume graph execution after an HITL interrupt.
 
         Args:
-            response: The user's response data (dict or primitive).
+            response: Answers keyed by interrupt ID: {interrupt_id: answer}.
+                A primitive response is also accepted.
             stream: Whether to stream the resumed execution.
             cancel_event: Optional threading.Event for cooperative cancellation.
+
+        Yields:
+            With stream=True, events as in _stream_query. Drain the current batch
+            before resuming again; a pause emits no complete event.
+            With stream=False, exactly one result dictionary as in query(),
+            which may complete, fail, or pause again with interrupts and no
+            response or error keys.
         """
         from langgraph.types import Command
 
@@ -764,36 +1172,71 @@ class AgentClient(BaseClient):
                 config,
                 cancel_event=cancel_event,
                 pre_query_msg_count=len(self.messages),
+                pre_query_thread_count=self._thread_message_count(config),
             )
         else:
             yield self._run_query(stream_input, config)
 
-    def _rollback_cancelled_query(self, config: Dict, pre_query_msg_count: int) -> None:
+    def _new_session_context(self) -> Optional[str]:
+        """The <Session context> block when it differs from the last one sent."""
+        from lobster.agents.supervisor import build_session_context
+
+        try:
+            block = build_session_context(self.data_manager)
+        except Exception:
+            logger.debug("Could not build the session context", exc_info=True)
+            return None
+        digest = _context_digest(block)
+        if digest == self._session_context_hash:
+            return None
+        self._session_context_hash = digest
+        return block
+
+    def _thread_message_count(self, config: Dict) -> Optional[int]:
+        """How many messages the graph thread holds; None when it cannot be read."""
+        try:
+            return len(self.graph.get_state(config).values.get("messages") or [])
+        except Exception:
+            logger.debug("Could not read the thread state", exc_info=True)
+            return None
+
+    def _replace_thread_messages(self, messages: List[BaseMessage]) -> None:
+        """Make the graph thread of this session hold exactly *messages*."""
+        self.graph.update_state(
+            {"configurable": {"thread_id": self.session_id}},
+            {"messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *messages]},
+        )
+
+    def _rollback_cancelled_query(
+        self,
+        config: Dict,
+        pre_query_msg_count: int,
+        pre_query_thread_count: int | None = None,
+    ) -> None:
         """Roll back to pre-query state after user cancellation.
 
         Args:
             config: LangGraph config with thread_id.
             pre_query_msg_count: len(self.messages) BEFORE the query's
                 HumanMessage was appended (captured at query() entry).
+            pre_query_thread_count: messages in the graph thread before the
+                query; the thread also holds tool calls and results, so it is
+                cut at its own count. None leaves the thread as it is.
         """
         try:
-            # 1. Roll back in-memory messages to pre-query state.
+            # 1. Roll back in-memory messages to pre-query state. The rolled-back
+            # question may have carried the session context, so send it again.
             self.messages = self.messages[:pre_query_msg_count]
+            self._session_context_hash = None
 
-            # 2. Roll back graph state: remove all messages added during this query.
-            state = self.graph.get_state(config)
-            if state and state.values.get("messages"):
-                graph_msgs = state.values["messages"]
-                if len(graph_msgs) > pre_query_msg_count:
-                    from langchain_core.messages import RemoveMessage
-
-                    removals = [
-                        RemoveMessage(id=m.id)
-                        for m in graph_msgs[pre_query_msg_count:]
-                        if hasattr(m, "id") and m.id
-                    ]
-                    if removals:
-                        self.graph.update_state(config, {"messages": removals})
+            # 2. Roll back graph state. The cancelled turn's writes can still be
+            # pending rather than checkpointed, and removing one of those by id
+            # fails, so put the earlier messages back whole.
+            if pre_query_thread_count is not None:
+                state = self.graph.get_state(config)
+                graph_msgs = state.values.get("messages") or []
+                if len(graph_msgs) > pre_query_thread_count:
+                    self._replace_thread_messages(graph_msgs[:pre_query_thread_count])
 
             self._save_session_json()
         except Exception:
@@ -841,7 +1284,14 @@ class AgentClient(BaseClient):
                 ):
                     content = self._extract_content_from_message(msg)
                     if content:
-                        return content
+                        if stopped_at_length(getattr(msg, "response_metadata", None)):
+                            content = _with_truncation_note(content)
+                        text = (
+                            content.get("text", "")
+                            if isinstance(content, dict)
+                            else content
+                        )
+                        return _with_note(content, self.reply_facts.correction(text))
 
         return "No response generated."
 
@@ -1045,6 +1495,7 @@ class AgentClient(BaseClient):
 
             if result_parts:
                 return "\n\n".join(result_parts).strip()
+            return ""  # Reasoning/tool/media blocks are not a public text answer.
 
         # Ultimate fallback
         return str(content).strip() if content else ""
@@ -2534,8 +2985,21 @@ class AgentClient(BaseClient):
 
             # Auto-save loaded modalities to workspace (consistent with GEO dataset behavior)
             try:
-                self.data_manager.auto_save_state()
-                logger.info(f"Auto-saved {len(results)} loaded modalities to workspace")
+                saved_items = self.data_manager.auto_save_state()
+                from lobster.core.runtime.data_manager import AUTOSAVE_NOT_SAVED_PREFIX
+
+                not_saved = [
+                    item
+                    for item in (saved_items if isinstance(saved_items, list) else [])
+                    if isinstance(item, str)
+                    and item.startswith(AUTOSAVE_NOT_SAVED_PREFIX)
+                ]
+                if not_saved:  # some modalities were not saved: never "Auto-saved"
+                    logger.warning("Auto-save incomplete: %s", not_saved[0])
+                else:
+                    logger.info(
+                        f"Auto-saved {len(results)} loaded modalities to workspace"
+                    )
             except Exception as e:
                 logger.warning(f"Failed to auto-save modalities: {e}")
 
@@ -2607,9 +3071,12 @@ class AgentClient(BaseClient):
         return f"File not found in workspace: {filename}"
 
     def write_file(self, filename: str, content: str) -> bool:
-        """Write a file to the workspace."""
+        """Write a file to the workspace (never into the managed figure folder)."""
         try:
+            from lobster.core.figures.paths import assert_not_managed
+
             file_path = self.workspace_path / filename
+            assert_not_managed(self.workspace_path, file_path)  # raises -> False
             file_path.write_text(content)
             return True
         except Exception:
@@ -2627,12 +3094,14 @@ class AgentClient(BaseClient):
             else:
                 role = "system"
 
-            history.append(
-                {
-                    "role": role,
-                    "content": msg.content if hasattr(msg, "content") else str(msg),
-                }
-            )
+            entry = {
+                "role": role,
+                "content": msg.content if hasattr(msg, "content") else str(msg),
+            }
+            context = self._session_context_by_id.get(getattr(msg, "id", None))
+            if role == "user" and context:
+                entry["session_context"] = context
+            history.append(entry)
         return history
 
     def _check_redis_health(self) -> Dict[str, Any]:
@@ -2754,6 +3223,29 @@ class AgentClient(BaseClient):
         """
         return self.token_tracker.get_usage_summary()
 
+    def switch_model(self, model_name: str) -> None:
+        """Rebuild the agent graph so the next turn uses ``model_name``.
+
+        The conversation, data, store and checkpointer stay. If the graph cannot
+        be built, the running graph and model stay and the error is raised.
+        """
+        if getattr(self, "_inference_context", None) is not None:
+            raise InferenceRefused("context")
+        self._rebuild_graph(
+            provider_override=self.provider_override, model_override=model_name
+        )
+        self.model_override = model_name
+
+    def _rebuild_graph(self, **changes: Any) -> None:
+        """Build the graph from this client's options with ``changes``.
+
+        Data, store, checkpointer, callbacks and the AQUADIF monitor carry over.
+        Nothing changes unless the new graph is built.
+        """
+        options = {**self._graph_options, **changes}
+        self.graph, self.graph_metadata = create_bioinformatics_graph(**options)
+        self._graph_options = options
+
     def switch_provider(self, provider_name: str) -> Dict[str, Any]:
         """
         Switch LLM provider at runtime and recreate the agent graph.
@@ -2764,6 +3256,8 @@ class AgentClient(BaseClient):
         Returns:
             Dictionary with success status and message
         """
+        if getattr(self, "_inference_context", None) is not None:
+            raise InferenceRefused("context")
         from lobster.config.constants import VALID_PROVIDERS
         from lobster.config.llm_factory import LLMFactory
 
@@ -2795,21 +3289,21 @@ class AgentClient(BaseClient):
             if self.workspace_path:
                 try:
                     agent_config = WorkspaceAgentConfig.load(self.workspace_path)
-                except Exception:
+                except (
+                    Exception
+                ):  # nosec B110 # Missing optional workspace preferences use the documented defaults.
                     pass
 
-            # Recreate graph with new provider
+            # Recreate graph with new provider. The previous model and manual
+            # parameters belong to the previous provider.
             try:
-                self.graph, self.graph_metadata = create_bioinformatics_graph(
-                    data_manager=self.data_manager,
-                    checkpointer=self.checkpointer,
-                    store=self.store,
-                    callback_handler=self.callbacks,
+                self._rebuild_graph(
                     provider_override=provider_name,
-                    workspace_path=self.workspace_path,  # Use resolved workspace path (always set)
+                    model_override=None,
+                    manual_model_params=None,
                     config=agent_config,
-                    interactive=self.interactive,
                 )
+                self.model_override = None
 
                 logger.info(f"Successfully switched to provider: {provider_name}")
                 return {
@@ -2818,18 +3312,8 @@ class AgentClient(BaseClient):
                     "message": f"Switched to {provider_name} provider",
                 }
             except Exception as e:
-                # Rollback on failure
+                # The running graph was never replaced; only the override goes back.
                 self.provider_override = old_provider
-                self.graph, self.graph_metadata = create_bioinformatics_graph(
-                    data_manager=self.data_manager,
-                    checkpointer=self.checkpointer,
-                    store=self.store,
-                    callback_handler=self.callbacks,
-                    provider_override=old_provider,
-                    workspace_path=self.workspace_path,  # Use resolved workspace path (always set)
-                    config=agent_config,
-                    interactive=self.interactive,
-                )
                 return {
                     "success": False,
                     "error": f"Failed to switch provider: {str(e)}",
@@ -2843,9 +3327,43 @@ class AgentClient(BaseClient):
                 "error": f"Unexpected error: {str(e)}",
             }
 
+    def _begin_catalog_run(self) -> None:
+        """Attach the workspace catalog and start this session's run; never raises."""
+        try:
+            from lobster.core.catalog.factory import begin_session_run
+
+            catalog = begin_session_run(
+                self.data_manager,
+                self.workspace_path,
+                self.session_id,
+                self.workspace_path / ".lobster" / "sessions" / self.session_id,
+            )
+        except Exception:
+            logger.debug("Catalog: session run not started", exc_info=True)
+            return
+        try:
+            from lobster.core.catalog.null import NullCatalog
+
+            if not isinstance(catalog, NullCatalog):
+                # Each tool call that saves or loads a recorded file: a child run.
+                from lobster.core.catalog.steps import CatalogStepCallback
+
+                if not any(isinstance(c, CatalogStepCallback) for c in self.callbacks):
+                    self.callbacks.append(
+                        CatalogStepCallback(lambda: self.data_manager.catalog)
+                    )
+        except Exception:
+            logger.debug("Catalog: tool calls will not be recorded", exc_info=True)
+
     def reset(self):
-        """Reset the conversation state."""
+        """Reset the conversation state; the model no longer sees earlier turns."""
         self.messages = []
+        self._session_context_hash = None
+        self._session_context_by_id = {}
+        try:
+            self._replace_thread_messages([])
+        except Exception as exc:
+            logger.warning(f"Could not clear the conversation thread: {exc}")
         self.metadata["reset_at"] = datetime.now().isoformat()
 
     def load_publication_list(
@@ -3038,9 +3556,10 @@ class AgentClient(BaseClient):
         Restores the conversation messages to enable multi-turn conversations
         across separate process invocations (e.g., for `lobster query` continuity).
 
-        Note: This only restores conversation messages, not LangGraph checkpointer
-        state. The LLM will have full conversational context but won't have
-        automatic access to prior tool execution state.
+        Note: A file saved with LOBSTER_SESSION_TOOL_HISTORY=1 holds the graph
+        thread (tool calls and results included), and the thread is restored
+        from it. Otherwise only the conversation (questions
+        and final answers) is restored, without the earlier tool calls and results.
 
         Args:
             session_path: Path to session JSON file
@@ -3075,6 +3594,11 @@ class AgentClient(BaseClient):
             raise ValueError("Invalid session file format: conversation must be a list")
 
         self.messages = []
+        self._session_context_by_id = {}
+        # What the model received: a question sent with a <Session context>
+        # block goes back into the thread with it.
+        sent_messages: List[BaseMessage] = []
+        last_context = None
         for msg in conversation:
             if not isinstance(msg, dict):
                 continue
@@ -3082,10 +3606,22 @@ class AgentClient(BaseClient):
             role = msg.get("role", "")
             content = msg.get("content", "")
 
+            # The thread gets the same ids, so sending these again merges them.
             if role == "user":
-                self.messages.append(HumanMessage(content=content))
+                message = HumanMessage(content=content, id=str(uuid.uuid4()))
+                self.messages.append(message)
+                context = msg.get("session_context")
+                if isinstance(context, str) and context and isinstance(content, str):
+                    self._session_context_by_id[message.id] = context
+                    last_context = context
+                    message = HumanMessage(
+                        content=f"{context}\n\n{content}", id=message.id
+                    )
+                sent_messages.append(message)
             elif role == "assistant":
-                self.messages.append(AIMessage(content=content))
+                message = AIMessage(content=content, id=str(uuid.uuid4()))
+                self.messages.append(message)
+                sent_messages.append(message)
             # Skip system messages or unknown roles
 
         # Update session_id to match loaded session for continuity
@@ -3093,6 +3629,40 @@ class AgentClient(BaseClient):
         loaded_session_id = session_data.get("session_id")
         if loaded_session_id:
             self.session_id = loaded_session_id
+            # Restoring is the one sanctioned identity change for exports.
+            bind_client_session(self.data_manager, self.session_id, replace=True)
+            self._begin_catalog_run()
+
+        self.reply_facts.restore(session_data.get("reply_facts"))
+
+        # The model reads the conversation from the thread, and a command logged
+        # there before the next question would otherwise hide this history. A
+        # file saved with the tool history gives the thread exactly what the
+        # model received, so the next request extends the earlier one.
+        thread_messages = sent_messages
+        self._session_context_hash = (
+            _context_digest(last_context) if last_context else None
+        )
+        if "messages" in session_data:
+            try:
+                restored = messages_from_dict(session_data["messages"])
+                tokens = _tool_history_tokens(restored)
+                if tokens > SESSION_TOOL_HISTORY_MAX_TOKENS:
+                    raise ValueError(
+                        f"{tokens} estimated tokens, over the "
+                        f"{SESSION_TOOL_HISTORY_MAX_TOKENS} cap"
+                    )
+                thread_messages = restored
+                self._session_context_hash = session_data.get("session_context_hash")
+            except Exception as exc:
+                logger.warning(
+                    f"Could not read the saved tool history, using the conversation: {exc}"
+                )
+        try:
+            self._replace_thread_messages(thread_messages)
+        except Exception as exc:
+            self._session_context_hash = None  # the thread holds no block
+            logger.warning(f"Could not restore the conversation thread: {exc}")
 
         # Update metadata with load info
         loaded_metadata = session_data.get("metadata", {})
@@ -3166,10 +3736,42 @@ class AgentClient(BaseClient):
                     ),
                 },
                 "schema_version": "1.1",
+                # What tools reported, so a later process can check a reply
+                # that restates it (lobster.core.governance.reply_facts).
+                "reply_facts": self.reply_facts.to_dict(),
             }
+            # Opt-in: tool calls and results can hold data values, and the
+            # conversation alone has none.
+            if os.environ.get("LOBSTER_SESSION_TOOL_HISTORY") == "1":
+                try:
+                    thread = self.graph.get_state(
+                        {"configurable": {"thread_id": self.session_id}}
+                    )
+                    thread_messages = thread.values.get("messages") or []
+                    tokens = _tool_history_tokens(thread_messages)
+                    if tokens > SESSION_TOOL_HISTORY_MAX_TOKENS:
+                        raise ValueError(
+                            f"{tokens} estimated tokens, over the "
+                            f"{SESSION_TOOL_HISTORY_MAX_TOKENS} cap"
+                        )
+                    messages = messages_to_dict(thread_messages)
+                    # No str() fallback here: a value JSON cannot hold (bytes of
+                    # a redacted reasoning block) would come back as other text
+                    # and change what the provider is sent.
+                    json.dumps(messages)
+                    session_data["messages"] = messages
+                    session_data["session_context_hash"] = self._session_context_hash
+                except Exception as exc:
+                    # The conversation is still saved; the next turn falls back to it.
+                    logger.warning(f"Could not save the tool history: {exc}")
 
+            # Serialized before the file is opened, so a failure leaves the
+            # earlier file whole.
+            text = json.dumps(session_data, indent=2, default=str)
             with open(session_path, "w") as f:
-                json.dump(session_data, f, indent=2, default=str)
+                f.write(text)
+            if "messages" in session_data:
+                os.chmod(session_path, 0o600)  # tool results can hold data values
 
             logger.debug(f"Session saved to {session_path}")
             return session_path

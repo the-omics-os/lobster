@@ -1,5 +1,5 @@
 <div align="center">
-  <img alt="Lobster AI Banner" src="https://raw.githubusercontent.com/the-omics-os/lobster/main/docs/assets/banner.png" width="700">
+  <img alt="Lobster AI: the self-evolving agentic framework for bioinformatics" src="https://raw.githubusercontent.com/the-omics-os/lobster/main/docs/assets/banner.png" width="700">
 </div>
 
 <br/>
@@ -8,7 +8,7 @@
   <table border="0" cellspacing="6" cellpadding="0" style="border: none; background: transparent;">
     <tr>
       <td style="border: none; background: transparent;"><a href="https://docs.omics-os.com"><img src="https://img.shields.io/badge/docs-omics--os.com-black?style=for-the-badge&logo=readthedocs" alt="Docs"></a></td>
-      <td style="border: none; background: transparent;"><a href="https://app.omics-os.com"><img src="https://img.shields.io/badge/cloud-Omics--OS-blue?style=for-the-badge&logo=googlecloud" alt="Cloud"></a></td>
+      <td style="border: none; background: transparent;"><a href="https://app.omics-os.com"><img src="https://img.shields.io/badge/cloud-Omics--OS-black?style=for-the-badge&logo=googlecloud" alt="Cloud"></a></td>
       <td style="border: none; background: transparent;"><a href="https://pypi.org/project/lobster-ai/"><img src="https://img.shields.io/badge/PyPI-lobster--ai-black?style=for-the-badge&logo=pypi" alt="PyPI"></a></td>
     </tr>
   </table>
@@ -16,296 +16,147 @@
 
 <br/>
 
-<div align="center">
-  <table border="0" cellspacing="0" cellpadding="8" style="border: none; background: transparent;">
-    <tr>
-      <td style="border: none; background: transparent;"><img src="https://raw.githubusercontent.com/the-omics-os/lobster/main/docs/assets/testimonial-1.svg" width="260" alt="Testimonial 1"></td>
-      <td style="border: none; background: transparent;"><img src="https://raw.githubusercontent.com/the-omics-os/lobster/main/docs/assets/testimonial-2.svg" width="260" alt="Testimonial 2"></td>
-      <td style="border: none; background: transparent;"><img src="https://raw.githubusercontent.com/the-omics-os/lobster/main/docs/assets/testimonial-3.svg" width="260" alt="Testimonial 3"></td>
-    </tr>
-  </table>
-</div>
+**Lobster AI** is an open-source multi-agent system for bioinformatics. Describe an analysis in plain language: specialist agents for each omics domain find and load the data, run the analysis with scientific libraries such as Scanpy and PyDESeq2, and record the analysis steps, which you can export as a Jupyter notebook. It runs on your machine, in its own terminal chat or from your coding agent over MCP.
 
-<br/>
-
----
+简体中文：[README.zh.md](https://github.com/the-omics-os/lobster/blob/main/README.zh.md) · 命令行加上 `--lang zh`，或设置 `LOBSTER_LANG=zh`。
 
 # Quickstart
 
-**1. Install Lobster AI (macOS/Linux):**
+**1. Install** (macOS and Linux):
 ```bash
-curl -fsSL https://install.lobsterbio.com | bash
+curl -fsSL https://install.lobsterbio.com -o install.sh && bash install.sh
 ```
-*(Windows users: `irm https://install.lobsterbio.com/windows | iex`)*
+The installer asks a few questions, so download it first: a piped `curl | bash` cannot read the answers.
 
-**2. Configure your LLM (Anthropic, Gemini, local Ollama, etc.):**
-```bash
-lobster init
-```
-
-<details>
-<summary><b>Watch: installation & init walkthrough</b></summary>
-<br/>
-<div align="center">
-  <img alt="Installation and Init" src="https://raw.githubusercontent.com/the-omics-os/lobster/main/docs/assets/recordings/installation_and_init.gif" width="720">
-</div>
-</details>
-
-**3. Start an interactive session:**
-```bash
-lobster chat
-```
-Then describe your analysis in plain language:
-```text
-> Search PubMed for single-cell CRISPR screens in T cells from 2023–2024,
-  download the most cited dataset, run QC, integrate batches with Harmony,
-  cluster the cells, annotate cell types, and export a reproducible notebook.
-```
-
-<details>
-<summary><b>Watch: analysis session walkthrough</b></summary>
-<br/>
-<div align="center">
-  <img alt="Lobster AI Usage" src="https://raw.githubusercontent.com/the-omics-os/lobster/main/docs/assets/recordings/usage.gif" width="720">
-</div>
-</details>
-
-<br/>
-
-# CLI Reference
-
-**Core commands:**
-```bash
-lobster chat                        # Interactive session (default)
-lobster query "your request"        # Single-turn, non-interactive
-lobster init                        # Configure LLM provider and API keys
-lobster --help                      # Full command reference
-```
-
-**Session continuity:**
-```bash
-lobster query --session-id my_project "Search PubMed for CRISPR"
-lobster query --session-id latest "Download the first result"  # resume last session
-```
-
-**In-session slash commands** (inside `lobster chat`):
-```text
-> /pipeline export                  # Export analysis as a reproducible Jupyter notebook
-> /pipeline run analysis.ipynb      # Re-run an exported notebook
-> /data                             # List loaded datasets and modalities
-> /files                            # Browse workspace files
-> /status                           # Session info, token usage, active agents
-> /help                             # All slash commands
-```
-
-**Developer commands:**
-```bash
-lobster scaffold agent --name my_expert --display-name "My Expert" \
-  --description "Description" --tier free   # Generate a new agent package
-lobster validate-plugin ./my-package/        # Validate package structure (7 checks)
-```
-
-<br/>
-
-# 🤖 For AI Coding Agents
-
-Install skills that give Claude Code, Cursor, or Gemini CLI deep knowledge of the Lobster architecture:
-```bash
-curl -fsSL https://skills.lobsterbio.com | bash
-```
-This installs `lobster-use` (analysis workflows) and `lobster-dev` (agent development). With these loaded, your coding agent understands the full 10-package structure, tool patterns, entry point registration, and AQUADIF contract — without needing to read source code manually.
-
-**Scaffold a new agent package from the command line:**
-```bash
-lobster scaffold agent \
-  --name epigenomics_expert \
-  --display-name "Epigenomics Expert" \
-  --description "ATAC-seq, ChIP-seq, and DNA methylation analysis" \
-  --tier free
-```
-Generates a complete, contract-compliant package: `pyproject.toml`, entry point wiring, tool stubs with AQUADIF metadata, and contract tests. Then point your coding agent at the generated scaffolding and ask it to implement the domain logic.
-
-<br/>
-
-# Use Cases
-
-End-to-end walkthroughs across omics domains:
-
-<table width="100%" style="border: none; background: transparent;">
-  <thead>
-    <tr>
-      <th align="left">Domain</th>
-      <th align="left">Case Study</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr><td>Single-Cell Transcriptomics</td><td><a href="https://docs.omics-os.com/docs/case-studies/transcriptomics/">Cell clustering, annotation &amp; trajectory inference</a></td></tr>
-    <tr><td>CML Drug Resistance</td><td><a href="https://docs.omics-os.com/docs/case-studies/cml-resistance/">Resistance mechanism discovery from scRNA-seq</a></td></tr>
-    <tr><td>Drug Discovery</td><td><a href="https://docs.omics-os.com/docs/case-studies/drug-discovery/">Target identification &amp; compound prioritization</a></td></tr>
-    <tr><td>Clinical Genomics</td><td><a href="https://docs.omics-os.com/docs/case-studies/genomics/">Variant annotation &amp; GWAS analysis</a></td></tr>
-    <tr><td>Mass Spec Proteomics</td><td><a href="https://docs.omics-os.com/docs/case-studies/proteomics/">Biomarker panel selection from DIA-NN data</a></td></tr>
-    <tr><td>Literature Mining</td><td><a href="https://docs.omics-os.com/docs/case-studies/research/">Automated dataset discovery from PubMed</a></td></tr>
-    <tr><td>Multi-Omics ML</td><td><a href="https://docs.omics-os.com/docs/case-studies/machine-learning/">Feature selection &amp; survival analysis</a></td></tr>
-  </tbody>
-</table>
-
-<br/>
-
-# 🧠 Architecture
-
-Lobster AI is a multi-agent system: **22 specialist agents across 10 installable packages**, orchestrated by a LangGraph supervisor. Each agent owns a specific omics domain and calls validated scientific libraries directly — no code generation, no hallucinated results.
-
-* **Local execution:** All analysis runs on your machine. Patient data never leaves your hardware.
-* **Scientific libraries:** Agents call Scanpy, PyDESeq2, Harmony, and others via tool functions — not by generating scripts.
-* **W3C-PROV provenance:** Every analysis step is tracked and exportable as a reproducible Jupyter notebook.
-
-<div align="center">
-  <img alt="Ecosystem Topology" src="https://raw.githubusercontent.com/the-omics-os/lobster/main/docs/assets/architecture-topology.svg" width="88%">
-  <br/><br/>
-  <img alt="Core Architecture" src="https://raw.githubusercontent.com/the-omics-os/lobster/main/docs/assets/architecture-core.svg" width="88%">
-</div>
-
-<br/>
-
-# 🛠️ Build Your Own Agent
-
-New agents are standalone packages that plug into Lobster via Python entry points. The `lobster-dev` skill loads the full architecture reference into your coding agent (Claude Code, Gemini CLI, Cursor) — package layout, tool patterns, AQUADIF contract, and test fixtures. Use `lobster scaffold` to generate the package skeleton, then let your coding agent implement the domain logic.
-
-<div align="center">
-  <table border="0" cellspacing="0" cellpadding="12">
-    <tr>
-      <td valign="top" align="center">
-        <b>1. The Request</b><br/><br/>
-        <img alt="Claude Terminal" src="https://raw.githubusercontent.com/the-omics-os/lobster/main/docs/assets/terminal-preview.svg" width="380">
-      </td>
-      <td valign="top" align="center">
-        <b>2. The Result</b><br/><br/>
-        <img alt="Hackability Preview" src="https://raw.githubusercontent.com/the-omics-os/lobster/main/docs/assets/hackability-preview.svg" width="380">
-      </td>
-    </tr>
-  </table>
-</div>
-
-<br/>
-
-# FAQ
-
-<details>
-<summary><b>What omics domains are supported?</b></summary>
-
-| Domain | Input Formats | Key Capabilities |
-|--------|--------------|-----------------|
-| **Single-Cell RNA-seq** | AnnData, 10x, h5ad | QC, doublet detection (Scrublet), batch integration (Harmony/scVI), clustering, cell type annotation, trajectory inference (DPT/PAGA) |
-| **Bulk RNA-seq** | Salmon, kallisto, featureCounts | Sample QC, normalization (DESeq2/VST/CPM), differential expression (PyDESeq2), GSEA, publication-ready export |
-| **Genomics** | VCF, PLINK | GWAS, LD pruning, kinship estimation, association testing, result clumping |
-| **Clinical Genomics** | VCF, ClinVar, gnomAD | Variant annotation (VEP), pathogenicity scoring, clinical variant prioritization |
-| **Mass Spec Proteomics** | MaxQuant, DIA-NN, Spectronaut | PTM analysis (phospho/acetyl/ubiquitin), peptide-to-protein rollup, batch correction |
-| **Affinity Proteomics** | Olink NPX, SomaScan ADAT, Luminex MFI | LOD quality filtering, bridge normalization, cross-platform concordance |
-| **Proteomics Downstream** | Any loaded proteomics modality | GO/Reactome/KEGG enrichment, kinase enrichment (KSEA), STRING PPI, biomarker panel selection (LASSO/Boruta) |
-| **Metabolomics** | LC-MS, GC-MS, NMR | QC (RSD/TIC), imputation, normalization (PQN/TIC/IS), PCA, PLS-DA, OPLS-DA, m/z annotation (HMDB/KEGG), lipid class analysis |
-| **Machine Learning** | Any modality | Feature selection (stability/LASSO/variance), survival analysis (Cox/KM), cross-validation, SHAP, multi-omics integration (MOFA) |
-| **Research & Data Access** | — | PubMed/GEO/PRIDE/MetaboLights search, dataset download orchestration, metadata harmonization |
-</details>
-
-<details>
-<summary><b>Which LLMs can I use?</b></summary>
-
-Configure via `lobster init` or environment variables. All providers use the same agent interface.
-
-| Provider | Type | Setup | Notes |
-|----------|------|-------|-------|
-| **Anthropic** | Cloud | API key | Claude models — recommended default |
-| **Ollama** | Local | `ollama pull <model>` | Fully offline, no data leaves the machine |
-| **OpenAI** | Cloud | API key | GPT and o-series models |
-| **OpenRouter** | Cloud | API key | Access 200+ models via a single endpoint |
-| **Nebius AI Studio** | Cloud | API key | Open-weight models (Qwen, DeepSeek, GLM, Kimi) |
-| **Google Gemini** | Cloud | Google API key | Long context window |
-| **AWS Bedrock** | Cloud | AWS credentials | Enterprise compliance, IAM-based auth |
-| **Azure AI** | Cloud | Endpoint + credential | Azure-hosted deployments |
-</details>
-
-<details>
-<summary><b>Pipeline export and slash commands</b></summary>
-
-```text
-lobster chat
-> /pipeline export         # Export reproducible Jupyter notebook
-> /pipeline list           # List exported pipelines
-> /pipeline run analysis.ipynb geo_gse109564
-> /data                    # Show loaded datasets
-> /status                  # Session info
-> /help                    # All commands
-```
-</details>
-
-<details>
-<summary><b>Advanced installation (Windows, pip)</b></summary>
-
-**Windows** (PowerShell):
+**Windows:** open PowerShell or Command Prompt, paste this line and press Enter. When it finishes, close the window, open a new one and type `lobster`.
 ```powershell
-irm https://install.lobsterbio.com/windows | iex
+powershell -ExecutionPolicy ByPass -c "irm https://install.lobsterbio.com/windows | iex"
 ```
+To install with `uv` or `pip`, add analysis packages later or upgrade, see the [installation guide](https://docs.omics-os.com/docs/getting-started/installation).
 
-**uv** (recommended manual install):
+**2. Make a project:**
 ```bash
-uv tool install 'lobster-ai[full]'              # All agents, choose provider at init
-lobster init
+lobster init ~/my-study    # any folder below your home folder
+cd ~/my-study
 ```
+`lobster init` asks for your LLM provider and the analysis packages you need. The project keeps that setup next to your data and runs, so chats, runs and MCP calls in the folder use it: see [Lobster projects](https://docs.omics-os.com/docs/guides/lobster-projects). Setting up from an agent, CI or a script: [non-interactive setup](https://docs.omics-os.com/docs/getting-started/installation#non-interactive-setup-agents-ci-scripts).
 
-**pip**:
+**3. Ask in plain language:**
 ```bash
-pip install 'lobster-ai[full]'
-lobster init
+lobster chat
+```
+```text
+> Load pbmc3k_raw.h5ad as pbmc3k and describe it.
+> Filter cells with 200 to 2500 genes and under 5% mitochondrial counts, keep genes
+  seen in at least 3 cells, then normalize to 10,000 counts per cell and log1p.
+> Select 2000 highly variable genes, run PCA, cluster with Leiden, compute a UMAP
+  and find marker genes for each cluster.
 ```
 
-**Upgrade**:
+<div align="center">
+  <img alt="A lobster chat session: loading, filtering and clustering the PBMC 3k dataset" src="https://raw.githubusercontent.com/the-omics-os/lobster/main/docs/assets/recordings/lobster-chat.gif" width="720">
+  <br/>
+  <sub>A replay of a real <code>lobster chat</code> session with Lobster AI 1.3.0: load PBMC 3k, filter and normalize, then cluster. Waits between steps are shortened.</sub>
+</div>
+
+<br/>
+
+# Use Lobster from your coding agent (MCP)
+
+`lobster mcp --stdio` runs Lobster as an [MCP](https://modelcontextprotocol.io) server. Claude Code, Codex, pi, OpenCode, Cursor or Claude Desktop hands it an experimental question and gets back the result, a notebook and the files. Add it with one command, inside your project folder:
 ```bash
-uv tool upgrade lobster-ai    # uv
-pip install -U lobster-ai      # pip
+# Claude Code
+claude mcp add --transport stdio lobster -- lobster mcp --stdio
+
+# Codex
+codex mcp add lobster -- lobster mcp --stdio
+
+# pi, plus short readable rows for Lobster's tools
+pi mcp add lobster --exposure direct -- lobster mcp --stdio
+pi install npm:@omics-os/pi-lobster
 ```
-</details>
+In Claude Code you can install Lobster as a plugin instead, which also adds Lobster AI's skills: `claude plugin marketplace add the-omics-os/lobster`, then `claude plugin install lobster@omics-os`.
 
-<details>
-<summary><b>How do I build my own agent?</b></summary>
+A Lobster run often takes longer than a minute. Codex and pi stop a tool call after 60 seconds unless you raise the limit, and their `mcp add` commands cannot raise it. The agent then has to ask again every minute. To let it wait for a whole run in one call, add `tool_timeout_sec = 3600` to the `lobster` entry in `~/.codex/config.toml`, or `"timeout": 3600` to the `lobster` entry in `~/.pi/agent/mcp.json`.
 
-Agents are standalone Python packages that register via PEP 517 entry points. No changes to core required — Lobster discovers them automatically at startup.
+The configuration for OpenCode, Cursor and Claude Desktop, the nine tools and how you approve Lobster's plan are in the [MCP guide](https://docs.omics-os.com/docs/guides/lobster-mcp) and in [`lobster/integrations/`](lobster/integrations/).
 
-**1. Scaffold the package:**
+<!-- mcp-name: io.github.the-omics-os/lobster -->
+
+<div align="center">
+  <img alt="Claude Code asks Lobster for public PBMC single-cell datasets on GEO" src="https://raw.githubusercontent.com/the-omics-os/lobster/main/docs/assets/recordings/claude-code-mcp.gif" width="720">
+  <br/>
+  <sub>A replay of a real run: Claude Code 2.1.323 asks Lobster AI 1.3.0 for public PBMC datasets on GEO. Waits between steps are shortened.</sub>
+</div>
+
+<br/>
+
+# Notebooks, replay and the catalog
+
+* **Export:** in `lobster chat`, `/pipeline export` writes the recorded analysis steps as a Jupyter notebook.
+* **Check:** `lobster replay --verify analysis.ipynb --input my_data.h5ad` runs the notebook again and compares what it writes with the files the session saved. It detects changes it can see; it does not prove how the outputs were computed. See [replay and verify](https://docs.omics-os.com/docs/guides/replay-verify).
+* **Catalog (optional, off by default):** with `lobster init ~/my-study --lamin`, Lobster records sessions, the datasets you save (with versions and content hashes) and exported notebooks in a local [LaminDB](https://lamin.ai) catalog in your workspace. See the [LaminDB catalog guide](https://docs.omics-os.com/docs/guides/lamindb-catalog).
+
+<br/>
+
+# CLI reference
+
 ```bash
-lobster scaffold agent \
-  --name my_domain_expert \
-  --display-name "My Domain Expert" \
-  --description "Analysis for [your domain]" \
-  --tier free
+lobster chat                        # Interactive session
+lobster query "your request"        # One request, no chat
+lobster init [folder]               # Set up a provider; a folder makes a project
+lobster projects list               # Projects Lobster knows about
+lobster replay --verify nb.ipynb    # Re-run an exported notebook and compare its output
+lobster mcp --stdio                 # MCP server for coding agents and desktop apps
+lobster --help                      # Every command
 ```
+The other commands and the slash commands inside `lobster chat`: [CLI commands](https://docs.omics-os.com/docs/guides/cli-commands).
 
-**2. Implement your tools** in the generated `tools/` directory. Each tool must declare AQUADIF metadata:
-```python
-@tool
-def run_analysis(modality_name: str) -> str:
-    """Run domain-specific analysis on a loaded modality."""
-    ...
+<br/>
 
-run_analysis.metadata = {"categories": ["ANALYZE"], "provenance": True}
-run_analysis.tags = ["ANALYZE"]
-```
+# Agents and LLM providers
 
-**3. Validate the package structure** before wiring:
+**Agents:** ten agent packages cover transcriptomics (single-cell and bulk RNA-seq), genomics, proteomics, metabolomics, machine learning, drug discovery, structural visualization, visualization, metadata, and research (literature and dataset search). Install only the ones you need: [agent packages](https://docs.omics-os.com/docs/agents).
+
+**LLM providers:** Omics-OS Cloud (the default), Anthropic, AWS Bedrock, Google Gemini, OpenAI, OpenRouter, Nebius AI Studio, Azure AI and Ollama Cloud, or a local Ollama, where no messages go to an LLM provider (online database searches still use the internet). See [configuration](https://docs.omics-os.com/docs/getting-started/configuration).
+
+**Case studies:** [single-cell transcriptomics](https://docs.omics-os.com/docs/case-studies/transcriptomics/) · [CML drug resistance](https://docs.omics-os.com/docs/case-studies/cml-resistance/) · [drug discovery](https://docs.omics-os.com/docs/case-studies/drug-discovery/) · [clinical genomics](https://docs.omics-os.com/docs/case-studies/genomics/) · [mass-spec proteomics](https://docs.omics-os.com/docs/case-studies/proteomics/) · [literature mining](https://docs.omics-os.com/docs/case-studies/research/) · [multi-omics ML](https://docs.omics-os.com/docs/case-studies/machine-learning/)
+
+<br/>
+
+# Architecture
+
+Lobster AI is a multi-agent system: specialist agents for each omics domain, orchestrated by a LangGraph supervisor.
+
+* **Local execution:** Analysis runs on your machine. Your data files stay on your machine; messages and tool results are sent to the LLM provider you configure (with a local model such as Ollama, they stay on your machine too).
+* **Scientific libraries:** Agents call Scanpy, PyDESeq2, Harmony and others through tool functions. Some agents also have a code tool for custom analysis, which you can switch off per agent.
+* **Provenance:** Analysis steps are recorded and can be exported as a Jupyter notebook. Decisions Lobster asks you to make are recorded with the answer and who gave it (`human` or `model`).
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/the-omics-os/lobster/main/docs/assets/architecture-topology.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/the-omics-os/lobster/main/docs/assets/architecture-topology-light.svg">
+    <img alt="How you call Lobster AI and what you get: from the terminal, an MCP host or another program; analysis runs on your machine, where data files stay; you get data files, plots, a notebook of the recorded steps and replay --verify; over the network: the LLM provider you choose and public databases such as GEO, SRA and PubMed" src="https://raw.githubusercontent.com/the-omics-os/lobster/main/docs/assets/architecture-topology.svg" width="88%">
+  </picture>
+  <br/><br/>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/the-omics-os/lobster/main/docs/assets/architecture-core.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/the-omics-os/lobster/main/docs/assets/architecture-core-light.svg">
+    <img alt="Inside the Lobster AI engine, top to bottom: interfaces (terminal, MCP server, agent stdio); a LangGraph supervisor that routes requests to specialist agents; scientific tools such as Scanpy, PyDESeq2 and Harmony; the data manager that records tool steps for notebook export and replay --verify; projects and an optional LaminDB catalog; data access through file adapters and GEO, SRA, PubMed and MetaboLights" src="https://raw.githubusercontent.com/the-omics-os/lobster/main/docs/assets/architecture-core.svg" width="88%">
+  </picture>
+</div>
+
+More in the [architecture overview](https://docs.omics-os.com/docs/architecture/overview).
+
+<br/>
+
+# Build your own agent
+
+Agents are standalone Python packages that Lobster finds through entry points. `lobster scaffold agent` generates one with tool stubs, AQUADIF metadata and contract tests; `lobster validate-plugin` checks it. The `lobster-dev` skill gives your coding agent the package layout, the tool rules and the AQUADIF contract:
 ```bash
-lobster validate-plugin ./my-domain-package/
+curl -fsSL https://skills.lobsterbio.com | bash    # also lobster-use, for analysis workflows
 ```
-
-**4. Install and test:**
-```bash
-uv pip install -e ./my-domain-package/
-pytest -m contract  # runs all AQUADIF contract checks
-```
-
-Install the `lobster-dev` skill to give your coding agent the complete reference — package layout, `AGENT_CONFIG` pattern, factory function signature, tool design rules, and the full validation checklist:
-```bash
-curl -fsSL https://skills.lobsterbio.com | bash
-```
-</details>
+The same skills ship inside the package (`lobster skills list`, `lobster skills install`). Guide: [creating agents](https://docs.omics-os.com/docs/developer/creating-agents).
 
 <br/>
 
@@ -352,11 +203,21 @@ curl -fsSL https://skills.lobsterbio.com | bash
       BubbleTea, Lipgloss, Glamour, and huh — the entire terminal UI stack powering <code>lobster chat</code>.
     </td>
   </tr>
+  <tr>
+    <td style="border: none; background: transparent;">
+      <a href="https://github.com/laminlabs/lamindb">
+        <img src="https://img.shields.io/badge/laminlabs-lamindb-343a40?style=for-the-badge&logo=github&logoColor=white" alt="laminlabs/lamindb">
+      </a>
+    </td>
+    <td style="border: none; background: transparent; vertical-align: middle;">
+      The optional local data catalog behind <code>lobster init --lamin</code>: sessions, saved datasets with versions and content hashes, and exported notebooks.
+    </td>
+  </tr>
 </table>
 
 <br/>
 
 <div align="center">
-  <b>Multi-omics data infrastructure for foundation models &amp; biotech.</b><br/><br/>
+  <b>Lobster AI is built by Omics-OS, The Operating System for Biology.</b><br/><br/>
   <a href="https://omics-os.com">Omics-OS</a> &nbsp;·&nbsp; <a href="https://lobsterbio.com">Lobster AI</a> &nbsp;·&nbsp; <a href="https://docs.omics-os.com">Docs</a>
 </div>

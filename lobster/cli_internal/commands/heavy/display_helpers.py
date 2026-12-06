@@ -6,9 +6,10 @@ Extracted from cli.py for modularity.
 """
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from rich import box
+from rich.markup import escape
 from rich.table import Table
 
 from lobster.cli_internal.commands.output_adapter import (
@@ -21,6 +22,7 @@ from lobster.cli_internal.commands.output_adapter import (
     section_block,
     table_block,
 )
+from lobster.i18n import h, t
 from lobster.ui.console_manager import get_console_manager
 
 if TYPE_CHECKING:
@@ -84,7 +86,7 @@ def _format_dataframe_preview(df: "pd.DataFrame", max_rows: int = 5) -> Table:
     table = Table(box=box.SIMPLE)
 
     # Add index column
-    table.add_column("Index", style="bold grey50")
+    table.add_column(h("Index"), style="bold grey50")
 
     # Add data columns
     for col in df.columns[:10]:  # Limit to first 10 columns
@@ -120,7 +122,9 @@ def _format_dataframe_preview(df: "pd.DataFrame", max_rows: int = 5) -> Table:
 
     # Add more columns indicator
     if len(df.columns) > 10:
-        table.add_column(f"... +{len(df.columns) - 10} more", style="dim")
+        table.add_column(
+            h("... +{count} more").format(count=len(df.columns) - 10), style="dim"
+        )
 
     return table
 
@@ -131,9 +135,9 @@ def _format_array_info(arrays_dict: Dict[str, "np.ndarray"]) -> Table:
         return None
 
     table = Table(box=box.SIMPLE)
-    table.add_column("Key", style="bold cyan")
-    table.add_column("Shape", style="white")
-    table.add_column("Dtype", style="grey70")
+    table.add_column(h("Key"), style="bold cyan")
+    table.add_column(h("Shape"), style="white")
+    table.add_column(h("Dtype"), style="grey70")
 
     for key, arr in arrays_dict.items():
         shape_str = " x ".join(str(d) for d in arr.shape)
@@ -168,54 +172,55 @@ def _get_matrix_info(matrix) -> Dict[str, Any]:
     return info
 
 
-def build_status_blocks(*, compact: bool = False) -> List[OutputBlock]:
+def _kv(rows, *, title: Optional[str] = None) -> OutputBlock:
+    """kv block whose column headers follow the UI language."""
+    return kv_block(rows, title=title, key_label=h("Field"), value_label=h("Value"))
+
+
+def build_status_blocks(
+    *,
+    compact: bool = False,
+    workspace_path: Optional[Path] = None,
+    provider_override: Optional[str] = None,
+) -> List[OutputBlock]:
     """
     Build structured status blocks for console, JSON, and protocol adapters.
 
     Shared implementation for both `lobster status` and `/status`.
     """
     blocks: List[OutputBlock] = [
-        section_block(title="Lobster Status"),
+        section_block(title=h("Lobster Status")),
     ]
-    # Check initialization status
-    env_file = Path.cwd() / ".env"
-    is_initialized = env_file.exists()
+    # Resolve provider configuration exactly as the local runtime does. A
+    # resolved configuration does not establish valid credentials/account access.
+    from lobster.core.config_resolver import ConfigResolver, ConfigurationError
+    from lobster.core.runtime.workspace import resolve_workspace
 
-    init_rows = [
-        ("Initialization", "Configured" if is_initialized else "Not configured")
-    ]
-    if is_initialized:
-        try:
-            from dotenv import dotenv_values
-
-            env_vars = dotenv_values(env_file)
-            provider = env_vars.get("LOBSTER_LLM_PROVIDER")
-            if provider:
-                init_rows.append(("Provider", provider))
-            else:
-                if env_vars.get("ANTHROPIC_API_KEY"):
-                    init_rows.append(("Provider", "anthropic (auto-detected)"))
-                elif env_vars.get("AWS_BEDROCK_ACCESS_KEY"):
-                    init_rows.append(("Provider", "bedrock (auto-detected)"))
-                elif env_vars.get("OLLAMA_BASE_URL"):
-                    init_rows.append(("Provider", "ollama (auto-detected)"))
-        except Exception:
-            pass
-        init_rows.append(("Config File", str(env_file)))
-    else:
+    resolved_workspace = resolve_workspace(workspace_path, create=False)
+    try:
+        provider, source = ConfigResolver(resolved_workspace).resolve_provider(
+            runtime_override=provider_override
+        )
+    except ConfigurationError:
+        init_rows = [(h("Initialization"), h("Not configured"))]
         blocks.append(
             alert_block(
-                "Lobster is not initialized yet",
+                t("cli.status.not_initialized")
+                + "\n"
+                + t("cli.status.no_config", path=escape(str(resolved_workspace))),
                 level="warning",
-                title="Initialization",
+                title=h("Initialization"),
             )
         )
-        blocks.append(
-            hint_block(
-                "Run `lobster init` to configure your LLM provider (Anthropic/Bedrock/Ollama)."
-            )
-        )
-    blocks.append(kv_block(init_rows, title="Initialization"))
+        blocks.append(hint_block(t("cli.status.init_hint")))
+    else:
+        init_rows = [
+            (h("Initialization"), h("Configured")),
+            (h("Provider"), provider),
+            (h("Configuration Source"), source),
+            (h("Account Access"), h("Not checked (configuration only)")),
+        ]
+    blocks.append(_kv(init_rows, title=h("Initialization")))
 
     # Get entitlement status
     from lobster.core.license_manager import get_entitlement_status
@@ -226,6 +231,24 @@ def build_status_blocks(*, compact: bool = False) -> List[OutputBlock]:
     from lobster.core.plugin_loader import get_installed_packages
 
     packages = get_installed_packages()
+    from lobster.core.self_upgrade import installed_agent_packages
+    from lobster.core.uv_tool_env import lobster_release
+
+    agent_packages = installed_agent_packages()
+    packages.update(agent_packages)
+    minor = ".".join(map(str, lobster_release()[:2]))
+    skewed = [
+        f"{name} {version}"
+        for name, version in agent_packages.items()
+        if not version.startswith(f"{minor}.")
+    ]
+    if skewed:
+        blocks.append(
+            alert_block(
+                t("cli.status.package_skew", packages=", ".join(skewed), minor=minor),
+                level="warning",
+            )
+        )
 
     # Get available agents
     from lobster.config.agent_registry import get_worker_agents
@@ -236,8 +259,8 @@ def build_status_blocks(*, compact: bool = False) -> List[OutputBlock]:
     available = [name for name in worker_agents if is_agent_available(name, tier)]
 
     tier_rows = [
-        ("Subscription Tier", entitlement.get("tier_display", "Free")),
-        ("Source", entitlement.get("source", "default")),
+        (h("Subscription Tier"), entitlement.get("tier_display", "Free")),
+        (h("Source"), entitlement.get("source", "default")),
     ]
 
     if entitlement.get("expires_at"):
@@ -245,53 +268,53 @@ def build_status_blocks(*, compact: bool = False) -> List[OutputBlock]:
         if days is not None and days < 30:
             blocks.append(
                 alert_block(
-                    f"License expires in {days} days",
+                    t("cli.status.license_expires", days=days),
                     level="warning",
                 )
             )
         else:
-            tier_rows.append(("Expires", entitlement.get("expires_at")))
+            tier_rows.append((h("Expires"), entitlement.get("expires_at")))
 
     if entitlement.get("warnings"):
         for warning in entitlement["warnings"]:
             blocks.append(alert_block(warning, level="error"))
-    blocks.append(kv_block(tier_rows, title="Subscription"))
+    blocks.append(_kv(tier_rows, title=h("Subscription")))
 
     package_rows = []
     package_counts = {"installed": 0, "development": 0, "missing": 0}
     for pkg_name, version in packages.items():
         if version == "missing":
-            status_str = "Missing"
+            status_str = h("Missing")
             package_counts["missing"] += 1
         elif version == "dev":
-            status_str = "Development"
+            status_str = h("Development")
             package_counts["development"] += 1
         else:
-            status_str = "Installed"
+            status_str = h("Installed")
             package_counts["installed"] += 1
         package_rows.append([pkg_name, version, status_str])
     if compact:
         blocks.append(
-            kv_block(
+            _kv(
                 [
-                    ("Installed Packages", str(package_counts["installed"])),
-                    ("Development Packages", str(package_counts["development"])),
-                    ("Missing Packages", str(package_counts["missing"])),
-                    ("Available Agents", str(len(available))),
+                    (h("Installed Packages"), str(package_counts["installed"])),
+                    (h("Development Packages"), str(package_counts["development"])),
+                    (h("Missing Packages"), str(package_counts["missing"])),
+                    (h("Available Agents"), str(len(available))),
                 ],
-                title="Runtime Summary",
+                title=h("Runtime Summary"),
             )
         )
     else:
         blocks.append(
             table_block(
                 [
-                    {"name": "Package"},
-                    {"name": "Version"},
-                    {"name": "Status"},
+                    {"name": h("Package")},
+                    {"name": h("Version")},
+                    {"name": h("Status")},
                 ],
                 package_rows,
-                title="Installed Packages",
+                title=h("Installed Packages"),
             )
         )
 
@@ -300,7 +323,11 @@ def build_status_blocks(*, compact: bool = False) -> List[OutputBlock]:
         from lobster.vector.service import VectorSearchService  # noqa: F401
 
         capabilities.append(
-            ("available", "Semantic Search", "Vector backend available")
+            (
+                h("available"),
+                h("Semantic Search"),
+                h("Vector backend available"),
+            )
         )
     except ImportError:
         from lobster.core.component_registry import get_install_command
@@ -308,23 +335,23 @@ def build_status_blocks(*, compact: bool = False) -> List[OutputBlock]:
         vector_cmd = get_install_command("vector-search", is_extra=True)
         capabilities.append(
             (
-                "optional",
-                "Semantic Search",
-                f"{vector_cmd} (+ lobster-metadata backend, dev-only)",
+                h("optional"),
+                h("Semantic Search"),
+                vector_cmd,
             )
         )
     try:
         import docling  # noqa: F401
 
-        capabilities.append(("available", "Document Intelligence", "docling"))
+        capabilities.append((h("available"), h("Document Intelligence"), "docling"))
     except ImportError:
         from lobster.core.component_registry import get_install_command
 
         docling_cmd = get_install_command("docling", is_extra=True)
         capabilities.append(
             (
-                "optional",
-                "Document Intelligence",
+                h("optional"),
+                h("Document Intelligence"),
                 docling_cmd,
             )
         )
@@ -332,21 +359,21 @@ def build_status_blocks(*, compact: bool = False) -> List[OutputBlock]:
         capability_items = [
             f"{label}: {status} ({details})" for status, label, details in capabilities
         ]
-        blocks.append(list_block(capability_items, title="Optional Capabilities"))
+        blocks.append(list_block(capability_items, title=h("Optional Capabilities")))
         blocks.append(
-            hint_block("Use `lobster status` for the full package and agent roster.")
+            hint_block(h("Use `lobster status` for the full package and agent roster."))
         )
         return blocks
 
     blocks.append(
         table_block(
             [
-                {"name": "Status"},
-                {"name": "Capability"},
-                {"name": "Details"},
+                {"name": h("Status")},
+                {"name": h("Capability")},
+                {"name": h("Details")},
             ],
             capabilities,
-            title="Optional Capabilities",
+            title=h("Optional Capabilities"),
         )
     )
 
@@ -356,13 +383,16 @@ def build_status_blocks(*, compact: bool = False) -> List[OutputBlock]:
         blocks.append(
             list_block(
                 available_preview,
-                title=f"Available Agents ({len(available)})",
+                title=t("cli.status.available_agents", n=len(available)),
             )
         )
         if compact and len(available_names) > len(available_preview):
             blocks.append(
                 hint_block(
-                    f"... and {len(available_names) - len(available_preview)} more available agents"
+                    t(
+                        "cli.status.more_agents",
+                        n=len(available_names) - len(available_preview),
+                    )
                 )
             )
 
@@ -370,11 +400,14 @@ def build_status_blocks(*, compact: bool = False) -> List[OutputBlock]:
     if features:
         feature_items = [str(feature) for feature in features]
         feature_preview = feature_items[:6] if compact else feature_items
-        blocks.append(list_block(feature_preview, title="Enabled Features"))
+        blocks.append(list_block(feature_preview, title=h("Enabled Features")))
         if compact and len(feature_items) > len(feature_preview):
             blocks.append(
                 hint_block(
-                    f"... and {len(feature_items) - len(feature_preview)} more enabled features"
+                    t(
+                        "cli.status.more_features",
+                        n=len(feature_items) - len(feature_preview),
+                    )
                 )
             )
 

@@ -24,6 +24,24 @@ import anndata
 
 from lobster.core.utils.h5ad_utils import sanitize_value
 
+# A session record written by this version carries this key in its metadata.json.
+# A record without it was written by an earlier version ("migrated"); the version
+# string cannot tell, as a build keeps its number until the next release.
+RECORD_FORMAT_KEY = "record_format"
+# Tools that read an input file themselves (not through load_modality); their
+# step keeps the file's record as ``loaded_file`` (DataManagerV2.note_file_import).
+FILE_IMPORT_TOOLS = frozenset({"import_bulk_counts"})
+RECORD_FORMAT = "lobster-1.3"
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 if TYPE_CHECKING:
     from lobster.core.provenance.analysis_ir import AnalysisStep
 
@@ -59,6 +77,8 @@ class ProvenanceTracker:
         self.agents: Dict[str, Dict[str, Any]] = {}
         self.logger = logger
         self._software_versions_cache: Optional[Dict[str, str]] = None
+        # Set when a record an earlier version wrote was loaded: where it came from
+        self._origin: Optional[Dict[str, Any]] = None
 
         # Disk persistence attributes
         if session_dir is not None:
@@ -83,6 +103,7 @@ class ProvenanceTracker:
 
         Implements line-independent recovery: corrupt lines are skipped with
         warnings, remaining activities are loaded. Empty files handled gracefully.
+        Idempotent: an activity whose id is already held is not added again.
 
         Args:
             path: Optional explicit path to load from. If None, uses self._provenance_file.
@@ -92,6 +113,11 @@ class ProvenanceTracker:
         target_path = path or self._provenance_file
         if not target_path or not target_path.exists():
             return  # Empty file or no file = no activities
+
+        # An activity id is unique, so loading a file the tracker already holds (or the
+        # same file twice) adds nothing instead of repeating every step.
+        held = {activity.get("id") for activity in self.activities}
+        before = len(self.activities)
 
         with open(target_path, "r", encoding="utf-8") as f:
             for line_num, line in enumerate(f, start=1):
@@ -115,11 +141,137 @@ class ProvenanceTracker:
 
                         data["ir"] = AnalysisStep.from_dict(data["ir"])
 
+                    activity_id = data.get("id")
+                    if activity_id is not None:
+                        if activity_id in held:
+                            continue
+                        held.add(activity_id)
                     self.activities.append(data)
+                    self._entity_of_loaded_file(data)
 
                 except (json.JSONDecodeError, Exception) as e:
                     warnings.warn(f"Skipping corrupt provenance line {line_num}: {e}")
                     continue  # Line-independent recovery
+
+        if len(self.activities) > before:
+            self._note_origin(target_path.parent / "metadata.json")
+
+    def _note_origin(self, metadata_file: Path) -> None:
+        """Remember that a loaded record was written by an earlier version.
+
+        Read once per tracker: the first record without the format key decides.
+        An unreadable or absent metadata.json counts as an earlier version too,
+        which can only remove a verdict, never grant one.
+        """
+        if self._origin is not None:
+            return
+        try:
+            data = json.loads(metadata_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+        if isinstance(data, dict) and data.get(RECORD_FORMAT_KEY):
+            return
+        versions = data.get("software_versions") if isinstance(data, dict) else None
+        if isinstance(versions, dict):
+            self._origin = {
+                "source": "metadata.json",
+                "lobster": versions.get("lobster"),
+                "software_versions": versions,
+            }
+        else:
+            self._origin = {
+                "source": "unknown (metadata unreadable)",
+                "lobster": None,
+                "software_versions": None,
+            }
+
+    def migrated_from(self) -> Optional[Dict[str, Any]]:
+        """Where the record came from when an earlier version wrote it, else None."""
+        return dict(self._origin) if self._origin is not None else None
+
+    def _entity_of_loaded_file(self, activity: Dict[str, Any]) -> None:
+        """A restored load step brings back the entity that names the file it read.
+
+        Entities are not written to disk; the step keeps the file's name, SHA-256 and
+        size, so a later process can still say which file the session loaded.
+        """
+        params = activity.get("parameters") or {}
+        file = params.get("loaded_file")
+        if activity.get("type") == "import_anchor" and isinstance(file, dict):
+            self._restore_anchor(params, file)
+            return
+        if not isinstance(file, dict):
+            return
+        if activity.get("type") == "load_dataset":
+            name = params.get("name")
+        elif activity.get("type") in FILE_IMPORT_TOOLS:  # read the file itself
+            name = params.get("modality_name")
+        else:
+            return
+        for entity in self.entities.values():
+            held = (entity.get("metadata") or {}).get("loaded_file") or {}
+            if held.get("sha256") == file.get("sha256") and (
+                entity["metadata"].get("modality_name") == name
+            ):
+                return
+        if isinstance(file.get("size"), str) and file["size"].isdigit():
+            file = {**file, "size": int(file["size"])}  # parameters are stored as text
+        self.create_entity(
+            entity_type="modality_data",
+            metadata={
+                "modality_name": name,
+                "adapter": params.get("adapter"),
+                "loaded_file": file,
+            },
+        )
+
+    def _restore_anchor(self, params: Dict[str, Any], file: Dict[str, Any]) -> None:
+        """Bring back an import's anchor, as far as the files on disk still hold it.
+
+        The record is trusted only where the file it names is read back: the raw file
+        must have the recorded SHA-256; an auto-save or a sample file that does not is
+        left out, so the anchor never names a file that is not what was written.
+        """
+        folder = self.session_dir
+        if (
+            folder is None
+            or len(folder.parents) < 3
+            or folder.parent.name != "sessions"
+        ):
+            return
+        data = folder.parents[2] / "data"
+
+        def holds(name: Any, sha256: Any = None) -> bool:
+            path = data / str(name)
+            if not path.is_file():
+                return False
+            return sha256 is None or _file_sha256(path) == sha256
+
+        if not holds(file.get("name"), file.get("sha256")):
+            return
+        file = dict(file)
+        if isinstance(file.get("size"), str) and file["size"].isdigit():
+            file["size"] = int(file["size"])  # parameters are stored as text
+        auto = file.get("autosave")
+        if isinstance(auto, dict) and not holds(auto.get("name"), auto.get("sha256")):
+            del file["autosave"]
+        if isinstance(file.get("samples"), list):
+            file["samples"] = [n for n in file["samples"] if holds(n)]
+        for entity in self.entities.values():
+            meta = entity.get("metadata") or {}
+            if (meta.get("loaded_file") or {}).get("sha256") == file["sha256"] and (
+                meta.get("modality_name") == params.get("name")
+            ):
+                meta["loaded_file"] = file
+                return
+        self.create_entity(
+            entity_type="modality_data",
+            metadata={
+                "modality_name": params.get("name"),
+                "adapter": params.get("adapter"),
+                "loaded_file": file,
+            },
+        )
 
     def _persist_activity(self, activity: Dict[str, Any]) -> None:
         """
@@ -165,9 +317,81 @@ class ProvenanceTracker:
             "activity_count": len(self.activities),
             "software_versions": self._get_software_versions(),
         }
+        if self._origin is None:
+            metadata[RECORD_FORMAT_KEY] = RECORD_FORMAT
+        elif self._origin["software_versions"] is not None:
+            # the versions that wrote the record stay; this build wrote none of it
+            metadata["software_versions"] = self._origin["software_versions"]
+        else:
+            del metadata["software_versions"]
 
         with open(self._metadata_file, "w", encoding="utf-8") as f:
             json.dump(metadata, f, indent=2)
+
+    def attach_session_dir(self, session_dir: Union[str, Path]) -> Path:
+        """
+        Enable disk persistence on a tracker that was created without it.
+
+        Activities recorded *before* this call are already in ``self.activities`` but were
+        never written, so they are flushed now. Without that flush, attaching late would
+        silently lose the head of the session -- which is the same class of quiet data loss
+        this method exists to fix.
+
+        Needed because a tracker constructed with ``session_dir=None`` disables persistence
+        with no warning, and a caller cannot always know the session directory at
+        construction time: ``AgentClient`` computes it *after* accepting an injected
+        ``DataManagerV2``. Without attachment, activities remain in memory and
+        are not persisted across process exits.
+
+        Idempotent: re-attaching the same directory does not duplicate lines, because the
+        file is reloaded and the already-written activities are recognised by count.
+
+        Args:
+            session_dir: Directory to persist into. Created if absent.
+
+        Returns:
+            Path to the provenance file now in use.
+        """
+        session_dir = Path(session_dir)
+        session_dir.mkdir(parents=True, exist_ok=True)
+        target = session_dir / "provenance.jsonl"
+
+        # Already persisting here: nothing to do. Returning early keeps this idempotent
+        # rather than re-appending the in-memory list on every call.
+        if self._provenance_file is not None and self._provenance_file == target:
+            return target
+
+        pending = list(self.activities)
+
+        self.session_dir = session_dir
+        self._provenance_file = target
+        self._metadata_file = session_dir / "metadata.json"
+        if self._created_at is None:
+            self._created_at = datetime.datetime.now(datetime.timezone.utc)
+
+        # Pick up anything a previous process left here, then re-add what this process has
+        # buffered. Loading first means a resumed session keeps its history.
+        self.activities = []
+        self._load_from_disk()
+        already_on_disk = len(self.activities)
+
+        on_disk = {activity.get("id") for activity in self.activities}
+        flushed = 0
+        for activity in pending:
+            if activity.get("id") is not None and activity.get("id") in on_disk:
+                continue  # the file already holds it: not added, not written again
+            self.activities.append(activity)
+            self._persist_activity(activity)
+            flushed += 1
+
+        self.logger.info(
+            "Provenance persistence attached at %s "
+            "(%d activity(ies) flushed from memory, %d already on disk)",
+            target,
+            flushed,
+            already_on_disk,
+        )
+        return target
 
     @property
     def provenance_path(self) -> Optional[Path]:
@@ -209,6 +433,73 @@ class ProvenanceTracker:
             "can_export_notebook": has_ir,
         }
 
+    #: IR entity names that are code-local variables rather than artifacts. Analysis tools
+    #: emit these because their `code_template` operates on a variable called `adata`; the
+    #: modality it actually refers to lives in `parameters["modality_name"]`. Lifting the
+    #: IR verbatim would therefore produce a DAG whose nodes are all one variable —
+    #: **wrong**, not merely incomplete.
+    _PLACEHOLDER_ENTITIES = frozenset({"adata", "mdata", "df", "data"})
+
+    #: Parameter keys that name the real INPUT artifact, in preference order.
+    _ENTITY_PARAM_KEYS = ("modality_name", "name", "dataset_id")
+
+    #: Parameter keys that name the real OUTPUT artifact. Analysis tools choose
+    #: their own result name (`result_name = f"{modality_name}_pca"`), so the *service* that
+    #: emits the IR cannot know it — which is why `output_entities` is the placeholder
+    #: `["adata"]` at 45 call sites and an output edge resolved to its own INPUT name. Tools
+    #: pass the name they stored under one of these keys; the service layer is untouched.
+    _OUTPUT_PARAM_KEYS = ("result_modality_name", "output_modality_name", "result_name")
+
+    #: A step that writes several modalities as one object (deseq2: its input, which
+    #: gets the results, and the copy it saves) names them all under this key; the
+    #: output placeholder then stands for each of them.
+    _OUTPUT_LIST_KEY = "result_modality_names"
+
+    def _resolve_entities(
+        self,
+        names: Optional[List[str]],
+        parameters: Optional[Dict[str, Any]],
+        param_keys: Optional[tuple] = None,
+    ) -> List[Dict[str, Any]]:
+        """Turn IR entity names into activity input/output records.
+
+        Substitutes the real modality name for a code-local placeholder when the parameters
+        carry one, and marks the substitution so a consumer can tell a resolved edge from a
+        declared one. When nothing better is available the placeholder is kept with
+        ``resolved: False`` rather than dropped — an unresolvable edge is still evidence that
+        the step touched *something*, and silently omitting it would make the DAG look
+        complete when it is not.
+        """
+        resolved: List[Dict[str, Any]] = []
+        params = parameters or {}
+        substitutes: List[str] = []
+        for key in param_keys or self._ENTITY_PARAM_KEYS:
+            value = params.get(key)
+            if isinstance(value, str) and value:
+                substitutes = [value]
+                break
+        many = params.get(self._OUTPUT_LIST_KEY)
+        if (
+            param_keys is self._OUTPUT_PARAM_KEYS
+            and isinstance(many, list)
+            and many
+            and all(isinstance(value, str) and value for value in many)
+        ):
+            substitutes = list(many)
+
+        for name in names or []:
+            text = str(name)
+            if text in self._PLACEHOLDER_ENTITIES and substitutes:
+                resolved.extend(
+                    {"name": value, "resolved": True, "ir_name": text}
+                    for value in substitutes
+                )
+            elif text in self._PLACEHOLDER_ENTITIES:
+                resolved.append({"name": text, "resolved": False})
+            else:
+                resolved.append({"name": text, "resolved": True})
+        return resolved
+
     def create_activity(
         self,
         activity_type: str,
@@ -218,6 +509,8 @@ class ProvenanceTracker:
         parameters: Optional[Dict[str, Any]] = None,
         description: Optional[str] = None,
         ir: Optional["AnalysisStep"] = None,
+        stored_modalities: Optional[List[Dict[str, Any]]] = None,
+        saved_during_step: Optional[bool] = None,
     ) -> str:
         """
         Create a new provenance activity record.
@@ -230,6 +523,11 @@ class ProvenanceTracker:
             parameters: Parameters used in the activity
             description: Human-readable description
             ir: Optional AnalysisStep Intermediate Representation for notebook export
+            stored_modalities: The modalities (``name``, ``parent``) the session
+                stored while the tool ran; recorded only when given
+            saved_during_step: For a save, whether the session stored the saved
+                modality since the last step was logged, so the save is part of
+                the step logged next; recorded only when given
 
         Returns:
             str: Unique activity ID
@@ -242,8 +540,30 @@ class ProvenanceTracker:
         activity_id = f"{self.namespace}:activity:{uuid.uuid4()}"
         timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
+        # Monotonic sequence number. Timestamps may not uniquely order a session, so `seq`
+        # is assigned at append time alongside `self.activities` to remain total and gap-free.
+        seq = len(self.activities)
+
+        # Lift the IR's entity lists into the activity's own inputs/outputs.
+        # The DAG edges were already being recorded — one level down, in `ir.input_entities`
+        # / `ir.output_entities` — while the top-level fields a consumer would read stayed
+        # `[]` on every record. Explicit arguments still win, so a caller that knows better
+        # than the IR is never overridden.
+        if ir is not None:
+            if not inputs:
+                inputs = self._resolve_entities(
+                    getattr(ir, "input_entities", None), parameters
+                )
+            if not outputs:
+                outputs = self._resolve_entities(
+                    getattr(ir, "output_entities", None),
+                    parameters,
+                    param_keys=self._OUTPUT_PARAM_KEYS,
+                )
+
         activity = {
             "id": activity_id,
+            "seq": seq,
             "type": activity_type,
             "agent": agent,
             "timestamp": timestamp,
@@ -253,6 +573,10 @@ class ProvenanceTracker:
             "description": description,
             "software_versions": self._get_software_versions(),
         }
+        if stored_modalities:
+            activity["stored_modalities"] = [dict(entry) for entry in stored_modalities]
+        if saved_during_step is not None:
+            activity["saved_during_step"] = bool(saved_during_step)
 
         # Store IR if provided (serialize to dict for JSON compatibility)
         if ir is not None:
@@ -353,6 +677,8 @@ class ProvenanceTracker:
         """
         Log a data loading activity.
 
+        Retained for external callers; the catalog does not use it.
+
         Args:
             source_path: Path to source data file
             output_entity_id: ID of the loaded data entity
@@ -400,6 +726,8 @@ class ProvenanceTracker:
         """
         Log a data processing activity.
 
+        Retained for external callers; the catalog does not use it.
+
         Args:
             input_entity_id: ID of input data entity
             output_entity_id: ID of output data entity
@@ -437,6 +765,8 @@ class ProvenanceTracker:
     ) -> str:
         """
         Log a data saving activity.
+
+        Retained for external callers; the catalog does not use it.
 
         Args:
             input_entity_id: ID of input data entity

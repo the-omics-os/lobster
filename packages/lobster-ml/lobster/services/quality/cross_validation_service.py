@@ -13,8 +13,8 @@ from anndata import AnnData
 from scipy.sparse import issparse
 
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
+from lobster.core.utils.dtype_guards import is_text_dtype
 from lobster.services.ml.sparse_utils import (
-    SparseConversionError,
     check_sparse_conversion_safe,
 )
 from lobster.utils.logger import get_logger
@@ -22,6 +22,24 @@ from lobster.utils.logger import get_logger
 logger = get_logger(__name__)
 
 __all__ = ["CrossValidationService"]
+
+# The estimators the notebook cell knows how to build; the cell has one branch each.
+CV_MODEL_CLASSES = (
+    "RandomForestClassifier",
+    "XGBClassifier",
+    "LogisticRegression",
+    "SVC",
+    "GradientBoostingClassifier",
+)
+
+
+def _check_model_class(model_class: Any) -> None:
+    """Refuse a model class the notebook cell cannot build."""
+    if model_class not in CV_MODEL_CLASSES:
+        raise ValueError(
+            f"Unsupported model_class {model_class!r}: use one of "
+            f"{', '.join(CV_MODEL_CLASSES)}."
+        )
 
 
 class CrossValidationService:
@@ -126,6 +144,8 @@ class CrossValidationService:
         Returns:
             AnalysisStep with full CV pipeline code template
         """
+        _check_model_class(model_class)
+
         # Parameter schema with ParameterSpec objects
         parameter_schema = {
             "target_column": ParameterSpec(
@@ -232,14 +252,14 @@ import numpy as np
 import pandas as pd
 
 # Validate target column
-target_column = "{{ target_column }}"
+target_column = {{ target_column | string | repr }}
 if target_column not in adata.obs.columns:
     raise ValueError(f"Target column '{target_column}' not found in adata.obs")
 
 # Extract features and target
 {% if feature_space_key %}
 # Use alternate feature space (e.g., integrated factors from MOFA)
-feature_space_key = "{{ feature_space_key }}"
+feature_space_key = {{ feature_space_key | string | repr }}
 if feature_space_key not in adata.obsm:
     available_keys = list(adata.obsm.keys())
     raise KeyError(
@@ -268,7 +288,7 @@ sample_names = adata.obs_names.tolist()
 
 # Encode target if categorical
 label_encoder = None
-if y.dtype == object or str(y.dtype) == "category":
+if y.dtype.kind in "OSU" or str(y.dtype) == "category":
     label_encoder = LabelEncoder()
     y = label_encoder.fit_transform(y)
     class_names = label_encoder.classes_.tolist()
@@ -278,7 +298,7 @@ else:
 n_classes = len(np.unique(y))
 is_binary = n_classes == 2
 
-print(f"Starting {{ n_splits }}-fold CV: {X.shape[0]} samples, {X.shape[1]} features, {n_classes} classes")
+print(f"Starting { {{ n_splits | repr }} }-fold CV: {X.shape[0]} samples, {X.shape[1]} features, {n_classes} classes")
 
 # Initialize stratified K-fold
 skf = StratifiedKFold(
@@ -291,38 +311,42 @@ skf = StratifiedKFold(
 {% if model_class == "RandomForestClassifier" %}
 from sklearn.ensemble import RandomForestClassifier
 model = RandomForestClassifier(
-    n_estimators={{ model_params.get('n_estimators', 100) }},
-    max_depth={{ model_params.get('max_depth', None) }},
-    min_samples_split={{ model_params.get('min_samples_split', 2) }},
+    n_estimators={{ model_params.get('n_estimators', 100) | repr }},
+    max_depth={{ model_params.get('max_depth', None) | repr }},
+    min_samples_split={{ model_params.get('min_samples_split', 2) | repr }},
     random_state={{ random_state }}
 )
 {% elif model_class == "XGBClassifier" %}
 from xgboost import XGBClassifier
 model = XGBClassifier(
-    n_estimators={{ model_params.get('n_estimators', 100) }},
-    max_depth={{ model_params.get('max_depth', 6) }},
-    learning_rate={{ model_params.get('learning_rate', 0.3) }},
+    n_estimators={{ model_params.get('n_estimators', 100) | repr }},
+    max_depth={{ model_params.get('max_depth', 6) | repr }},
+    learning_rate={{ model_params.get('learning_rate', 0.3) | repr }},
     random_state={{ random_state }}
 )
 {% elif model_class == "LogisticRegression" %}
 from sklearn.linear_model import LogisticRegression
 model = LogisticRegression(
-    C={{ model_params.get('C', 1.0) }},
-    max_iter={{ model_params.get('max_iter', 100) }},
+    C={{ model_params.get('C', 1.0) | repr }},
+    max_iter={{ model_params.get('max_iter', 100) | repr }},
     random_state={{ random_state }}
 )
 {% elif model_class == "SVC" %}
 from sklearn.svm import SVC
 model = SVC(
-    C={{ model_params.get('C', 1.0) }},
-    kernel='{{ model_params.get("kernel", "rbf") }}',
+    C={{ model_params.get('C', 1.0) | repr }},
+    kernel={{ model_params.get("kernel", "rbf") | string | repr }},
     probability=True,
     random_state={{ random_state }}
 )
-{% else %}
-# Generic sklearn estimator fallback
-from sklearn.utils import all_estimators
-model = {{ model_class }}(**{{ model_params }})
+{% elif model_class == "GradientBoostingClassifier" %}
+from sklearn.ensemble import GradientBoostingClassifier
+model = GradientBoostingClassifier(
+    n_estimators={{ model_params.get('n_estimators', 100) | repr }},
+    learning_rate={{ model_params.get('learning_rate', 0.1) | repr }},
+    max_depth={{ model_params.get('max_depth', 3) | repr }},
+    random_state={{ random_state }}
+)
 {% endif %}
 
 # Storage for results
@@ -333,7 +357,7 @@ all_importances = []
 
 # Cross-validation loop
 for fold_idx, (train_idx, test_idx) in enumerate(skf.split(X, y)):
-    print(f"Processing fold {fold_idx + 1}/{{ n_splits }}")
+    print(f"Processing fold {fold_idx + 1}/{ {{ n_splits | repr }} }")
 
     # Split data
     X_train, X_test = X[train_idx], X[test_idx]
@@ -349,33 +373,38 @@ for fold_idx, (train_idx, test_idx) in enumerate(skf.split(X, y)):
     # Train model (create fresh instance per fold)
     {% if model_class == "RandomForestClassifier" %}
     fold_model = RandomForestClassifier(
-        n_estimators={{ model_params.get('n_estimators', 100) }},
-        max_depth={{ model_params.get('max_depth', None) }},
-        min_samples_split={{ model_params.get('min_samples_split', 2) }},
+        n_estimators={{ model_params.get('n_estimators', 100) | repr }},
+        max_depth={{ model_params.get('max_depth', None) | repr }},
+        min_samples_split={{ model_params.get('min_samples_split', 2) | repr }},
         random_state={{ random_state }} + fold_idx
     )
     {% elif model_class == "XGBClassifier" %}
     fold_model = XGBClassifier(
-        n_estimators={{ model_params.get('n_estimators', 100) }},
-        max_depth={{ model_params.get('max_depth', 6) }},
-        learning_rate={{ model_params.get('learning_rate', 0.3) }},
+        n_estimators={{ model_params.get('n_estimators', 100) | repr }},
+        max_depth={{ model_params.get('max_depth', 6) | repr }},
+        learning_rate={{ model_params.get('learning_rate', 0.3) | repr }},
         random_state={{ random_state }} + fold_idx
     )
     {% elif model_class == "LogisticRegression" %}
     fold_model = LogisticRegression(
-        C={{ model_params.get('C', 1.0) }},
-        max_iter={{ model_params.get('max_iter', 100) }},
+        C={{ model_params.get('C', 1.0) | repr }},
+        max_iter={{ model_params.get('max_iter', 100) | repr }},
         random_state={{ random_state }} + fold_idx
     )
     {% elif model_class == "SVC" %}
     fold_model = SVC(
-        C={{ model_params.get('C', 1.0) }},
-        kernel='{{ model_params.get("kernel", "rbf") }}',
+        C={{ model_params.get('C', 1.0) | repr }},
+        kernel={{ model_params.get("kernel", "rbf") | string | repr }},
         probability=True,
         random_state={{ random_state }} + fold_idx
     )
-    {% else %}
-    fold_model = {{ model_class }}(**{{ model_params }})
+    {% elif model_class == "GradientBoostingClassifier" %}
+    fold_model = GradientBoostingClassifier(
+        n_estimators={{ model_params.get('n_estimators', 100) | repr }},
+        learning_rate={{ model_params.get('learning_rate', 0.1) | repr }},
+        max_depth={{ model_params.get('max_depth', 3) | repr }},
+        random_state={{ random_state }} + fold_idx
+    )
     {% endif %}
     fold_model.fit(X_train, y_train)
 
@@ -605,7 +634,8 @@ print(f"CV complete: accuracy={aggregated_metrics['accuracy']['mean']:.3f}+/-{ag
             return_importances: Track feature importances per fold
             store_predictions: If True, store sampled predictions (max 1000/fold).
                 If False (default), store aggregated metrics only to prevent metadata bloat.
-            model_class: Model class name for provenance (auto-extracted if not provided)
+            model_class: Model class name for provenance (auto-extracted if not
+                provided); must be one of CV_MODEL_CLASSES
             model_params: Model hyperparameters for provenance (auto-extracted if not provided)
             feature_space_key: If provided, use adata.obsm[feature_space_key]
                               instead of adata.X as feature matrix.
@@ -642,6 +672,8 @@ print(f"CV complete: accuracy={aggregated_metrics['accuracy']['mean']:.3f}+/-{ag
                 logger.warning(f"Could not extract model info from factory: {e}")
                 model_class = "UnknownModel"
                 model_params = {}
+        # Before any training: the notebook cell must be able to build this model.
+        _check_model_class(model_class)
 
         # Validate target column
         if target_column not in adata.obs.columns:
@@ -655,7 +687,7 @@ print(f"CV complete: accuracy={aggregated_metrics['accuracy']['mean']:.3f}+/-{ag
 
         # Encode target if categorical
         label_encoder = None
-        if y.dtype == object or str(y.dtype) == "category":
+        if is_text_dtype(y) or str(y.dtype) == "category":
             label_encoder = LabelEncoder()
             y = label_encoder.fit_transform(y)
             class_names = label_encoder.classes_.tolist()
@@ -680,7 +712,6 @@ print(f"CV complete: accuracy={aggregated_metrics['accuracy']['mean']:.3f}+/-{ag
         all_predictions = []
         fold_predictions_by_fold = []  # For per-fold sampling
         all_importances = []
-        all_probabilities = []
 
         for fold_idx, (train_idx, test_idx) in enumerate(skf.split(X, y)):
             logger.info(f"Processing fold {fold_idx + 1}/{n_splits}")
@@ -803,9 +834,7 @@ print(f"CV complete: accuracy={aggregated_metrics['accuracy']['mean']:.3f}+/-{ag
                 "mean_importance": mean_importance[top_indices].tolist(),
                 "stability": stability[top_indices].tolist(),
             }
-            logger.info(
-                f"Stored feature importance: full arrays in var, top 100 in uns"
-            )
+            logger.info("Stored feature importance: full arrays in var, top 100 in uns")
 
         # Store results in adata
         adata = adata.copy()
@@ -829,7 +858,9 @@ print(f"CV complete: accuracy={aggregated_metrics['accuracy']['mean']:.3f}+/-{ag
                     import random
 
                     random.seed(random_state + fold_idx)
-                    fold_preds = random.sample(fold_preds, MAX_PREDICTIONS_PER_FOLD)
+                    fold_preds = random.sample(
+                        fold_preds, MAX_PREDICTIONS_PER_FOLD
+                    )  # nosec B311 - sampling, not security
                 sampled_predictions.extend(fold_preds)
 
             adata.uns["cross_validation"]["predictions"] = sampled_predictions

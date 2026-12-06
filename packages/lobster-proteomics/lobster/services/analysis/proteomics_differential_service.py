@@ -20,6 +20,7 @@ from scipy.stats import pearsonr, spearmanr
 from sklearn.linear_model import LinearRegression
 
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
+from lobster.services.analysis.mann_whitney import mann_whitney
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -29,6 +30,46 @@ class ProteomicsDifferentialError(Exception):
     """Base exception for proteomics differential expression operations."""
 
     pass
+
+
+# a correlation needs this many samples with a value of the protein and the target
+MIN_CORRELATION_SAMPLES = 5
+# limma_like borrows variance from the other proteins when this many are tested
+_LIMMA_PRIOR_MIN_PROTEINS = 10
+# below this many samples in a group, Mann-Whitney's normal approximation with
+# ties is anti-conservative (3 v 3: p = 0.047, where the exact smallest is 0.10)
+_MANN_WHITNEY_MIN_SAMPLES = 4
+
+
+def _split_in_few_proteins(results: List[Dict[str, Any]]) -> bool:
+    """A flagged split protein is in a comparison of fewer proteins tested than
+    limma_like needs to borrow variance."""
+    tested = pd.Series([r["comparison"] for r in results]).value_counts()
+    return any(
+        tested[r["comparison"]] < _LIMMA_PRIOR_MIN_PROTEINS
+        for r in results
+        if r.get("zero_within_group_variance")
+    )
+
+
+def _split_in_small_groups(results: List[Dict[str, Any]]) -> bool:
+    """A flagged split protein has a group of fewer samples than Mann-Whitney
+    needs to be reliable."""
+    return any(
+        min(r["n_group1"], r["n_group2"]) < _MANN_WHITNEY_MIN_SAMPLES
+        for r in results
+        if r.get("zero_within_group_variance")
+    )
+
+
+def _n_without_pvalue(results: List[Dict[str, Any]]) -> int:
+    """The tests that gave no p-value (left out of the correction), but for a
+    flagged split protein: it is tested, and counted apart."""
+    return sum(
+        1
+        for r in results
+        if np.isnan(r["p_value"]) and not r.get("zero_within_group_variance")
+    )
 
 
 class ProteomicsDifferentialService:
@@ -418,7 +459,18 @@ print(f"Significant correlations: {stats['n_significant_results']}")""",
                     "group_column": group_column,
                     "samples_processed": adata_de.n_obs,
                     "proteins_processed": adata_de.n_vars,
+                    "n_proteins_tested": len({r["protein"] for r in de_results}),
                     "analysis_type": "differential_expression",
+                    "n_tests_without_pvalue": _n_without_pvalue(de_results),
+                    "n_zero_within_group_variance": sum(
+                        1 for r in de_results if r.get("zero_within_group_variance")
+                    ),
+                    "zero_within_group_variance_in_few_proteins": (
+                        _split_in_few_proteins(de_results)
+                    ),
+                    "zero_within_group_variance_in_small_groups": (
+                        _split_in_small_groups(de_results)
+                    ),
                 }
             )
 
@@ -519,6 +571,7 @@ print(f"Significant correlations: {stats['n_significant_results']}")""",
                 "n_time_points": len(time_points.unique()),
                 "time_range": (float(time_points.min()), float(time_points.max())),
                 "n_tests_performed": len(tc_results),
+                "n_tests_without_pvalue": _n_without_pvalue(tc_results),
                 "n_significant_results": len(significant_tc),
                 "significance_rate": (
                     len(significant_tc) / len(tc_results) if tc_results else 0.0
@@ -623,7 +676,12 @@ print(f"Significant correlations: {stats['n_significant_results']}")""",
                 corr_dict.get(protein, 0.0) for protein in adata_corr.var_names
             ]
 
-            # Calculate statistics
+            # Calculate statistics (a flat protein has no correlation)
+            abs_correlations = [
+                abs(r["correlation"])
+                for r in correlation_results
+                if np.isfinite(r["correlation"])
+            ]
             corr_stats = {
                 "correlation_method": correlation_method,
                 "target_column": target_column,
@@ -638,12 +696,11 @@ print(f"Significant correlations: {stats['n_significant_results']}")""",
                     if correlation_results
                     else 0.0
                 ),
-                "median_abs_correlation": float(
-                    np.median([abs(r["correlation"]) for r in correlation_results])
+                "n_tests_without_pvalue": _n_without_pvalue(correlation_results),
+                "median_abs_correlation": (
+                    float(np.median(abs_correlations)) if abs_correlations else 0.0
                 ),
-                "max_abs_correlation": float(
-                    max([abs(r["correlation"]) for r in correlation_results])
-                ),
+                "max_abs_correlation": float(max(abs_correlations, default=0.0)),
                 "fdr_threshold": fdr_threshold,
                 "min_correlation": min_correlation,
                 "samples_processed": adata_corr.n_obs,
@@ -777,7 +834,10 @@ print(f"Significant correlations: {stats['n_significant_results']}")""",
         # For limma_like: estimate empirical Bayes prior from all protein variances
         prior_variance = None
         prior_df = None
-        if test_method == "limma_like" and len(protein_data) >= 10:
+        if (
+            test_method == "limma_like"
+            and len(protein_data) >= _LIMMA_PRIOR_MIN_PROTEINS
+        ):
             all_variances = []
             all_dfs = []
             for _, _, g1, g2 in protein_data:
@@ -818,6 +878,19 @@ print(f"Significant correlations: {stats['n_significant_results']}")""",
                     g1_clean, g2_clean, test_method
                 )
 
+            # One value in each group, different between them: a t-test, or
+            # limma_like with no variance to borrow, has no variance to test
+            # against (t = inf, p = 0; or p = 1). No p-value, flagged.
+            split = (
+                test_method != "mann_whitney"
+                and prior_variance is None  # set only for limma_like, >= 10 proteins
+                and np.ptp(g1_clean) == 0
+                and np.ptp(g2_clean) == 0
+                and g1_clean[0] != g2_clean[0]
+            )
+            if test_result is not None and split:
+                test_result["statistic"] = test_result["p_value"] = float("nan")
+
             if test_result is not None:
                 # Calculate effect sizes and additional metrics
                 effect_metrics = self._calculate_effect_metrics(g1_clean, g2_clean)
@@ -836,6 +909,7 @@ print(f"Significant correlations: {stats['n_significant_results']}")""",
                     "std_group2": float(np.std(g2_clean, ddof=1)),
                     **test_result,
                     **effect_metrics,
+                    "zero_within_group_variance": bool(split),
                 }
 
                 results.append(result)
@@ -852,9 +926,12 @@ print(f"Significant correlations: {stats['n_significant_results']}")""",
             elif method == "welch_t_test":
                 statistic, p_value = stats.ttest_ind(group1, group2, equal_var=False)
             elif method == "mann_whitney":
-                statistic, p_value = stats.mannwhitneyu(
+                statistic = stats.mannwhitneyu(
                     group1, group2, alternative="two-sided"
-                )
+                ).statistic
+                # scipy's default approximates whenever a value ties
+                _, p = mann_whitney(group1[:, None], group2[:, None])
+                p_value = p[0]
             elif method == "limma_like":
                 # Simplified limma-like approach using moderated t-test
                 statistic, p_value = self._moderated_t_test(group1, group2)
@@ -939,7 +1016,8 @@ print(f"Significant correlations: {stats['n_significant_results']}")""",
 
         # Avoid division by zero
         if se < 1e-10:
-            return 0.0, 1.0
+            # no variance to test against: no p-value (p = 1 kept it in m)
+            return float("nan"), float("nan")
 
         t_stat = (mean1 - mean2) / se
 
@@ -1062,23 +1140,30 @@ print(f"Significant correlations: {stats['n_significant_results']}")""",
         if not results:
             return results
 
-        p_values = [r["p_value"] for r in results]
-
-        if method == "benjamini_hochberg":
+        # A test without a p-value (NaN: a protein with the same value in every
+        # sample) is left out: one NaN made every Benjamini-Hochberg value NaN,
+        # and Holm and Bonferroni counted it among the tests.
+        all_p = np.array([r["p_value"] for r in results], dtype=float)
+        finite = np.isfinite(all_p)
+        p_values = all_p[finite]
+        p_adjusted = np.full(len(all_p), np.nan)
+        if not len(p_values):
+            pass  # nothing to correct (statsmodels 0.14 divides by zero on [])
+        elif method == "benjamini_hochberg":
             from statsmodels.stats.multitest import fdrcorrection
 
-            _, p_adjusted = fdrcorrection(p_values, alpha=0.05, method="indep")
+            _, p_adjusted[finite] = fdrcorrection(p_values, alpha=0.05, method="indep")
         elif method == "bonferroni":
-            p_adjusted = [min(p * len(p_values), 1.0) for p in p_values]
+            p_adjusted[finite] = np.minimum(p_values * len(p_values), 1.0)
         elif method == "holm":
             from statsmodels.stats.multitest import multipletests
 
-            _, p_adjusted, _, _ = multipletests(p_values, method="holm")
+            _, p_adjusted[finite], _, _ = multipletests(p_values, method="holm")
         else:
             logger.warning(f"Unknown FDR method: {method}, using Benjamini-Hochberg")
             from statsmodels.stats.multitest import fdrcorrection
 
-            _, p_adjusted = fdrcorrection(p_values, alpha=0.05, method="indep")
+            _, p_adjusted[finite] = fdrcorrection(p_values, alpha=0.05, method="indep")
 
         # Add adjusted p-values to results
         for i, result in enumerate(results):
@@ -1337,6 +1422,11 @@ print(f"Significant correlations: {stats['n_significant_results']}")""",
         X = np.array(time_points).reshape(-1, 1)
         y = np.array(protein_values)
 
+        # The same value at every time point: the slope's t is 0 / 0, so there is
+        # no p-value (a perfect fit of slope 0 gave p = 0)
+        if np.ptp(y) == 0:
+            return 0.0, np.nan, np.nan
+
         # Fit linear regression
         reg = LinearRegression()
         reg.fit(X, y)
@@ -1379,6 +1469,11 @@ print(f"Significant correlations: {stats['n_significant_results']}")""",
         """Perform polynomial trend test for time course analysis."""
         from sklearn.metrics import r2_score
         from sklearn.preprocessing import PolynomialFeatures
+
+        # The same value at every time point: F is 0 / 0, so there is no p-value
+        # (p = 1 came from the mse > 0 guard)
+        if np.ptp(np.asarray(protein_values)) == 0:
+            return np.nan, np.nan, np.nan
 
         # Fit polynomial regression (degree 2), convert Series to array if needed
         poly_features = PolynomialFeatures(degree=2)
@@ -1423,9 +1518,7 @@ print(f"Significant correlations: {stats['n_significant_results']}")""",
             # Remove missing values (NaN only — zeros are valid for log-transformed data)
             valid_mask = ~np.isnan(protein_values) & ~np.isnan(target_values)
 
-            if (
-                valid_mask.sum() < 5
-            ):  # Need at least 5 points for meaningful correlation
+            if valid_mask.sum() < MIN_CORRELATION_SAMPLES:
                 continue
 
             valid_protein = protein_values[valid_mask]

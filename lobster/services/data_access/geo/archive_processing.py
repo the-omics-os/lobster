@@ -6,15 +6,19 @@ Contains 8 methods that handle supplementary file processing, TAR extraction,
 nested archive handling, Kallisto/Salmon quantification files, and 10X data.
 """
 
+import hashlib
 import os
+import re
 import shutil
 import tarfile
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union
+from urllib.parse import urlsplit
 
 import anndata
 import pandas as pd
 
+from lobster.core.archive_utils import unsafe_tar_members
 from lobster.services.data_access.geo.downloader import GEODownloadError
 from lobster.services.data_access.geo.helpers import (
     _is_archive_url,
@@ -23,8 +27,81 @@ from lobster.services.data_access.geo.helpers import (
 )
 from lobster.services.data_access.geo.parser import ParseResult
 from lobster.utils.logger import get_logger
+from lobster.utils.safe_paths import safe_download_path
 
 logger = get_logger(__name__)
+
+_TRIO_FILE = re.compile(
+    r"^(?P<prefix>.*?)[_.\-]?(?P<kind>barcodes|features|genes|matrix)"
+    r"\.(?:tsv|mtx)(?P<gz>\.gz)?$",
+    re.IGNORECASE,
+)
+_TRIO_NEEDS = (("barcodes",), ("features", "genes"), ("matrix",))
+
+
+def _flat_trios(
+    extract_dir: Path, gse_id: str, unsupported: Optional[List[str]] = None
+) -> Tuple[Dict[str, Dict[str, Path]], List[str]]:
+    """Group per-sample 10x files lying side by side by (folder, name prefix).
+
+    Returns the complete groups (sample id -> kind -> file) and a line for every
+    group with a part missing. Files of an unsupported modality are not grouped.
+    """
+    groups: Dict[Tuple[str, str], Dict[str, Path]] = {}
+    for path in sorted(extract_dir.rglob("*")):
+        match = _TRIO_FILE.match(path.name) if path.is_file() else None
+        if match is None or (
+            unsupported and _is_unsupported_modality_file(path.name, unsupported)
+        ):
+            continue
+        key = (str(path.parent), match.group("prefix"))
+        groups.setdefault(key, {})[match.group("kind").lower()] = path
+    complete: Dict[str, Dict[str, Path]] = {}
+    incomplete: List[str] = []
+    for (_folder, prefix), parts in sorted(groups.items()):
+        sample_id = prefix or gse_id
+        missing = [need[0] for need in _TRIO_NEEDS if not any(k in parts for k in need)]
+        if missing:
+            incomplete.append(f"{sample_id}: missing {', '.join(missing)}")
+        elif sample_id in complete:
+            incomplete.append(f"{sample_id}: the name is used by more than one folder")
+        else:
+            complete[sample_id] = parts
+    return complete, incomplete
+
+
+def _say_not_loaded(result, lines: List[str]):
+    """Carry what was not loaded on the result: ``uns`` of an AnnData, ``attrs`` of a table."""
+    if not lines or result is None:
+        return result
+    if isinstance(result, anndata.AnnData):
+        info = dict(result.uns.get("geo_import", {}) or {})
+        info["not_loaded"] = list(lines)
+        result.uns["geo_import"] = info
+    else:
+        result.attrs["not_loaded"] = list(lines)
+    return result
+
+
+def _extract_tar_all_or_nothing(tar: tarfile.TarFile, dest: Path) -> int:
+    """Extract every member of ``tar`` into ``dest``, or nothing.
+
+    Uses the stdlib ``data`` filter: absolute paths, ``..`` escapes, links
+    pointing outside ``dest`` and device files are refused. All members are
+    checked before anything is written, so a refused archive leaves no files.
+
+    Raises:
+        GEODownloadError: If any member is unsafe; nothing is extracted.
+        tarfile.TarError: If the archive itself cannot be read.
+    """
+    members = tar.getmembers()
+    unsafe = unsafe_tar_members(members, dest)
+    if unsafe:
+        raise GEODownloadError(
+            f"Archive refused: {len(unsafe)} unsafe member(s): {unsafe[:10]}"
+        )
+    tar.extractall(path=dest, members=members, filter="data")
+    return len(members)
 
 
 class ArchiveProcessor:
@@ -246,22 +323,9 @@ class ArchiveProcessor:
                 extract_dir.mkdir(exist_ok=True)
 
                 with tarfile.open(tar_file_path, "r") as tar:
-                    # Security check for path traversal
-                    def is_safe_member(member):
-                        member_path = Path(member.name)
-                        try:
-                            target_path = (extract_dir / member_path).resolve()
-                            common_path = Path(
-                                os.path.commonpath([extract_dir.resolve(), target_path])
-                            )
-                            return common_path == extract_dir.resolve()
-                        except (ValueError, RuntimeError):
-                            return False
+                    extracted = _extract_tar_all_or_nothing(tar, extract_dir)
 
-                    safe_members = [m for m in tar.getmembers() if is_safe_member(m)]
-                    tar.extractall(path=extract_dir, members=safe_members)
-
-                logger.debug(f"Extracted {len(safe_members)} files from TAR")
+                logger.debug(f"Extracted {extracted} files from TAR")
 
             # STEP 1: Check for Kallisto/Salmon quantification files in extracted directory
             try:
@@ -313,7 +377,7 @@ class ArchiveProcessor:
             nested_extract_dir.mkdir(exist_ok=True)
 
             # Extract any nested TAR.GZ files
-            nested_archives = list(extract_dir.glob("*.tar.gz"))
+            nested_archives = sorted(extract_dir.glob("*.tar.gz"))
             if nested_archives:
                 n_samples = len(nested_archives)
                 logger.info(f"Found {n_samples} nested TAR.GZ files (10X samples)")
@@ -333,9 +397,13 @@ class ArchiveProcessor:
                     logger.debug("psutil not available for memory estimation")
 
                 all_matrices = []
+                skipped_samples: List[str] = []
                 for i, archive_path in enumerate(nested_archives, start=1):
+                    sample_extract_dir = None
+                    sample_id = archive_path.name
                     try:
-                        sample_id = archive_path.stem.split(".")[0]
+                        # A member named ".tar.gz" has no stem; keep it in its own folder.
+                        sample_id = archive_path.stem.split(".")[0] or f"sample_{i}"
                         sample_extract_dir = nested_extract_dir / sample_id
                         sample_extract_dir.mkdir(exist_ok=True)
 
@@ -343,7 +411,7 @@ class ArchiveProcessor:
 
                         logger.debug(f"Extracting nested archive: {archive_path.name}")
                         with tarfile.open(archive_path, "r:gz") as nested_tar:
-                            nested_tar.extractall(path=sample_extract_dir)
+                            _extract_tar_all_or_nothing(nested_tar, sample_extract_dir)
 
                         adata_sample = self.service.geo_parser.parse_10x_data(
                             sample_extract_dir, sample_id
@@ -357,37 +425,47 @@ class ArchiveProcessor:
                             logger.warning(
                                 f"Sample {i}/{n_samples} returned None (skipping)"
                             )
+                            skipped_samples.append(
+                                f"{sample_id}: the files could not be read"
+                            )
 
                     except Exception as e:
                         logger.warning(
                             f"Failed to extract/parse sample {i}/{n_samples} ({archive_path.name}): {e}"
                         )
+                        skipped_samples.append(f"{sample_id}: {type(e).__name__}: {e}")
+                        if (
+                            sample_extract_dir is not None
+                            and sample_extract_dir != nested_extract_dir
+                        ):
+                            shutil.rmtree(sample_extract_dir, ignore_errors=True)
                         continue
 
                 if all_matrices:
-                    logger.info(f"Concatenating {len(all_matrices)} AnnData objects...")
-                    try:
-                        import anndata
+                    return _say_not_loaded(
+                        self._combine_samples(all_matrices), skipped_samples
+                    )
 
-                        combined_adata = anndata.concat(
-                            all_matrices,
-                            axis=0,
-                            join="outer",
-                            label="sample_id",
-                            keys=[
-                                adata.obs["sample_id"].iloc[0] for adata in all_matrices
-                            ],
-                            index_unique=None,
+            # Per-sample 10x files lying side by side (no nested archive)
+            unsupported = (
+                (multimodal_info or {}).get("unsupported_types", [])
+                if (multimodal_info and multimodal_info.get("is_multimodal"))
+                else None
+            )
+            complete, incomplete = _flat_trios(extract_dir, gse_id, unsupported)
+            if complete:
+                not_loaded = list(incomplete)
+                matrices = self._load_flat_trios(
+                    complete, nested_extract_dir, not_loaded
+                )
+                if matrices:
+                    n_total = len(complete) + len(incomplete)
+                    if not_loaded:
+                        logger.warning(
+                            f"{gse_id}: loaded {len(matrices)} of {n_total} samples; "
+                            f"not loaded: {'; '.join(not_loaded)}"
                         )
-                        logger.info(
-                            f"Combined dataset: {combined_adata.n_obs} cells x {combined_adata.n_vars} genes "
-                            f"(sparse: {(combined_adata.X.data.nbytes + combined_adata.X.indices.nbytes + combined_adata.X.indptr.nbytes) / 1024 / 1024:.1f} MB)"
-                        )
-                        return combined_adata
-                    except Exception as e:
-                        logger.error(f"Failed to concatenate AnnData objects: {e}")
-                        logger.warning("Returning first sample only as fallback")
-                        return all_matrices[0] if all_matrices else None
+                    return _say_not_loaded(self._combine_samples(matrices), not_loaded)
 
             # Fallback: look for regular expression files
             expression_files = []
@@ -423,6 +501,7 @@ class ArchiveProcessor:
 
                 expression_files.sort(key=lambda x: x.stat().st_size, reverse=True)
 
+                left_out: List[str] = []
                 for file_path in expression_files[:3]:
                     try:
                         logger.debug(f"Attempting to parse: {file_path.name}")
@@ -450,7 +529,18 @@ class ArchiveProcessor:
                             logger.debug(
                                 f"Successfully parsed expression matrix: {matrix.shape}"
                             )
-                            return matrix
+                            left_out = [
+                                f"{f.name}: not read, only {file_path.name} was loaded"
+                                for f in expression_files
+                                if f != file_path
+                            ]
+                            if left_out:
+                                logger.warning(
+                                    f"{gse_id}: loaded 1 of {len(expression_files)} "
+                                    f"files ({file_path.name}); not loaded: "
+                                    f"{'; '.join(left_out)}"
+                                )
+                            return _say_not_loaded(matrix, left_out)
                     except Exception as e:
                         logger.warning(f"Failed to parse {file_path.name}: {e}")
                         continue
@@ -470,6 +560,60 @@ class ArchiveProcessor:
                     )
             return None
 
+    def _combine_samples(self, all_matrices):
+        """One AnnData from the samples read, with a ``sample_id`` column."""
+        logger.info(f"Concatenating {len(all_matrices)} AnnData objects...")
+        try:
+            combined_adata = anndata.concat(
+                all_matrices,
+                axis=0,
+                join="outer",
+                label="sample_id",
+                keys=[adata.obs["sample_id"].iloc[0] for adata in all_matrices],
+                index_unique=None,
+            )
+            logger.info(
+                f"Combined dataset: {combined_adata.n_obs} cells x {combined_adata.n_vars} genes "
+                f"(sparse: {(combined_adata.X.data.nbytes + combined_adata.X.indices.nbytes + combined_adata.X.indptr.nbytes) / 1024 / 1024:.1f} MB)"
+            )
+            return combined_adata
+        except Exception as e:
+            logger.error(f"Failed to concatenate AnnData objects: {e}")
+            logger.warning("Returning first sample only as fallback")
+            return all_matrices[0] if all_matrices else None
+
+    def _load_flat_trios(
+        self, complete, nested_extract_dir: Path, not_loaded: List[str]
+    ):
+        """Read each complete trio as one sample; a trio that cannot be read is named."""
+        matrices = []
+        for sample_id, parts in complete.items():
+            sample_dir = nested_extract_dir / re.sub(r"[^\w.\-]", "_", sample_id)
+            sample_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                for kind, source in parts.items():
+                    base = {"matrix": "matrix.mtx"}.get(kind, f"{kind}.tsv")
+                    shutil.copyfile(
+                        source,
+                        sample_dir
+                        / (
+                            base
+                            + (".gz" if source.name.lower().endswith(".gz") else "")
+                        ),
+                    )
+                adata = self.service.geo_parser.parse_10x_data(sample_dir, sample_id)
+                reason = (
+                    "the files could not be read (truncated or not valid 10x files)"
+                )
+            except Exception as e:
+                adata, reason = None, f"{type(e).__name__}: {e}"
+            if adata is None:
+                logger.warning(f"Sample {sample_id} not loaded: {reason}")
+                not_loaded.append(f"{sample_id}: {reason}")
+            else:
+                matrices.append(adata)
+        return matrices
+
     def _download_and_parse_file(
         self, file_url: str, gse_id: str
     ) -> Optional[pd.DataFrame]:
@@ -485,7 +629,9 @@ class ArchiveProcessor:
         """
         try:
             file_name = file_url.split("/")[-1]
-            local_file = self.service.cache_dir / f"{gse_id}_{file_name}"
+            local_file = safe_download_path(
+                self.service.cache_dir, f"{gse_id}_{file_name}"
+            )
 
             if not local_file.exists():
                 logger.info(f"Downloading file: {file_url}")
@@ -512,6 +658,38 @@ class ArchiveProcessor:
         except Exception as e:
             logger.error(f"Error downloading and parsing file: {e}")
             return None
+
+    def _download_and_parse_result(
+        self, file_url: str, gse_id: str
+    ) -> Optional[ParseResult]:
+        """Retain explicit parse integrity through the download boundary, cache included.
+
+        Unlike the legacy sibling, never infer completeness from a bare table,
+        bypass acquisition for cached files, or swallow boundary/parser errors.
+        The URL/series hash isolates same-name resources without path injection.
+        """
+        parts = urlsplit(file_url)
+        if (
+            parts.scheme.lower() not in {"http", "https", "ftp"}
+            or not parts.hostname
+            or parts.username is not None
+            or parts.password is not None
+        ):
+            raise ValueError("A remote matrix URL without userinfo is required")
+        filename = parts.path.rsplit("/", 1)[-1]
+        suffixes = (".txt.gz", ".tsv.gz", ".csv.gz", ".txt", ".tsv", ".csv")
+        suffix = next((s for s in suffixes if filename.lower().endswith(s)), None)
+        if suffix is None:
+            raise ValueError(
+                "Only supported text matrix files can be parsed completely"
+            )
+        stem = re.sub(r"[^A-Za-z0-9._-]", "_", filename[: -len(suffix)])[:80]
+        digest = hashlib.sha256(f"{gse_id}\0{file_url}".encode()).hexdigest()
+        local_file = self.service.cache_dir / f"required_{digest}_{stem}{suffix}"
+        if not self.service.geo_downloader.download_file(file_url, local_file):
+            return None
+        parsed = self.service.geo_parser.parse_required_expression_file(local_file)
+        return parsed if isinstance(parsed, ParseResult) else None
 
     def _detect_kallisto_salmon_files(
         self,
@@ -689,8 +867,8 @@ class ArchiveProcessor:
             for file_type, url in files_info.items():
                 if file_type in ["matrix", "barcodes", "features"]:
                     filename = url.split("/")[-1]
-                    local_path = (
-                        self.service.cache_dir / f"{gsm_id}_{file_type}_{filename}"
+                    local_path = safe_download_path(
+                        self.service.cache_dir, f"{gsm_id}_{file_type}_{filename}"
                     )
 
                     if not local_path.exists():
@@ -845,7 +1023,9 @@ class ArchiveProcessor:
             logger.info(f"Processing H5 file for {gsm_id}")
 
             filename = url.split("/")[-1]
-            local_path = self.service.cache_dir / f"{gsm_id}_h5_{filename}"
+            local_path = safe_download_path(
+                self.service.cache_dir, f"{gsm_id}_h5_{filename}"
+            )
 
             if not local_path.exists():
                 logger.info(f"Downloading H5 file: {url}")

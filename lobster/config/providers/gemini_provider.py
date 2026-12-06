@@ -14,14 +14,15 @@ Example:
     >>> provider = GeminiProvider()
     >>> if provider.is_configured():
     ...     models = provider.list_models()
-    ...     llm = provider.create_chat_model("gemini-3-pro-preview")
+    ...     llm = provider.create_chat_model("gemini-4-neon")
 """
 
 import logging
 import os
-from typing import Any, List
+from typing import Any, List, Optional
 
 from lobster.config.providers.base_provider import ILLMProvider, ModelInfo
+from lobster.config.providers.retired import refuse_retired
 
 logger = logging.getLogger(__name__)
 
@@ -53,28 +54,84 @@ class GeminiProvider(ILLMProvider):
 
     _default_context_window = 1_000_000
 
-    # Static model catalog - Gemini 3.0 models
-    # Source: https://ai.google.dev/gemini-api/docs/pricing
+    # Models and standard paid-tier prices, read 2026-11-27: https://ai.google.dev/gemini-api/
+    # docs/models and /docs/pricing. Gemini 4 Carbon and Argon list $2/$10 until 2026-11-30 and Gemini 3.8 Flash
+    # $0.75/$3.75 until 2026-12-31; the prices below are the rates after those dates.
+    # gemini-3-pro-preview shut down 2026-03-09: https://ai.google.dev/gemini-api/docs/deprecations
+    # Retired (Gemini deprecations page, read 2026-12-06): requests route to gemini-4-carbon
+    # from 2026-12-15; a config naming it stops with the replacement.
+    RETIRED_MODELS = {"gemini-4-argon": ("Google", "2026-12-15", "gemini-4-carbon")}
+
     KNOWN_MODELS = [
         ModelInfo(
-            name="gemini-3-pro-preview",
-            display_name="Gemini 3 Pro",
-            description="Latest Gemini - best balance of speed and capability",
+            name="gemini-4-neon",
+            display_name="Gemini 4 Neon",
+            description="Default - best balance of capability, speed and cost",
             provider="gemini",
-            context_window=200000,
+            context_window=1048576,
             is_default=True,
-            input_cost_per_million=2.00,  # $2.00 for prompts ≤200k tokens, $4.00 for >200k
-            output_cost_per_million=12.00,  # $12.00 for prompts ≤200k tokens, $18.00 for >200k
+            input_cost_per_million=3.0,
+            output_cost_per_million=15.0,
+        ),
+        ModelInfo(
+            name="gemini-4-carbon",
+            display_name="Gemini 4 Carbon",
+            description="Most capable model for demanding reasoning and long agentic work",
+            provider="gemini",
+            context_window=1048576,
+            is_default=False,
+            input_cost_per_million=4.0,
+            output_cost_per_million=20.0,
+        ),
+        ModelInfo(
+            name="gemini-4-hydrogen",
+            display_name="Gemini 4 Hydrogen",
+            description="Lower-cost option for everyday work",
+            provider="gemini",
+            context_window=1048576,
+            is_default=False,
+            input_cost_per_million=1.5,
+            output_cost_per_million=7.5,
+        ),
+        ModelInfo(
+            name="gemini-3.8-flash",
+            display_name="Gemini 3.8 Flash",
+            description="Previous generation",
+            provider="gemini",
+            context_window=1048576,
+            is_default=False,
+            input_cost_per_million=1.5,
+            output_cost_per_million=7.5,
+        ),
+        ModelInfo(
+            name="gemini-3.5-flash-lite",
+            display_name="Gemini 3.5 Flash-Lite",
+            description="Fast and low-cost",
+            provider="gemini",
+            context_window=1048576,
+            is_default=False,
+            input_cost_per_million=0.3,
+            output_cost_per_million=2.5,
+        ),
+        ModelInfo(
+            name="gemini-3.1-pro-preview",
+            display_name="Gemini 3.1 Pro",
+            description="Preview model; may change without notice",
+            provider="gemini",
+            context_window=1048576,
+            is_default=False,
+            input_cost_per_million=2.0,
+            output_cost_per_million=12.0,
         ),
         ModelInfo(
             name="gemini-3-flash-preview",
             display_name="Gemini 3 Flash",
-            description="Fastest Gemini - quick tasks with thinking support (free tier available)",
+            description="Preview model; may change without notice",
             provider="gemini",
-            context_window=200000,
+            context_window=1048576,
             is_default=False,
-            input_cost_per_million=0.50,  # $0.50 text/image/video, $1.00 audio; free tier available
-            output_cost_per_million=3.00,  # $3.00 (free tier available)
+            input_cost_per_million=0.5,
+            output_cost_per_million=3.0,
         ),
     ]
 
@@ -166,7 +223,7 @@ class GeminiProvider(ILLMProvider):
         Get the recommended default model.
 
         Returns:
-            str: "gemini-3-pro-preview" (Gemini 3 Pro)
+            str: "gemini-4-neon" (Gemini 4 Neon)
 
         Example:
             >>> provider = GeminiProvider()
@@ -181,7 +238,7 @@ class GeminiProvider(ILLMProvider):
     def create_chat_model(
         self,
         model_id: str,
-        temperature: float = 1.0,
+        temperature: Optional[float] = None,
         max_tokens: int = 4096,
         **kwargs: Any,
     ) -> Any:
@@ -193,7 +250,7 @@ class GeminiProvider(ILLMProvider):
 
         Args:
             model_id: Model identifier (must be valid Gemini model)
-            temperature: Sampling temperature (0.0-2.0, default 1.0)
+            temperature: Sampling temperature (None = model default)
                 WARNING: Gemini 3.0+ requires temperature=1.0 (lower values
                 can cause infinite loops per Google documentation)
             max_tokens: Maximum tokens in response (default 4096)
@@ -210,7 +267,7 @@ class GeminiProvider(ILLMProvider):
         Example:
             >>> provider = GeminiProvider()
             >>> llm = provider.create_chat_model(
-            ...     "gemini-3-pro-preview",
+            ...     "gemini-4-neon",
             ...     temperature=1.0,
             ...     max_tokens=8192
             ... )
@@ -221,6 +278,7 @@ class GeminiProvider(ILLMProvider):
             - Override with api_key kwarg if needed
             - Temperature is enforced to 1.0 for Gemini 3+ models
         """
+        refuse_retired(self.RETIRED_MODELS, model_id)
         try:
             from langchain_google_genai import ChatGoogleGenerativeAI
         except ImportError:
@@ -244,7 +302,7 @@ class GeminiProvider(ILLMProvider):
             )
 
         # CRITICAL: Gemini 3+ requires temperature=1.0 (lower values cause infinite loops)
-        if "gemini-3" in model_id and temperature != 1.0:
+        if "gemini-3" in model_id and temperature is not None and temperature != 1.0:
             logger.warning(
                 f"Gemini 3.0+ models require temperature=1.0 (you set {temperature}). "
                 f"Lower values can cause infinite loops. Overriding to 1.0."

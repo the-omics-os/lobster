@@ -37,12 +37,18 @@ from langgraph.prebuilt import create_react_agent
 
 from lobster.agents.proteomics.prompts import create_biomarker_discovery_expert_prompt
 from lobster.agents.proteomics.state import BiomarkerDiscoveryExpertState
+from lobster.config.inference_context import (
+    BoundModelFactory,
+    InferenceContext,
+    validate_inference_binding,
+)
 from lobster.config.llm_factory import create_llm
 from lobster.config.settings import get_settings
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.services.analysis.proteomics_network_service import WGCNALiteService
 from lobster.services.analysis.proteomics_survival_service import (
+    DEFAULT_MIN_SAMPLES,
     ProteomicsSurvivalService,
 )
 from lobster.utils.logger import get_logger
@@ -64,6 +70,8 @@ def biomarker_discovery_expert(
     workspace_path: Optional[Path] = None,
     provider_override: Optional[str] = None,
     model_override: Optional[str] = None,
+    inference_context: Optional[InferenceContext] = None,
+    model_factory: Optional[BoundModelFactory] = None,
 ):
     """
     Factory function for the biomarker discovery expert sub-agent.
@@ -85,14 +93,22 @@ def biomarker_discovery_expert(
     Returns:
         Configured ReAct agent with biomarker discovery capabilities
     """
-    settings = get_settings()
-    model_params = settings.get_agent_llm_params("biomarker_discovery_expert")
+    strict_binding = validate_inference_binding(inference_context, model_factory)
+    model_params = {}
+    if not strict_binding:
+        settings = get_settings()
+        model_params = settings.get_agent_llm_params("biomarker_discovery_expert")
     llm = create_llm(
         "biomarker_discovery_expert",
         model_params,
         provider_override=provider_override,
         model_override=model_override,
         workspace_path=workspace_path,
+        **(
+            {"inference_context": inference_context, "model_factory": model_factory}
+            if strict_binding
+            else {}
+        ),
     )
 
     # Normalize callbacks to a flat list (fix double-nesting bug)
@@ -176,6 +192,7 @@ def biomarker_discovery_expert(
                 },
                 description=f"Identified {stats['n_modules']} co-expression modules",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -210,7 +227,10 @@ def biomarker_discovery_expert(
             logger.error(f"Error identifying co-expression modules: {e}")
             return f"Error in module identification: {str(e)}"
 
-    identify_coexpression_modules.metadata = {"categories": ["ANALYZE"], "provenance": True}
+    identify_coexpression_modules.metadata = {
+        "categories": ["ANALYZE"],
+        "provenance": True,
+    }
     identify_coexpression_modules.tags = ["ANALYZE"]
 
     # =========================================================================
@@ -273,6 +293,7 @@ def biomarker_discovery_expert(
                 },
                 description=f"Correlated {stats['n_modules']} modules with {stats['n_traits']} traits",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -312,7 +333,10 @@ def biomarker_discovery_expert(
             logger.error(f"Error correlating modules with traits: {e}")
             return f"Error in module-trait correlation: {str(e)}"
 
-    correlate_modules_with_traits.metadata = {"categories": ["ANALYZE"], "provenance": True}
+    correlate_modules_with_traits.metadata = {
+        "categories": ["ANALYZE"],
+        "provenance": True,
+    }
     correlate_modules_with_traits.tags = ["ANALYZE"]
 
     # =========================================================================
@@ -388,6 +412,7 @@ def biomarker_discovery_expert(
                 },
                 description=f"Cox regression: {stats['n_significant_proteins']} significant at FDR < {fdr_threshold}",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -514,6 +539,7 @@ def biomarker_discovery_expert(
                 },
                 description=f"KM biomarker screening: {stats['n_significant']} significant biomarkers",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -521,7 +547,17 @@ def biomarker_discovery_expert(
                 f"Successfully screened survival biomarkers in '{modality_name}'!\n\n"
             )
             response += "**Batch Kaplan-Meier Biomarker Screening Results:**\n"
-            response += f"- Proteins tested: {stats['n_proteins_tested']}\n"
+            tested, total = stats["n_proteins_tested"], stats["proteins_processed"]
+            if tested == total:
+                response += f"- Proteins tested: {tested}\n"
+            else:
+                response += (
+                    f"- Proteins tested: {tested} of {total}; not tested: "
+                    f"{total - tested} (fewer than {DEFAULT_MIN_SAMPLES} samples with a value, or no "
+                    "p-value: more than half the samples share the highest value)\n"
+                )
+            if stats["proteins_not_found"]:
+                response += f"- Not found in the data: {', '.join(stats['proteins_not_found'])}\n"
             response += f"- Significant biomarkers (FDR < {fdr_threshold}): {stats['n_significant']}\n"
             response += f"- Stratification method: {stratify_method}\n"
 
@@ -710,7 +746,9 @@ def biomarker_discovery_expert(
                             else lasso_boot.coef_
                         )
                         selection_counts += (np.abs(boot_coefs) > 0).astype(int)
-                    except Exception:
+                    except (
+                        Exception
+                    ):  # nosec B112 # Failed bootstrap iterations are excluded, not authorization failures.
                         continue  # Skip failed iterations
 
                 stability_freq = selection_counts / n_iterations
@@ -751,7 +789,9 @@ def biomarker_discovery_expert(
 
                         # Count hits: real feature beats max shadow
                         hit_counts += (real_importances > shadow_max).astype(int)
-                    except Exception:
+                    except (
+                        Exception
+                    ):  # nosec B112 # Failed comparison iterations are excluded, not authorization failures.
                         continue
 
                 # Features that beat shadow in >50% of rounds are selected
@@ -897,6 +937,7 @@ stability_selected = stability_freq > 0.6""",
                 },
                 description=f"Selected {len(panel_proteins)}-protein panel via {', '.join(method_list)}",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -1050,9 +1091,7 @@ stability_selected = stability_freq > 0.6""",
                     keep_cols = ~all_nan_cols
                     X = X[:, keep_cols]
                     valid_proteins = [
-                        p
-                        for p, keep in zip(valid_proteins, keep_cols)
-                        if keep
+                        p for p, keep in zip(valid_proteins, keep_cols) if keep
                     ]
                     logger.warning(
                         f"Dropped {int(all_nan_cols.sum())} all-NaN panel proteins"
@@ -1259,6 +1298,7 @@ print(f"AUC: {np.mean(aucs):.3f} +/- {np.std(aucs):.3f}")""",
                 },
                 description=f"Nested CV evaluation: AUC={mean_auc:.3f}+/-{std_auc:.3f}",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -1489,6 +1529,7 @@ for module in target_modules:
                 },
                 description=f"Extracted {total_hubs} hub proteins from {len(hub_results)} modules",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -1551,6 +1592,16 @@ for module in target_modules:
 
     # Create system prompt
     system_prompt = create_biomarker_discovery_expert_prompt()
+
+    from lobster.tools.code_tool_switch import attach_code_tool
+
+    tools = attach_code_tool(
+        tools,
+        data_manager,
+        AGENT_CONFIG.name,
+        default=AGENT_CONFIG.code_tool_default,
+        tool_agent_name=agent_name,
+    )
 
     return create_react_agent(
         model=llm,

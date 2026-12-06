@@ -9,11 +9,11 @@ with ChimeraX, performing structural analysis, and linking structures to omics d
 from lobster.config.agent_registry import AgentRegistryConfig
 
 AGENT_CONFIG = AgentRegistryConfig(
-    name="protein_structure_visualization_expert_agent",
+    name="protein_structure_visualization_expert",
     display_name="Protein Structure Visualization Expert",
     description="Fetches protein structures from RCSB PDB, creates high-quality 3D visualizations using PyMOL, performs structural analysis (RMSD, secondary structure, geometry), and links structures to gene expression and proteomics data",
     factory_function="lobster.agents.protein_structure_visualization_expert.protein_structure_visualization_expert",
-    handoff_tool_name="handoff_to_protein_structure_visualization_expert_agent",
+    handoff_tool_name="handoff_to_protein_structure_visualization_expert",
     handoff_tool_description=(
         "Assign 3D protein structure tasks: fetch structures from RCSB PDB by "
         "PDB ID, render high-quality 3D visualizations with PyMOL, run structural "
@@ -24,15 +24,21 @@ AGENT_CONFIG = AgentRegistryConfig(
 )
 
 # === Heavy imports below ===
-from datetime import date
 from pathlib import Path
 from typing import List, Optional
 
 from langchain_core.tools import tool
 from langgraph.prebuilt import create_react_agent
 
+from lobster.config.inference_context import (
+    BoundModelFactory,
+    InferenceContext,
+    validate_inference_binding,
+)
 from lobster.config.llm_factory import create_llm
 from lobster.config.settings import get_settings
+from lobster.core.figures.errors import ManagedPathError
+from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.services.analysis.structure_analysis_service import (
     StructureAnalysisError,
@@ -65,6 +71,8 @@ def protein_structure_visualization_expert(
     workspace_path: Optional[Path] = None,
     provider_override: Optional[str] = None,
     model_override: Optional[str] = None,
+    inference_context: Optional[InferenceContext] = None,
+    model_factory: Optional[BoundModelFactory] = None,
 ):
     """
     Create protein structure visualization expert agent using DataManagerV2.
@@ -86,14 +94,22 @@ def protein_structure_visualization_expert(
     Returns:
         LangGraph agent for protein structure visualization
     """
-    settings = get_settings()
-    model_params = settings.get_agent_llm_params(agent_name)
+    strict_binding = validate_inference_binding(inference_context, model_factory)
+    model_params = {}
+    if not strict_binding:
+        settings = get_settings()
+        model_params = settings.get_agent_llm_params(agent_name)
     llm = create_llm(
         agent_name,
         model_params,
         provider_override=provider_override,
         model_override=model_override,
         workspace_path=workspace_path,
+        **(
+            {"inference_context": inference_context, "model_factory": model_factory}
+            if strict_binding
+            else {}
+        ),
     )
 
     # Normalize callbacks to a flat list (fix double-nesting bug)
@@ -151,6 +167,7 @@ def protein_structure_visualization_expert(
                 parameters={"pdb_id": pdb_id, "format": format},
                 description=f"Fetched protein structure {pdb_id} from RCSB PDB",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -273,6 +290,7 @@ You can now:
                 },
                 description=f"Linked {stats['genes_with_structures']} genes to protein structures",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -357,8 +375,6 @@ You can now fetch and visualize structures for specific genes:
             - visualize_with_pymol("1AKE", highlight_groups="15,42|red|sticks;100-120|blue|surface")  # Multiple highlight groups
         """
         try:
-            logger.info(f"Creating PyMOL visualization for {pdb_id} (style: {style})")
-
             # Check if structure has been fetched
             modality_name = f"structure_{pdb_id}"
             if modality_name not in data_manager.modalities:
@@ -380,7 +396,10 @@ You can now fetch and visualize structures for specific genes:
                 highlight_color=highlight_color,
                 highlight_style=highlight_style,
                 highlight_groups=highlight_groups,
+                workspace_path=data_manager.workspace_path,
             )
+            # Named only once the visualization's files were allowed and written.
+            logger.info(f"Created PyMOL visualization for {pdb_id} (style: {style})")
 
             # Store visualization data in DataManager
             viz_modality_name = f"viz_{pdb_id}_{style}_{color_by}"
@@ -420,6 +439,7 @@ You can now fetch and visualize structures for specific genes:
                 parameters=log_params,
                 description=description,
                 ir=ir,
+                agent=agent_name,
             )
 
             # Check PyMOL installation status
@@ -546,6 +566,9 @@ that can be customized and re-executed as needed.
 
             return response
 
+        except ManagedPathError:
+            # A visualization file is inside the managed figure folder: nothing written.
+            return MANAGED_EXPORT_MESSAGE
         except PyMOLVisualizationError as e:
             logger.error(f"Error creating visualization: {e}")
             return f"Error creating visualization: {str(e)}"
@@ -616,6 +639,7 @@ that can be customized and re-executed as needed.
                 },
                 description=f"Analyzed {pdb_id}: {analysis_type}",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response based on analysis type
@@ -750,6 +774,7 @@ Results are stored in memory and can be accessed for further processing.
                 },
                 description=f"Compared {pdb_id1} and {pdb_id2}: RMSD = {rmsd_results['rmsd']:.3f} A",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -827,7 +852,7 @@ Results are stored in memory and can be accessed for further processing.
     # -------------------------
     # SYSTEM PROMPT
     # -------------------------
-    system_prompt = f"""
+    system_prompt = """
 You are an expert in protein structure visualization and analysis, specializing in 3D structural biology and integration with multi-omics data.
 
 <Role>
@@ -890,13 +915,20 @@ Your responses are read by the supervisor AI, not end users. Optimize for machin
 - Include: pdb_id, structure_file, rmsd, n_residues, visualization_path, warnings, next steps
 - The supervisor will reformulate your output for the user
 </Response_Format>
-
-Today's date: {date.today()}
 """.strip()
 
     # Import state from package-local module
     from lobster.agents.structural_viz_state import (
         ProteinStructureVisualizationExpertState,
+    )
+    from lobster.tools.code_tool_switch import attach_code_tool
+
+    tools = attach_code_tool(
+        tools,
+        data_manager,
+        AGENT_CONFIG.name,
+        default=AGENT_CONFIG.code_tool_default,
+        tool_agent_name=agent_name,
     )
 
     return create_react_agent(

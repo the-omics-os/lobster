@@ -6,28 +6,48 @@ modality adapters, storage backends, and validation to enable
 flexible multi-omics data analysis with complete provenance tracking.
 """
 
+import hashlib
 import json
 import logging
 import os
+import re
+import shutil
+import stat
 import tempfile
 import threading
 import time
+import weakref
 import zipfile
-from contextlib import contextmanager
-from datetime import datetime
+from collections import OrderedDict
+from contextlib import ExitStack, contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, TypedDict, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, TypedDict, Union
 from unittest.mock import Mock
 
 import pandas as pd
 
+from lobster.core import session_inputs
 from lobster.core.adapters.base import BaseAdapter
+from lobster.core.adapters.factory import create_default_adapters
+from lobster.core.catalog.null import NullCatalog
+from lobster.core.catalog.port import ArtifactRef, Catalog, plain_save_section
+from lobster.core.exceptions import HdfReadRefusal
+from lobster.core.export_scope import (
+    assert_inside_workspace,
+    check_modality_name,
+    outside_workspace,
+)
+from lobster.core.figures.errors import ManagedPathError
 from lobster.core.plot_manager import PlotManager
 from lobster.core.provenance.analysis_ir import (
+    create_adapter_loading_ir,
     create_data_loading_ir,
     create_data_saving_ir,
 )
 
+# Adapter classes stay importable from this module for existing callers;
+# default adapters are constructed by lobster.core.adapters.factory.
 # Import TranscriptomicsAdapter conditionally (has optional scanpy dependency)
 try:
     from lobster.core.adapters.transcriptomics_adapter import TranscriptomicsAdapter
@@ -50,8 +70,12 @@ from lobster.core.interfaces.backend import IDataBackend
 from lobster.core.interfaces.validator import ValidationResult
 from lobster.core.provenance.provenance import ProvenanceTracker
 from lobster.core.queues.queue_storage import atomic_write_json, queue_file_lock
-from lobster.core.runtime.workspace import resolve_workspace
+from lobster.core.runtime.workspace import file_root, resolve_workspace
+from lobster.core.session_identity import (
+    display_client_session_id as _display_client_session_id,
+)
 from lobster.core.utils.h5ad_utils import validate_for_h5ad
+from lobster.core.utils.layer_keys import layer_names
 
 # Import for IR support (TYPE_CHECKING to avoid circular import)
 if TYPE_CHECKING:
@@ -115,6 +139,65 @@ def _ensure_anndata():
     return _anndata_module
 
 
+def _file_loaded(source: Any) -> Optional[Dict[str, Any]]:
+    """Name, SHA-256 and size of the file a modality is loaded from, read before it is.
+
+    The name only, never the path: notebooks that record it get shared. ``None`` for
+    anything that is not one readable file (an in-memory object, a folder).
+    """
+    if not isinstance(source, (str, Path)):
+        return None
+    try:
+        path = Path(source)
+        digest = hashlib.sha256()
+        size = 0
+        with path.open("rb") as handle:
+            for block in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(block)
+                size += len(block)
+        return {"name": path.name, "sha256": digest.hexdigest(), "size": size}
+    except OSError:
+        return None
+
+
+def _object_loaded(source: Any) -> Optional[Dict[str, Any]]:
+    """Content digest and shape of an AnnData object a modality is loaded from.
+
+    For a load that has no file (a download hands over an object). No name, no path.
+    ``None`` for anything else, or when the digest cannot be made.
+    """
+    if isinstance(source, pd.DataFrame):
+        # A download hands over a table; the adapter makes the object the session
+        # holds, and that object is what a saved import is anchored on.
+        return {
+            "in_memory": True,
+            "n_obs": int(source.shape[0]),
+            "n_vars": int(source.shape[1]),
+        }
+    if not _is_anndata_instance(source):
+        return None
+    try:
+        from lobster.core.provenance import content_digest as digest_module
+
+        if not digest_module.IN_MEMORY_INPUTS:  # no cost for a feature that is off
+            return {
+                "in_memory": True,
+                "n_obs": int(source.n_obs),
+                "n_vars": int(source.n_vars),
+            }
+        DIGEST, SCOPE = digest_module.DIGEST, digest_module.SCOPE
+        content_digest = digest_module.content_digest
+        return {
+            "content_sha256": content_digest(source),
+            "digest": DIGEST,
+            "scope": SCOPE,
+            "n_obs": int(source.n_obs),
+            "n_vars": int(source.n_vars),
+        }
+    except Exception:
+        return None
+
+
 def _is_anndata_instance(obj: Any) -> bool:
     try:
         module = _ensure_anndata()
@@ -170,8 +253,493 @@ def _close_backed_handle(adata: Any) -> None:
     if getattr(adata, "isbacked", False) and hasattr(adata, "file"):
         try:
             adata.file.close()
-        except Exception:
+        except Exception:  # nosec B110 # Best-effort backed-file close during cleanup.
             pass
+
+
+#: Default in-memory budget for the modality registry, in GiB.
+#:
+#: The registry uses a byte budget because a count cap cannot bound the memory used by
+#: differently sized modalities. Spilling least-recently-used entries to disk keeps the
+#: resident cache bounded while allowing evicted modalities to be reloaded.
+DEFAULT_MODALITY_MEMORY_BUDGET_GB = 8.0
+
+
+def _resolve_modality_memory_budget() -> int:
+    """Resolve the modality registry memory budget in bytes (0 disables it)."""
+    raw = os.environ.get("LOBSTER_MODALITY_MEMORY_BUDGET_GB")
+    if raw is None:
+        budget_gb = DEFAULT_MODALITY_MEMORY_BUDGET_GB
+    else:
+        try:
+            budget_gb = float(raw)
+        except ValueError:
+            logger.warning(
+                f"Invalid LOBSTER_MODALITY_MEMORY_BUDGET_GB={raw!r}; "
+                f"falling back to {DEFAULT_MODALITY_MEMORY_BUDGET_GB} GiB"
+            )
+            budget_gb = DEFAULT_MODALITY_MEMORY_BUDGET_GB
+    if budget_gb <= 0:
+        return 0
+    return int(budget_gb * 1024**3)
+
+
+def _matrix_nbytes(matrix: Any) -> int:
+    """Best-effort byte size of a dense or sparse matrix.
+
+    Mock-safe: unit tests store ``Mock`` AnnData objects whose ``nbytes`` is a
+    ``Mock``, which must contribute 0 rather than raising.
+    """
+    if matrix is None:
+        return 0
+
+    def _attr_bytes(obj: Any, attr: str) -> int:
+        value = getattr(obj, attr, None)
+        nbytes = getattr(value, "nbytes", None)
+        if nbytes is None or isinstance(nbytes, Mock):
+            return 0
+        try:
+            return int(nbytes)
+        except (TypeError, ValueError):
+            return 0
+
+    try:
+        # Sparse: data + indices + indptr (CSR/CSC) or data + row/col (COO)
+        if hasattr(matrix, "nnz"):
+            total = sum(
+                _attr_bytes(matrix, attr)
+                for attr in ("data", "indices", "indptr", "row", "col")
+            )
+            if total:
+                return total
+            nnz = getattr(matrix, "nnz", 0)
+            if isinstance(nnz, Mock):
+                return 0
+            return int(nnz) * 12  # ~4B index + 8B value
+
+        nbytes = getattr(matrix, "nbytes", None)
+        if nbytes is not None and not isinstance(nbytes, Mock):
+            return int(nbytes)
+
+        size = getattr(matrix, "size", None)
+        dtype = getattr(matrix, "dtype", None)
+        if (
+            size is not None
+            and dtype is not None
+            and not isinstance(size, Mock)
+            and hasattr(dtype, "itemsize")
+        ):
+            return int(size) * int(dtype.itemsize)
+    except Exception:  # pragma: no cover - defensive, never fail a store
+        return 0
+    return 0
+
+
+def estimate_anndata_bytes(adata: Any) -> int:
+    """Estimate the resident memory held by an AnnData object.
+
+    Counts ``.X``, ``.layers``, ``.obsm``/``.varm``, ``.obsp``/``.varp`` and
+    ``.raw`` — the containers that hold matrix-scale data.  ``.obs``/``.var``
+    dataframes are small by comparison and are deliberately not walked, so this
+    is a lower bound; it is used only to decide *when* to evict.
+
+    Backed AnnData contributes 0 for ``.X`` because that matrix lives on disk,
+    which is the correct answer for an in-memory budget.
+    """
+    if adata is None:
+        return 0
+    if getattr(adata, "isbacked", False):
+        # .X is an on-disk HDF5 dataset; only in-memory annotations count.
+        total = 0
+    else:
+        total = _matrix_nbytes(getattr(adata, "X", None))
+
+    for container in ("layers", "obsm", "varm", "obsp", "varp"):
+        mapping = getattr(adata, container, None)
+        if mapping is None or isinstance(mapping, Mock):
+            continue
+        try:
+            items = list(mapping.items())
+        except (
+            Exception
+        ):  # nosec B112 # Ignore unreadable optional metadata mappings during inspection.
+            continue
+        for key, value in items:
+            # anndata >=0.13 exposes .X inside .layers under the key None.
+            # Counting it here would double every matrix in the registry and
+            # make the budget silently twice as tight as configured.
+            if container == "layers" and key is None:
+                continue
+            total += _matrix_nbytes(value)
+
+    raw = getattr(adata, "raw", None)
+    if raw is not None and not isinstance(raw, Mock):
+        total += _matrix_nbytes(getattr(raw, "X", None))
+
+    return total
+
+
+def _png_readme_line(include_png: bool, png_included: int, png_not_copied: int) -> str:
+    """Inventory-driven PNG wording: NOT generated locally is not the same as NOT preserved.
+
+    ``include_png=False`` (``--no-png``) only disables generation; recorded PNG renditions
+    are always retained.
+    """
+    generation = (
+        "no new PNG was rendered locally (--no-png: generation disabled)"
+        if not include_png
+        else "no new PNG was rendered locally"
+    )
+    if png_included:
+        recorded = (
+            f"{png_included} already recorded PNG rendition(s) included with their exact "
+            "bytes (`png_renditions` in `plots/index.json`)"
+        )
+    elif png_not_copied:
+        recorded = "no recorded PNG rendition could be copied"
+    else:
+        recorded = "no PNG rendition is recorded for these revisions"
+    line = f"{recorded}; {generation}"
+    if png_not_copied:
+        line += (
+            f". {png_not_copied} recorded PNG rendition(s) were NOT copied: see "
+            "'Not copied' below"
+        )
+    if not png_included and not png_not_copied:
+        line += (
+            " (each index entry records `png: not_rendered_locally`). Open the HTML "
+            "view to export a PNG"
+        )
+    return line
+
+
+def _not_copied_section(
+    plots_index: List[Dict[str, Any]], legacy_names: Optional[List[str]] = ()
+) -> str:
+    """Visible list of everything this package could not copy (never only in index.json).
+
+    ``legacy_names``: flat (legacy) files in ``plots/``, which this export does not
+    support; ``None`` = they could not be listed.
+    """
+    from lobster.core.figures.listing import safe_label
+
+    lines = []
+    for info in plots_index:
+        ref = info.get("figure_ref")
+        if info.get("error"):
+            lines.append(f"- {ref}: figure not exported ({info['error']})")
+        if info.get("html_error"):
+            lines.append(f"- {ref}: HTML view not written ({info['html_error']})")
+        for png in info.get("png_errors", []):
+            lines.append(
+                f"- {ref}: recorded PNG {png['rendition_id']} not copied ({png['reason']})"
+            )
+    if legacy_names is None:
+        lines.append("- plots/: legacy plot files could not be listed")
+    for name in legacy_names or ():
+        lines.append(
+            f"- plots/{safe_label(name) or 'unnamed'}: legacy plot file, not supported "
+            "by this export (unchanged in the workspace)"
+        )
+    if not lines:
+        return ""
+    return (
+        "\n## Not copied\n\nThese saved items are NOT in this package; their state is "
+        "unchanged in the workspace.\n\n" + "\n".join(lines) + "\n"
+    )
+
+
+_SAFE_REF_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
+
+
+def _ref_id(value: Any) -> str:
+    """A stored reference ID as display-safe text; anything else is ``unnamed``."""
+    if isinstance(value, str) and _SAFE_REF_ID.fullmatch(value):
+        return value
+    return "unnamed"
+
+
+def _lifecycle_refs_not_included(store: Any, record: Dict[str, Any]) -> List[Dict]:
+    """The lifecycle artifacts a revision references that a view package does NOT copy.
+
+    Read from the revision record and its execution record only: nothing is guessed. When
+    the execution record cannot be read, its entry carries ``unread`` (a safe reason) and
+    no code/activity entry is invented.
+    """
+    from lobster.core.figures.errors import safe_reason
+
+    refs: List[Dict[str, str]] = []
+    source = record.get("source")
+    if isinstance(source, dict) and source.get("source_id"):
+        refs.append({"kind": "source", "id": _ref_id(source["source_id"])})
+    execution = record.get("execution")
+    execution_id = (
+        execution.get("execution_id") if isinstance(execution, dict) else None
+    )
+    if not execution_id:
+        return refs
+    try:
+        executed = store.read_execution(execution_id)
+    except Exception as e:
+        refs.append(
+            {"kind": "execution", "id": _ref_id(execution_id), "unread": safe_reason(e)}
+        )
+        return refs
+    refs.append({"kind": "execution", "id": _ref_id(execution_id)})
+    if executed.get("code_id"):
+        refs.append({"kind": "code", "id": _ref_id(executed["code_id"])})
+    if executed.get("activity_record"):
+        refs.append({"kind": "activity", "id": _ref_id(executed.get("activity_id"))})
+    return refs
+
+
+def _describe_refs(refs: List[Dict[str, str]]) -> str:
+    """``source <id>; execution <id>; ...`` (an unread execution says what is unknown)."""
+    parts = []
+    for item in refs:
+        part = f"{item['kind']} {item['id']}"
+        if item.get("unread"):
+            part += f" (code/activity references unknown ({item['unread']}))"
+        parts.append(part)
+    return "; ".join(parts)
+
+
+_VIEW_PACKAGE_SCOPE = (
+    "This is a view package: each saved figure revision is copied as its exact "
+    "`revision.json`, `figure.json` and `config.json` bytes, with its views. The "
+    "lifecycle artifacts those revisions reference (source data, execution records, "
+    "code, activity records) are NOT copied, so this package is not a complete, "
+    "reloadable figure store. `provenance.json`, when present, is a session summary, "
+    "not those artifacts. They stay unchanged in the workspace."
+)
+
+
+def _not_included_section(plots_index: List[Dict[str, Any]]) -> str:
+    """Package scope + the per-revision lifecycle references this package does not copy."""
+    if not plots_index:
+        return ""
+    lines = [
+        f"- {info.get('figure_ref')}: {_describe_refs(info['not_included'])}"
+        for info in plots_index
+        if info.get("not_included")
+    ]
+    scope = "\n## Package scope\n\n" + _VIEW_PACKAGE_SCOPE + "\n"
+    if not lines:
+        return scope
+    return (
+        scope
+        + "\n## Not included: referenced lifecycle artifacts\n\nReferenced by the "
+        "revisions in this package and NOT copied into it:\n\n"
+        + "\n".join(lines)
+        + "\n"
+    )
+
+
+#: Prefix of the auto-save result entry that counts modalities NOT saved because their
+#: target is inside the managed figure folder (callers must not report them as saved).
+AUTOSAVE_NOT_SAVED_PREFIX = "Not saved: "
+_AUTOSAVE_REFUSED_LOG = (
+    "Auto-save skipped: the target is inside the managed figure folder."
+)
+_SPILL_REFUSED_LOG = (
+    "Memory spill skipped: the spill file is inside the managed figure folder."
+)
+# A name only classified (never created) to ask "may a file be written in here?".
+_DIR_CHECK_CHILD = ".export-dir-check"
+
+
+class RecordedInputError(ValueError):
+    """A save would overwrite a file this session loaded (a recorded input)."""
+
+
+def _managed_refusal() -> ManagedPathError:
+    from lobster.core.figures.export_guard import MANAGED_EXPORT_REASON
+
+    return ManagedPathError(MANAGED_EXPORT_REASON)
+
+
+def _assert_container_allowed(workspace: Path, directory: Path) -> None:
+    """Refuse unless files may be written in ``directory`` (an absolute spelling)."""
+    from lobster.core.figures.export_guard import assert_export_allowed
+
+    probe = directory / _DIR_CHECK_CHILD
+    try:
+        os.lstat(probe)
+    except (FileNotFoundError, NotADirectoryError):
+        pass  # absent: its classification resolves the folder itself
+    except Exception:  # cannot tell whether it exists: refuse (fail closed)
+        raise _managed_refusal() from None
+    else:  # an existing entry there could point the check elsewhere: refuse
+        raise _managed_refusal() from None
+    assert_export_allowed(workspace, probe)
+
+
+def _assert_dirs_allowed(workspace: Path, directory: Union[str, Path]) -> None:
+    """Raise ManagedPathError unless ``directory`` may be created recursively.
+
+    The final folder, existing or not, is checked as the place files are written in;
+    every lexical prefix of its UNnormalized absolute spelling (``..`` not collapsed)
+    that does not exist yet is checked both as a new entry and as such a folder. A
+    relative spelling is taken against the current directory, as mkdir takes it.
+    """
+    from lobster.core.figures.export_guard import assert_export_allowed
+
+    spelled = Path(directory)
+    absolute = spelled if spelled.is_absolute() else Path.cwd() / spelled
+    _assert_container_allowed(workspace, absolute)
+    parts = absolute.parts
+    for end in range(1, len(parts) + 1):
+        prefix = Path(*parts[:end])
+        if not os.path.exists(prefix):
+            assert_export_allowed(workspace, prefix)
+            _assert_container_allowed(workspace, prefix)
+
+
+def _package_staging_parent() -> str:
+    """The folder a data package is built in, chosen WITHOUT writing anywhere.
+
+    ``tempfile.gettempdir()`` creates and deletes a probe file in each candidate until
+    one is writable, so it is not used before the choice is checked. The choice is the
+    one already made by ``tempfile`` if any, else the first of its candidates (TMPDIR,
+    TEMP, TMP, the platform folders, the current directory) that is a writable folder.
+    """
+    if tempfile.tempdir is not None:
+        return tempfile.tempdir
+    candidates = [os.environ.get(n) for n in ("TMPDIR", "TEMP", "TMP")]
+    if os.name == "nt":
+        candidates += [
+            os.path.expanduser(r"~\AppData\Local\Temp"),
+            os.path.expandvars(r"%SYSTEMROOT%\Temp"),
+            r"c:\temp",
+            r"c:\tmp",
+            r"\temp",
+            r"\tmp",
+        ]
+    else:
+        # tempfile's own platform candidates. They only choose the parent: the
+        # package is staged in a new folder that tempfile creates in it (mkdtemp).
+        candidates += ["/tmp", "/var/tmp", "/usr/tmp"]  # nosec B108
+    candidates.append(os.getcwd())
+    for candidate in candidates:
+        if (
+            candidate
+            and os.path.isdir(candidate)
+            and os.access(candidate, os.W_OK | os.X_OK)
+        ):
+            return os.path.abspath(candidate)
+    return os.getcwd()
+
+
+def _assert_not_a_folder(path: Path) -> None:
+    """Refuse a copy destination that is an existing folder: ``shutil.copy2`` would
+    write an unchecked child name inside it."""
+    if os.path.isdir(path):
+        raise _managed_refusal() from None
+
+
+def _held_signature(adata: Any) -> Tuple[str, str]:
+    """What an object holds: its content digest and the shape of ``uns``.
+
+    shortcut: ``uns`` is compared by its shape (keys, kinds, sizes), not leaf by
+    leaf. It only decides whether an auto-save is tagged as the import's own; the
+    replay compares the files exactly.
+    """
+    from lobster.core.provenance.content_digest import content_digest
+
+    def size(value: Any) -> Any:
+        try:
+            return len(value)
+        except TypeError:
+            return None
+
+    def shape(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {str(k): shape(v) for k, v in sorted(value.items(), key=str)}
+        return (type(value).__name__, getattr(value, "shape", None) or size(value))
+
+    return content_digest(adata), repr(shape(dict(adata.uns)))
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    """Whether two spellings name one file (links, '..', letter case on a
+    case-insensitive volume); for a file that does not exist, the resolved paths."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        try:
+            return a.resolve() == b.resolve()
+        except (OSError, RuntimeError):
+            return False
+
+
+def _autosave_file_name(modality_name: str) -> str:
+    """The auto-save file of a modality, relative to data_dir (never double-suffixed)."""
+    if modality_name.endswith("_autosave"):
+        return f"{modality_name}.h5ad"
+    return f"{modality_name}_autosave.h5ad"
+
+
+def _is_mudata_backend(backend: Any) -> bool:
+    """True for the native MuData backend, the one writer that makes a backup."""
+    return (
+        MUDATA_BACKEND_AVAILABLE
+        and isinstance(MuDataBackend, type)  # replaced in some tests
+        and isinstance(backend, MuDataBackend)
+    )
+
+
+def _keep_bytes(path: Path, keep: Path, *, link: bool) -> None:
+    """Give the bytes at ``path`` the new name ``keep`` (never overwrites ``keep``).
+
+    ``link``: a hard link, for a writer that replaces ``path`` with a new file
+    (a backend with ``replaces_file = True``); a copy where links are not
+    supported, and for every other writer, which may rewrite the file in place.
+    """
+    if link:
+        try:
+            os.link(path, keep)
+            return
+        except FileExistsError:
+            raise
+        except OSError:
+            pass  # no hard links here (another file system, FAT, some shares)
+    try:
+        with open(path, "rb") as source, open(keep, "xb") as target:
+            shutil.copyfileobj(source, target, 1024 * 1024)
+        shutil.copystat(path, keep)
+    except FileExistsError:
+        raise
+    except OSError:
+        try:
+            keep.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _is_local_native_backend(backend: Any) -> bool:
+    """True for the native H5AD and MuData writers, which write local files."""
+    native = tuple(
+        cls
+        for cls in (H5ADBackend, MuDataBackend if MUDATA_BACKEND_AVAILABLE else None)
+        if isinstance(cls, type)
+    )
+    return bool(native) and isinstance(backend, native)
+
+
+def _package_payload_names(name: str) -> tuple:
+    return (f"{name}.h5ad", f"{name}_metadata.json")
+
+
+def _is_plain_file_name(name: str) -> bool:
+    separators = {"/", os.sep} | ({os.altsep} if os.altsep else set())
+    return name not in {"", ".", ".."} and not any(c in name for c in separators)
+
+
+def _safe_filename(name: str) -> str:
+    """Reduce a modality name to a filesystem-safe stem."""
+    safe = "".join(c if (c.isalnum() or c in "-_.") else "_" for c in name)
+    return safe.strip("._") or "modality"
 
 
 def _should_use_backed_mode(path: Path) -> bool:
@@ -210,8 +778,13 @@ def _read_h5ad_smart(
             logger.info(f"Loading '{path.name}' in backed mode ({size_gb:.1f} GB)")
         except OSError:
             logger.info(f"Loading '{path.name}' in backed mode")
-        return anndata_mod.read_h5ad(path, backed="r")
-    return anndata_mod.read_h5ad(path)
+        adata = anndata_mod.read_h5ad(path, backed="r")
+    else:
+        adata = anndata_mod.read_h5ad(path)
+    from lobster.core.utils.h5ad_utils import repair_log1p_base
+
+    repair_log1p_base(adata)
+    return adata
 
 
 class MetadataEntry(TypedDict, total=False):
@@ -266,6 +839,10 @@ class DataManagerV2:
     multi-modal biological data with complete provenance tracking.
     """
 
+    # The session's reply check (lobster.core.governance.reply_facts), set by the
+    # client; saves report themselves to it.
+    reply_facts = None
+
     def __init__(
         self,
         default_backend: str = "h5ad",
@@ -303,17 +880,39 @@ class DataManagerV2:
         # Core storage
         self.backends: Dict[str, IDataBackend] = {}
         self.adapters: Dict[str, IModalityAdapter] = {}
-        self.modalities: Dict[str, "AnnData"] = {}
+        # OrderedDict, not dict: LRU ordering needs move_to_end().  The guards
+        # around move_to_end() elsewhere assumed a plain dict here, so recency
+        # was never actually tracked before the modality backend was attached.
+        self.modalities: Dict[str, "AnnData"] = OrderedDict()
 
         # WorkspaceModalityBackend integration (feature-flagged)
         self._modality_backend: Optional[Any] = None
         self._modality_cache_cap: int = 8
+
+        # Bound the modality registry by resident bytes and spill the
+        # least-recently-used entries to h5ad.  Eviction already existed, but
+        # only ran when a WorkspaceModalityBackend was attached, and nothing in
+        # the shipped code path ever attaches one, so it never ran in
+        # production.  Spilled modalities stay *retrievable*: get_modality()
+        # reloads them on demand, so capping memory cannot turn an OOM into a
+        # "modality not found".
+        self._modality_memory_budget: int = _resolve_modality_memory_budget()
+        self._modality_spilled: Dict[str, Path] = {}
+        self._modality_spill_dir = self.workspace_path / ".lobster" / "spill"
 
         # Track modality sources and dirty state for efficient auto-save
         self._modality_sources: Dict[str, Path] = (
             {}
         )  # modality_name -> source file path
         self._modality_dirty: set = set()  # modalities modified since load
+        # Files this session loaded (resolved path -> modality): never saved over,
+        # since a replay and the session's record start from them.
+        self._recorded_inputs: Dict[Path, str] = {}
+        # Indexes of the same files, so a lookup is O(1): by (st_dev, st_ino) at
+        # load time, and by the casefolded path; a path's own index keys.
+        self._recorded_ids: Dict[Tuple[int, int], Path] = {}
+        self._recorded_folded: Dict[str, Path] = {}
+        self._recorded_keys: Dict[Path, Tuple[Tuple[int, int], str]] = {}
 
         # Workspace restoration attributes
         self.session_file = self.workspace_path / ".session.json"
@@ -346,6 +945,14 @@ class DataManagerV2:
         # Plot management (delegated to PlotManager via lazy property)
         self._plot_manager: Optional[PlotManager] = None
         self.max_plots_history: int = 50  # Passed to PlotManager on initialization
+        # Every figure this process makes defaults to the omics_os Plotly template.
+        # Plotly and the templates are optional; a missing one never blocks a session.
+        try:
+            from lobster.figure_templates import initialize_house_style
+
+            initialize_house_style()
+        except Exception:
+            logger.debug("House style not set: Plotly or templates unavailable")
 
         # Multi-process safe session file access
         self._session_lock = threading.Lock()
@@ -354,6 +961,34 @@ class DataManagerV2:
         # Thread-safety for mutable state accessed by concurrent tool calls
         # (e.g. execute_custom_code via asyncio.to_thread)
         self._state_lock = threading.Lock()
+        # name -> (weak ref to the object a modality was loaded from, its load
+        # entity, activities logged by then): what a GEO import save may anchor
+        self._import_candidates: Dict[str, Tuple[Any, str, int]] = {}
+        # name -> (weak ref to the object an import is anchored on, its content
+        # signature, the load entity): an auto-save of it, unchanged, is the import's
+        self._anchored_held: Dict[str, Tuple[Any, Tuple[str, str], str]] = {}
+        # (modality, file) of what GEO imports saved for the samples of a series;
+        # then, per anchored import, the entity and the sample modalities it merged
+        self._geo_sample_files: List[Tuple[str, str]] = []
+        self._anchored_samples: Dict[str, Tuple[str, set]] = {}
+        # (name, parent) of the modalities stored since the last tool was logged:
+        # that tool's activity records them, so an export knows which modality a
+        # step made when its IR names its result only by a variable
+        self._stored_since_log: List[Dict[str, Optional[str]]] = []
+
+        # Client session identity shown in notebook exports. Only the owning client
+        # binds it (bind_client_session); the timestamp session_id above is not it.
+        self._client_session_lock = threading.Lock()
+        self._client_session_id: Optional[str] = None
+        self._client_session_unknown = False
+
+        # Optional workspace catalog (off by default): records explicit saves, loaded
+        # files, data packages and exported notebooks. The owning client attaches it.
+        self._catalog: Catalog = NullCatalog()
+        # What the catalog did with the last save_modality, for the tool that asked
+        # for it to report: (key, the record or None when the catalog gave no
+        # answer), or None when that save was not recorded at all.
+        self.last_catalog_save: Optional[Tuple[str, Optional[ArtifactRef]]] = None
 
         # Optional callback for modality loaded events: fn(name, adata)
         self.on_modality_loaded = None
@@ -374,6 +1009,8 @@ class DataManagerV2:
             if enable_provenance
             else None
         )
+        # An export never overwrites a file this session loaded (its record included).
+        session_inputs.track(self)
 
         # Notebook-based pipeline support (lazy initialization to avoid circular imports)
         self._notebook_exporter = None
@@ -394,7 +1031,7 @@ class DataManagerV2:
         self._register_default_backends()
         self._register_default_adapters()
 
-        # BUG009 FIX: Auto-load existing modalities from workspace (session persistence)
+        # Auto-load existing modalities from workspace (session persistence)
         if auto_scan:
             self._auto_load_modalities()
 
@@ -403,6 +1040,7 @@ class DataManagerV2:
     def _get_queues_dir(self) -> Path:
         """Ensure the queues directory exists before use."""
 
+        _assert_dirs_allowed(self.workspace_path, self._queues_dir)
         self._queues_dir.mkdir(parents=True, exist_ok=True)
         return self._queues_dir
 
@@ -448,6 +1086,484 @@ class DataManagerV2:
         self._locality_provider = provider
 
     @property
+    def figure_store(self):
+        """The managed-figure authority for this workspace (contract §9).
+
+        Local default: :class:`lobster.core.figures.store.LocalFigureStore`. Cloud injects a
+        catalog-backed store with :meth:`set_figure_store`.
+        """
+        store = getattr(self, "_figure_store", None)
+        if store is None:
+            from lobster.core.figures.store import LocalFigureStore
+
+            store = LocalFigureStore(
+                self.workspace_path, session_id=str(self.session_id)
+            )
+            self._figure_store = store
+        return store
+
+    def set_figure_store(self, store) -> None:
+        """Register a custom figure store (e.g., Cloud catalog-backed)."""
+        self._figure_store = store
+
+    def resolve_input_identity(self, modality_name: str):
+        """Return the verified :class:`InputEdge` for a loaded modality, or None (contract §5.2).
+
+        Resolution order (as implemented): provider object identity → lineage
+        ``instance_id`` (store event) → None. Never random, never by name alone.
+        """
+        if modality_name not in self.modalities:
+            return None
+        return self.input_identity_of(modality_name, self.modalities[modality_name])
+
+    def input_identity_of(self, modality_name: str, adata: Any = None):
+        """The :class:`InputEdge` of ``adata``, the object actually used for ``modality_name``.
+
+        Same resolution order as :meth:`resolve_input_identity` (provider object identity →
+        the object's lineage ``instance_id``, a store event → None), applied to the given
+        object instead of a later lookup by name. ``adata=None`` (a provider file the data
+        manager does not hold) can only have a provider identity. Never random, never by
+        name alone; identifies a store event or stored object, not live content.
+        """
+        from lobster.core.figures.records import InputEdge
+
+        provider = self._locality_provider
+        if provider is not None and hasattr(provider, "dataset_identity"):
+            try:
+                ident = provider.dataset_identity(modality_name)
+            except Exception:  # provider failure must not invent identity
+                ident = None
+            if ident and ident.get("instance_id"):
+                return InputEdge(
+                    modality_name,
+                    str(ident["instance_id"]),
+                    str(ident.get("origin", "provider_object_version")),
+                    True,
+                )
+        if adata is None:
+            return None
+        lineage = (
+            getattr(adata, "uns", {}).get("lineage") if hasattr(adata, "uns") else None
+        )
+        instance_id = lineage.get("instance_id") if isinstance(lineage, dict) else None
+        if instance_id:
+            return InputEdge(modality_name, str(instance_id), "store_event", True)
+        return None
+
+    @property
+    def client_session_id(self) -> Optional[str]:
+        """Client session id bound by the owning client, or None when unknown."""
+        with self._client_session_lock:
+            return self._client_session_id
+
+    def bind_client_session(
+        self, session_id: Any, *, replace: bool = False
+    ) -> Optional[str]:
+        """Bind the owning client's session id for notebook export; never raises.
+
+        The first valid id binds. The same id again is a no-op. A different id,
+        or an id outside the display allowlist, makes the identity unknown, and
+        it stays unknown until a valid ``replace=True`` bind (session restore).
+        Returns the resulting identity (None when unknown). Any failure while
+        handling the value also leaves the identity unknown, never the old one.
+        """
+        reason = None
+        result = None
+        # A plain str copy of the checked text, or None; never raises.
+        identity = _display_client_session_id(session_id)
+        if identity is None:
+            reason = "invalid_type"
+            try:
+                if isinstance(session_id, str):
+                    reason = "invalid_format"
+            except Exception:
+                logger.debug("client session id: type check failed", exc_info=True)
+        try:
+            with self._client_session_lock:
+                try:
+                    if identity is None:
+                        self._client_session_id = None
+                        self._client_session_unknown = True
+                    elif replace:
+                        self._client_session_id = identity
+                        self._client_session_unknown = False
+                    elif self._client_session_unknown:
+                        pass
+                    elif self._client_session_id is None:
+                        self._client_session_id = identity
+                    elif self._client_session_id != identity:
+                        reason = "conflict"
+                        self._client_session_id = None
+                        self._client_session_unknown = True
+                except Exception:
+                    reason = "internal"
+                    self._client_session_id = None
+                    self._client_session_unknown = True
+                result = self._client_session_id
+        except Exception:
+            # The identity lock itself failed; leave no old identity behind.
+            reason, result = "internal", None
+            try:
+                self._client_session_unknown = True
+                self._client_session_id = None
+            except Exception:
+                logger.debug("client session id: clearing failed", exc_info=True)
+        if reason:
+            logger.warning(
+                "Notebook export: client session identity is unknown (%s)", reason
+            )
+        return result
+
+    # ------------------------------------------------------------------
+    # Workspace catalog (optional; NullCatalog unless the user switched it on)
+    # ------------------------------------------------------------------
+
+    @property
+    def catalog(self) -> Catalog:
+        return self._catalog
+
+    def attach_catalog(self, catalog: Optional[Catalog]) -> None:
+        """Record this manager's saves, loads and exports in ``catalog`` (None: stop)."""
+        self._catalog = NullCatalog() if catalog is None else catalog
+
+    def _catalog_active(self) -> bool:
+        return not isinstance(self._catalog, NullCatalog)
+
+    def _catalog_key(self, path: Path) -> Optional[str]:
+        """``path`` relative to the catalog's key root (POSIX), or None when outside it.
+
+        The key root is the workspace, or, for a run of a project, the project
+        folder, so two runs that save the same name get different keys.
+        """
+        root = getattr(self._catalog, "key_root", None) or self.workspace_path
+        try:
+            return Path(path).resolve().relative_to(Path(root).resolve()).as_posix()
+        except (ValueError, OSError):
+            return None
+
+    def _catalog_records_save(self, name: str, path: Path, local: bool) -> bool:
+        """True when an explicit save to ``path`` is recorded in the catalog.
+
+        Not recorded: auto-saves (they overwrite one file per modality on purpose),
+        saves through a non-local backend, and files outside the workspace (the
+        workspace catalog registers files where Lobster wrote them, never copies).
+        """
+        if not local or not self._catalog_active():
+            return False
+        path = Path(path)
+        if path.name == _autosave_file_name(name):
+            return False
+        return self._catalog_key(path) is not None
+
+    @contextmanager
+    def _catalog_saving(
+        self, name: str, adata: Any, path: Path, local: bool, *, replaces: bool
+    ):
+        """Record the save the block writes to ``path``, when it is recorded at all.
+
+        The catalog's save section holds its workspace lock from naming where the
+        recorded version of ``path`` is kept until the new file is registered, so
+        another process cannot write the file in between. The recorded version is
+        kept by ``_catalog_keeping``, so the name takes the new bytes, exactly as
+        without a catalog. Fail-open: a catalog problem never stops the save.
+        """
+        if not self._catalog_records_save(name, path, local):
+            yield
+            return
+        path = Path(path)
+        with ExitStack() as stack:
+            save = None
+            try:
+                opener = getattr(self._catalog, "save_section", None)
+                section = (
+                    opener(path)
+                    if opener is not None
+                    else plain_save_section(self._catalog, path)
+                )
+                save = stack.enter_context(section)
+            except Exception:
+                logger.debug("Catalog: could not prepare the save", exc_info=True)
+            keep = self._catalog_usable_keep(None if save is None else save.keep)
+            with self._catalog_keeping(path, keep, replaces=replaces):
+                yield
+            if save is not None and save.recorded:
+                try:
+                    fields = self._catalog_fields(name, adata, path)
+                    if fields is not None:
+                        self.last_catalog_save = (
+                            fields["key"],
+                            save.register(**fields),
+                        )
+                except Exception:
+                    logger.debug("Catalog: register_artifact failed", exc_info=True)
+
+    def note_file_import(
+        self, name: str, path: Union[str, Path]
+    ) -> Optional[Dict[str, Any]]:
+        """A tool read ``path`` itself into modality ``name``: list the file as one
+        the session loaded (name, SHA-256, size), as ``load_modality`` does.
+
+        Returns that record, for the tool to keep on its step (a later process
+        restores steps, not entities); None without provenance.
+        """
+        file = _file_loaded(path) if self.provenance else None
+        if file:
+            self.provenance.create_entity(
+                entity_type="modality_data",
+                metadata={"modality_name": name, "loaded_file": file},
+            )
+        return file
+
+    def anchored_import(self, name: str) -> Optional[Dict[str, Any]]:
+        """Name, SHA-256 and size of the file a GEO import of ``name`` was saved as.
+
+        ``None`` unless that import was anchored (see ``save_modality``).
+        """
+        if not self.provenance:
+            return None
+        for entity in list(self.provenance.entities.values()):
+            meta = (entity or {}).get("metadata") or {}
+            if (
+                meta.get("modality_name") == name
+                and meta.get("loaded_object")
+                and meta.get("loaded_file")
+            ):
+                return dict(meta["loaded_file"])
+        return None
+
+    def _log_anchor(self, entity_id: str) -> None:
+        """Keep the anchor on the session's record, so a new process can restore it.
+
+        Called again whenever a tag is added; the last record of an import wins.
+        """
+        meta = (self.provenance.entities.get(entity_id) or {}).get("metadata") or {}
+        file = meta.get("loaded_file")
+        if not (isinstance(file, dict) and file.get("anchored")):
+            return
+        self.log_tool_usage(
+            "import_anchor",
+            {
+                "name": meta.get("modality_name"),
+                "adapter": meta.get("adapter"),
+                "loaded_file": file,
+            },
+            f"The import of '{meta.get('modality_name')}' is the saved file {file['name']}",
+        )
+        # a later import may still be anchored: this record is not a step after its load
+        for key, (ref, entity, count) in list(self._import_candidates.items()):
+            self._import_candidates[key] = (ref, entity, count + 1)
+
+    def _anchor_import(self, name: str, written: Path) -> None:
+        """Record the file a GEO import saved as the input its load stands for.
+
+        Only when the object saved is the object loaded and nothing was logged
+        since the load; anything else leaves the load as an in-memory object.
+        """
+        candidate = self._import_candidates.pop(name, None)
+        if candidate is None or not self.provenance:
+            return
+        ref, entity_id, activities = candidate
+        if (
+            ref() is None
+            or ref() is not self.modalities.get(name)
+            or len(self.provenance.activities) != activities
+        ):
+            return
+        file_record = _file_loaded(written)
+        meta = (self.provenance.entities.get(entity_id) or {}).get("metadata")
+        if not (file_record and isinstance(meta, dict)):
+            return
+        # The writer changes some things it saves (text columns become categories,
+        # nested numbers become text). The session continues from the file, so a
+        # replay that reads the file starts from what the session started from.
+        try:
+            from_file = _ensure_anndata().read_h5ad(written)
+        except Exception:
+            logger.debug(
+                "Import not anchored: the raw file is unreadable", exc_info=True
+            )
+            return
+        with self._state_lock:
+            self.modalities[name] = from_file
+        # the export record lists this load as the file, not as an object
+        meta["loaded_file"] = {**file_record, "anchored": "import"}
+        if self._geo_sample_files:
+            meta["loaded_file"]["samples"] = sorted(
+                {f for _, f in self._geo_sample_files}
+            )
+            self._anchored_samples[name] = (
+                entity_id,
+                {m for m, _ in self._geo_sample_files},
+            )
+        self._geo_sample_files = []
+        try:
+            self._anchored_held[name] = (
+                weakref.ref(from_file),
+                _held_signature(from_file),
+                entity_id,
+            )
+        except (
+            Exception
+        ):  # an object the digest cannot read: its auto-save is not tagged
+            self._anchored_held.pop(name, None)
+        self._log_anchor(entity_id)
+
+    def _tag_import_autosave(self, name: str, written: Path) -> None:
+        """Mark an auto-save as the anchored import's own: same object, same content.
+
+        The auto-save of a sample modality an import merged is listed with the
+        import's sample files.
+        """
+        for entity_id, modalities in self._anchored_samples.values():
+            if name in modalities and self.provenance:
+                meta = (self.provenance.entities.get(entity_id) or {}).get("metadata")
+                loaded = meta.get("loaded_file") if isinstance(meta, dict) else None
+                if isinstance(loaded, dict):
+                    loaded["samples"] = sorted(
+                        {*loaded.get("samples", []), written.name}
+                    )
+                    self._log_anchor(entity_id)
+        held = self._anchored_held.get(name)
+        if held is None or not self.provenance:
+            return
+        ref, signature, entity_id = held
+        current = self.modalities.get(name)
+        meta = (self.provenance.entities.get(entity_id) or {}).get("metadata")
+        loaded = meta.get("loaded_file") if isinstance(meta, dict) else None
+        if ref() is None or ref() is not current or not isinstance(loaded, dict):
+            return
+        try:
+            if _held_signature(current) != signature:
+                return
+            loaded["autosave"] = {
+                "name": written.name,
+                "sha256": hashlib.sha256(written.read_bytes()).hexdigest(),
+            }
+            self._log_anchor(entity_id)
+        except Exception:
+            logger.debug("Auto-save not tagged as the import's", exc_info=True)
+
+    def _catalog_usable_keep(self, keep: Any) -> Optional[Path]:
+        """``keep`` when it is a free path inside the workspace that saves may use."""
+        try:
+            keep = None if keep is None else Path(keep)
+        except TypeError:
+            return None
+        if keep is None or self._catalog_key(keep) is None or keep.exists():
+            return None
+        try:
+            self._assert_save_allowed(keep)
+        except ManagedPathError:
+            return None
+        return keep
+
+    @contextmanager
+    def _catalog_keeping(self, path: Path, keep: Optional[Path], *, replaces: bool):
+        """Keep the bytes at ``path`` as ``keep`` for the write in the block.
+
+        ``path`` itself is never moved, so the write sees the same file as without
+        a catalog (permissions, read-only refusal, MuData backups). A writer that
+        replaces the file (``replaces``: the native H5AD writer) gets a second name
+        for the old bytes; one that rewrites it in place gets a copy. A failed
+        write removes the kept name again.
+        """
+        kept = False
+        if keep is not None and path.is_file() and not path.is_symlink():
+            try:
+                keep.parent.mkdir(parents=True, exist_ok=True)
+                _keep_bytes(path, keep, link=replaces)
+                kept = True
+            except OSError as exc:
+                logger.warning(
+                    "Catalog: the recorded version of %s could not be kept (%s); "
+                    "the save goes ahead and the catalog marks it.",
+                    path.name,
+                    type(exc).__name__,
+                )
+        try:
+            yield
+        except BaseException:
+            if kept:
+                try:
+                    keep.unlink()
+                except OSError:
+                    pass
+            raise
+
+    def _catalog_fields(
+        self, name: str, adata: Any, written: Path
+    ) -> Optional[Dict[str, Any]]:
+        """What the catalog records about a save of modality ``name``."""
+        key = self._catalog_key(written)
+        if key is None:
+            return None
+        from lobster.core.provenance.lineage import LINEAGE_KEY
+
+        uns = getattr(adata, "uns", None) or {}
+        lineage = uns.get(LINEAGE_KEY) if hasattr(uns, "get") else None
+        description = ""
+        if isinstance(lineage, dict):
+            description = str(lineage.get("step_summary") or "")
+        otype = "MuData" if type(adata).__name__ == "MuData" else "AnnData"
+        return {
+            "key": key,
+            "kind": "dataset",
+            "otype": otype,
+            "description": description or f"Lobster save of modality '{name}'",
+            "meta": {
+                "modality_name": name,
+                "shape": [int(n) for n in getattr(adata, "shape", ())],
+                "dm_session_id": self.session_id,
+            },
+        }
+
+    def _catalog_link_input(self, source: Any) -> None:
+        if not self._catalog_active() or not isinstance(source, (str, Path)):
+            return
+        try:
+            path = Path(source)
+            if path.is_file():
+                self._catalog.link_input(path.resolve())
+        except Exception:
+            logger.debug("Catalog: link_input failed", exc_info=True)
+
+    def _catalog_record_package(self, package_path: Any) -> None:
+        if not self._catalog_active():
+            return
+        try:
+            path = Path(package_path)
+            key = self._catalog_key(path)
+            if key is None or not path.is_file():
+                return
+            self._catalog.register_artifact(
+                path,
+                key=key,
+                kind="dataset",
+                otype=None,
+                description="Lobster data package",
+                meta={"dm_session_id": self.session_id},
+            )
+        except Exception:
+            logger.debug("Catalog: package registration failed", exc_info=True)
+
+    def _catalog_record_notebook(self, notebook_path: Any, description: str) -> None:
+        if not self._catalog_active():
+            return
+        try:
+            path = Path(notebook_path)
+            key = self._catalog_key(path)
+            if key is None or not path.is_file():
+                return
+            self._catalog.register_transform(
+                key=key,
+                kind="notebook",
+                source=path.read_text(encoding="utf-8"),
+                description=description or "Lobster session notebook",
+            )
+        except Exception:
+            logger.debug("Catalog: notebook registration failed", exc_info=True)
+
+    @property
     def notebook_exporter(self):
         """Lazy initialize notebook exporter."""
         if self._notebook_exporter is None and self._enable_notebooks:
@@ -473,6 +1589,11 @@ class DataManagerV2:
                 workspace_path=self.workspace_path,
                 max_plots_history=self.max_plots_history,
                 enable_ir=self.provenance is not None,
+            )
+            self._plot_manager.configure_figure_lifecycle(
+                store_provider=lambda: self.figure_store,
+                identity_resolver=self.resolve_input_identity,
+                session_id_provider=lambda: self.session_id,
             )
         return self._plot_manager
 
@@ -511,82 +1632,27 @@ class DataManagerV2:
     def _register_default_backends(self) -> None:
         """Register default storage backends."""
         # H5AD backend
-        self.register_backend("h5ad", H5ADBackend(base_path=self.data_dir))
+        h5ad_backend = H5ADBackend(base_path=self.data_dir)
+        h5ad_backend.guard_workspace = self.workspace_path
+        self.register_backend("h5ad", h5ad_backend)
 
         # MuData backend if available
         if MUDATA_BACKEND_AVAILABLE:
-            self.register_backend("mudata", MuDataBackend(base_path=self.data_dir))
+            mudata_backend = MuDataBackend(base_path=self.data_dir)
+            # This data manager's own instance never backs up into plots/<figure>/
+            mudata_backend.guard_workspace = self.workspace_path
+            self.register_backend("mudata", mudata_backend)
 
     def _register_default_adapters(self) -> None:
-        """Register default modality adapters."""
-        # Phase 1: Discover adapters from entry points
-        try:
-            from lobster.core.component_registry import component_registry
+        """Register default modality adapters.
 
-            for name, adapter_factory in component_registry.list_adapters().items():
-                try:
-                    adapter = adapter_factory()
-                    self.register_adapter(name, adapter)
-                    logger.debug(f"Registered adapter '{name}' from entry point")
-                except Exception as e:
-                    logger.warning(
-                        f"Failed to load adapter '{name}' from entry point: {e}"
-                    )
-        except Exception as e:
-            logger.debug(f"Entry point adapter discovery skipped: {e}")
-
-        # Phase 2: Hardcoded fallbacks (only register if not already discovered)
-
-        # Transcriptomics adapters
-        if "transcriptomics_single_cell" not in self.adapters:
-            self.register_adapter(
-                "transcriptomics_single_cell",
-                TranscriptomicsAdapter(
-                    data_type="single_cell", strict_validation=False
-                ),
-            )
-
-        if "transcriptomics_bulk" not in self.adapters:
-            self.register_adapter(
-                "transcriptomics_bulk",
-                TranscriptomicsAdapter(data_type="bulk", strict_validation=False),
-            )
-
-        # Proteomics adapters (only if available)
-        if PROTEOMICS_AVAILABLE:
-            if "proteomics_ms" not in self.adapters:
-                self.register_adapter(
-                    "proteomics_ms",
-                    ProteomicsAdapter(
-                        data_type="mass_spectrometry", strict_validation=False
-                    ),
-                )
-
-            if "proteomics_affinity" not in self.adapters:
-                self.register_adapter(
-                    "proteomics_affinity",
-                    ProteomicsAdapter(data_type="affinity", strict_validation=False),
-                )
-
-        # Genomics adapters (PREMIUM tier - optional)
-        try:
-            from lobster.core.adapters.genomics.plink_adapter import PLINKAdapter
-            from lobster.core.adapters.genomics.vcf_adapter import VCFAdapter
-
-            if "genomics_wgs" not in self.adapters:
-                self.register_adapter(
-                    "genomics_wgs", VCFAdapter(strict_validation=False)
-                )
-            if "genomics_snp_array" not in self.adapters:
-                self.register_adapter(
-                    "genomics_snp_array", PLINKAdapter(strict_validation=False)
-                )
-
-            _GENOMICS_AVAILABLE = True
-            logger.debug("Genomics adapters registered")
-        except ImportError:
-            _GENOMICS_AVAILABLE = False
-            logger.debug("Genomics adapters not available")
+        Construction is shared with exported notebooks (see
+        ``lobster.core.adapters.factory``): entry-point adapters first, then the
+        built-in fallbacks, so a notebook builds the same adapter as the session.
+        """
+        for name, adapter in create_default_adapters().items():
+            if name not in self.adapters:
+                self.register_adapter(name, adapter)
 
     def _resolve_adapter_for_file(self, file_path: Path):
         """Resolve the best adapter for a file based on extension.
@@ -685,7 +1751,9 @@ class DataManagerV2:
                     logger.debug(f"Modality '{modality_name}' already loaded, skipping")
                     continue
 
-                adata = _read_h5ad_smart(h5ad_file, backed_mode_enabled=self.backed_mode)
+                adata = _read_h5ad_smart(
+                    h5ad_file, backed_mode_enabled=self.backed_mode
+                )
 
                 from lobster.core.lineage import ensure_lineage, has_lineage
 
@@ -698,12 +1766,15 @@ class DataManagerV2:
                 with self._state_lock:
                     self.modalities[modality_name] = adata
                 self._modality_sources[modality_name] = h5ad_file
+                self._record_input(h5ad_file, modality_name)
 
                 loaded_count += 1
                 logger.debug(
                     f"Auto-loaded '{modality_name}': {adata.n_obs} obs × {adata.n_vars} vars"
                 )
 
+            except HdfReadRefusal:
+                raise
             except Exception:
                 is_autosave = h5ad_file.name.endswith("_autosave.h5ad")
                 if is_autosave:
@@ -762,6 +1833,7 @@ class DataManagerV2:
                     self.modalities[modality_name] = adata
                 # Track source but do NOT mark dirty — this is the unchanged original
                 self._modality_sources[modality_name] = data_file
+                self._record_input(data_file, modality_name)
 
                 loaded_count += 1
                 logger.debug(
@@ -769,6 +1841,8 @@ class DataManagerV2:
                     f"{adata.n_obs} obs × {adata.n_vars} vars"
                 )
 
+            except HdfReadRefusal:
+                raise
             except Exception as e:
                 skipped_failed += 1
                 logger.warning(f"Could not auto-load {data_file.name}: {e}")
@@ -803,6 +1877,8 @@ class DataManagerV2:
         ):
             try:
                 self.get_available_datasets(force_refresh=True)
+            except HdfReadRefusal:
+                raise
             except Exception as exc:  # pragma: no cover - defensive logging
                 logger.debug(f"Deferred workspace scan failed: {exc}")
         return self._available_datasets
@@ -910,10 +1986,16 @@ class DataManagerV2:
         Raises:
             ValueError: If adapter is not registered or validation fails
         """
+        # The name becomes part of file names: it must be one plain name.
+        check_modality_name(name)
         if adapter not in self.adapters:
             raise ValueError(f"Adapter '{adapter}' not registered")
 
         adapter_instance = self.adapters[adapter]
+        loaded_file = _file_loaded(source) if self.provenance else None
+        loaded_object = _object_loaded(source) if self.provenance else None
+        if isinstance(source, (str, Path)):
+            self._record_input(source, name)
 
         # Load data using adapter
         if not _is_anndata_instance(source):
@@ -938,16 +2020,22 @@ class DataManagerV2:
         # Store modality
         with self._state_lock:
             self.modalities[name] = adata
+            if hasattr(self.modalities, "move_to_end"):
+                self.modalities.move_to_end(name)
             self._modality_dirty.add(name)
+            self._enforce_memory_budget()
 
         # Log provenance
+        load_entity = None
         if self.provenance:
-            self.provenance.create_entity(
+            load_entity = self.provenance.create_entity(
                 entity_type="modality_data",
                 metadata={
                     "modality_name": name,
                     "adapter": adapter,
                     "shape": adata.shape,
+                    **({"loaded_file": loaded_file} if loaded_file else {}),
+                    **({"loaded_object": loaded_object} if loaded_object else {}),
                 },
             )
 
@@ -955,10 +2043,22 @@ class DataManagerV2:
             source_path = (
                 str(source) if not _is_anndata_instance(source) else "AnnData object"
             )
-            loading_ir = create_data_loading_ir(
-                input_param_name="input_data",
-                description=f"Load {name} data from {source_path}",
-            )
+            if isinstance(source, (str, Path)):
+                # A file load goes through the adapter, which changes the data
+                # on load; replay it through the same shared adapter factory.
+                suffix = Path(source).suffix.lower().lstrip(".")
+                loading_ir = create_adapter_loading_ir(
+                    adapter_name=adapter,
+                    adapter_kwargs=kwargs,
+                    input_param_name="input_data",
+                    description=f"Load {name} data from {source_path} using the {adapter} adapter",
+                    file_format=suffix or None,
+                )
+            else:
+                loading_ir = create_data_loading_ir(
+                    input_param_name="input_data",
+                    description=f"Load {name} data from {source_path}",
+                )
 
             # Log data loading operation with IR
             self.log_tool_usage(
@@ -968,6 +2068,8 @@ class DataManagerV2:
                     "source": source_path,
                     "adapter": adapter,
                     **kwargs,
+                    # kept on the step: a later process restores steps, not entities
+                    **({"loaded_file": loaded_file} if loaded_file else {}),
                 },
                 description=f"Loaded modality '{name}' using {adapter} adapter",
                 ir=loading_ir,
@@ -979,12 +2081,22 @@ class DataManagerV2:
         logger.info(
             f"Loaded modality '{name}': {adata.shape} using adapter '{adapter}'"
         )
+        self._catalog_link_input(source)
+        session_inputs.note_input(self, source)
+        if load_entity is not None and loaded_object:
+            self._import_candidates[name] = (
+                weakref.ref(self.modalities.get(name, adata)),
+                load_entity,
+                len(self.provenance.activities),
+            )
 
         # Notify listeners
         if self.on_modality_loaded is not None:
             try:
                 self.on_modality_loaded(name, adata)
-            except Exception:
+            except (
+                Exception
+            ):  # nosec B110 # Optional notification failure must not invalidate loaded data.
                 pass  # Don't let callback errors break data loading
 
         return adata
@@ -1033,6 +2145,11 @@ class DataManagerV2:
             ...     step_summary=f"Clustered into {stats['n_clusters']} clusters"
             ... )
         """
+        # The name becomes part of file names: it must be one plain name.
+        check_modality_name(name)
+        if auto_save and self._modality_backend is None:
+            # refused before the modality in memory changes
+            self.assert_save_target(name)
         from lobster.core.lineage import (
             attach_lineage,
             create_lineage_metadata,
@@ -1061,6 +2178,10 @@ class DataManagerV2:
             if hasattr(self.modalities, "move_to_end"):
                 self.modalities.move_to_end(name)
             self._evict_lru_if_needed()
+        if isinstance(getattr(self, "_stored_since_log", None), list):
+            self._stored_since_log.append(
+                {"name": str(name), "parent": str(parent_name) if parent_name else None}
+            )
 
         if self._modality_backend is not None:
             try:
@@ -1084,8 +2205,146 @@ class DataManagerV2:
 
         return name
 
+    def _record_input(self, path: Union[str, Path], name: str) -> None:
+        """Remember a file this session loaded, by resolved path."""
+        try:
+            resolved = Path(path).resolve()
+            st = os.stat(resolved)
+        except (OSError, RuntimeError, TypeError):
+            return
+        if not stat.S_ISREG(st.st_mode):
+            return
+        known = self._recorded_match(resolved, st)
+        if known is not None:  # another spelling of it: the latest name wins
+            self._forget_input(known)
+        file_id = (st.st_dev, st.st_ino)
+        folded = str(resolved).casefold()
+        self._recorded_inputs[resolved] = name
+        self._recorded_ids[file_id] = resolved
+        self._recorded_folded[folded] = resolved
+        self._recorded_keys[resolved] = (file_id, folded)
+
+    def _forget_input(self, recorded: Path) -> None:
+        file_id, folded = self._recorded_keys.pop(recorded)
+        del self._recorded_inputs[recorded]
+        if self._recorded_ids.get(file_id) == recorded:
+            del self._recorded_ids[file_id]
+        if self._recorded_folded.get(folded) == recorded:
+            del self._recorded_folded[folded]
+
+    def _recorded_match(
+        self, resolved: Path, st: Optional[os.stat_result]
+    ) -> Optional[Path]:
+        """The recorded path that is the file at ``resolved`` (``st``: its stat,
+        None when it does not exist), or None. A few stats, never a scan."""
+        if resolved in self._recorded_inputs:
+            return resolved
+        if st is not None:
+            recorded = self._recorded_ids.get((st.st_dev, st.st_ino))
+            # a hard link, or another spelling; not a new file given the inode a
+            # delete or a rewrite (os.replace) of the loaded file freed
+            if recorded is not None and _same_file(resolved, recorded):
+                return recorded
+        recorded = self._recorded_folded.get(str(resolved).casefold())
+        if recorded is None:
+            return None
+        if st is None:  # gone: matched by its path, letter case aside, if the
+            return None if recorded.exists() else recorded  # loaded file is gone too
+        # the loaded file rewritten since (a new inode): one file, by letter case
+        return recorded if _same_file(resolved, recorded) else None
+
+    def recorded_input(self, path: Union[str, Path]) -> Optional[str]:
+        """The modality a file this session loaded was loaded as, or None.
+
+        ``path`` is spelled as for ``save_modality`` (relative to data_dir, or
+        absolute). Any spelling of the file counts: links, '..', and letter case
+        on a case-insensitive volume (compared as one file on disk). A loaded file
+        no longer on disk is matched by its path, letter case aside.
+        """
+        target = Path(path)
+        if not target.is_absolute():
+            target = self.data_dir / target
+        try:
+            resolved = target.resolve()
+        except (OSError, RuntimeError):
+            return None
+        if resolved in self._recorded_inputs:
+            return self._recorded_inputs[resolved]
+        try:
+            st: Optional[os.stat_result] = os.stat(resolved)
+        except OSError:
+            st = None
+        recorded = self._recorded_match(resolved, st)
+        return None if recorded is None else self._recorded_inputs[recorded]
+
+    def assert_save_target(
+        self, name: str, path: Union[str, Path, None] = None
+    ) -> None:
+        """Raise RecordedInputError if saving ``name`` (to ``path``, by default
+        ``<name>.h5ad``) would overwrite a file this session loaded.
+
+        A tool saving under a name it was given calls this before it stores the
+        result, so a refusal leaves the session's modalities and record unchanged.
+        """
+        self._assert_not_recorded_input(name, path or f"{name}.h5ad")
+
+    def unloaded_name(self, name: str) -> str:
+        """``name``, or the next ``name_<n>`` whose ``data/<name>.h5ad`` is not a
+        file this session loaded.
+
+        A tool deriving its result name (``<input>_filtered``) calls this before it
+        stores the result: rerun in a resumed session, the result takes a new name
+        instead of replacing the loaded modality and having its save refused.
+        """
+        candidate, n = name, 1
+        while self.recorded_input(f"{candidate}.h5ad") is not None:
+            n += 1
+            candidate = f"{name}_{n}"
+        return candidate
+
+    def _assert_not_recorded_input(
+        self, name: str, *paths: Union[str, Path], own_snapshot: bool = False
+    ) -> None:
+        """Raise RecordedInputError when a save of ``name`` would overwrite a loaded file.
+
+        ``own_snapshot``: auto-save updating the modality's own snapshot (the
+        session's working state) is allowed. Own means the file is
+        ``data/<name>.h5ad`` for a modality named ``*_autosave``, or
+        ``data/<name>_autosave.h5ad``, and was loaded as that modality or as its
+        snapshot: never a file loaded under another modality's name.
+        """
+        for path in paths:
+            loaded_as = self.recorded_input(path)
+            if loaded_as is None:
+                continue
+            target = Path(path)
+            if not target.is_absolute():
+                target = self.data_dir / target
+            if (
+                own_snapshot
+                and loaded_as in (name, f"{name}_autosave")
+                and _same_file(target, self.data_dir / _autosave_file_name(name))
+            ):
+                continue
+            try:
+                shown = target.resolve().relative_to(self.workspace_path.resolve())
+            except (OSError, RuntimeError, ValueError):
+                shown = Path(target.name)
+            raise RecordedInputError(
+                f"{shown.as_posix()} is a file this session loaded (as modality "
+                f"'{loaded_as}'); saving '{name}' there would overwrite it. "
+                "Save under a new modality name."
+            )
+
     def save_modality(
-        self, name: str, path: Union[str, Path], backend: Optional[str] = None, **kwargs
+        self,
+        name: str,
+        path: Union[str, Path],
+        backend: Optional[str] = None,
+        *,
+        geo_import: bool = False,
+        geo_sample: bool = False,
+        **kwargs,
     ) -> str:
         """
         Save a modality using specified backend.
@@ -1099,13 +2358,20 @@ class DataManagerV2:
         3. Keep absolute (fallback for ``/tmp/`` paths outside workspace)
 
         Backends receive the relative path and resolve it against their
-        own base_path. The return value is always the absolute resolved
-        path (for provenance and caller use).
+        own base_path. The return value is the absolute resolved
+        path (for provenance and caller use). A local backend writes a
+        workspace path outside ``data_dir`` under ``data_dir``
+        (``<ws>/results/x.h5ad`` → ``<ws>/data/results/x.h5ad``); the
+        return value keeps the caller's spelling, the catalog records the
+        file written.
 
         Args:
             name: Name of modality to save
             path: Destination path (relative to data_dir, or absolute)
             backend: Backend to use (default: default_backend)
+            geo_import: The save that follows a GEO import's load. When the object
+                saved is the object loaded and nothing was logged since, the load
+                records the SHA-256 of the file written (the input a replay checks).
             **kwargs: Additional parameters passed to backend
 
         Returns:
@@ -1113,12 +2379,48 @@ class DataManagerV2:
 
         Raises:
             ValueError: If modality or backend not found
+            ManagedPathError: The destination (as spelled, or where the backend
+                writes it) or its backup is inside the managed figure folder
         """
+        # The backup name planned by auto-save (or, for a MuData save without one,
+        # read below before anything changes) reaches the backend only: it is not a
+        # save parameter, so it is not recorded with the save.
+        backup_stamp = kwargs.pop("backup_stamp", None)
+        # auto_save_state: a modality's own *_autosave.h5ad snapshot (the session's
+        # working state) is the one loaded file it may update.
+        own_snapshot = kwargs.pop("own_snapshot", False)
+        self.last_catalog_save = None
         with self._measure_step("dm:save_modality"):
             if name not in self.modalities:
                 raise ValueError(f"Modality '{name}' not loaded")
+            # The destination is built from caller input (often a modality name):
+            # never write into the managed figure folder (raises ManagedPathError).
+            self._assert_save_allowed(path)
+            self._assert_not_recorded_input(name, path, own_snapshot=own_snapshot)
 
             adata = self.modalities[name]
+
+            if self._modality_backend is None:
+                # Materializing (below) can spill other modalities: first check where
+                # the selected native backend writes (checked again before the save).
+                selected = self.backends.get(backend or self.default_backend)
+                if selected is not None:
+                    requested = Path(path)
+                    if not requested.is_absolute():
+                        requested = self.data_dir / path
+                    selected_path = self._backend_path(requested)
+                    self._assert_backend_destination_allowed(selected, selected_path)
+                    if _is_mudata_backend(selected):
+                        # One backup name per save, fixed before anything changes:
+                        # the backup made below uses the name checked here.
+                        if backup_stamp is None:
+                            backup_stamp = selected.backup_stamp()
+                        self._assert_planned_backup_allowed(
+                            selected,
+                            selected_path,
+                            backup_stamp,
+                            loading=name if getattr(adata, "isbacked", False) else None,
+                        )
 
             # Backed-mode AnnData must be materialized before save
             if getattr(adata, "isbacked", False):
@@ -1131,12 +2433,18 @@ class DataManagerV2:
                     self._modality_dirty.discard(name)
                 except Exception as e:
                     logger.error(f"Backend save failed for '{name}': {e}")
+                    # Do not export stale backend state after a failed ingest.
+                    raise
 
                 # Still write h5ad file at requested path for caller
                 resolved_path = Path(path)
                 if not resolved_path.is_absolute():
                     resolved_path = self.data_dir / path
-                self._modality_backend.export_h5ad(name, resolved_path)
+                # export_h5ad copies into the file in place: the old version is copied.
+                with self._catalog_saving(
+                    name, adata, resolved_path, True, replaces=False
+                ):
+                    self._modality_backend.export_h5ad(name, resolved_path)
                 return str(resolved_path)
 
             backend_name = backend or self.default_backend
@@ -1153,23 +2461,33 @@ class DataManagerV2:
             # Compute backend-relative path so remote backends (S3) get
             # clean keys instead of embedded absolute filesystem paths.
             # Local backends re-resolve via base_path in _resolve_path().
-            backend_path: Union[str, Path] = resolved_path
-            try:
-                backend_path = resolved_path.relative_to(self.data_dir)
-            except ValueError:
-                try:
-                    backend_path = resolved_path.relative_to(self.workspace_path)
-                except ValueError:
-                    backend_path = resolved_path
+            backend_path = self._backend_path(resolved_path)
+            self._assert_backend_destination_allowed(backend_instance, backend_path)
+            local_backend = _is_local_native_backend(backend_instance) and not str(
+                path
+            ).startswith("s3://")
+            written_path = resolved_path
+            if local_backend and not Path(backend_path).is_absolute():
+                # A local backend re-roots a relative path under its base folder
+                # (data/): a path in the workspace outside data/ is written there,
+                # so that is the file the catalog records.
+                written_path = Path(backend_instance._resolve_path(backend_path))
+            self._assert_not_recorded_input(
+                name, written_path, own_snapshot=own_snapshot
+            )
 
             # Validate data for H5AD serialization (optional pre-save check)
             if hasattr(adata, "uns"):
                 validation_issues = validate_for_h5ad(adata.uns, path="adata.uns")
                 if validation_issues:
+                    # The count only: the issues can quote names and values (DEBUG).
                     logger.warning(
-                        f"Pre-save validation found {len(validation_issues)} potential "
-                        f"serialization issues in modality '{name}'. These will be "
-                        f"sanitized automatically during save:\n"
+                        "Pre-save validation found %d potential serialization "
+                        "issues. These will be sanitized automatically during save.",
+                        len(validation_issues),
+                    )
+                    logger.debug(
+                        f"Pre-save validation issues in modality '{name}':\n"
                         + "\n".join(f"  - {issue}" for issue in validation_issues[:5])
                     )
                     if len(validation_issues) > 5:
@@ -1178,9 +2496,42 @@ class DataManagerV2:
                             f"Set logging to DEBUG for full list."
                         )
 
-            # Save data — pass relative path to backend
-            backend_instance.save(adata, backend_path, **kwargs)
+            # Save data — pass relative path to backend. Workspace catalog: a recorded
+            # version is kept before it is overwritten, and the new file recorded.
+            with self._catalog_saving(
+                name,
+                adata,
+                written_path,
+                local_backend,
+                replaces=getattr(type(backend_instance), "replaces_file", False)
+                is True,
+            ):
+                if backup_stamp is None:
+                    backend_instance.save(adata, backend_path, **kwargs)
+                else:
+                    backend_instance.save(
+                        adata, backend_path, backup_stamp=backup_stamp, **kwargs
+                    )
             path = resolved_path
+            candidate = self._import_candidates.get(name)
+            if (
+                geo_sample
+                and local_backend
+                and candidate is not None
+                and candidate[0]() is self.modalities.get(name)  # a recorded load
+            ):
+                self._geo_sample_files.append((name, written_path.name))
+                # a sample is an input of the merge, not of the session: the merged
+                # dataset is the load the notebook starts from
+                sample_meta = (
+                    (self.provenance.entities.get(candidate[1]) or {}).get("metadata")
+                    if self.provenance
+                    else None
+                )
+                if isinstance(sample_meta, dict):
+                    sample_meta.pop("loaded_object", None)
+            if geo_import and local_backend:
+                self._anchor_import(name, written_path)
 
             # Log provenance
             if self.provenance:
@@ -1197,6 +2548,10 @@ class DataManagerV2:
                     description=f"Save {name} data to {path}",
                     compression=kwargs.get("compression", "gzip"),
                 )
+                if geo_import and self.anchored_import(name):
+                    # The file is the input the notebook starts from: it is not a
+                    # step that writes the result again under another name.
+                    saving_ir = None
 
                 # Log data saving operation with IR
                 self.log_tool_usage(
@@ -1227,7 +2582,8 @@ class DataManagerV2:
 
         When set, get_modality() delegates to the backend with LRU caching.
         When None (default), the existing dict path is used.
-        Feature-flagged: only call this when LOBSTER_MODALITY_BACKEND=1.
+        Nothing in Lobster calls this or reads a flag for it (no
+        ``LOBSTER_MODALITY_BACKEND`` exists): shipped code always uses the dict path.
         """
         from collections import OrderedDict
 
@@ -1254,32 +2610,165 @@ class DataManagerV2:
         )
 
     def _evict_lru_if_needed(self) -> None:
-        """Evict least-recently-used modality if cache exceeds cap.
+        """Evict least-recently-used modalities to stay within limits.
 
-        Dirty modalities are flushed to the backend before eviction
-        to prevent data loss.
+        Two independent limits apply:
+
+        * When a ``WorkspaceModalityBackend`` is attached, a **count** cap
+          (``_modality_cache_cap``); dirty modalities are flushed to the
+          backend before eviction to prevent data loss.
+        * Always, a **byte budget** (``_modality_memory_budget``) enforced by
+          spilling to h5ad. This bounds accumulated modality memory even when a
+          count cap alone would allow a few large entries to exhaust memory.
+
+        Must be called with ``_state_lock`` held.
         """
-        if self._modality_backend is None:
+        if self._modality_backend is not None:
+            while len(self.modalities) > self._modality_cache_cap:
+                evicted_name, evicted_adata = next(iter(self.modalities.items()))
+                if evicted_name in self._modality_dirty:
+                    try:
+                        self._modality_backend.ingest_anndata(
+                            evicted_name, evicted_adata
+                        )
+                        self._modality_dirty.discard(evicted_name)
+                        logger.info(
+                            f"Flushed dirty modality '{evicted_name}' before eviction"
+                        )
+                    except Exception as e:
+                        logger.error(
+                            f"Failed to flush dirty modality '{evicted_name}' "
+                            f"before eviction: {e}. Keeping in cache."
+                        )
+                        return
+                _close_backed_handle(evicted_adata)
+                del self.modalities[evicted_name]
+                self._modality_sources.pop(evicted_name, None)
+                logger.info(f"LRU evicted modality '{evicted_name}'")
+
+        self._enforce_memory_budget()
+
+    def _enforce_memory_budget(self) -> None:
+        """Spill least-recently-used modalities until under the byte budget.
+
+        The most-recently-used entry is never spilled: it is the one the caller
+        just stored or fetched and is about to use, so evicting it would
+        guarantee an immediate reload.  Consequently a single modality larger
+        than the whole budget is kept — the budget bounds accumulation, not
+        one oversized object.
+
+        Must be called with ``_state_lock`` held.
+        """
+        if self._modality_memory_budget <= 0:
             return
-        while len(self.modalities) > self._modality_cache_cap:
-            evicted_name, evicted_adata = next(iter(self.modalities.items()))
-            if evicted_name in self._modality_dirty:
-                try:
-                    self._modality_backend.ingest_anndata(
-                        evicted_name, evicted_adata
-                    )
-                    self._modality_dirty.discard(evicted_name)
-                    logger.info(f"Flushed dirty modality '{evicted_name}' before eviction")
-                except Exception as e:
-                    logger.error(
-                        f"Failed to flush dirty modality '{evicted_name}' "
-                        f"before eviction: {e}. Keeping in cache."
-                    )
-                    return
-            _close_backed_handle(evicted_adata)
-            del self.modalities[evicted_name]
-            self._modality_sources.pop(evicted_name, None)
-            logger.info(f"LRU evicted modality '{evicted_name}'")
+
+        total = self._resident_bytes()
+        if total <= self._modality_memory_budget:
+            return
+
+        # Oldest first; stop before the most-recently-used entry.
+        for name in list(self.modalities.keys())[:-1]:
+            if total <= self._modality_memory_budget:
+                break
+            freed = self._spill_modality(name)
+            if freed is None:
+                # Spill failed; stop rather than spin on the same entry.
+                break
+            total -= freed
+
+        if total > self._modality_memory_budget:
+            logger.warning(
+                f"Modality registry still holds ~{total / 1024**3:.2f} GiB after "
+                f"eviction, above the "
+                f"{self._modality_memory_budget / 1024**3:.2f} GiB budget "
+                f"({len(self.modalities)} modality/-ies resident). The most "
+                f"recently used modality is never spilled."
+            )
+
+    def _resident_bytes(self) -> int:
+        """Estimated total resident bytes held by the modality registry."""
+        return sum(estimate_anndata_bytes(a) for a in self.modalities.values())
+
+    def _spill_modality(self, name: str) -> Optional[int]:
+        """Write one modality to the spill directory and drop it from memory.
+
+        Returns the estimated bytes freed, or ``None`` if the modality could
+        not be spilled (in which case it is left resident and intact).
+        """
+        adata = self.modalities.get(name)
+        if adata is None:
+            return None
+
+        freed = estimate_anndata_bytes(adata)
+
+        # Already on disk and not modified since load: reuse the source file
+        # instead of writing a second copy.
+        source = self._modality_sources.get(name)
+        if (
+            source is not None
+            and name not in self._modality_dirty
+            and Path(source).exists()
+        ):
+            spill_path = Path(source)
+        else:
+            try:
+                spill_path = self._modality_spill_dir / f"{_safe_filename(name)}.h5ad"
+                # The folder and the file itself, before the folder is created.
+                _assert_dirs_allowed(self.workspace_path, self._modality_spill_dir)
+                self._assert_save_allowed(spill_path)
+                self._modality_spill_dir.mkdir(parents=True, exist_ok=True)
+                to_write = adata
+                if getattr(adata, "isbacked", False):
+                    to_write = adata.to_memory()
+                validate_for_h5ad(to_write)
+                self._assert_save_allowed(spill_path)
+                to_write.write_h5ad(spill_path)
+            except ManagedPathError:
+                logger.warning(_SPILL_REFUSED_LOG)
+                return None
+            except Exception as e:
+                logger.error(
+                    f"Failed to spill modality '{name}' to disk: {e}. "
+                    f"Keeping it resident."
+                )
+                return None
+
+        _close_backed_handle(adata)
+        del self.modalities[name]
+        self._modality_dirty.discard(name)
+        self._modality_spilled[name] = spill_path
+        logger.info(
+            f"Spilled modality '{name}' (~{freed / 1024**3:.2f} GiB) to "
+            f"{spill_path.name}; it will be reloaded on next access"
+        )
+        return freed
+
+    def _restore_spilled_modality(self, name: str) -> Optional["AnnData"]:
+        """Reload a previously spilled modality from disk.
+
+        Must be called with ``_state_lock`` held.
+        """
+        spill_path = self._modality_spilled.get(name)
+        if spill_path is None:
+            return None
+        path = Path(spill_path)
+        if not path.exists():
+            logger.error(
+                f"Spill file for modality '{name}' is missing at {path}; "
+                f"the modality cannot be restored"
+            )
+            self._modality_spilled.pop(name, None)
+            return None
+
+        adata = _read_h5ad_smart(path, backed_mode_enabled=self.backed_mode)
+        self.modalities[name] = adata
+        if hasattr(self.modalities, "move_to_end"):
+            self.modalities.move_to_end(name)
+        self._modality_spilled.pop(name, None)
+        logger.info(f"Restored spilled modality '{name}' from {path.name}")
+        # Restoring may push us back over budget; spill something older.
+        self._enforce_memory_budget()
+        return self.modalities.get(name, adata)
 
     def get_modality(self, name: str) -> "AnnData":
         """Get a specific modality.
@@ -1300,6 +2789,13 @@ class DataManagerV2:
                     self._modality_dirty.add(name)
                     logger.info(f"Auto-materialized backed modality '{name}'")
                 return adata
+
+            # A modality spilled to disk to stay within the memory
+            # budget is still a live modality — reload it rather than 404.
+            if name in self._modality_spilled:
+                restored = self._restore_spilled_modality(name)
+                if restored is not None:
+                    return restored
 
             if self._modality_backend is not None:
                 if not self._modality_backend.exists(name):
@@ -1329,7 +2825,10 @@ class DataManagerV2:
         """
         with self._state_lock:
             if name not in self.modalities:
-                raise ValueError(f"Modality '{name}' not found")
+                if name in self._modality_spilled:
+                    self._restore_spilled_modality(name)
+                if name not in self.modalities:
+                    raise ValueError(f"Modality '{name}' not found")
             adata = self.modalities[name]
             if getattr(adata, "isbacked", False):
                 logger.info(f"Materializing backed modality '{name}' to memory")
@@ -1338,6 +2837,8 @@ class DataManagerV2:
                 _close_backed_handle(backed)
                 self.modalities[name] = adata
                 self._modality_dirty.add(name)
+                # Materializing grows resident bytes; re-check the budget.
+                self._enforce_memory_budget()
             return adata
 
     def ensure_in_memory(self, name: str) -> "AnnData":
@@ -1350,7 +2851,16 @@ class DataManagerV2:
         """
         with self._state_lock:
             if name not in self.modalities:
-                if self._modality_backend is not None and self._modality_backend.exists(name):
+                # A spilled modality is still live — restore it, or a
+                # mutating tool would see a spurious "not found".
+                if name in self._modality_spilled:
+                    self._restore_spilled_modality(name)
+                if name in self.modalities:
+                    pass
+                elif (
+                    self._modality_backend is not None
+                    and self._modality_backend.exists(name)
+                ):
                     adata = self._modality_backend.materialize_anndata(name)
                     self.modalities[name] = adata
                     if hasattr(self.modalities, "move_to_end"):
@@ -1373,9 +2883,10 @@ class DataManagerV2:
             return adata
 
     def list_modalities(self) -> List[str]:
-        """List all available modalities (cache + backend union)."""
+        """List all available modalities (cache + spilled + backend union)."""
         with self._state_lock:
             names = set(self.modalities.keys())
+            names.update(self._modality_spilled.keys())
             if self._modality_backend is not None:
                 try:
                     for rec in self._modality_backend.list_modalities():
@@ -1396,28 +2907,51 @@ class DataManagerV2:
             for name, adata in self.modalities.items():
                 seen.add(name)
                 is_dirty = name in self._modality_dirty
-                records.append({
+                records.append(
+                    {
+                        "name": name,
+                        "n_obs": getattr(adata, "n_obs", 0),
+                        "n_vars": getattr(adata, "n_vars", 0),
+                        "data_status": "hot",
+                        "is_dirty": is_dirty,
+                        "is_backed": getattr(adata, "isbacked", False),
+                    }
+                )
+
+            # Spilled modalities are cold but still present.
+            for name, spill_path in self._modality_spilled.items():
+                if name in seen:
+                    continue
+                seen.add(name)
+                record: Dict[str, Any] = {
                     "name": name,
-                    "n_obs": getattr(adata, "n_obs", 0),
-                    "n_vars": getattr(adata, "n_vars", 0),
-                    "data_status": "hot",
-                    "is_dirty": is_dirty,
-                    "is_backed": getattr(adata, "isbacked", False),
-                })
+                    "n_obs": 0,
+                    "n_vars": 0,
+                    "data_status": "spilled",
+                    "is_dirty": False,
+                    "is_backed": False,
+                }
+                try:
+                    record["storage_size_bytes"] = Path(spill_path).stat().st_size
+                except OSError:
+                    pass
+                records.append(record)
 
             if self._modality_backend is not None:
                 try:
                     for rec in self._modality_backend.list_modalities():
                         if rec.name not in seen:
-                            records.append({
-                                "name": rec.name,
-                                "n_obs": rec.n_obs,
-                                "n_vars": rec.n_vars,
-                                "data_status": "cold",
-                                "is_dirty": False,
-                                "is_backed": False,
-                                "storage_size_bytes": rec.storage_size_bytes,
-                            })
+                            records.append(
+                                {
+                                    "name": rec.name,
+                                    "n_obs": rec.n_obs,
+                                    "n_vars": rec.n_vars,
+                                    "data_status": "cold",
+                                    "is_dirty": False,
+                                    "is_backed": False,
+                                    "storage_size_bytes": rec.storage_size_bytes,
+                                }
+                            )
                 except Exception as e:
                     logger.warning(f"Failed to list backend modalities: {e}")
 
@@ -1548,14 +3082,25 @@ class DataManagerV2:
         """
         with self._state_lock:
             in_cache = name in self.modalities
+            # A spilled modality is still present, so removing it must
+            # succeed rather than raise, and must delete the spill file.
+            spill_path = self._modality_spilled.pop(name, None)
             in_backend = (
                 self._modality_backend is not None
                 and self._modality_backend.exists(name)
             )
-            if not in_cache and not in_backend:
+            if not in_cache and not in_backend and spill_path is None:
                 raise ValueError(f"Modality '{name}' not found")
             if in_backend:
                 self._modality_backend.remove(name)
+            if spill_path is not None:
+                try:
+                    path = Path(spill_path)
+                    # Only delete files we wrote; never a user's source data.
+                    if path.parent == self._modality_spill_dir and path.exists():
+                        path.unlink()
+                except OSError as e:
+                    logger.warning(f"Could not delete spill file {spill_path}: {e}")
             if in_cache:
                 _close_backed_handle(self.modalities[name])
                 del self.modalities[name]
@@ -1609,6 +3154,163 @@ class DataManagerV2:
         )
         return mdata
 
+    def _assert_save_allowed(self, path: Union[str, Path]) -> None:
+        """Raise ManagedPathError when a save to ``path`` (relative to data_dir, or
+        absolute) would land in the managed figure folder. Checked on the unresolved
+        spelling, lexically and resolved, before anything is written."""
+        from lobster.core.figures.export_guard import assert_export_allowed
+
+        target = Path(path)
+        if not target.is_absolute():
+            target = self.data_dir / path
+            # A relative save stays inside the workspace (a '..' or a link leading
+            # out raises WorkspaceExportError); an absolute path is the caller's own.
+            assert_inside_workspace(self.workspace_path, target)
+        # Not checked against the session's inputs: a save writes where it is told.
+        assert_export_allowed(self.workspace_path, target, inputs=False)
+
+    def shown_path(self, path: Union[str, Path]) -> str:
+        """A file Lobster wrote, as the user finds it: a relative path is in
+        ``data_dir`` (as ``save_modality`` reads it), shown relative to the folder
+        the user works in (``file_root``), else absolute. Tools report saved files
+        with it: a bare name reads as the project's data/ folder."""
+        written = Path(path)
+        if not written.is_absolute():
+            written = self.data_dir / written
+        written = written.resolve()
+        try:
+            return written.relative_to(file_root(self.workspace_path)).as_posix()
+        except ValueError:
+            return str(written)
+
+    def _backend_path(self, resolved_path: Path) -> Union[str, Path]:
+        """The path handed to a backend: relative to data_dir, else to the
+        workspace, else absolute (a local backend re-roots a relative one)."""
+        try:
+            return resolved_path.relative_to(self.data_dir)
+        except ValueError:
+            try:
+                return resolved_path.relative_to(self.workspace_path)
+            except ValueError:
+                return resolved_path
+
+    def _assert_backend_destination_allowed(
+        self, backend: Any, backend_path: Union[str, Path]
+    ) -> None:
+        """Raise ManagedPathError when the local file a native backend writes for
+        ``backend_path`` (its own resolution: a re-rooted path lands under data/) or
+        a folder it creates for it is inside the managed figure folder."""
+        native = tuple(
+            cls
+            for cls in (
+                H5ADBackend,
+                MuDataBackend if MUDATA_BACKEND_AVAILABLE else None,
+            )
+            if isinstance(cls, type)  # None when unavailable (or replaced in tests)
+        )
+        if not isinstance(backend, native):
+            return  # other registered backends are not classified here
+        is_s3 = getattr(backend, "_is_s3_path", None)
+        if is_s3 is not None and is_s3(backend_path):
+            return  # handed to the remote writer before any local write
+        destination = Path(backend._resolve_path(backend_path))
+        if not destination.is_absolute():
+            destination = Path.cwd() / destination
+        self._assert_save_allowed(destination)
+        _assert_dirs_allowed(self.workspace_path, destination.parent)
+
+    def _assert_planned_backup_allowed(
+        self,
+        backend: Any,
+        backend_path: Union[str, Path],
+        stamp: str,
+        *,
+        loading: Optional[str],
+    ) -> None:
+        """Raise ManagedPathError when the backup the MuData ``backend`` may make for
+        ``backend_path`` under ``stamp`` is refused (no effect). ``loading`` names the
+        backed modality the save loads first (None when nothing is loaded).
+
+        The backup name is computed exactly as the writer computes it; when that
+        fails, the writer logs a failed backup and saves, so nothing is checked here.
+        Otherwise the backup is checked unless the writer certainly makes none (see
+        :meth:`_backup_may_be_made`). The writer checks it again before copying.
+        """
+        is_s3 = getattr(backend, "_is_s3_path", None)
+        if is_s3 is not None and is_s3(backend_path):
+            return  # handed to the remote writer before any local write
+        try:
+            destination = Path(backend._resolve_path(backend_path))
+            source = backend.backup_source(destination)
+            backup = backend.backup_sibling(source, stamp)
+        except Exception:
+            return  # the writer makes no backup it cannot name (logged, as before)
+        if self._backup_may_be_made(destination, source, loading):
+            backend._assert_backup_allowed(backup)
+
+    def _backup_may_be_made(
+        self, destination: Path, source: Path, loading: Optional[str]
+    ) -> bool:
+        """False only when the writer certainly makes no backup (no effect).
+
+        The writer makes one when, at write time, both the destination and the file
+        the backup copies exist. A path that does not exist now may exist then when
+        its spelling only lacks a missing folder (the writer, or the spill, creates
+        folders) or, for a save that loads backed data, when that load can create it
+        (:meth:`_paths_a_load_can_create`). Anything that cannot be evaluated counts
+        as a backup that may be made.
+        """
+        try:
+            created = None
+
+            def may_exist(path: Path) -> bool:
+                nonlocal created
+                if path.exists() or path.resolve().exists():
+                    return True
+                if loading is None:
+                    return False
+                if created is None:
+                    created = self._paths_a_load_can_create(loading)
+                return path.resolve() in created
+
+            return may_exist(destination) and may_exist(source)
+        except Exception:
+            return True
+
+    def _paths_a_load_can_create(self, loading: str) -> frozenset:
+        """The paths loading the backed modality ``loading`` can create (resolved,
+        no effect).
+
+        The memory budget can spill resident modalities, writing a spill file and
+        creating the spill folder and its missing parents. The most recently used
+        entry is never spilled, and a modality unchanged since it was read from a
+        file that still exists reuses that file (nothing is written). The modality
+        being loaded is marked modified first, so it never reuses its file.
+        """
+        if self._modality_memory_budget <= 0:
+            return frozenset()
+        writes = []
+        for name in list(self.modalities.keys())[:-1]:
+            source = self._modality_sources.get(name)
+            reuses = (
+                name != loading
+                and source is not None
+                and name not in self._modality_dirty
+                and Path(source).exists()
+            )
+            if not reuses:
+                writes.append(name)
+        if not writes:
+            return frozenset()
+        folder = Path(self._modality_spill_dir)
+        if not folder.is_absolute():
+            folder = Path.cwd() / folder
+        created = {prefix.resolve() for prefix in (folder, *folder.parents)}
+        created.update(
+            (folder / f"{_safe_filename(name)}.h5ad").resolve() for name in writes
+        )
+        return frozenset(created)
+
     def save_mudata(
         self, path: Union[str, Path], modalities: Optional[List[str]] = None, **kwargs
     ) -> str:
@@ -1631,6 +3333,8 @@ class DataManagerV2:
         """
         if "mudata" not in self.backends:
             raise ValueError("MuData backend not available")
+        self._assert_save_allowed(path)  # never into the managed figure folder
+        self._assert_not_recorded_input("MuData", path)
 
         # Create MuData object
         mdata = self.to_mudata(modalities=modalities)
@@ -1641,17 +3345,11 @@ class DataManagerV2:
             resolved_path = self.data_dir / path
 
         # Compute backend-relative path (same logic as save_modality)
-        backend_path: Union[str, Path] = resolved_path
-        try:
-            backend_path = resolved_path.relative_to(self.data_dir)
-        except ValueError:
-            try:
-                backend_path = resolved_path.relative_to(self.workspace_path)
-            except ValueError:
-                backend_path = resolved_path
+        backend_path = self._backend_path(resolved_path)
 
         # Save using MuData backend
         mudata_backend = self.backends["mudata"]
+        self._assert_backend_destination_allowed(mudata_backend, backend_path)
         mudata_backend.save(mdata, backend_path, **kwargs)
 
         logger.info(f"Saved MuData to {resolved_path}")
@@ -1809,7 +3507,7 @@ class DataManagerV2:
                     "shape": adata.shape,
                     "obs_columns": list(adata.obs.columns)[:10],  # First 10 columns
                     "var_columns": list(adata.var.columns)[:10],  # First 10 columns
-                    "layers": list(adata.layers.keys()) if adata.layers else [],
+                    "layers": layer_names(adata),
                     "obsm": list(adata.obsm.keys()) if adata.obsm else [],
                 }
 
@@ -1990,16 +3688,23 @@ class DataManagerV2:
         for h5ad_file in h5ad_files:
             modality_name = h5ad_file.stem
             try:
-                adata = _read_h5ad_smart(h5ad_file, backed_mode_enabled=self.backed_mode)
+                adata = _read_h5ad_smart(
+                    h5ad_file, backed_mode_enabled=self.backed_mode
+                )
                 with self._state_lock:
                     old = self.modalities.get(modality_name)
                     if old is not None:
                         _close_backed_handle(old)
                     self.modalities[modality_name] = adata
                 self._modality_sources[modality_name] = h5ad_file
+                self._record_input(h5ad_file, modality_name)
                 loaded.append(modality_name)
                 backed_tag = " [backed]" if getattr(adata, "isbacked", False) else ""
-                logger.debug(f"Loaded modality '{modality_name}' from {h5ad_file}{backed_tag}")
+                logger.debug(
+                    f"Loaded modality '{modality_name}' from {h5ad_file}{backed_tag}"
+                )
+            except HdfReadRefusal:
+                raise
             except Exception as e:
                 logger.error(f"Failed to load modality '{modality_name}': {e}")
                 errors.append({"modality": modality_name, "error": str(e)})
@@ -2105,13 +3810,49 @@ class DataManagerV2:
             }
         return info
 
+    def attach_session_dir(self, session_dir: Union[str, Path]) -> Optional[Path]:
+        """
+        Point provenance persistence at a session directory after construction.
+
+        ``DataManagerV2(workspace_path=...)`` without ``session_dir`` disables provenance
+        persistence *silently* -- activities accumulate in memory and vanish at process
+        exit. That is reachable in normal use: ``AgentClient`` computes its session
+        directory but only wires it when it constructs the DataManager itself, so an
+        injected DataManager needs this attachment to persist its activities.
+
+        Also updates ``self._session_dir``, so the tracker rebuilds in ``clear()`` and
+        ``clear_workspace()`` keep persisting rather than reverting to memory-only.
+
+        Args:
+            session_dir: Directory for provenance.jsonl / metadata.json. Created if absent.
+
+        Returns:
+            Path to the provenance file, or None when provenance is disabled entirely
+            (``enable_provenance=False``), in which case there is nothing to attach.
+        """
+        self._session_dir = Path(session_dir)
+
+        if self.provenance is None:
+            logger.debug(
+                "attach_session_dir: provenance is disabled on this DataManager; "
+                "recorded the session dir for later but nothing will be written"
+            )
+            return None
+
+        return self.provenance.attach_session_dir(self._session_dir)
+
     # Tool usage tracking via provenance
+    #: What `agent` is recorded when a caller supplies none. Kept as the historical literal so
+    #: that unwired call sites produce byte-identical records — see `log_tool_usage`.
+    DEFAULT_PROVENANCE_AGENT = "data_manager"
+
     def log_tool_usage(
         self,
         tool_name: str,
         parameters: Dict[str, Any],
         description: str = None,
         ir: Optional["AnalysisStep"] = None,
+        agent: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         """
         Log tool usage for reproducibility tracking via W3C-PROV provenance system.
@@ -2121,6 +3862,9 @@ class DataManagerV2:
             parameters: Parameters used with the tool
             description: Optional description of what was done
             ir: Optional AnalysisStep Intermediate Representation for notebook export
+            agent: Name of the agent that executed the tool (e.g.
+                ``"transcriptomics_expert"``). Optional, and **defaults to the historical
+                ``"data_manager"`` literal** — see the note below.
 
         Returns:
             Optional[Dict[str, Any]]: The created activity record, or None if no provenance
@@ -2130,14 +3874,38 @@ class DataManagerV2:
             Services should emit AnalysisStep objects alongside their results,
             and agents should pass these IR objects to this method for storage
             in the provenance record.
+
+            **On `agent`.** This method previously hardcoded
+            ``agent="data_manager"`` — the ``DataManagerV2`` object *writing* the record,
+            not the agent that ran the tool, and unrelated to ``data_expert_agent``. Every
+            activity in every session therefore carried the same string, so provenance could
+            say *what* ran but never *who* ran it.
+
+            ``create_activity()`` has always accepted a real ``agent`` parameter; this method
+            simply had no way to forward one. It is **optional and defaults to the old
+            literal** on purpose: many call sites still pass no agent (51 of 258 when last
+            counted), and making it required would break them all at once. Tools are wired
+            incrementally, and
+            ``tests/unit/core/test_provenance_attribution_contract.py`` holds the audited set.
         """
+        stored = None
+        during_step = None
+        pending = getattr(self, "_stored_since_log", None)
+        if tool_name != "save_dataset":  # a tool saves what it stored, then logs
+            stored = pending or None
+            self._stored_since_log = []
+        elif isinstance(pending, list):  # saved after the next step stored it
+            name = (parameters or {}).get("name")
+            during_step = name in [entry.get("name") for entry in pending]
         if self.provenance:
             activity_id = self.provenance.create_activity(
                 activity_type=tool_name,
-                agent="data_manager",
+                agent=agent or self.DEFAULT_PROVENANCE_AGENT,
                 parameters=parameters,
                 description=description or f"{tool_name} operation",
                 ir=ir,
+                **({"stored_modalities": stored} if stored else {}),
+                saved_during_step=during_step,
             )
 
             # AQUADIF monitoring: observe provenance call (fail-open)
@@ -2147,7 +3915,9 @@ class DataManagerV2:
                         tool_name=tool_name,
                         has_real_ir=(ir is not None),
                     )
-                except Exception:
+                except (
+                    Exception
+                ):  # nosec B110 # Advisory monitoring must not disrupt provenance recording.
                     pass  # Fail-open: monitor exception never disrupts provenance tracking
 
             # Find and return the activity dict
@@ -2255,14 +4025,75 @@ class DataManagerV2:
             logger.error(f"Failed to save processed data: {e}")
             return None
 
+    @staticmethod
+    def _package_recorded_pngs(store, ref, dest: Path, rel: str, entry: Dict) -> int:
+        """Copy PNG renditions already recorded for ``ref`` (sha-verified); never render."""
+        from lobster.core.figures.errors import safe_reason
+
+        copied = 0
+        for rec in store.list_renditions(ref):
+            if (rec.get("settings") or {}).get("format") != "png":
+                continue
+            rendition_id = rec.get("rendition_id")
+            try:
+                data = store.read_rendition(ref, rendition_id)  # pending/changed raise
+            except Exception as e:
+                entry.setdefault("png_errors", []).append(
+                    {"rendition_id": rendition_id, "reason": safe_reason(e)}
+                )
+                continue
+            name = f"{rendition_id}.png"
+            (dest / name).write_bytes(data)
+            entry.setdefault("png_renditions", []).append(
+                {
+                    "rendition_id": rendition_id,
+                    "file": f"{rel}/{name}",
+                    "sha256": rec.get("sha256"),
+                    "settings": rec.get("settings"),
+                    "renderer": rec.get("renderer"),
+                }
+            )
+            copied += 1
+        return copied
+
+    def _saved_figure_records(self) -> List[Dict[str, Any]]:
+        """All saved revision records (metadata), restart-safe; empty without a plots dir.
+
+        Delegates to the one native reader (``listing.read_saved_figures``): a plots-folder
+        or catalog fault is a TYPED error, never an empty or partial list.
+        """
+        from lobster.core.figures.listing import read_saved_figures
+
+        return list(read_saved_figures(self.workspace_path, lambda: self.figure_store))
+
+    def _legacy_plot_names(self) -> Optional[List[str]]:
+        """Flat (legacy) files in ``plots/``, read-only; ``None`` if they cannot be listed."""
+        from lobster.core.figures.errors import safe_reason
+        from lobster.core.figures.listing import legacy_plot_files
+
+        try:
+            return sorted(legacy_plot_files(self.workspace_path))
+        except Exception as e:
+            logger.warning("Could not list legacy plot files: %s", safe_reason(e))
+            return None
+
     def list_workspace_files(self) -> Dict[str, List[Dict[str, Any]]]:
         """
         List all files in the workspace organized by category.
 
+        Categories: data, exports, cache and plots. ``plots`` lists managed figure
+        revisions (``<figure_id>/<revision_id>/figure.json`` with ``figure_ref``) and
+        read-only legacy flat files (``legacy: True``); the artifact manifest relies on
+        it to report saved plots.
+
         Returns:
             Dict[str, List[Dict[str, Any]]]: Files organized by category
+
+        Raises:
+            FigureError: the saved-figure inventory could not be read completely (typed,
+                e.g. ``StorageError``); a partial inventory is never returned as complete.
         """
-        files_by_category = {"data": [], "exports": [], "cache": []}
+        files_by_category = {"data": [], "exports": [], "cache": [], "plots": []}
 
         # List data files
         for file_path in self.data_dir.iterdir():
@@ -2300,11 +4131,147 @@ class DataManagerV2:
                     }
                 )
 
+        # Plots: managed revisions (from their records, restart-safe) + read-only legacy flat files.
+        # Managed entries are staged from the ONE native reader, which returns every record or
+        # raises a typed fault: a fault mid-scan is raised, never returned as a smaller,
+        # apparently complete inventory (legacy files do not hide it).
+        from lobster.core.figures.errors import FigureError, StorageError
+
+        plots_dir = self.workspace_path / "plots"
+        try:
+            records = self._saved_figure_records()
+        except FigureError:
+            raise
+        except Exception:  # an untyped store fault: typed here, its text never shown
+            raise StorageError("saved figures could not be listed") from None
+        managed = []
+        for rec in records:
+            rel = f"{rec['figure_id']}/{rec['revision_id']}/figure.json"
+            file_path = plots_dir / rel
+            try:
+                stat = os.stat(file_path)
+            except (FileNotFoundError, NotADirectoryError):
+                stat = None  # listed from its record: recorded size, no mtime
+            except OSError:
+                raise StorageError("saved figure file unreadable") from None
+            managed.append(
+                {
+                    "name": rel,
+                    "path": str(file_path),
+                    "size": (
+                        stat.st_size if stat else rec.get("figure", {}).get("bytes", 0)
+                    ),
+                    "modified": stat.st_mtime if stat else None,
+                    "figure_ref": f"{rec['figure_id']}@{rec['revision_id']}",
+                    "label": rec.get("label"),
+                    "kind": (rec.get("change") or {}).get("kind"),
+                    "legacy": False,
+                    # "pending" = save confirmation pending (not active yet)
+                    "availability": rec.get("availability"),
+                }
+            )
+        files_by_category["plots"].extend(managed)
+        if plots_dir.is_dir():
+            for file_path in plots_dir.iterdir():
+                if file_path.is_file():
+                    stat = file_path.stat()
+                    files_by_category["plots"].append(
+                        {
+                            "name": file_path.name,
+                            "path": str(file_path),
+                            "size": stat.st_size,
+                            "modified": stat.st_mtime,
+                            "legacy": True,
+                        }
+                    )
+
         return files_by_category
 
-    def _save_processing_log_and_provenance(self) -> None:
-        """Persist processing log and provenance summary to exports dir."""
-        if self.processing_log or (self.provenance and self.provenance.activities):
+    def files_written_since(
+        self,
+        since: Optional[Union[float, datetime]] = None,
+        *,
+        categories: Tuple[str, ...] = ("data", "exports", "plots"),
+    ) -> List[Dict[str, Any]]:
+        """
+        Files in the workspace whose modification time is at or after ``since``.
+
+        A modality held in memory is not a file and is never listed; only what is on
+        disk. ``since`` is epoch seconds or a timezone-aware ``datetime``; ``None``
+        lists every file in the categories. Only the three user-facing categories are
+        scanned (``data``, ``exports``, ``plots``), so ``.lobster/`` internals and the
+        cache never appear.
+
+        Each entry: ``path`` (absolute), ``relative`` (to the workspace), ``category``,
+        ``size_bytes``, ``modified`` (UTC ISO 8601) and, for managed figures,
+        ``figure_ref``. Sorted by ``modified`` then ``path``.
+
+        Limits (an mtime scan with no write log at the writers): a file that was copied
+        or touched counts as written, a file rewritten with an unchanged mtime does not,
+        and a deleted file is not listed. Only the top level of each directory is
+        scanned, not subdirectories. A managed figure whose file is missing has no
+        mtime and a recorded size: it is listed only when ``since`` is None.
+
+        Raises:
+            ValueError: unknown category, or a naive ``datetime``.
+            FigureError: the saved-figure inventory could not be read completely; the
+                storage error propagates and a partial list is never returned.
+            OSError: a directory could not be scanned.
+        """
+        unknown = set(categories) - {"data", "exports", "plots"}
+        if unknown:
+            raise ValueError(f"unknown categories: {sorted(unknown)}")
+        if isinstance(since, datetime):
+            if since.tzinfo is None:
+                raise ValueError("since must be timezone-aware or epoch seconds")
+            since = since.timestamp()
+
+        # shortcut: mtime scan, no write log at the writers; upgrade to a log at the
+        # writers if exact attribution is needed (copies and touches count as writes).
+        listed = self.list_workspace_files()
+        root = self.workspace_path.resolve()
+        entries = []
+        for category in categories:
+            for item in listed[category]:
+                modified = item.get("modified")
+                if modified is None:
+                    if since is not None:
+                        continue
+                elif since is not None and modified < since:
+                    continue
+                path = Path(item["path"])
+                try:
+                    relative = str(path.resolve().relative_to(root))
+                except ValueError:
+                    relative = str(path)
+                entry = {
+                    "path": str(path),
+                    "relative": relative,
+                    "category": category,
+                    "size_bytes": item["size"],
+                    "modified": (
+                        datetime.fromtimestamp(modified, tz=timezone.utc).isoformat()
+                        if modified is not None
+                        else None
+                    ),
+                }
+                if item.get("figure_ref"):
+                    entry["figure_ref"] = item["figure_ref"]
+                entries.append(entry)
+        entries.sort(key=lambda e: (e["modified"] or "", e["path"]))
+        return entries
+
+    def _save_processing_log_and_provenance(self) -> Optional[bool]:
+        """Return True if written, False if failed, None if nothing to persist."""
+        if (
+            self.processing_log
+            or (self.provenance and self.provenance.activities)
+            or self.modalities
+            or self._modality_spilled
+        ):
+            # A data-bearing session may have empty history after a native spill.
+            # Persist that real empty snapshot rather than claiming a nonexistent
+            # processing log was saved.
             try:
                 log_path = self.exports_dir / "processing_log.json"
                 log_data = {
@@ -2328,8 +4295,11 @@ class DataManagerV2:
                 }
                 with open(log_path, "w") as f:
                     json.dump(log_data, f, indent=2, default=str)
+                return True
             except Exception as e:
                 logger.error(f"Failed to save processing log: {e}")
+                return False
+        return None
 
     def auto_save_state(
         self,
@@ -2367,9 +4337,31 @@ class DataManagerV2:
                         saved_items.append(f"Modality '{name}': backend")
                     except Exception as e:
                         logger.error(f"Backend auto-save failed for '{name}': {e}")
+                        saved_items.append(
+                            f"{AUTOSAVE_NOT_SAVED_PREFIX}Modality '{name}': backend write failed"
+                        )
             # Still save processing log/provenance below, but skip h5ad file writes
-            self._save_processing_log_and_provenance()
+            log_outcome = self._save_processing_log_and_provenance()
+            if log_outcome is True:
+                saved_items.append("Processing log")
+            elif log_outcome is False:
+                saved_items.append(
+                    f"{AUTOSAVE_NOT_SAVED_PREFIX}Processing log: write failed"
+                )
             return saved_items
+
+        # Before the first write: targets inside the managed figure folder are not
+        # written (counted once in the result); one backup timestamp for this run.
+        refused_resident, refused_spilled, backup_stamp = self._autosave_plan()
+        save_kwargs = {} if backup_stamp is None else {"backup_stamp": backup_stamp}
+        refused_count = 0
+        # Targets outside the workspace are refused in the plan too, counted apart.
+        outside = {
+            name
+            for name in (*refused_resident, *refused_spilled)
+            if self._autosave_leads_out(name)
+        }
+        outside_count = 0
 
         modality_names = list(self.modalities.keys())
         total = len(modality_names)
@@ -2432,6 +4424,23 @@ class DataManagerV2:
                             should_skip = True
                             skip_reason = "up-to-date"
 
+                    # Case 3: unchanged, and its snapshot is a file this session
+                    # loaded as another modality (x_autosave beside x): that file
+                    # holds other, often newer, state; an unchanged x is not
+                    # written over it.
+                    loaded_as = self.recorded_input(full_save_path)
+                    if not (should_skip or is_dirty) and loaded_as not in (
+                        None,
+                        modality_name,
+                    ):
+                        should_skip = True
+                        skip_reason = (
+                            f"unchanged; {save_path} is loaded as '{loaded_as}'"
+                        )
+                        logger.info(
+                            f"Autosave skipped '{modality_name}': {skip_reason}"
+                        )
+
                 if should_skip:
                     skipped_items.append(f"Modality '{modality_name}': {skip_reason}")
                     if progress_callback:
@@ -2441,32 +4450,125 @@ class DataManagerV2:
                     )
                     continue
 
+                if modality_name in refused_resident:  # stays dirty: not saved
+                    if modality_name in outside:
+                        outside_count += 1
+                    else:
+                        refused_count += 1
+                    if progress_callback:
+                        progress_callback(idx + 1, total, modality_name, "error")
+                    continue
+
                 # Report progress before saving
                 if progress_callback:
                     progress_callback(idx + 1, total, modality_name, "saving")
 
-                saved_path = self.save_modality(modality_name, save_path)
+                saved_path = self.save_modality(
+                    modality_name, save_path, own_snapshot=True, **save_kwargs
+                )
                 saved_items.append(
                     f"Modality '{modality_name}': {Path(saved_path).name}"
                 )
+                self._tag_import_autosave(modality_name, Path(saved_path))
 
                 # Clear dirty flag after successful save
                 self._modality_dirty.discard(modality_name)
 
+            except ManagedPathError:  # the target became managed after the plan
+                logger.warning(_AUTOSAVE_REFUSED_LOG)
+                refused_count += 1
+                if progress_callback:
+                    progress_callback(idx + 1, total, modality_name, "error")
+            except RecordedInputError as e:  # never overwrite a loaded file or raise
+                logger.warning(f"Autosave skipped '{modality_name}': {e}")
+                saved_items.append(
+                    f"{AUTOSAVE_NOT_SAVED_PREFIX}Modality '{modality_name}': "
+                    "its file is a loaded input"
+                )
+                if progress_callback:
+                    progress_callback(idx + 1, total, modality_name, "error")
+            except Exception as e:
+                logger.error(f"Failed to auto-save modality {modality_name}: {e}")
+                saved_items.append(
+                    f"{AUTOSAVE_NOT_SAVED_PREFIX}Modality '{modality_name}': write failed"
+                )
+                if progress_callback:
+                    progress_callback(idx + 1, total, modality_name, "error")
+            else:
+                # A notification failure is not a write failure. Keep it out of
+                # the save catch so completed writes cannot also be Not saved.
                 if progress_callback:
                     progress_callback(idx + 1, total, modality_name, "done")
 
+        # Spill any modalities beyond the configured memory budget.
+        # are absent from self.modalities, so the loop above never sees them.
+        # A spill file is already a complete h5ad, so copy it to the autosave
+        # path rather than reloading the matrix into memory just to rewrite it.
+        for modality_name, spill_path in list(self._modality_spilled.items()):
+            try:
+                if modality_name.endswith("_autosave"):
+                    save_path = f"{modality_name}.h5ad"
+                else:
+                    save_path = f"{modality_name}_autosave.h5ad"
+                full_save_path = self.data_dir / save_path
+                source = Path(spill_path)
+                if not source.exists():
+                    logger.error(
+                        f"Spill file for '{modality_name}' missing at {source}; "
+                        f"cannot auto-save it"
+                    )
+                    saved_items.append(
+                        f"{AUTOSAVE_NOT_SAVED_PREFIX}Modality '{modality_name}': spill file missing"
+                    )
+                    continue
+                if full_save_path.exists() and full_save_path.samefile(source):
+                    skipped_items.append(f"Modality '{modality_name}': already saved")
+                    continue
+                if modality_name in refused_spilled:  # stays spilled and dirty
+                    if modality_name in outside:
+                        outside_count += 1
+                    else:
+                        refused_count += 1
+                    continue
+                self._assert_spilled_autosave_allowed(full_save_path)
+                full_save_path.parent.mkdir(parents=True, exist_ok=True)
+                self._assert_save_allowed(full_save_path)
+                _assert_not_a_folder(full_save_path)
+                shutil.copy2(source, full_save_path)
+                self._modality_dirty.discard(modality_name)
+                saved_items.append(
+                    f"Modality '{modality_name}': {full_save_path.name} (from spill)"
+                )
+            except ManagedPathError:  # the target became managed after the plan
+                logger.warning(_AUTOSAVE_REFUSED_LOG)
+                refused_count += 1
             except Exception as e:
-                logger.error(f"Failed to auto-save modality {modality_name}: {e}")
-                if progress_callback:
-                    progress_callback(idx + 1, total, modality_name, "error")
+                logger.error(
+                    f"Failed to auto-save spilled modality '{modality_name}': {e}"
+                )
+                saved_items.append(
+                    f"{AUTOSAVE_NOT_SAVED_PREFIX}Modality '{modality_name}': spill copy failed"
+                )
 
-        # Save processing log and provenance
-        self._save_processing_log_and_provenance()
-        saved_items.append("Processing log")
+        # Save processing log and provenance; never certify a swallowed failure.
+        log_outcome = self._save_processing_log_and_provenance()
+        if log_outcome is True:
+            saved_items.append("Processing log")
+        elif log_outcome is False:
+            saved_items.append(
+                f"{AUTOSAVE_NOT_SAVED_PREFIX}Processing log: write failed"
+            )
 
-        if saved_items:
-            logger.info(f"Auto-saved: {', '.join(saved_items)}")
+        successes = [
+            item
+            for item in saved_items
+            if not item.startswith(AUTOSAVE_NOT_SAVED_PREFIX)
+        ]
+        if successes:
+            logger.info(f"Auto-saved: {', '.join(successes)}")
+        failures = len(saved_items) - len(successes)
+        if failures:
+            logger.warning(f"Autosave incomplete: {failures} save operations failed")
         if skipped_items:
             logger.info(
                 f"Skipped (already up-to-date): {len(skipped_items)} modalities"
@@ -2477,8 +4579,81 @@ class DataManagerV2:
         all_results = saved_items.copy()
         if skipped_items:
             all_results.append(f"Skipped {len(skipped_items)} unchanged modalities")
+        if refused_count:
+            all_results.append(
+                f"{AUTOSAVE_NOT_SAVED_PREFIX}{refused_count} modalities refused "
+                "(managed figure folder)"
+            )
+        if outside_count:
+            all_results.append(
+                f"{AUTOSAVE_NOT_SAVED_PREFIX}{outside_count} modalities refused "
+                "(outside the workspace)"
+            )
 
         return all_results
+
+    def _assert_spilled_autosave_allowed(self, full_save_path: Path) -> None:
+        """The copy of a spill file to its auto-save target: its folder (created
+        recursively), the file, and no folder standing at the file name."""
+        _assert_dirs_allowed(self.workspace_path, full_save_path.parent)
+        self._assert_save_allowed(full_save_path)
+        _assert_not_a_folder(full_save_path)
+
+    def _autosave_leads_out(self, name: str) -> bool:
+        """True when the auto-save target of ``name`` is outside the workspace (a
+        name registered directly, with '..' or an absolute spelling)."""
+        return outside_workspace(
+            self.workspace_path, self.data_dir / _autosave_file_name(name)
+        )
+
+    def _autosave_plan(self) -> tuple:
+        """Classify every auto-save target before the first write (no effect).
+
+        Returns the resident and the spilled modalities whose target, a folder created
+        for it, or its planned MuData backup is inside the managed figure folder, and
+        the backup timestamp of this run (read once; None unless the default backend
+        is MuData). The skip rules still apply first when the run executes.
+        """
+        backend = self.backends.get(self.default_backend)
+        backup_stamp = None
+        if _is_mudata_backend(backend):
+            backup_stamp = backend.backup_stamp()
+        refused_resident, refused_spilled = set(), set()
+        for name in self.modalities:
+            save_path = _autosave_file_name(name)
+            if self._autosave_leads_out(name):
+                refused_resident.add(name)  # the name leads out of the workspace
+                continue
+            try:
+                self._assert_save_allowed(save_path)
+                if backend is None:
+                    continue
+                backend_path = self._backend_path(self.data_dir / save_path)
+                self._assert_backend_destination_allowed(backend, backend_path)
+                if backup_stamp is not None:
+                    self._assert_planned_backup_allowed(
+                        backend,
+                        backend_path,
+                        backup_stamp,
+                        loading=(
+                            name
+                            if getattr(self.modalities[name], "isbacked", False)
+                            else None
+                        ),
+                    )
+            except ManagedPathError:
+                refused_resident.add(name)
+        for name in self._modality_spilled:
+            if self._autosave_leads_out(name):
+                refused_spilled.add(name)  # the name leads out of the workspace
+                continue
+            try:
+                self._assert_spilled_autosave_allowed(
+                    self.data_dir / _autosave_file_name(name)
+                )
+            except ManagedPathError:
+                refused_spilled.add(name)
+        return refused_resident, refused_spilled, backup_stamp
 
     def mark_modality_dirty(self, modality_name: str) -> None:
         """
@@ -2517,6 +4692,12 @@ class DataManagerV2:
             bool: True if modalities exist, False otherwise
         """
         return len(self.modalities) > 0
+
+    def has_saveable_modalities(self) -> bool:
+        """True when auto-save has a modality to write: resident, or spilled to disk
+        to stay within the memory budget (``has_data()`` counts resident ones only)."""
+        with self._state_lock:
+            return bool(self.modalities) or bool(self._modality_spilled)
 
     # ========================================
     # PLOT MANAGEMENT - Use data_manager.plot_manager directly
@@ -2605,11 +4786,7 @@ class DataManagerV2:
                             if hasattr(adata, "var") and adata.var is not None
                             else 0
                         ),
-                        "layers": (
-                            len(adata.layers)
-                            if hasattr(adata, "layers") and adata.layers
-                            else 0
-                        ),
+                        "layers": len(layer_names(adata)),
                         "memory_usage": self._get_safe_memory_usage(adata.X),
                         "is_sparse": self._is_sparse_matrix(adata.X),
                     }
@@ -2630,7 +4807,9 @@ class DataManagerV2:
                     shape = self._get_safe_shape(adata)
                     total_obs += shape[0]
                     total_vars += shape[1]
-                except Exception:
+                except (
+                    Exception
+                ):  # nosec B112 # Best-effort shape summary ignores unavailable metadata.
                     continue
 
             summary = {
@@ -2801,10 +4980,7 @@ class DataManagerV2:
     def _get_safe_layers(self, adata) -> list:
         """Safely get layer names."""
         try:
-            if hasattr(adata, "layers") and adata.layers is not None:
-                return list(adata.layers.keys())
-            else:
-                return []
+            return layer_names(adata)
         except Exception:
             return []
 
@@ -3140,10 +5316,9 @@ class DataManagerV2:
                     summary += f"- Observation metadata: {', '.join(list(adata.obs.columns)[:5])}\n"
                 if adata.var.columns.tolist():
                     summary += f"- Variable metadata: {', '.join(list(adata.var.columns)[:5])}\n"
-                if adata.layers:
-                    summary += (
-                        f"- Data layers: {', '.join(list(adata.layers.keys()))}\n"
-                    )
+                layers = layer_names(adata)
+                if layers:
+                    summary += f"- Data layers: {', '.join(layers)}\n"
                 summary += "\n"
 
         # Add processing log
@@ -3199,33 +5374,114 @@ class DataManagerV2:
         Args:
             output_dir: Directory to save the package (defaults to exports_dir)
             progress_callback: Optional callback function to report progress (receives message string)
-            include_png: Whether to generate PNG versions of plots (default: True)
+            include_png: Kept for compatibility; ``False`` (``--no-png``) disables PNG
+                generation only. No new PNG is rendered locally anyway (no Chrome/Kaleido);
+                the index records ``png: not_rendered_locally``. PNG renditions already
+                recorded for a revision are ALWAYS included with their exact, sha-verified
+                bytes; anything not copied is listed in the README and in
+                ``self.last_package_report``.
             compression: H5AD compression method ('gzip', 'lzf', None) (default: 'gzip')
             include_provenance: Whether to include provenance information (default: True)
             reuse_autosave: Whether to copy existing autosave files instead of re-serializing (default: True)
 
         Returns:
             str: Path to the created zip file
+
+        Raises:
+            ManagedPathError: The package, its folder, its staging folder or a payload
+                file is inside the managed figure folder (or a modality name would
+                place its payload file outside the package)
         """
-        if not self.has_data() and not self.latest_plots:
+        legacy_names = self._legacy_plot_names()
+        if not self.has_data() and not self._saved_figure_records():
+            if legacy_names:
+                raise ValueError(
+                    "No data or saved figures to export; "
+                    f"{len(legacy_names)} legacy plot file(s) in plots/ are not "
+                    "supported by export (left unchanged)"
+                )
+            if legacy_names is None:
+                raise ValueError(
+                    "No data or saved figures to export; legacy plot files in plots/ "
+                    "could not be listed"
+                )
             raise ValueError("No data or plots to export")
 
         if progress_callback:
             progress_callback("Preparing export package...")
 
+        # Create a timestamp for unique filename
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        package_dir = self.exports_dir if output_dir is None else Path(output_dir)
+        zip_filename = package_dir / f"lobster_analysis_package_{timestamp}.zip"
+
+        # Before anything is created: every payload name stays a plain file name, and
+        # the package, its folder and the staging folder are outside plots/<figure>/.
+        for name in self.modalities:
+            if not all(map(_is_plain_file_name, _package_payload_names(name))):
+                raise _managed_refusal() from None
+        staging = _package_staging_parent()
+        _assert_dirs_allowed(self.workspace_path, staging)
+        _assert_dirs_allowed(self.workspace_path, package_dir)
+        self._assert_save_allowed(Path.cwd() / zip_filename)
+
         # Use exports directory if not specified
+        owned_dir = None  # the folder this call created (removed if left empty)
         if output_dir is None:
             output_dir = str(self.exports_dir)
         else:
-            os.makedirs(output_dir, exist_ok=True)
+            os.makedirs(package_dir.parent, exist_ok=True)
+            try:
+                os.mkdir(package_dir)
+                owned_dir = package_dir
+            except FileExistsError:
+                if not package_dir.is_dir():
+                    raise
 
-        # Create a timestamp for unique filename
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        zip_filename = Path(output_dir) / f"lobster_analysis_package_{timestamp}.zip"
+        try:
+            package_path = self._write_data_package(
+                staging,
+                zip_filename,
+                legacy_names,
+                progress_callback,
+                include_png,
+                compression,
+                include_provenance,
+                reuse_autosave,
+            )
+        except ManagedPathError:
+            if owned_dir is not None:
+                try:
+                    os.rmdir(owned_dir)  # only when still empty
+                except OSError:
+                    pass
+            raise
+        self._catalog_record_package(package_path)
+        return package_path
 
+    def _assert_package_file_allowed(self, path: Path) -> None:
+        """Right before a payload file is written (or copied) into the package."""
+        self._assert_save_allowed(path)
+        _assert_not_a_folder(path)
+
+    def _write_data_package(
+        self,
+        staging: str,
+        zip_filename: Path,
+        legacy_names: Optional[List[str]],
+        progress_callback,
+        include_png: bool,
+        compression: str,
+        include_provenance: bool,
+        reuse_autosave: bool,
+    ) -> str:
+        """Build the package of :meth:`create_data_package` in a new staging folder."""
         # Create a temporary directory for files
-        with tempfile.TemporaryDirectory() as temp_dir:
+        with tempfile.TemporaryDirectory(dir=staging) as temp_dir:
             temp_path = Path(temp_dir)
+            for name in self.modalities:  # every payload file, before the first write
+                for leaf in _package_payload_names(name):
+                    self._assert_package_file_allowed(temp_path / "modalities" / leaf)
 
             if progress_callback:
                 progress_callback("Creating technical summary...")
@@ -3279,6 +5535,7 @@ class DataManagerV2:
                                     # Copy existing file instead of re-serializing
                                     import shutil
 
+                                    self._assert_package_file_allowed(h5ad_path)
                                     shutil.copy2(autosave_path, h5ad_path)
                                     reused = True
                                     logger.debug(
@@ -3288,6 +5545,7 @@ class DataManagerV2:
 
                         # If not reused, save with proper H5AD backend sanitization
                         if not reused:
+                            self._assert_package_file_allowed(h5ad_path)
                             if h5ad_backend:
                                 # Use backend's save method for proper sanitization
                                 # (handles ArrowExtensionArray, None columns, mixed types, etc.)
@@ -3306,7 +5564,9 @@ class DataManagerV2:
                                     )
 
                                     adata = convert_arrow_to_standard(adata)
-                                except Exception:
+                                except (
+                                    Exception
+                                ):  # nosec B110 # Optional Arrow compatibility conversion may fall back to the original data.
                                     pass
                                 adata.write_h5ad(h5ad_path, compression=compression)
 
@@ -3318,7 +5578,7 @@ class DataManagerV2:
                             "n_vars": adata.n_vars,
                             "obs_columns": adata.obs.columns.tolist(),
                             "var_columns": adata.var.columns.tolist(),
-                            "layers": list(adata.layers.keys()) if adata.layers else [],
+                            "layers": layer_names(adata),
                             "obsm_keys": list(adata.obsm.keys()) if adata.obsm else [],
                             "uns_keys": list(adata.uns.keys()) if adata.uns else [],
                             "is_sparse": hasattr(adata.X, "toarray"),
@@ -3329,108 +5589,112 @@ class DataManagerV2:
                             ),
                             "reused_from_autosave": reused,
                         }
+                        self._assert_package_file_allowed(metadata_path)
                         with open(metadata_path, "w") as f:
                             json.dump(modality_metadata, f, indent=2, default=str)
 
+                    except ManagedPathError:
+                        raise  # the whole package is refused (fixed reason)
                     except Exception as e:
                         logger.error(f"Failed to save modality {name}: {e}")
                         if progress_callback:
                             progress_callback(f"Error saving {name}: {str(e)[:50]}...")
 
-            # Save plots
-            if self.latest_plots:
+            # Save plots: every saved revision with its EXACT committed bytes (sha-verified on
+            # read) plus an HTML view written once on this explicit export path. A failed view
+            # never drops the revision; it is reported separately. No new PNG is rendered
+            # locally; PNG renditions already recorded are kept (exact, sha-verified bytes).
+            self.last_package_report = None  # set once this package is fully described
+            png_included = 0
+            plots_index: List[Dict[str, Any]] = []
+            revisions = self._saved_figure_records()
+            if revisions:
+                from lobster.core.figures.errors import safe_reason
+                from lobster.core.figures.renditions import ensure_html_rendition
+
                 if progress_callback:
                     progress_callback(
-                        f"Exporting {len(self.latest_plots)} visualizations..."
+                        f"Exporting {len(revisions)} saved figure revision(s)..."
                     )
-
                 plots_dir = temp_path / "plots"
                 plots_dir.mkdir()
-
-                # Create an index of all plots
-                plots_index = []
-
-                for i, plot_entry in enumerate(self.latest_plots):
-                    if progress_callback:
-                        plot_title = plot_entry.get("title", f"Plot {i + 1}")
-                        progress_callback(
-                            f"Saving plot {i + 1}/{len(self.latest_plots)}: {plot_title}"
-                        )
+                store = self.figure_store
+                for rec in revisions:
+                    fid, rid = rec["figure_id"], rec["revision_id"]
+                    ref = f"{fid}@{rid}"
+                    entry = {
+                        "figure_ref": ref,
+                        "label": rec.get("label"),
+                        "kind": (rec.get("change") or {}).get("kind"),
+                        "parents": rec.get("parents", []),
+                        "created_at": rec.get("created_at"),
+                        "files": {},
+                        "html": None,
+                        "png": "not_rendered_locally" if include_png else None,
+                        "availability": rec.get("availability"),
+                    }
                     try:
-                        plot = plot_entry["figure"]
-                        plot_id = plot_entry["id"]
-                        plot_title = plot_entry.get(
-                            "original_title", plot_entry["title"]
+                        rev_bytes, fig_bytes, cfg_bytes = store.read(ref)
+                        dest = plots_dir / fid / rid
+                        dest.mkdir(parents=True)
+                        for name, data in (
+                            ("revision.json", rev_bytes),
+                            ("figure.json", fig_bytes),
+                            ("config.json", cfg_bytes),
+                        ):
+                            (dest / name).write_bytes(data)
+                            entry["files"][name] = f"{fid}/{rid}/{name}"
+                        view = ensure_html_rendition(store, ref)
+                        if view.status == "available":
+                            (dest / "figure.html").write_bytes(
+                                store.read_rendition(ref, view.rendition_id)
+                            )
+                            entry["html"] = f"{fid}/{rid}/figure.html"
+                        else:
+                            entry["html_error"] = view.reason
+                        png_included += self._package_recorded_pngs(
+                            store, ref, dest, f"{fid}/{rid}", entry
                         )
-
-                        # Create sanitized filename
-                        safe_title = "".join(
-                            c for c in plot_title if c.isalnum() or c in [" ", "_", "-"]
-                        ).rstrip()
-                        safe_title = safe_title.replace(" ", "_")
-                        filename_base = (
-                            f"{plot_id}_{safe_title}" if safe_title else plot_id
-                        )
-
-                        # Save as HTML (fast and reliable - primary format)
-                        _, pio_module = _ensure_plotly()
-                        pio_module.write_html(plot, plots_dir / f"{filename_base}.html")
-
-                        # Save as PNG (configurable, non-blocking)
-                        if include_png:
-                            try:
-                                # Use kaleido engine for better reliability
-                                with SuppressKaleidoLogging():
-                                    _, pio_module = _ensure_plotly()
-                                    pio_module.write_image(
-                                        plot,
-                                        plots_dir / f"{filename_base}.png",
-                                        engine="kaleido",
-                                        width=1200,
-                                        height=800,
-                                    )
-                            except Exception as e:
-                                # PNG generation failed - continue without it (don't block export)
-                                logger.debug(
-                                    f"Skipped PNG for {plot_id}: {type(e).__name__}: {e}"
-                                )
-                                # Note: HTML version is still available and fully interactive
-
-                        # Save plot metadata
-                        with open(plots_dir / f"{filename_base}_info.txt", "w") as f:
-                            f.write(f"ID: {plot_id}\n")
-                            f.write(f"Title: {plot_title}\n")
-                            f.write(f"Created: {plot_entry.get('timestamp', 'N/A')}\n")
-                            f.write(f"Source: {plot_entry.get('source', 'N/A')}\n")
-
-                        # Add to index
-                        plots_index.append(
-                            {
-                                "id": plot_id,
-                                "title": plot_title,
-                                "filename": filename_base,
-                                "timestamp": plot_entry.get("timestamp", "N/A"),
-                                "source": plot_entry.get("source", "N/A"),
-                            }
+                        entry["not_included"] = _lifecycle_refs_not_included(
+                            store, json.loads(rev_bytes)
                         )
                     except Exception as e:
-                        logger.error(f"Failed to save plot {plot_id}: {e}")
+                        entry["error"] = safe_reason(e)
+                        logger.warning(
+                            "Figure %s not exported: %s", ref, entry["error"]
+                        )
+                    plots_index.append(entry)
 
-                # Save plots index
                 with open(plots_dir / "index.json", "w") as f:
                     json.dump(plots_index, f, indent=2)
-
-                # Create human-readable plot index
                 with open(plots_dir / "README.md", "w") as f:
-                    f.write("# Generated Plots\n\n")
-                    for idx, plot_info in enumerate(plots_index, 1):
-                        f.write(f"## {idx}. {plot_info['title']}\n\n")
-                        f.write(f"- ID: {plot_info['id']}\n")
-                        f.write(f"- Created: {plot_info['timestamp']}\n")
-                        f.write(f"- Source: {plot_info['source']}\n")
-                        f.write(
-                            f"- Files: [{plot_info['filename']}.html]({plot_info['filename']}.html), [{plot_info['filename']}.png]({plot_info['filename']}.png)\n\n"
-                        )
+                    f.write("# Saved figures\n\n")
+                    f.write(_VIEW_PACKAGE_SCOPE + "\n\n")
+                    for idx, info in enumerate(plots_index, 1):
+                        f.write(f"## {idx}. {info['label'] or info['figure_ref']}\n\n")
+                        f.write(f"- Ref: {info['figure_ref']} ({info['kind']})\n")
+                        f.write(f"- Created: {info['created_at']}\n")
+                        if info.get("html"):
+                            f.write(f"- View: [{info['html']}]({info['html']})\n")
+                        elif info.get("html_error"):
+                            f.write(f"- View: not written ({info['html_error']})\n")
+                        for png in info.get("png_renditions", []):
+                            f.write(
+                                f"- PNG (recorded): [{png['file']}]({png['file']})\n"
+                            )
+                        for png in info.get("png_errors", []):
+                            f.write(
+                                f"- PNG (recorded) NOT copied: {png['rendition_id']} "
+                                f"({png['reason']})\n"
+                            )
+                        if info.get("not_included"):
+                            f.write(
+                                "- Not included (referenced, not copied): "
+                                f"{_describe_refs(info['not_included'])}\n"
+                            )
+                        if info.get("error"):
+                            f.write(f"- Not exported: {info['error']}\n")
+                        f.write("\n")
 
             if progress_callback:
                 progress_callback("Saving workspace metadata...")
@@ -3443,6 +5707,28 @@ class DataManagerV2:
             if include_provenance and self.provenance:
                 with open(temp_path / "provenance.json", "w") as f:
                     json.dump(self.provenance.to_dict(), f, indent=2, default=str)
+
+            png_not_copied = sum(len(i.get("png_errors", [])) for i in plots_index)
+            not_copied = _not_copied_section(
+                plots_index, legacy_names
+            ) + _not_included_section(plots_index)
+            self.last_package_report = {
+                "view_only": True,
+                "lifecycle_refs_not_included": sum(
+                    len(i.get("not_included") or []) for i in plots_index
+                ),
+                "figure_revisions": len(plots_index),
+                "figures_not_exported": sum(1 for i in plots_index if i.get("error")),
+                "html_views_not_written": sum(
+                    1 for i in plots_index if i.get("html_error")
+                ),
+                "recorded_png_included": png_included,
+                "recorded_png_not_copied": png_not_copied,
+                # None = the legacy files could not be listed (never reported as 0)
+                "legacy_plot_files_not_copied": (
+                    None if legacy_names is None else len(legacy_names)
+                ),
+            }
 
             # Create professional README for the export package
             readme_content = f"""# Lobster Analysis Export Package
@@ -3457,13 +5743,15 @@ Generated on: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
 - **Recommendation**: Open with scanpy, cellxgene, or other single-cell analysis tools
 
 ### Visualizations
-- **HTML Files**: Interactive Plotly visualizations (recommended)
-- **PNG Files**: Static images for publications {"(included)" if include_png else "(not generated)"}
+- **Saved figures**: `plots/<figure>/<revision>/` holds each saved revision's exact `revision.json`, `figure.json` and `config.json`; `plots/index.json` lists them
+- **HTML Files**: an interactive Plotly view per revision (`figure.html`), written during this export; a revision whose view could not be written is listed with `html_error`
+- **PNG Files**: {_png_readme_line(include_png, png_included, png_not_copied)}
 
+{not_copied}
 ### Metadata
 - **technical_summary.md**: Analysis overview and methods
 - **workspace_status.json**: System configuration and data provenance
-{"- **provenance.json**: Detailed analysis history (W3C-PROV compliant)" if include_provenance else ""}
+{"- **provenance.json**: Analysis history recorded by Lobster" if include_provenance else ""}
 
 ## Usage
 
@@ -3484,7 +5772,7 @@ Open HTML files in any web browser for interactive exploration.
 
 ## Citation
 Generated with Lobster AI - Multi-Agent Bioinformatics Analysis Platform
-https://github.com/OmicsOS/lobster
+https://github.com/the-omics-os/lobster
 """
 
             with open(temp_path / "README.md", "w") as f:
@@ -3494,6 +5782,7 @@ https://github.com/OmicsOS/lobster
                 progress_callback("Creating final package...")
 
             # Create the zip file
+            self._assert_save_allowed(Path.cwd() / zip_filename)
             with zipfile.ZipFile(zip_filename, "w") as zipf:
                 for root, _, files in os.walk(temp_dir):
                     for file in files:
@@ -3619,6 +5908,8 @@ https://github.com/OmicsOS/lobster
                                 ).isoformat(),
                                 "type": "h5ad",
                             }
+                except HdfReadRefusal:
+                    raise
                 except Exception as e:
                     is_autosave = h5ad_file.name.endswith("_autosave.h5ad")
                     if is_autosave:
@@ -3657,23 +5948,15 @@ https://github.com/OmicsOS/lobster
             return datasets
 
     def get_available_datasets(self, force_refresh: bool = False) -> Dict[str, Dict]:
-        """
-        Get available datasets with intelligent TTL-based caching.
+        """Get available datasets with TTL-based caching.
 
-        BUG FIX #2: Implement workspace scan caching to prevent repeated expensive I/O.
-        Without caching, each /workspace operation triggers a full scan (~850ms on 50 datasets).
-        With caching, subsequent accesses within TTL window are <1ms (99.9% improvement).
+        Cached scans avoid repeating filesystem work until the cache expires.
 
         Args:
             force_refresh: If True, bypass cache and rescan filesystem
 
         Returns:
             Dict mapping dataset names to their metadata
-
-        Performance:
-            - Cache miss (first call): ~850ms (filesystem scan)
-            - Cache hit (within 30s): <1ms (in-memory access)
-            - Expected improvement: 75-80% for typical workflows
         """
         with self._measure_step("dm:get_available_datasets"):
             current_time = time.time()
@@ -3703,12 +5986,10 @@ https://github.com/OmicsOS/lobster
             return self._available_datasets_cache
 
     def invalidate_scan_cache(self) -> None:
-        """
-        Force refresh on next workspace scan access.
+        """Force refresh on next workspace scan access.
 
-        BUG FIX #2: Explicitly invalidate cache after operations that modify workspace
-        (e.g., loading new data, deleting datasets). This ensures the cache stays consistent
-        with actual filesystem state.
+        Call after operations that modify workspace contents, such as loading new data or
+        deleting datasets, to keep cached results consistent with the filesystem.
 
         Usage:
             - After saving new datasets
@@ -3821,6 +6102,7 @@ https://github.com/OmicsOS/lobster
                         _close_backed_handle(old)
                     self.modalities[name] = adata
                 self._modality_sources[name] = path
+                self._record_input(path, name)
 
                 # Update session file
                 self._update_session_file("loaded")
@@ -3837,6 +6119,8 @@ https://github.com/OmicsOS/lobster
 
                 logger.info(f"Loaded dataset '{name}' from workspace")
                 return True
+            except HdfReadRefusal:
+                raise
             except Exception as e:
                 logger.error(f"Failed to load dataset {name}: {e}")
                 return False
@@ -3957,7 +6241,7 @@ https://github.com/OmicsOS/lobster
         Args:
             name: Notebook filename (no extension)
             description: Human-readable description
-            filter_strategy: "successful" | "all" | "manual"
+            filter_strategy: "successful" | "all" | "manual" | "replay"
 
         Returns:
             Path to generated .ipynb file
@@ -3983,6 +6267,7 @@ https://github.com/OmicsOS/lobster
             raise ValueError("No activities recorded - nothing to export")
 
         path = self.notebook_exporter.export(name, description, filter_strategy)
+        self._catalog_record_notebook(path, description)
 
         logger.info(f"Notebook exported: {path}")
         logger.info("Next steps:")
@@ -4121,6 +6406,10 @@ https://github.com/OmicsOS/lobster
         Returns:
             Path to cached file
 
+        Raises:
+            ManagedPathError: The cache file or its folder is inside the managed
+                figure folder (nothing is written, no provenance is recorded)
+
         Example:
             >>> content = {
             ...     'markdown': '# Methods\\nWe used Seurat...',
@@ -4139,7 +6428,6 @@ https://github.com/OmicsOS/lobster
         import hashlib
 
         publications_dir = self.literature_cache_dir / "publications"
-        publications_dir.mkdir(parents=True, exist_ok=True)
 
         # Sanitize identifier for filename
         safe_identifier = (
@@ -4149,7 +6437,21 @@ https://github.com/OmicsOS/lobster
         if format == "markdown":
             # Store as human-readable markdown
             cache_file = publications_dir / f"{safe_identifier}.md"
+        elif format == "json":
+            # Use MD5-based key for JSON (DoclingService format)
+            source = content.get("source", identifier)
+            cache_key = hashlib.md5(source.encode(), usedforsecurity=False).hexdigest()
+            cache_file = publications_dir / f"{cache_key}.json"
+        else:
+            cache_file = None  # its ValueError still comes after the folder
 
+        # The folder and the file itself, before the folder is created.
+        _assert_dirs_allowed(self.workspace_path, publications_dir)
+        if cache_file is not None:
+            self._assert_save_allowed(cache_file)
+        publications_dir.mkdir(parents=True, exist_ok=True)
+
+        if format == "markdown":
             # Format markdown document
             markdown_content = f"""# Publication: {identifier}
 
@@ -4178,17 +6480,14 @@ https://github.com/OmicsOS/lobster
 - **Timestamp**: {content.get("timestamp", "N/A")}
 """
 
+            self._assert_save_allowed(cache_file)
             cache_file.write_text(markdown_content, encoding="utf-8")
             logger.info(f"Cached publication as markdown: {cache_file.name}")
 
         elif format == "json":
-            # Use MD5-based key for JSON (DoclingService format)
-            source = content.get("source", identifier)
-            cache_key = hashlib.md5(source.encode()).hexdigest()
-            cache_file = publications_dir / f"{cache_key}.json"
-
             import json
 
+            self._assert_save_allowed(cache_file)
             with open(cache_file, "w", encoding="utf-8") as f:
                 json.dump(content, f, indent=2)
 
@@ -4286,7 +6585,7 @@ https://github.com/OmicsOS/lobster
             return result
 
         # Try JSON format (MD5-based key)
-        cache_key = hashlib.md5(identifier.encode()).hexdigest()
+        cache_key = hashlib.md5(identifier.encode(), usedforsecurity=False).hexdigest()
         json_file = publications_dir / f"{cache_key}.json"
         if json_file.exists():
             logger.info(f"Cache hit (JSON): {json_file.name}")
@@ -4406,7 +6705,7 @@ https://github.com/OmicsOS/lobster
             has_markdown = True
 
         # Check JSON cache (MD5-based key)
-        cache_key = hashlib.md5(identifier.encode()).hexdigest()
+        cache_key = hashlib.md5(identifier.encode(), usedforsecurity=False).hexdigest()
         json_file = publications_dir / f"{cache_key}.json"
 
         if json_file.exists():

@@ -46,9 +46,17 @@ from langgraph.prebuilt import create_react_agent
 
 from lobster.agents.state import SingleCellExpertState
 from lobster.agents.transcriptomics.prompts import create_annotation_expert_prompt
+from lobster.config.inference_context import (
+    BoundModelFactory,
+    InferenceContext,
+    validate_inference_binding,
+)
 from lobster.config.llm_factory import create_llm
 from lobster.config.settings import get_settings
+from lobster.core import session_inputs
 from lobster.core.component_registry import component_registry
+from lobster.core.export_scope import WORKSPACE_EXPORT_MESSAGE, outside_workspace
+from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE, export_refused
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.services.analysis.enhanced_singlecell_service import (
     EnhancedSingleCellService,
@@ -88,6 +96,8 @@ def annotation_expert(
     workspace_path: Optional[Path] = None,
     provider_override: Optional[str] = None,
     model_override: Optional[str] = None,
+    inference_context: Optional[InferenceContext] = None,
+    model_factory: Optional[BoundModelFactory] = None,
 ):
     """
     Factory function for annotation expert sub-agent.
@@ -105,14 +115,22 @@ def annotation_expert(
         A LangGraph ReAct agent configured for cell type annotation
     """
 
-    settings = get_settings()
-    model_params = settings.get_agent_llm_params("annotation_expert")
+    strict_binding = validate_inference_binding(inference_context, model_factory)
+    model_params = {}
+    if not strict_binding:
+        settings = get_settings()
+        model_params = settings.get_agent_llm_params("annotation_expert")
     llm = create_llm(
         "annotation_expert",
         model_params,
         provider_override=provider_override,
         model_override=model_override,
         workspace_path=workspace_path,
+        **(
+            {"inference_context": inference_context, "model_factory": model_factory}
+            if strict_binding
+            else {}
+        ),
     )
 
     # Normalize callbacks to a flat list (fix double-nesting bug)
@@ -129,7 +147,7 @@ def annotation_expert(
     template_service = AnnotationTemplateService()
     singlecell_service = EnhancedSingleCellService()
 
-    # Check vector search availability (inside factory, NOT module level per Hard Rule #10)
+    # Check vector search availability inside the factory, not at module level.
     vector_search_cls = component_registry.get_service("vector_search")
     if vector_search_cls is None:
         # Fallback: try direct import as lazy check (NOT at module level)
@@ -191,7 +209,9 @@ def annotation_expert(
             )
 
             # Save as new modality
-            annotated_modality_name = f"{modality_name}_annotated"
+            annotated_modality_name = data_manager.unloaded_name(
+                f"{modality_name}_annotated"
+            )
             data_manager.store_modality(
                 name=annotated_modality_name,
                 adata=adata_annotated,
@@ -201,7 +221,7 @@ def annotation_expert(
 
             # Save to file if requested
             if save_result:
-                save_path = f"{modality_name}_annotated.h5ad"
+                save_path = f"{annotated_modality_name}.h5ad"
                 data_manager.save_modality(annotated_modality_name, save_path)
 
             # Log the operation
@@ -214,6 +234,7 @@ def annotation_expert(
                 },
                 description=f"Annotated {annotation_stats['n_cell_types_identified']} cell types in single-cell data {modality_name}",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format professional response
@@ -263,7 +284,7 @@ def annotation_expert(
             response += f"\n\n**New modality created**: '{annotated_modality_name}'"
 
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             response += "\n**Cell type annotations added to**: adata.obs['cell_type']"
             response += "\n\nProceed with cell type-specific downstream analysis or comparative studies."
@@ -305,7 +326,10 @@ def annotation_expert(
             "cloud deployment. Use manually_annotate_clusters for direct cluster annotation."
         )
 
-    manually_annotate_clusters_interactive.metadata = {"categories": ["UTILITY"], "provenance": False}
+    manually_annotate_clusters_interactive.metadata = {
+        "categories": ["UTILITY"],
+        "provenance": False,
+    }
     manually_annotate_clusters_interactive.tags = ["UTILITY"]
 
     @tool
@@ -347,22 +371,20 @@ def annotation_expert(
                 )
 
             # Apply annotations directly
-            adata_copy = adata.copy()
-            cell_type_mapping = {}
-
-            for cluster_id, cell_type in annotations.items():
-                cell_type_mapping[str(cluster_id)] = cell_type
-
-            # Create cell type column
-            adata_copy.obs["cell_type_manual"] = (
-                adata_copy.obs[cluster_key]
-                .astype(str)
-                .map(cell_type_mapping)
-                .fillna("Unassigned")
+            adata_copy, _, ir = manual_annotation_service.apply_cluster_mapping(
+                adata,
+                cluster_key=cluster_key,
+                mapping=annotations,
+                target_column="cell_type_manual",
+                fill_value="Unassigned",
+                tool_name="manually_annotate_clusters",
+                description=f"Manual annotation of {len(annotations)} clusters",
             )
 
             # Save as new modality
-            annotated_modality_name = f"{modality_name}_manually_annotated"
+            annotated_modality_name = data_manager.unloaded_name(
+                f"{modality_name}_manually_annotated"
+            )
             data_manager.store_modality(
                 name=annotated_modality_name,
                 adata=adata_copy,
@@ -372,7 +394,7 @@ def annotation_expert(
 
             # Save to file if requested
             if save_result:
-                save_path = f"{modality_name}_manually_annotated.h5ad"
+                save_path = f"{annotated_modality_name}.h5ad"
                 data_manager.save_modality(annotated_modality_name, save_path)
 
             # Log the operation
@@ -384,6 +406,8 @@ def annotation_expert(
                     "annotations": annotations,
                 },
                 description=f"Direct manual annotation of {len(annotations)} clusters",
+                ir=ir,
+                agent=agent_name,
             )
 
             response = f"""Manual cluster annotation applied to '{modality_name}'!
@@ -403,7 +427,7 @@ def annotation_expert(
             response += f"\n\n**New modality created**: '{annotated_modality_name}'"
 
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             return response
 
@@ -411,7 +435,10 @@ def annotation_expert(
             logger.error(f"Error in manual annotation: {e}")
             return f"Error applying manual annotations: {str(e)}"
 
-    manually_annotate_clusters.metadata = {"categories": ["ANNOTATE"], "provenance": True}
+    manually_annotate_clusters.metadata = {
+        "categories": ["ANNOTATE"],
+        "provenance": True,
+    }
     manually_annotate_clusters.tags = ["ANNOTATE"]
 
     @tool
@@ -454,25 +481,20 @@ def annotation_expert(
                 return f"Invalid cluster IDs: {invalid_clusters}. Available: {sorted(unique_clusters)}"
 
             # Create collapsed annotation
-            adata_copy = adata.copy()
-
-            # Create or update manual cell type column
-            if "cell_type_manual" not in adata_copy.obs:
-                adata_copy.obs["cell_type_manual"] = "Unassigned"
-
-            # Apply collapse
-            for cluster_id in cluster_list:
-                mask = adata_copy.obs[cluster_key].astype(str) == str(cluster_id)
-                adata_copy.obs.loc[mask, "cell_type_manual"] = cell_type_name
-
-            # Calculate statistics
-            total_cells_collapsed = sum(
-                (adata_copy.obs[cluster_key].astype(str) == str(c)).sum()
-                for c in cluster_list
+            adata_copy, collapse_stats, ir = (
+                manual_annotation_service.collapse_clusters(
+                    adata,
+                    cluster_key=cluster_key,
+                    cluster_list=cluster_list,
+                    cell_type_name=cell_type_name,
+                )
             )
+            total_cells_collapsed = collapse_stats["n_cells_collapsed"]
 
             # Save as new modality
-            collapsed_modality_name = f"{modality_name}_collapsed"
+            collapsed_modality_name = data_manager.unloaded_name(
+                f"{modality_name}_collapsed"
+            )
             data_manager.store_modality(
                 name=collapsed_modality_name,
                 adata=adata_copy,
@@ -482,7 +504,7 @@ def annotation_expert(
 
             # Save to file if requested
             if save_result:
-                save_path = f"{modality_name}_collapsed.h5ad"
+                save_path = f"{collapsed_modality_name}.h5ad"
                 data_manager.save_modality(collapsed_modality_name, save_path)
 
             # Log the operation
@@ -495,6 +517,8 @@ def annotation_expert(
                     "cluster_key": cluster_key,
                 },
                 description=f"Collapsed {len(cluster_list)} clusters into '{cell_type_name}'",
+                ir=ir,
+                agent=agent_name,
             )
 
             response = f"""Successfully collapsed clusters in '{modality_name}'!
@@ -507,7 +531,7 @@ def annotation_expert(
 **New modality created**: '{collapsed_modality_name}'"""
 
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             response += f"\n\nClusters {', '.join(str(c) for c in cluster_list)} are now annotated as '{cell_type_name}'."
 
@@ -517,7 +541,10 @@ def annotation_expert(
             logger.error(f"Error collapsing clusters: {e}")
             return f"Error collapsing clusters: {str(e)}"
 
-    collapse_clusters_to_celltype.metadata = {"categories": ["ANNOTATE"], "provenance": True}
+    collapse_clusters_to_celltype.metadata = {
+        "categories": ["ANNOTATE"],
+        "provenance": True,
+    }
     collapse_clusters_to_celltype.tags = ["ANNOTATE"]
 
     @tool
@@ -568,33 +595,23 @@ def annotation_expert(
             if invalid_clusters:
                 return f"Invalid cluster IDs: {invalid_clusters}. Available: {sorted(unique_clusters)}"
 
-            adata_copy = adata.copy()
-
-            # Mark debris clusters
-            if "cell_type_manual" not in adata_copy.obs:
-                adata_copy.obs["cell_type_manual"] = "Unassigned"
-
-            debris_mask = (
-                adata_copy.obs[cluster_key]
-                .astype(str)
-                .isin([str(c) for c in debris_clusters])
+            # Mark (and optionally remove) debris clusters
+            adata_copy, debris_stats, ir = (
+                manual_annotation_service.mark_debris_clusters(
+                    adata,
+                    cluster_key=cluster_key,
+                    debris_clusters=debris_clusters,
+                    remove_debris=remove_debris,
+                )
             )
-            adata_copy.obs.loc[debris_mask, "cell_type_manual"] = "Debris"
-
-            # Add debris flag
-            adata_copy.obs["is_debris"] = False
-            adata_copy.obs.loc[debris_mask, "is_debris"] = True
-
-            # Optionally remove debris
-            if remove_debris:
-                adata_copy = adata_copy[~debris_mask].copy()
-
-            total_debris_cells = debris_mask.sum()
+            total_debris_cells = debris_stats["n_debris_cells"]
 
             # Save as new modality
-            debris_modality_name = f"{modality_name}_debris_marked"
-            if remove_debris:
-                debris_modality_name = f"{modality_name}_debris_removed"
+            debris_modality_name = data_manager.unloaded_name(
+                f"{modality_name}_debris_removed"
+                if remove_debris
+                else f"{modality_name}_debris_marked"
+            )
 
             data_manager.store_modality(
                 name=debris_modality_name,
@@ -618,6 +635,8 @@ def annotation_expert(
                     "cluster_key": cluster_key,
                 },
                 description=f"Marked {len(debris_clusters)} clusters as debris ({total_debris_cells} cells)",
+                ir=ir,
+                agent=agent_name,
             )
 
             response = f"""Successfully marked debris clusters in '{modality_name}'!
@@ -630,7 +649,7 @@ def annotation_expert(
 **New modality created**: '{debris_modality_name}'"""
 
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             if remove_debris:
                 remaining_cells = adata_copy.n_obs
@@ -693,6 +712,28 @@ def annotation_expert(
                 min_genes=min_genes,
                 max_mt_percent=max_mt_percent,
                 min_umi=min_umi,
+                cluster_key=cluster_key,
+            )
+
+            # Record the check: read-only, so the IR is exported but not replayed
+            data_manager.log_tool_usage(
+                tool_name="suggest_debris_clusters",
+                parameters={
+                    "modality_name": modality_name,
+                    "min_genes": min_genes,
+                    "max_mt_percent": max_mt_percent,
+                    "min_umi": min_umi,
+                    "cluster_key": cluster_key,
+                },
+                description=f"Suggested {len(suggested_debris)} debris clusters",
+                ir=manual_annotation_service.create_debris_suggestion_ir(
+                    cluster_key=cluster_key,
+                    min_genes=min_genes,
+                    max_mt_percent=max_mt_percent,
+                    min_umi=min_umi,
+                    suggested=suggested_debris,
+                ),
+                agent=agent_name,
             )
 
             if not suggested_debris:
@@ -818,7 +859,10 @@ def annotation_expert(
             logger.error(f"Error reviewing annotations: {e}")
             return f"Error reviewing annotation assignments: {str(e)}"
 
-    review_annotation_assignments.metadata = {"categories": ["UTILITY"], "provenance": False}
+    review_annotation_assignments.metadata = {
+        "categories": ["UTILITY"],
+        "provenance": False,
+    }
     review_annotation_assignments.tags = ["UTILITY"]
 
     @tool
@@ -872,17 +916,25 @@ def annotation_expert(
                     f"No template suggestions generated for tissue type '{tissue_type}'"
                 )
 
-            # Apply suggestions to data
-            adata_copy = adata.copy()
-            adata_copy.obs["cell_type_template"] = (
-                adata_copy.obs[cluster_key]
-                .astype(str)
-                .map(cluster_suggestions)
-                .fillna("Unknown")
+            # Apply suggestions to data. The IR records the resolved
+            # cluster -> cell type mapping, so replay reproduces this result.
+            adata_copy, _, ir = manual_annotation_service.apply_cluster_mapping(
+                adata,
+                cluster_key=cluster_key,
+                mapping=cluster_suggestions,
+                target_column="cell_type_template",
+                fill_value="Unknown",
+                tool_name="apply_annotation_template",
+                description=(
+                    f"Apply {tissue_type} annotation template "
+                    f"(expression_threshold={expression_threshold})"
+                ),
             )
 
             # Save as new modality
-            template_modality_name = f"{modality_name}_template_{tissue_type}"
+            template_modality_name = data_manager.unloaded_name(
+                f"{modality_name}_template_{tissue_type}"
+            )
             data_manager.store_modality(
                 name=template_modality_name,
                 adata=adata_copy,
@@ -892,7 +944,7 @@ def annotation_expert(
 
             # Save to file if requested
             if save_result:
-                save_path = f"{modality_name}_template_{tissue_type}.h5ad"
+                save_path = f"{template_modality_name}.h5ad"
                 data_manager.save_modality(template_modality_name, save_path)
 
             # Log the operation
@@ -905,6 +957,8 @@ def annotation_expert(
                     "expression_threshold": expression_threshold,
                 },
                 description=f"Applied {tissue_type} template: {len(cluster_suggestions)} clusters annotated",
+                ir=ir,
+                agent=agent_name,
             )
 
             # Get template cell types
@@ -939,7 +993,7 @@ def annotation_expert(
             response += "\n**Template suggestions in**: adata.obs['cell_type_template']"
 
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             response += "\n\n**Next steps:** Review suggestions and refine with manual annotation if needed."
 
@@ -949,7 +1003,10 @@ def annotation_expert(
             logger.error(f"Error applying annotation template: {e}")
             return f"Error applying annotation template: {str(e)}"
 
-    apply_annotation_template.metadata = {"categories": ["ANNOTATE"], "provenance": True}
+    apply_annotation_template.metadata = {
+        "categories": ["ANNOTATE"],
+        "provenance": True,
+    }
     apply_annotation_template.tags = ["ANNOTATE"]
 
     @tool
@@ -1018,6 +1075,26 @@ def annotation_expert(
                 export_data["cluster_to_celltype"] = cluster_mapping
                 export_data["cluster_column"] = cluster_col
 
+            # Relative outputs belong to the session exports directory.
+            output_path = Path(output_filename)
+            if not output_path.is_absolute():
+                output_path = data_manager.exports_dir / output_path
+            # The destination stays inside the workspace (or a listed export root).
+            if outside_workspace(data_manager.workspace_path, output_path):
+                return WORKSPACE_EXPORT_MESSAGE
+            # Figures are saved only through the trusted save step: check the
+            # caller's (unresolved) destination before anything is created.
+            if export_refused(data_manager.workspace_path, output_path):
+                return MANAGED_EXPORT_MESSAGE
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_filename = str(output_path.resolve())
+            if outside_workspace(data_manager.workspace_path, output_filename):
+                return WORKSPACE_EXPORT_MESSAGE
+            if export_refused(
+                data_manager.workspace_path, output_path, output_filename
+            ):
+                return MANAGED_EXPORT_MESSAGE
+
             # Export based on format
             if format.lower() == "json":
                 with open(output_filename, "w") as f:
@@ -1049,6 +1126,7 @@ def annotation_expert(
                     "format": format,
                 },
                 description=f"Exported annotation mapping with {len(export_data['cell_type_counts'])} cell types",
+                agent=agent_name,
             )
 
             response = f"""Successfully exported annotation mapping for '{modality_name}'!
@@ -1075,7 +1153,10 @@ Use this mapping to apply consistent annotations to similar datasets."""
             logger.error(f"Error exporting annotation mapping: {e}")
             return f"Error exporting annotation mapping: {str(e)}"
 
-    export_annotation_mapping.metadata = {"categories": ["UTILITY"], "provenance": False}
+    export_annotation_mapping.metadata = {
+        "categories": ["UTILITY"],
+        "provenance": False,
+    }
     export_annotation_mapping.tags = ["UTILITY"]
 
     @tool
@@ -1107,6 +1188,8 @@ Use this mapping to apply consistent annotations to similar datasets."""
             # Load mapping file
             with open(mapping_file, "r") as f:
                 mapping_data = json.load(f)
+            # An export never overwrites the file this read.
+            read_files = session_inputs.note_import(data_manager, mapping_file)
 
             if preview_only:
                 response = f"""Preview of annotation mapping from '{mapping_file}':
@@ -1138,8 +1221,6 @@ Use this mapping to apply consistent annotations to similar datasets."""
                 return response
 
             # Apply mapping
-            adata_copy = adata.copy()
-
             if (
                 "cluster_to_celltype" in mapping_data
                 and "cluster_column" in mapping_data
@@ -1147,12 +1228,15 @@ Use this mapping to apply consistent annotations to similar datasets."""
                 cluster_col = mapping_data["cluster_column"]
                 cluster_mapping = mapping_data["cluster_to_celltype"]
 
-                if cluster_col in adata_copy.obs.columns:
-                    adata_copy.obs["cell_type_imported"] = (
-                        adata_copy.obs[cluster_col]
-                        .astype(str)
-                        .map(cluster_mapping)
-                        .fillna("Unassigned")
+                if cluster_col in adata.obs.columns:
+                    adata_copy, _, ir = manual_annotation_service.apply_cluster_mapping(
+                        adata,
+                        cluster_key=cluster_col,
+                        mapping=cluster_mapping,
+                        target_column="cell_type_imported",
+                        fill_value="Unassigned",
+                        tool_name="import_annotation_mapping",
+                        description=f"Apply annotation mapping imported from {mapping_file}",
                     )
                 else:
                     return f"Cluster column '{cluster_col}' from mapping not found in modality."
@@ -1160,7 +1244,9 @@ Use this mapping to apply consistent annotations to similar datasets."""
                 return "Mapping file does not contain cluster-to-celltype information."
 
             # Save as new modality
-            imported_modality_name = f"{modality_name}_imported_annotations"
+            imported_modality_name = data_manager.unloaded_name(
+                f"{modality_name}_imported_annotations"
+            )
             data_manager.store_modality(
                 name=imported_modality_name,
                 adata=adata_copy,
@@ -1170,7 +1256,7 @@ Use this mapping to apply consistent annotations to similar datasets."""
 
             # Save to file if requested
             if save_result:
-                save_path = f"{modality_name}_imported_annotations.h5ad"
+                save_path = f"{imported_modality_name}.h5ad"
                 data_manager.save_modality(imported_modality_name, save_path)
 
             # Log the operation
@@ -1180,8 +1266,11 @@ Use this mapping to apply consistent annotations to similar datasets."""
                     "modality_name": modality_name,
                     "mapping_file": mapping_file,
                     "preview_only": preview_only,
+                    "read_files": read_files,
                 },
                 description=f"Imported annotation mapping from {mapping_file}",
+                ir=ir,
+                agent=agent_name,
             )
 
             # Validate imported annotations
@@ -1205,7 +1294,7 @@ Use this mapping to apply consistent annotations to similar datasets."""
             response += "\n**Imported annotations in**: adata.obs['cell_type_imported']"
 
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             return response
 
@@ -1215,7 +1304,10 @@ Use this mapping to apply consistent annotations to similar datasets."""
             logger.error(f"Error importing annotation mapping: {e}")
             return f"Error importing annotation mapping: {str(e)}"
 
-    import_annotation_mapping.metadata = {"categories": ["ANNOTATE"], "provenance": True}
+    import_annotation_mapping.metadata = {
+        "categories": ["ANNOTATE"],
+        "provenance": True,
+    }
     import_annotation_mapping.tags = ["ANNOTATE"]
 
     # -------------------------
@@ -1321,7 +1413,7 @@ Use this mapping to apply consistent annotations to similar datasets."""
                     "sc.tl.score_genes(\n"
                     "    adata,\n"
                     "    gene_list={{ gene_list }},\n"
-                    '    score_name="{{ score_name }}",\n'
+                    '    score_name={% if score_name.isidentifier() %}"{{ score_name }}"{% else %}{{ score_name | repr }}{% endif %},\n'
                     "    ctrl_size={{ ctrl_size }},\n"
                     "    use_raw={{ use_raw }},\n"
                     ")"
@@ -1370,7 +1462,9 @@ Use this mapping to apply consistent annotations to similar datasets."""
             )
 
             # Log with IR
-            data_manager.log_tool_usage("score_gene_set", params, stats, ir=ir)
+            data_manager.log_tool_usage(
+                "score_gene_set", params, stats, ir=ir, agent=agent_name
+            )
 
             # Format response
             response = (
@@ -1630,7 +1724,7 @@ Use this mapping to apply consistent annotations to similar datasets."""
                     "vs = VectorSearchService()\n"
                     "# For each cluster, build query from marker genes and match to Cell Ontology\n"
                     "matches = vs.match_ontology(\n"
-                    '    "{{ query_text }}", "cell_ontology", k={{ k }}\n'
+                    '    {{ query_text | string | repr }}, "cell_ontology", k={{ k }}\n'
                     ")\n"
                     "# Filter by min_confidence={{ min_confidence }}\n"
                     '# Apply top match to adata.obs["cell_type"]'
@@ -1721,7 +1815,10 @@ Use this mapping to apply consistent annotations to similar datasets."""
             logger.error(f"Unexpected error in semantic cell type annotation: {e}")
             return f"Unexpected error in semantic annotation: {str(e)}"
 
-    annotate_cell_types_semantic.metadata = {"categories": ["ANNOTATE"], "provenance": True}
+    annotate_cell_types_semantic.metadata = {
+        "categories": ["ANNOTATE"],
+        "provenance": True,
+    }
     annotate_cell_types_semantic.tags = ["ANNOTATE"]
 
     # -------------------------
@@ -1754,6 +1851,16 @@ Use this mapping to apply consistent annotations to similar datasets."""
     # SYSTEM PROMPT
     # -------------------------
     system_prompt = create_annotation_expert_prompt()
+
+    from lobster.tools.code_tool_switch import attach_code_tool
+
+    tools = attach_code_tool(
+        tools,
+        data_manager,
+        AGENT_CONFIG.name,
+        default=AGENT_CONFIG.code_tool_default,
+        tool_agent_name=agent_name,
+    )
 
     return create_react_agent(
         model=llm,

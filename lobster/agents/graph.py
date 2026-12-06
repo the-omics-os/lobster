@@ -10,37 +10,173 @@ See: https://docs.langchain.com/oss/langchain/multi-agent#tool-calling
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import inspect
+import threading
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 from langchain_core.tools import tool
 
 if TYPE_CHECKING:
     from lobster.config.workspace_agent_config import WorkspaceAgentConfig
+
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import create_react_agent
 from langgraph.store.memory import InMemoryStore
+from pydantic import BaseModel, Field
 
+from lobster.agents.artifact_manifest import (
+    append_manifest,
+    manifests_enabled,
+    take_snapshot,
+)
 from lobster.agents.state import OverallState
 from lobster.agents.supervisor import create_supervisor_prompt
 from lobster.config.agent_registry import import_agent_factory
+from lobster.config.inference_context import (
+    BoundModelFactory,
+    InferenceContext,
+    validate_inference_binding,
+)
+from lobster.config.inference_runtime import capture_inference_binding
 from lobster.config.llm_factory import create_llm
+from lobster.config.providers.retired import RetiredModelError
 from lobster.config.settings import get_settings
 from lobster.config.supervisor_config import SupervisorConfig
 from lobster.core.data_manager_v2 import DataManagerV2
-from lobster.tools.custom_code_tool import create_execute_custom_code_tool
+from lobster.core.exceptions import InferenceRefused, reraise_inference_refusal
+from lobster.tools.code_tool_switch import (
+    SUPERVISOR_CODE_TOOL_DEFAULT,
+    attach_code_tool,
+)
+from lobster.tools.lobster_docs_tool import create_lobster_docs_tool
 from lobster.tools.todo_tools import create_todo_tools
 from lobster.tools.workspace_tool import (
     create_delete_from_workspace_tool,
     create_get_content_from_workspace_tool,
     create_list_modalities_tool,
 )
+from lobster.utils.llm_response_utils import extract_text_from_llm_response
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+# Tool calls of one model message run on separate threads, and native code that
+# is not thread-safe (Numba's parallel kernels behind neighbors and UMAP) aborts
+# the process when two calls reach it at once. Reentrant: a tool may call another.
+_TOOL_LOCK = threading.RLock()
+
+
+def _locked(func):
+    @functools.wraps(func)
+    def run(*args, **kwargs):
+        with _TOOL_LOCK:
+            return func(*args, **kwargs)
+
+    run.holds_tool_lock = True
+    return run
+
+
+# MCP lobster_run with plan: until the plan question is answered, only these
+# tools run: hand the input to the data expert, load and describe it, plan, ask.
+# Every other call (custom code, analysis, QC, downloads, plots, a hand-off to
+# another expert) is refused instead of run. Process-wide like the lock: one
+# MCP run works at a time, and nothing else ever holds the gate.
+PLAN_LOADER = "data_expert_agent"
+PLAN_FIRST_TOOLS = frozenset(
+    {
+        f"handoff_to_{PLAN_LOADER}",
+        "load_modality",
+        "get_modality_details",
+        "get_adapter_info",
+        "list_available_modalities",
+        "list_files",
+        "glob_files",
+        "retrieve_agent_result",
+        "write_todos",
+        "read_todos",
+        "ask_user",
+        "get_dashboard_schema",
+        "get_question_reference",
+        "read_lobster_docs",
+    }
+)
+PLAN_REFUSAL = (
+    "Refused: answer the plan first. Until the plan question is answered, only "
+    "loading and describing the input file runs; then the plan is asked once "
+    "with ask_user. Do not call this tool again before the answer."
+)
+_plan_refused: Optional[Callable[[str], None]] = None  # set while a plan waits
+
+
+def hold_for_plan(refused: Callable[[str], None]) -> None:
+    """Refuse every tool outside PLAN_FIRST_TOOLS, calling *refused* with its
+    name, until :func:`open_plan`."""
+    global _plan_refused
+    _plan_refused = refused
+
+
+def open_plan() -> None:
+    global _plan_refused
+    _plan_refused = None
+
+
+def _refusal(name: str) -> Optional[str]:
+    refused = _plan_refused
+    if refused is None or name in PLAN_FIRST_TOOLS:
+        return None
+    refused(name)
+    return PLAN_REFUSAL
+
+
+def _plan_first(name, func):
+    @functools.wraps(func)
+    def run(*args, **kwargs):
+        return _refusal(name) or func(*args, **kwargs)
+
+    run.plan_first = True
+    return run
+
+
+def _plan_first_async(name, coroutine):
+    @functools.wraps(coroutine)
+    async def run(*args, **kwargs):
+        return _refusal(name) or await coroutine(*args, **kwargs)
+
+    run.plan_first = True
+    return run
+
+
+def _one_tool_at_a_time(agent) -> None:
+    """Hold the process tool lock around each sync tool function of `agent`,
+    and put every tool behind the plan gate (:func:`hold_for_plan`).
+
+    Hand-off tools stay outside the lock: the expert they start needs the lock
+    for its own tools. Tools with a coroutine stay outside too: they wait on
+    I/O or a subprocess, and taking the lock on the event loop would block it.
+    """
+    graph = getattr(agent, "bound", agent)
+    node = getattr(graph, "nodes", {}).get("tools")
+    for t in getattr(getattr(node, "bound", None), "tools_by_name", {}).values():
+        func = getattr(t, "func", None)
+        coroutine = getattr(t, "coroutine", None)
+        categories = (t.metadata or {}).get("categories") or []
+        if not (
+            func is None
+            or coroutine is not None
+            or "DELEGATE" in categories
+            or getattr(func, "holds_tool_lock", False)
+        ):
+            func = t.func = _locked(func)
+        if func is not None and not getattr(func, "plan_first", False):
+            t.func = _plan_first(t.name, func)
+        if coroutine is not None and not getattr(coroutine, "plan_first", False):
+            t.coroutine = _plan_first_async(t.name, coroutine)
 
 
 # =============================================================================
@@ -94,6 +230,8 @@ class GraphMetadata:
     available_agents: List[AgentInfo] = field(default_factory=list)
     supervisor_accessible_agents: List[str] = field(default_factory=list)
     filtered_out_agents: List[str] = field(default_factory=list)
+    # The config's experts when none of them is installed (the session has none).
+    uninstalled_experts: List[str] = field(default_factory=list)
 
     @property
     def agent_count(self) -> int:
@@ -141,18 +279,27 @@ def _get_parent_agent(agent_name: str, worker_agents: Dict) -> Optional[str]:
 
 
 async def _invoke_and_store(
-    agent, agent_name: str, task_description: str, store
+    agent, agent_name: str, task_description: str, store, data_manager=None
 ) -> str:
     """Shared invoke pipeline for all delegation tools.
 
     Constructs config for callback attribution, invokes the agent, extracts
     the final message, and optionally dual-writes the result to store.
 
+    When handoff manifests are enabled (``LOBSTER_HANDOFF_MANIFEST``) and a
+    ``data_manager`` is supplied, a compact manifest of artifacts written during the
+    handoff is appended. This is the only path by which the supervisor can learn that a
+    specialist produced a modality or file: the message content alone is prose, and the
+    store dual-write below persists that same prose. See ``artifact_manifest`` for the
+    rationale. Manifests are enabled by default; set ``LOBSTER_HANDOFF_MANIFEST=0``
+    to disable them.
+
     Args:
         agent: The compiled agent (Pregel) to invoke
         agent_name: Agent name for logging and callback attribution
         task_description: Task to send to the agent
         store: Optional InMemoryStore for dual-write result storage
+        data_manager: Optional DataManagerV2, required for artifact manifests
 
     Returns:
         Agent response content, with [store_key=...] appended if stored
@@ -165,8 +312,24 @@ async def _invoke_and_store(
         "metadata": {"agent_name": agent_name},
     }
 
+    # Snapshot before invoking so the diff covers exactly this handoff. Taken outside
+    # any lock we hold, and never held across the child's execution.
+    snapshot_before = None
+    if data_manager is not None and manifests_enabled():
+        snapshot_before = take_snapshot(data_manager)
+
+    # The date is not in the expert's system prompt (it would change that
+    # prompt every day), so it comes with the task.
     result = await agent.ainvoke(
-        {"messages": [{"role": "user", "content": task_description}]}, config=config
+        {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": f"Today's date is {date.today()}.\n\n{task_description}",
+                }
+            ]
+        },
+        config=config,
     )
 
     # Extract the final message content
@@ -174,7 +337,9 @@ async def _invoke_and_store(
     if final_msg is None:
         return f"Agent {agent_name} returned no response."
 
-    content = final_msg.content if hasattr(final_msg, "content") else str(final_msg)
+    content = extract_text_from_llm_response(final_msg, allow_empty=True)
+    if not content:
+        return f"Agent {agent_name} returned no text response."
     logger.debug(f"Agent {agent_name} completed. Response length: {len(content)}")
 
     # Dual-write: store full result for later retrieval
@@ -185,11 +350,122 @@ async def _invoke_and_store(
         if store_key:
             content = f"{content}\n\n[store_key={store_key}]"
 
+    if snapshot_before is not None:
+        content = append_manifest(
+            content,
+            snapshot_before,
+            take_snapshot(data_manager),
+            agent_name=agent_name,
+        )
+
     return content
 
 
+class _SavingHandoff(BaseModel):
+    task_description: str = Field(
+        description=(
+            "Detailed description of what the agent should do, including all "
+            "relevant context. Should be in task format starting with "
+            "'Your task is to ...'"
+        )
+    )
+    save_as: Optional[str] = Field(
+        default=None,
+        description=(
+            "The file to save the result as when the user asks to save it "
+            '("save it as pbmc_qc", "save as data/x.h5ad"); a name is saved as '
+            "data/<name>.h5ad. Set it whenever the user says save: a modality "
+            "name saves no file."
+        ),
+    )
+
+
+async def _invoke_saving(
+    agent, agent_name: str, task_description: str, save_as, store, data_manager
+) -> str:
+    """The data expert's handoff with ``save_as``: the file is written, or the reply
+    says why not.
+
+    The task gets one line asking for the save. When the expert has not written the
+    file, the one modality this handoff loaded or changed is saved to it here, so a
+    request to load a file and save it under a name never ends with only a load.
+    """
+    if not save_as or data_manager is None:
+        return await _invoke_and_store(
+            agent, agent_name, task_description, store, data_manager
+        )
+    from lobster.core.runtime.data_manager import RecordedInputError
+    from lobster.services.data_management.modality_management_service import (
+        ModalityManagementService,
+        catalog_line,
+    )
+
+    service = ModalityManagementService(data_manager)
+    try:
+        target, shown = service.save_target(save_as)
+    except ValueError as e:
+        content = await _invoke_and_store(
+            agent, agent_name, task_description, store, data_manager
+        )
+        return f"{content}\n\nNot saved to {save_as}: {e}"
+
+    def stamp():
+        try:
+            st = target.stat()
+        except OSError:
+            return None
+        return st.st_mtime_ns, st.st_size
+
+    before = {n: id(a) for n, a in data_manager.modalities.items()}
+    written_before = stamp()
+    task = (
+        f"{task_description}\n\nThe user asked to save the result as the file "
+        f"{shown}: save it there with save_modality."
+    )
+    content = await _invoke_and_store(agent, agent_name, task, store, data_manager)
+    if stamp() not in (None, written_before):
+        return content  # the expert saved it
+    changed = [n for n, a in data_manager.modalities.items() if before.get(n) != id(a)]
+    if len(changed) != 1:
+        return (
+            f"{content}\n\nNot saved to {shown}: this handoff left no single "
+            "modality to save. Ask the user which modality to save there."
+        )
+    refused = _refusal("save_modality")
+    if refused:
+        return f"{content}\n\nNot saved to {shown}: the plan question comes first."
+    name = changed[0]
+
+    def save():
+        with _TOOL_LOCK:
+            path, stats, ir = service.save_modality(name, save_as)
+            data_manager.log_tool_usage(
+                tool_name="save_modality",
+                parameters={"modality_name": name, "filename": save_as},
+                agent=agent_name,
+                description=f"Saved modality {name} as {save_as}, as the handoff asked",
+                ir=ir,
+            )
+            return stats
+
+    try:
+        stats = await asyncio.to_thread(save)
+    except (RecordedInputError, ValueError) as e:
+        return f"{content}\n\nNot saved to {shown}: {e}"
+    return (
+        f"{content}\n\nSaved modality '{name}' to {shown}, as asked. "
+        f"{catalog_line(stats['catalog'])}"
+    )
+
+
 def _create_agent_tool(
-    agent_name: str, agent, tool_name: str, description: str, store=None
+    agent_name: str,
+    agent,
+    tool_name: str,
+    description: str,
+    store=None,
+    data_manager=None,
+    save_as: bool = False,
 ):
     """Create a tool that invokes a sub-agent (Tool Calling pattern).
 
@@ -201,8 +477,33 @@ def _create_agent_tool(
         tool_name: Name for the tool (e.g., "handoff_to_research_agent")
         description: Description of when to use this tool
         store: Optional InMemoryStore for dual-write result storage
+        data_manager: Optional DataManagerV2, enables artifact manifests
+        save_as: Give the tool a ``save_as`` argument (the data expert's handoff)
     """
     _store = store
+    _data_manager = data_manager
+
+    if save_as:
+
+        @tool(tool_name, description=description, args_schema=_SavingHandoff)
+        async def invoke_agent_saving(
+            task_description: str, save_as: Optional[str] = None
+        ) -> str:
+            """Invoke the data expert; see _SavingHandoff for the arguments."""
+            logger.info(
+                f"=== HANDOFF TO {agent_name} (save_as={save_as!r}) ===\n"
+                f"{task_description[:500]}\n=== END HANDOFF ==="
+            )
+            return await _invoke_saving(
+                agent, agent_name, task_description, save_as, _store, _data_manager
+            )
+
+        invoke_agent_saving.metadata = {"categories": ["DELEGATE"], "provenance": False}
+        invoke_agent_saving.tags = ["DELEGATE"]
+
+        from lobster.tools._async_compat import enable_sync_fallback
+
+        return enable_sync_fallback(invoke_agent_saving)
 
     @tool(tool_name, description=description)
     async def invoke_agent(task_description: str) -> str:
@@ -216,7 +517,9 @@ def _create_agent_tool(
         logger.info(
             f"=== HANDOFF TO {agent_name} ===\n{task_description[:500]}\n=== END HANDOFF ==="
         )
-        return await _invoke_and_store(agent, agent_name, task_description, _store)
+        return await _invoke_and_store(
+            agent, agent_name, task_description, _store, _data_manager
+        )
 
     invoke_agent.metadata = {"categories": ["DELEGATE"], "provenance": False}
     invoke_agent.tags = ["DELEGATE"]
@@ -231,6 +534,7 @@ def _create_lazy_delegation_tool(
     agents_dict: Dict[str, Any],
     description: str,
     store=None,
+    data_manager=None,
 ):
     """Create delegation tool with lazy agent resolution.
 
@@ -243,6 +547,7 @@ def _create_lazy_delegation_tool(
         agents_dict: Shared dict that will contain created agents
         description: Description for the tool
         store: Optional InMemoryStore for dual-write result storage
+        data_manager: Optional DataManagerV2, enables artifact manifests
 
     Returns:
         Tool function with lazy agent resolution
@@ -251,6 +556,7 @@ def _create_lazy_delegation_tool(
     _dict = agents_dict
     _desc = description
     _store = store
+    _data_manager = data_manager
 
     @tool(f"handoff_to_{_name}", description=f"Delegate task to {_name}. {_desc}")
     async def invoke_agent_lazy(task_description: str) -> str:
@@ -293,7 +599,9 @@ def _create_lazy_delegation_tool(
         logger.info(
             f"=== CHILD DELEGATION TO {_name} ===\n{task_description[:500]}\n=== END CHILD DELEGATION ==="
         )
-        return await _invoke_and_store(agent, _name, task_description, _store)
+        return await _invoke_and_store(
+            agent, _name, task_description, _store, _data_manager
+        )
 
     invoke_agent_lazy.metadata = {"categories": ["DELEGATE"], "provenance": False}
     invoke_agent_lazy.tags = ["DELEGATE"]
@@ -301,6 +609,40 @@ def _create_lazy_delegation_tool(
     from lobster.tools._async_compat import enable_sync_fallback
 
     return enable_sync_fallback(invoke_agent_lazy)
+
+
+# (workspace, names) already told: once per project in a process, which is one
+# session for the CLI and the TUI and several projects for the MCP server.
+_told_uninstalled: set = set()
+
+
+def uninstalled_experts_text(names: List[str]) -> str:
+    from lobster.i18n import h
+
+    return h(
+        "None of this project's experts ({names}) are installed; "
+        "run lobster agents install <package> or lobster init --force."
+    ).format(names=", ".join(names))
+
+
+def _uninstalled_experts(
+    enabled_agents: Optional[List[str]],
+    config: Optional["WorkspaceAgentConfig"],
+    worker_agents: Dict,
+    filtered_out_agents: List[str],
+    workspace_path: Optional[Path] = None,
+) -> List[str]:
+    """The config's experts when not one of them is installed; warns once."""
+    if enabled_agents is not None or not config or worker_agents:
+        return []
+    if filtered_out_agents:  # installed, removed by the license tier
+        return []
+    names = sorted(config.effective_agents())
+    told = (str(workspace_path), tuple(names))
+    if names and told not in _told_uninstalled:
+        _told_uninstalled.add(told)
+        logger.warning(uninstalled_experts_text(names))
+    return names
 
 
 def _resolve_worker_agents(
@@ -312,7 +654,7 @@ def _resolve_worker_agents(
     """Resolve which agents to include in the graph.
 
     Applies three filters in order:
-    1. enabled_agents param > config.enabled_agents > all discovered agents
+    1. enabled_agents param > config's list or preset > all discovered agents
     2. Auto-include child agents for enabled parents
     3. Tier-based agent_filter
 
@@ -334,13 +676,13 @@ def _resolve_worker_agents(
 
     # Resolve enabled agents: param > config > all
     # `is not None` (not truthiness) so enabled_agents=[] means "zero agents"
-    # config.enabled_agents uses truthiness because [] is its default (= no preference)
+    # the config's agents use truthiness because [] is their default (= no preference)
     if enabled_agents is not None:
         enabled_set = set(enabled_agents)
         logger.debug(f"Using enabled_agents param: {enabled_set}")
-    elif config and config.enabled_agents:
-        enabled_set = set(config.enabled_agents)
-        logger.debug(f"Using config.enabled_agents: {enabled_set}")
+    elif config and config.effective_agents():
+        enabled_set = set(config.effective_agents())
+        logger.debug(f"Using the config's agents: {enabled_set}")
     else:
         enabled_set = None  # All agents enabled
         logger.debug("No enabled_agents filter - using all available agents")
@@ -393,6 +735,31 @@ def _resolve_worker_agents(
     return worker_agents, filtered_out_agents, child_agent_names
 
 
+def _require_factory_parameters(
+    factory: Any, required_parameters: Tuple[str, ...]
+) -> None:
+    """Reject factories that cannot explicitly accept required runtime bindings.
+
+    A catch-all ``**kwargs`` is not a capability declaration: it may silently
+    discard a supplied binding. Validate before executing an installed plugin.
+    """
+    if inspect.iscoroutinefunction(factory):
+        raise InferenceRefused("context")
+    try:
+        parameters = inspect.signature(factory).parameters
+    except (TypeError, ValueError):
+        raise InferenceRefused("context") from None
+    supported_kinds = {
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    }
+    if any(
+        name not in parameters or parameters[name].kind not in supported_kinds
+        for name in required_parameters
+    ):
+        raise InferenceRefused("context")
+
+
 def _create_agents_single_pass(
     worker_agents: Dict,
     created_agents: Dict[str, Any],
@@ -403,6 +770,8 @@ def _create_agents_single_pass(
     provider_override: Optional[str],
     model_override: Optional[str],
     workspace_path: Optional[Path],
+    inference_context: Optional[InferenceContext] = None,
+    model_factory: Optional[BoundModelFactory] = None,
 ) -> Dict:
     """Create all agents in a single pass with lazy delegation tools.
 
@@ -424,25 +793,42 @@ def _create_agents_single_pass(
     Returns:
         Pruned worker_agents dict (failed agents removed)
     """
+    strict_binding = validate_inference_binding(inference_context, model_factory)
     failed_agents = set()
+    # Installed agents that failed only because the Visual C++ runtime is missing.
+    runtime_failed = set()
 
     for agent_name, agent_config in worker_agents.items():
         try:
             factory_function = import_agent_factory(agent_config.factory_function)
         except (ImportError, ModuleNotFoundError, AttributeError, SyntaxError) as e:
+            reraise_inference_refusal(e)
+            if strict_binding:
+                raise InferenceRefused("context") from None
+            from lobster.cli_internal.windows_runtime import runtime_failure_line
             from lobster.core.component_registry import AGENT_TO_PACKAGE
 
+            reason = runtime_failure_line(e)
+            if reason:  # the whole Numba block is for --debug only
+                logger.debug(f"Skipping agent '{agent_name}': {e}")
+                runtime_failed.add(agent_name)
             package = AGENT_TO_PACKAGE.get(agent_name)
             if package:
                 logger.warning(
-                    f"Skipping agent '{agent_name}' (package '{package}'): {e}"
+                    f"Skipping agent '{agent_name}' (package '{package}'): {reason or e}"
                 )
             else:
                 logger.warning(
-                    f"Skipping agent '{agent_name}': factory import failed: {e}"
+                    f"Skipping agent '{agent_name}': factory import failed: {reason or e}"
                 )
             failed_agents.add(agent_name)
             continue
+
+        # Explicit parameters are required; catch-all kwargs may discard bindings.
+        if strict_binding:
+            _require_factory_parameters(
+                factory_function, ("inference_context", "model_factory")
+            )
 
         # Create delegation tools LAZILY (reference dict, not agent instance)
         delegation_tools = None
@@ -457,6 +843,7 @@ def _create_agents_single_pass(
                             created_agents,  # Dict reference — resolved at invocation
                             child_config.description,
                             store=store,
+                            data_manager=data_manager,
                         )
                     )
                 else:
@@ -470,6 +857,11 @@ def _create_agents_single_pass(
             "callback_handler": callback_handler,
             "agent_name": agent_config.name,
         }
+
+        if strict_binding:
+            factory_kwargs.update(
+                inference_context=inference_context, model_factory=model_factory
+            )
 
         # Add optional parameters based on factory signature
         sig = inspect.signature(factory_function)
@@ -490,7 +882,15 @@ def _create_agents_single_pass(
             created_agents[agent_name] = factory_function(**factory_kwargs).with_config(
                 {"recursion_limit": 200}
             )
+            _one_tool_at_a_time(created_agents[agent_name])
+        except (InferenceRefused, RetiredModelError):
+            # A retired model stops the start with its replacement; skipping
+            # the agent would make it vanish with only a log line.
+            raise
         except Exception as e:
+            reraise_inference_refusal(e)
+            if strict_binding:
+                raise InferenceRefused("context") from None
             logger.warning(
                 f"Skipping agent '{agent_name}': factory execution failed: {e}"
             )
@@ -512,7 +912,8 @@ def _create_agents_single_pass(
         )
 
         missing_packages = {}
-        for agent in sorted(failed_agents):
+        # The package is installed; reinstalling it does not bring the runtime.
+        for agent in sorted(failed_agents - runtime_failed):
             pkg = AGENT_TO_PACKAGE.get(agent)
             if pkg:
                 missing_packages.setdefault(pkg, []).append(agent)
@@ -545,6 +946,7 @@ def _build_supervisor_tools(
     store,
     llm=None,
     interactive: bool = True,
+    typed_questions: bool = True,
 ) -> Tuple[List, List[str]]:
     """Build all supervisor tools: handoff, workspace, code execution, and todo.
 
@@ -556,6 +958,7 @@ def _build_supervisor_tools(
         store: Optional InMemoryStore for dual-write
         llm: Optional supervisor LLM for ask_user component selection
         interactive: Whether running in interactive mode. When False, ask_user is excluded.
+        typed_questions: The typed-questions setting; False excludes ask_user too.
 
     Returns:
         (all_supervisor_tools, supervisor_accessible_names):
@@ -584,27 +987,30 @@ def _build_supervisor_tools(
                 tool_name=agent_config.handoff_tool_name,
                 description=desc,
                 store=store,
+                data_manager=data_manager,
+                save_as=agent_config.name == PLAN_LOADER,
             )
             agent_tools.append(agent_tool)
             supervisor_accessible_names.append(agent_config.name)
             logger.debug(f"Created supervisor tool: {agent_config.handoff_tool_name}")
 
-    # Shared workspace tools
-    list_available_modalities = create_list_modalities_tool(data_manager)
-    get_content_from_workspace = create_get_content_from_workspace_tool(data_manager)
-    delete_from_workspace = create_delete_from_workspace_tool(data_manager)
-
-    # Code execution fallback
-    from lobster.services.execution.custom_code_execution_service import (
-        CustomCodeExecutionService,
+    # Shared workspace tools. `agent_name="supervisor"` records the executing agent in
+    # provenance: these are attached to the supervisor's own tool list below, so
+    # without it their activities were logged as `agent="data_manager"` — the object writing
+    # the record — and the audit trail could not say who inspected or deleted what.
+    list_available_modalities = create_list_modalities_tool(
+        data_manager, agent_name="supervisor"
+    )
+    get_content_from_workspace = create_get_content_from_workspace_tool(
+        data_manager, agent_name="supervisor"
+    )
+    delete_from_workspace = create_delete_from_workspace_tool(
+        data_manager, agent_name="supervisor"
     )
 
-    supervisor_code_service = CustomCodeExecutionService(data_manager)
-    execute_custom_code = create_execute_custom_code_tool(
-        data_manager=data_manager,
-        custom_code_service=supervisor_code_service,
-        agent_name="supervisor",
-        post_processor=None,
+    # Code execution fallback (switchable per agent: lobster.tools.code_tool_switch)
+    code_tools = attach_code_tool(
+        [], data_manager, "supervisor", default=SUPERVISOR_CODE_TOOL_DEFAULT
     )
 
     # Todo tools for planning
@@ -616,16 +1022,28 @@ def _build_supervisor_tools(
         delete_from_workspace,
         write_todos,
         read_todos,
-        execute_custom_code,
+        create_lobster_docs_tool(),
+        *code_tools,
     ]
 
-    # Only include ask_user in interactive mode (chat).
-    # In non-interactive mode (query), the supervisor must use best-judgment.
-    if interactive:
-        from lobster.tools.user_interaction import create_ask_user_tool
+    # Only include ask_user (and its dashboard and reference instructions) in interactive
+    # mode (chat). In non-interactive mode (query), the supervisor must use
+    # best-judgment.
+    if interactive and typed_questions:
+        from lobster.tools.user_interaction import (
+            create_ask_user_tool,
+            create_dashboard_schema_tool,
+            create_question_reference_tool,
+        )
 
-        ask_user = create_ask_user_tool(llm=llm)
+        ask_user = create_ask_user_tool(
+            llm=llm,
+            data_manager=data_manager,
+            workspace_path=data_manager.workspace_path,
+        )
         utility_tools.append(ask_user)
+        utility_tools.append(create_dashboard_schema_tool())
+        utility_tools.append(create_question_reference_tool())
 
     all_supervisor_tools = agent_tools + utility_tools
 
@@ -700,7 +1118,8 @@ def _log_dependency_versions() -> None:
     tell, from outside a running container, which versions it actually got.
 
     ``pkg_resources`` presence is tracked because setuptools >=82 removed it and
-    sgkit imports it at module load — that combination silently disables GWAS.
+    sgkit <= 0.9 imports it at module load; the genomics GWAS service supplies a
+    stand-in for that import when it is absent.
     """
     global _dependency_versions_logged
 
@@ -737,6 +1156,12 @@ def _log_dependency_versions() -> None:
         logger.debug("Could not report dependency versions: %s", exc)
 
 
+def _typed_questions_on(workspace_path) -> bool:
+    from lobster.config.typed_questions import typed_questions_on
+
+    return typed_questions_on(workspace_path)
+
+
 def create_bioinformatics_graph(
     data_manager: DataManagerV2,
     checkpointer: InMemorySaver = None,
@@ -753,6 +1178,9 @@ def create_bioinformatics_graph(
     enabled_agents: Optional[List[str]] = None,
     aquadif_monitor=None,
     interactive: bool = True,
+    inference_context: Optional[InferenceContext] = None,
+    model_factory: Optional[BoundModelFactory] = None,
+    typed_questions: Optional[bool] = None,
 ) -> Tuple:
     """Create the bioinformatics multi-agent graph using langgraph_supervisor.
 
@@ -776,6 +1204,10 @@ def create_bioinformatics_graph(
         enabled_agents: Optional list of agent names to enable. Takes precedence
             over config.enabled_agents if both are provided.
 
+        inference_context: Optional immutable generation identity supplied by a host.
+        model_factory: Paired host factory with controlled native request clients.
+            Both absent preserves local behavior; a partial pair is refused.
+
     Returns:
         Tuple of (compiled_graph, GraphMetadata):
             - compiled_graph: The compiled LangGraph ready for invocation
@@ -786,6 +1218,10 @@ def create_bioinformatics_graph(
         config = {"recursion_limit": 1000, ...}
         graph.invoke(input, config)
     """
+    strict_binding = validate_inference_binding(inference_context, model_factory)
+    binding = capture_inference_binding(
+        data_manager, inference_context, model_factory, inherit=False, replace=True
+    )
     _log_dependency_versions()
 
     # Auto-detect subscription tier if not provided
@@ -807,15 +1243,12 @@ def create_bioinformatics_graph(
 
     logger.debug("Creating bioinformatics multi-agent graph")
 
-    # Get model configuration for the supervisor
-    settings = get_settings()
-
-    # ensure this for later
-    if manual_model_params:
-        # Use provided manual model parameters if available
-        model_params = manual_model_params
-    else:
-        model_params = settings.get_agent_llm_params("supervisor")
+    # Supplied identity never consults ambient generation defaults.
+    model_params = manual_model_params
+    if model_params is None or (not strict_binding and not model_params):
+        model_params = (
+            {} if strict_binding else get_settings().get_agent_llm_params("supervisor")
+        )
 
     supervisor_model = create_llm(
         "supervisor",
@@ -823,6 +1256,11 @@ def create_bioinformatics_graph(
         provider_override=provider_override,
         model_override=model_override,
         workspace_path=workspace_path,
+        **(
+            {"inference_context": inference_context, "model_factory": model_factory}
+            if strict_binding
+            else {}
+        ),
     )
 
     # Normalize callbacks to a flat list (fix double-nesting bug)
@@ -842,6 +1280,9 @@ def create_bioinformatics_graph(
         agent_filter=agent_filter,
         subscription_tier=subscription_tier,
     )
+    uninstalled = _uninstalled_experts(
+        enabled_agents, config, worker_agents, filtered_out_agents, workspace_path
+    )
 
     # Create all agents in a single pass with lazy delegation tools
     created_agents: Dict[str, Any] = {}
@@ -855,6 +1296,11 @@ def create_bioinformatics_graph(
         provider_override=provider_override,
         model_override=model_override,
         workspace_path=workspace_path,
+        **(
+            {"inference_context": inference_context, "model_factory": model_factory}
+            if strict_binding
+            else {}
+        ),
     )
 
     # Assemble all supervisor tools (handoff + workspace + code + todo)
@@ -866,6 +1312,11 @@ def create_bioinformatics_graph(
         store=store,
         llm=supervisor_model,
         interactive=interactive,
+        typed_questions=(
+            _typed_questions_on(data_manager.workspace_path)
+            if typed_questions is None
+            else typed_questions
+        ),
     )
 
     # Create supervisor prompt with active agents list
@@ -874,6 +1325,7 @@ def create_bioinformatics_graph(
         config=supervisor_config,
         active_agents=supervisor_accessible_names,
         interactive=interactive,
+        tool_names=[t.name for t in all_supervisor_tools],
     )
 
     # ==========================================================================
@@ -893,10 +1345,14 @@ def create_bioinformatics_graph(
         all_supervisor_tools.append(retrieve_tool)
 
         # Resolve context budget from provider config
-        context_window = resolve_context_window(
-            provider_override=provider_override,
-            model_override=model_override,
-            workspace_path=workspace_path,
+        context_window = (
+            inference_context.context_window
+            if strict_binding
+            else resolve_context_window(
+                provider_override=provider_override,
+                model_override=model_override,
+                workspace_path=workspace_path,
+            )
         )
         budget = resolve_context_budget(
             context_window=context_window,
@@ -930,6 +1386,7 @@ def create_bioinformatics_graph(
         pre_model_hook=pre_model_hook,
         store=store,
     )
+    _one_tool_at_a_time(supervisor_agent)
 
     # Wrap in a StateGraph with explicit "supervisor" node name
     # This ensures events are keyed by "supervisor" (backward compatible with client)
@@ -948,6 +1405,7 @@ def create_bioinformatics_graph(
         filtered_out_agents=filtered_out_agents,
         subscription_tier=subscription_tier,
     )
+    metadata.uninstalled_experts = uninstalled
 
     # ==========================================================================
     # AQUADIF Monitoring: build tool_metadata_map and wire monitor
@@ -970,7 +1428,9 @@ def create_bioinformatics_graph(
                     for t in tools_node.runnable.tools or []:
                         if hasattr(t, "metadata"):
                             tool_metadata_map[t.name] = t.metadata
-            except Exception:
+            except (
+                Exception
+            ):  # nosec B110 # Optional tool metadata extraction is best effort, not access control.
                 pass  # Fail-open: skip agents whose tools can't be extracted
 
         # Populate monitor's tool map (monitor already attached to callback by reference)
@@ -981,4 +1441,8 @@ def create_bioinformatics_graph(
 
         logger.debug(f"AQUADIF monitor: {len(tool_metadata_map)} tools mapped")
 
+    if binding is not None:
+        from lobster.config.inference_runtime import InferenceBoundGraph
+
+        graph = InferenceBoundGraph(graph, binding)
     return graph, metadata

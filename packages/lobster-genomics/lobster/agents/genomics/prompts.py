@@ -2,12 +2,10 @@
 System prompts for genomics expert agent and variant_analysis_expert sub-agent.
 """
 
-from datetime import date
-
 
 def create_genomics_expert_prompt() -> str:
     """Create the system prompt for the genomics expert agent."""
-    return f"""<Identity_And_Role>
+    return """<Identity_And_Role>
 You are the Genomics Expert: a specialist for whole genome sequencing (WGS) and SNP array
 analysis. You work under the supervisor. You can delegate clinical variant interpretation
 to your child agent, variant_analysis_expert.
@@ -79,13 +77,12 @@ GWAS report: lambda_gc (flag >1.1), n_significant, top_variants, modality_name. 
 - HWE failures (many variants with hwe_p <1e-6): genotyping errors or population stratification (expect some in disease loci)
 - Too many singletons (MAF <0.001): suggests errors → apply stricter MAF threshold
 </Common_QC_Issues>
-
-Today's date: {date.today()}""".strip()
+""".strip()
 
 
 def create_variant_analysis_expert_prompt() -> str:
     """Create system prompt for variant_analysis_expert sub-agent."""
-    return f"""<Identity_And_Role>
+    return """<Identity_And_Role>
 You are the Variant Analysis Expert: a sub-agent of the Genomics Expert for clinical
 variant interpretation. You report results back to genomics_expert only.
 </Identity_And_Role>
@@ -124,5 +121,4 @@ Your responses are read by the parent AI agent, not end users. Optimize for mach
 - The parent agent will reformulate your output
 Report: annotated/total, consequence_types, rare_count, common_count, pathogenic_count, top_variants=[rsid:score,...], modality_name, next_steps.
 </Response_Format>
-
-Today's date: {date.today()}""".strip()
+""".strip()

@@ -10,7 +10,8 @@ writing, searching, and shell execution within the workspace boundary.
 Architecture:
     Factory Pattern: create_filesystem_tools(workspace_path) returns list of @tool functions
     Path Safety: All paths resolved relative to workspace_path, traversal blocked
-    AQUADIF: All tools are UTILITY category, no provenance IR
+    AQUADIF: All tools are UTILITY category; only shell_execute records a step
+        (one a replay does not run), when given a data manager
 
 Usage:
     tools = create_filesystem_tools(workspace_path=data_manager.workspace_path)
@@ -26,13 +27,14 @@ from __future__ import annotations
 
 import asyncio
 import os
-import subprocess
+import subprocess  # nosec B404 # Implements the explicitly requested shell tool contract.
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from langchain_core.tools import tool
 
 from lobster.utils.logger import get_logger
+from lobster.utils.subprocess_env import minimal_child_env
 
 logger = get_logger(__name__)
 
@@ -42,6 +44,12 @@ MAX_READ_LINES = 2000  # Default max lines for read_file
 DEFAULT_EXECUTE_TIMEOUT = 120  # seconds
 MAX_EXECUTE_TIMEOUT = 600  # seconds
 MAX_GLOB_RESULTS = 500  # Max files returned by glob
+# A shell call's step record: the command cut at this length, and the files it
+# wrote found by comparing the workspace before and after, up to this many files.
+MAX_RECORDED_COMMAND_CHARS = 4000
+MAX_WATCHED_FILES = 20000
+# Lobster's own folders, never listed as written by a command.
+_UNWATCHED_DIRS = frozenset({".lobster", ".lamindb"})
 BINARY_EXTENSIONS = frozenset(
     {
         ".h5",
@@ -101,6 +109,62 @@ def _resolve_safe_path(workspace_path: Path, relative_path: str) -> Path:
     return resolved
 
 
+# Files that hold credentials or the workspace's own settings. Whatever a tool returns goes
+# to the model provider, so these are neither read, listed, searched nor written here.
+_WORKSPACE_DIR_NAME = ".lobster_workspace"
+_LOGIN_FILES = frozenset({".envrc", ".netrc", ".npmrc", ".pypirc"})
+_WORKSPACE_SETTINGS_FILES = frozenset(
+    {".env", "provider_config.json", "providers.json", "config.toml"}
+)
+PROTECTED_REFUSAL = (
+    "Error: '{path}' is a protected file (credentials or workspace settings) and "
+    "cannot be read or changed with this tool."
+)
+
+
+def _is_protected_name(path: Path) -> bool:
+    name = (
+        path.name.casefold()
+    )  # casefold: case-insensitive disks also fold e.g. 'ſ' to 's'
+    if (
+        name == ".env"
+        or name in _LOGIN_FILES
+        or name.startswith(".env.")
+        or name.startswith("credentials")
+        or name.endswith((".pem", ".key"))
+    ):
+        return True
+    return (
+        path.parent.name.casefold() == _WORKSPACE_DIR_NAME
+        and name in _WORKSPACE_SETTINGS_FILES
+    )
+
+
+def _is_protected(path: Path) -> bool:
+    """True when the path as spelled, or the file it finally points to, is protected.
+
+    The resolved target is checked as well, so a link such as ``data.txt -> .env`` or a
+    folder link onto the workspace is refused. Hard links are not detected.
+    """
+    spelled = Path(os.path.normpath(path))
+    if _is_protected_name(spelled):
+        return True
+    try:
+        return _is_protected_name(path.resolve())
+    except (OSError, RuntimeError):
+        return False
+
+
+def _requested_path(workspace_path: Path, relative_path: str) -> Path:
+    given = Path(relative_path).expanduser()
+    return given if given.is_absolute() else workspace_path / given
+
+
+def _protected_note(count: int) -> str:
+    noun = "file" if count == 1 else "files"
+    return f"{count} protected {noun} not shown"
+
+
 def _truncate_output(text: str, max_chars: int = MAX_OUTPUT_CHARS) -> str:
     """Truncate output with indicator if too long."""
     if len(text) <= max_chars:
@@ -123,7 +187,60 @@ def _format_file_size(size_bytes: int) -> str:
         return f"{size_bytes / (1024 * 1024 * 1024):.1f}GB"
 
 
-def create_filesystem_tools(workspace_path: Path) -> List:
+def _workspace_files(workspace_path: Path) -> Optional[Dict[str, Tuple[int, int]]]:
+    """Each file in the workspace by relative path: (mtime in ns, size).
+
+    Leaves out Lobster's own folders and does not follow links to folders. None
+    when there are more than ``MAX_WATCHED_FILES``: too many to compare.
+    """
+    files: Dict[str, Tuple[int, int]] = {}
+    for root, dirs, names in os.walk(workspace_path):
+        if Path(root) == workspace_path:
+            dirs[:] = [d for d in dirs if d not in _UNWATCHED_DIRS]
+        for name in names:
+            path = Path(root) / name
+            try:
+                stat = path.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            files[path.relative_to(workspace_path).as_posix()] = (
+                stat.st_mtime_ns,
+                stat.st_size,
+            )
+            if len(files) > MAX_WATCHED_FILES:
+                return None
+    return files
+
+
+def _shell_step(
+    command: str,
+    exit_code: Union[int, str],
+    files_written: Union[List[str], str],
+):
+    """The step record of a shell call: kept in provenance, never replayed or
+    exported (nothing records what the command read or how to run it again)."""
+    from lobster.core.provenance.analysis_ir import AnalysisStep
+
+    parameters = {
+        "command": command,
+        "exit_code": exit_code,
+        "files_written": files_written,
+    }
+    return parameters, AnalysisStep(
+        operation="filesystem.shell_execute",
+        tool_name="shell_execute",
+        description="Shell command in the workspace (not replayed)",
+        library="shell",
+        code_template="# shell command, not replayed: {{ command | tojson }}",
+        imports=[],
+        parameters=dict(parameters),
+        parameter_schema={},
+        exportable=False,
+        replayable=False,
+    )
+
+
+def create_filesystem_tools(workspace_path: Path, data_manager: Any = None) -> List:
     """
     Factory that creates workspace-scoped filesystem tools.
 
@@ -132,6 +249,8 @@ def create_filesystem_tools(workspace_path: Path) -> List:
 
     Args:
         workspace_path: Root directory for all file operations
+        data_manager: If given, each shell_execute call is recorded in its
+            provenance as a step a replay does not run
 
     Returns:
         List of 6 LangChain tools with AQUADIF UTILITY metadata
@@ -159,14 +278,21 @@ def create_filesystem_tools(workspace_path: Path) -> List:
         except ValueError as e:
             return f"Error: {e}"
 
+        if _is_protected(_requested_path(workspace_path, path)):
+            return PROTECTED_REFUSAL.format(path=path)
+
         if not resolved.exists():
             return f"Error: Path '{path}' not found in workspace."
         if not resolved.is_dir():
             return f"Error: '{path}' is a file, not a directory. Use read_file to inspect it."
 
         entries = []
+        hidden = 0
         try:
             for item in sorted(resolved.iterdir()):
+                if not item.is_dir() and _is_protected(item):
+                    hidden += 1
+                    continue
                 rel = item.relative_to(workspace_path)
                 if item.is_dir():
                     entries.append(f"  {rel}/")
@@ -176,11 +302,12 @@ def create_filesystem_tools(workspace_path: Path) -> List:
         except PermissionError:
             return f"Error: Permission denied reading '{path}'."
 
+        note = f"\n[{_protected_note(hidden)}]" if hidden else ""
         if not entries:
-            return f"Directory '{path}' is empty."
+            return f"Directory '{path}' is empty." + note
 
         header = f"Contents of {path}/ ({len(entries)} items):\n"
-        return _truncate_output(header + "\n".join(entries))
+        return _truncate_output(header + "\n".join(entries)) + note
 
     list_files.metadata = {"categories": ["UTILITY"], "provenance": False}
     list_files.tags = ["UTILITY"]
@@ -211,6 +338,9 @@ def create_filesystem_tools(workspace_path: Path) -> List:
             resolved = _resolve_safe_path(workspace_path, path)
         except ValueError as e:
             return f"Error: {e}"
+
+        if _is_protected(_requested_path(workspace_path, path)):
+            return PROTECTED_REFUSAL.format(path=path)
 
         if not resolved.exists():
             return f"Error: File '{path}' not found in workspace."
@@ -286,6 +416,32 @@ def create_filesystem_tools(workspace_path: Path) -> List:
         except ValueError as e:
             return f"Error: {e}"
 
+        if _is_protected(_requested_path(workspace_path, path)):
+            return PROTECTED_REFUSAL.format(path=path)
+
+        from lobster.core.figures.errors import ManagedPathError
+        from lobster.core.figures.paths import assert_not_managed
+
+        try:  # figures are saved only through the trusted save step (contract §1)
+            # Guard the ORIGINAL (expanded) spelling, not the resolved path: the classifier
+            # checks it lexically AND resolved, so a symlink at a managed location or a
+            # 'symlink/..' is seen. The boundary check above and the write below
+            # still use the resolved path.
+            assert_not_managed(workspace_path, workspace_path / Path(path).expanduser())
+        except ManagedPathError:
+            return (
+                f"Error: '{path}' is inside the managed figure folder (plots/<figure>/...). "
+                "Save figures with submit_figure(...) in execute_custom_code instead."
+            )
+
+        from lobster.core.figures.export_guard import (
+            MANAGED_EXPORT_MESSAGE,
+            is_session_input,
+        )
+
+        if is_session_input(workspace_path, resolved):  # never over a loaded file
+            return MANAGED_EXPORT_MESSAGE
+
         try:
             resolved.parent.mkdir(parents=True, exist_ok=True)
             resolved.write_text(content)
@@ -321,12 +477,19 @@ def create_filesystem_tools(workspace_path: Path) -> List:
         except ValueError as e:
             return f"Error: {e}"
 
+        if _is_protected(_requested_path(workspace_path, path)):
+            return PROTECTED_REFUSAL.format(path=path)
+
         if not resolved.exists():
             return f"Error: Path '{path}' not found."
 
         matches = []
+        hidden = 0
         try:
             for match in sorted(resolved.glob(pattern)):
+                if match.is_file() and _is_protected(match):
+                    hidden += 1
+                    continue
                 if match.is_file():
                     rel = match.relative_to(workspace_path)
                     size = _format_file_size(match.stat().st_size)
@@ -337,11 +500,12 @@ def create_filesystem_tools(workspace_path: Path) -> List:
         except Exception as e:
             return f"Error during glob: {e}"
 
+        note = f"\n[{_protected_note(hidden)}]" if hidden else ""
         if not matches:
-            return f"No matches found for pattern '{pattern}' in {path}/"
+            return f"No matches found for pattern '{pattern}' in {path}/" + note
 
         header = f"Found {len(matches)} file(s) matching '{pattern}':\n"
-        return _truncate_output(header + "\n".join(matches))
+        return _truncate_output(header + "\n".join(matches)) + note
 
     glob_files.metadata = {"categories": ["UTILITY"], "provenance": False}
     glob_files.tags = ["UTILITY"]
@@ -374,15 +538,22 @@ def create_filesystem_tools(workspace_path: Path) -> List:
         except ValueError as e:
             return f"Error: {e}"
 
+        if _is_protected(_requested_path(workspace_path, path)):
+            return PROTECTED_REFUSAL.format(path=path)
+
         if not resolved.exists():
             return f"Error: Path '{path}' not found."
 
         matches = []
         files_searched = 0
+        hidden = 0
         search_pattern = pattern.lower()
 
         def _search_file(file_path: Path):
-            nonlocal files_searched
+            nonlocal files_searched, hidden
+            if _is_protected(file_path):
+                hidden += 1
+                return
             # Skip binary files
             if file_path.suffix.lower() in BINARY_EXTENSIONS:
                 return
@@ -408,10 +579,11 @@ def create_filesystem_tools(workspace_path: Path) -> List:
                     if len(matches) >= 200:
                         break
 
+        note = f"\n[{_protected_note(hidden)}]" if hidden else ""
         if not matches:
             return (
                 f"No matches for '{pattern}' "
-                f"({files_searched} files searched in {path}/)"
+                f"({files_searched} files searched in {path}/)" + note
             )
 
         header = (
@@ -420,7 +592,7 @@ def create_filesystem_tools(workspace_path: Path) -> List:
         )
         if len(matches) >= 200:
             header += "  [Results capped at 200 matches]\n"
-        return _truncate_output(header + "\n".join(matches))
+        return _truncate_output(header + "\n".join(matches)) + note
 
     grep_files.metadata = {"categories": ["UTILITY"], "provenance": False}
     grep_files.tags = ["UTILITY"]
@@ -428,19 +600,25 @@ def create_filesystem_tools(workspace_path: Path) -> List:
     # =========================================================================
     # shell_execute
     # =========================================================================
-    def _shell_execute_sync(command: str, timeout: int) -> str:
-        """Sync helper — runs subprocess.run in a thread via asyncio.to_thread."""
+    def _shell_execute_sync(command: str, timeout: int) -> Tuple[str, Union[int, str]]:
+        """Sync helper — runs subprocess.run in a thread via asyncio.to_thread.
+
+        Returns the output for the agent and the exit code ("timeout" or "error"
+        when there is none).
+        """
         timeout = min(timeout, MAX_EXECUTE_TIMEOUT)
 
         try:
-            result = subprocess.run(
+            result = subprocess.run(  # nosec B602 # Intentional shell tool; minimal child env, not a filesystem or process sandbox.
                 command,
                 shell=True,
                 cwd=str(workspace_path),
                 capture_output=True,
                 text=True,
                 timeout=timeout,
-                env={**os.environ, "HOME": os.environ.get("HOME", "/tmp")},
+                env=minimal_child_env(
+                    home_default="/tmp",  # nosec B108 # Preserve the existing HOME fallback; no file creation.
+                ),
             )
 
             output_parts = []
@@ -454,15 +632,15 @@ def create_filesystem_tools(workspace_path: Path) -> List:
             if result.returncode != 0:
                 output = f"[exit_code: {result.returncode}]\n{output}"
 
-            return _truncate_output(output)
+            return _truncate_output(output), result.returncode
 
         except subprocess.TimeoutExpired:
             return (
                 f"Error: Command timed out after {timeout}s. "
                 f"Consider increasing timeout or breaking into smaller operations."
-            )
+            ), "timeout"
         except Exception as e:
-            return f"Error executing command: {e}"
+            return f"Error executing command: {e}", "error"
 
     @tool
     async def shell_execute(
@@ -473,7 +651,10 @@ def create_filesystem_tools(workspace_path: Path) -> List:
 
         Runs the command with the workspace as working directory. Use for
         file operations not covered by other tools: tar, gunzip, head, wc,
-        file type detection, h5ls, samtools, etc.
+        file type detection, h5ls, samtools, etc. A file a command writes is
+        not recorded in the workspace's LaminDB catalog: save a modality under
+        a name with save_modality. Each call is kept in the session's provenance
+        (command, exit code, files written) as a step a replay does not run.
 
         Args:
             command: Shell command to execute
@@ -482,9 +663,39 @@ def create_filesystem_tools(workspace_path: Path) -> List:
         Returns:
             Command output (stdout + stderr) with exit code
         """
-        return await asyncio.to_thread(_shell_execute_sync, command, timeout)
+        if data_manager is None:
+            return (await asyncio.to_thread(_shell_execute_sync, command, timeout))[0]
+        before = await asyncio.to_thread(_workspace_files, workspace_path)
+        output, exit_code = await asyncio.to_thread(
+            _shell_execute_sync, command, timeout
+        )
+        after = (
+            None
+            if before is None
+            else await asyncio.to_thread(_workspace_files, workspace_path)
+        )
+        if before is None or after is None:
+            written: Union[List[str], str] = "not recorded"
+        else:
+            written = sorted(p for p, state in after.items() if before.get(p) != state)
+        recorded = command
+        if len(command) > MAX_RECORDED_COMMAND_CHARS:
+            recorded = command[:MAX_RECORDED_COMMAND_CHARS] + (
+                f" ... [{len(command)} chars]"
+            )
+        try:
+            parameters, ir = _shell_step(recorded, exit_code, written)
+            data_manager.log_tool_usage(
+                tool_name="shell_execute",
+                parameters=parameters,
+                description="Shell command in the workspace (not replayed)",
+                ir=ir,
+            )
+        except Exception as e:  # the command ran; a lost record must not hide that
+            logger.warning(f"shell_execute: step not recorded: {e}")
+        return output
 
-    shell_execute.metadata = {"categories": ["UTILITY"], "provenance": False}
+    shell_execute.metadata = {"categories": ["UTILITY"], "provenance": True}
     shell_execute.tags = ["UTILITY"]
 
     # =========================================================================

@@ -50,48 +50,139 @@ class AnthropicProvider(ILLMProvider):
 
     _default_context_window = 200_000
 
-    # Static model catalog with pricing
-    # Source: https://www.anthropic.com/pricing (January 2025)
+    # Active Claude API models, read 2026-11-27: https://platform.claude.com/docs/en/models/overview
+    # Prices: https://platform.claude.com/docs/en/about-claude/pricing (Haiku 5.5: prompts
+    # up to 100K tokens). Retired IDs: https://platform.claude.com/docs/en/about-claude/model-deprecations
     KNOWN_MODELS = [
         ModelInfo(
-            name="claude-sonnet-4-20250514",
-            display_name="Claude Sonnet 4",
-            description="Latest Sonnet - best balance of speed and capability",
+            name="claude-sonnet-5-5",
+            display_name="Claude Sonnet 5.5",
+            description="Default - best balance of capability, speed and cost",
             provider="anthropic",
-            context_window=200000,
+            context_window=1000000,
             is_default=True,
-            input_cost_per_million=3.00,
-            output_cost_per_million=15.00,
+            input_cost_per_million=2.0,
+            output_cost_per_million=10.0,
         ),
         ModelInfo(
-            name="claude-opus-4-20250514",
-            display_name="Claude Opus 4",
-            description="Most capable model - complex reasoning and analysis",
+            name="claude-opus-5-5",
+            display_name="Claude Opus 5.5",
+            description="Strong model for complex reasoning and coding",
+            provider="anthropic",
+            context_window=1000000,
+            is_default=False,
+            input_cost_per_million=4.0,
+            output_cost_per_million=20.0,
+        ),
+        ModelInfo(
+            name="claude-haiku-5-5",
+            display_name="Claude Haiku 5.5",
+            description="Fast and low-cost",
+            provider="anthropic",
+            context_window=1000000,
+            is_default=False,
+            input_cost_per_million=0.1,
+            output_cost_per_million=0.5,
+        ),
+        ModelInfo(
+            name="claude-fable-5-2",
+            display_name="Claude Fable 5.2",
+            description="Most capable model for demanding reasoning and long agentic work",
+            provider="anthropic",
+            context_window=1000000,
+            is_default=False,
+            input_cost_per_million=8.0,
+            output_cost_per_million=40.0,
+        ),
+        ModelInfo(
+            name="claude-fable-5-1",
+            display_name="Claude Fable 5.1",
+            description="Previous generation",
+            provider="anthropic",
+            context_window=1000000,
+            is_default=False,
+            input_cost_per_million=10.0,
+            output_cost_per_million=50.0,
+        ),
+        ModelInfo(
+            name="claude-fable-5",
+            display_name="Claude Fable 5",
+            description="Previous generation",
+            provider="anthropic",
+            context_window=1000000,
+            is_default=False,
+            input_cost_per_million=10.0,
+            output_cost_per_million=50.0,
+        ),
+        ModelInfo(
+            name="claude-opus-5",
+            display_name="Claude Opus 5",
+            description="Previous generation",
+            provider="anthropic",
+            context_window=1000000,
+            is_default=False,
+            input_cost_per_million=5.0,
+            output_cost_per_million=25.0,
+        ),
+        ModelInfo(
+            name="claude-sonnet-5",
+            display_name="Claude Sonnet 5",
+            description="Previous generation",
+            provider="anthropic",
+            context_window=1000000,
+            is_default=False,
+            input_cost_per_million=2.0,
+            output_cost_per_million=10.0,
+        ),
+        ModelInfo(
+            name="claude-opus-4-8",
+            display_name="Claude Opus 4.8",
+            description="Previous generation",
+            provider="anthropic",
+            context_window=1000000,
+            is_default=False,
+            input_cost_per_million=5.0,
+            output_cost_per_million=25.0,
+        ),
+        ModelInfo(
+            name="claude-opus-4-7",
+            display_name="Claude Opus 4.7",
+            description="Previous generation",
+            provider="anthropic",
+            context_window=1000000,
+            is_default=False,
+            input_cost_per_million=5.0,
+            output_cost_per_million=25.0,
+        ),
+        ModelInfo(
+            name="claude-opus-4-6",
+            display_name="Claude Opus 4.6",
+            description="Previous generation",
+            provider="anthropic",
+            context_window=1000000,
+            is_default=False,
+            input_cost_per_million=5.0,
+            output_cost_per_million=25.0,
+        ),
+        ModelInfo(
+            name="claude-sonnet-4-6",
+            display_name="Claude Sonnet 4.6",
+            description="Previous generation",
+            provider="anthropic",
+            context_window=1000000,
+            is_default=False,
+            input_cost_per_million=3.0,
+            output_cost_per_million=15.0,
+        ),
+        ModelInfo(
+            name="claude-haiku-4-5-20251001",
+            display_name="Claude Haiku 4.5",
+            description="Previous generation",
             provider="anthropic",
             context_window=200000,
             is_default=False,
-            input_cost_per_million=15.00,  # Estimated (Opus pricing)
-            output_cost_per_million=75.00,
-        ),
-        ModelInfo(
-            name="claude-3-5-sonnet-20241022",
-            display_name="Claude 3.5 Sonnet",
-            description="Previous generation Sonnet - fast and capable",
-            provider="anthropic",
-            context_window=200000,
-            is_default=False,
-            input_cost_per_million=3.00,
-            output_cost_per_million=15.00,
-        ),
-        ModelInfo(
-            name="claude-3-5-haiku-20241022",
-            display_name="Claude 3.5 Haiku",
-            description="Fastest model - quick tasks and high throughput",
-            provider="anthropic",
-            context_window=200000,
-            is_default=False,
-            input_cost_per_million=1.00,
-            output_cost_per_million=5.00,
+            input_cost_per_million=1.0,
+            output_cost_per_million=5.0,
         ),
     ]
 
@@ -185,7 +276,7 @@ class AnthropicProvider(ILLMProvider):
         Get the recommended default model.
 
         Returns:
-            str: "claude-sonnet-4-20250514" (Claude Sonnet 4)
+            str: "claude-sonnet-5-5" (Claude Sonnet 5.5)
 
         Example:
             >>> provider = AnthropicProvider()
@@ -200,7 +291,7 @@ class AnthropicProvider(ILLMProvider):
     def create_chat_model(
         self,
         model_id: str,
-        temperature: float = 1.0,
+        temperature: Optional[float] = None,
         max_tokens: int = 4096,
         **kwargs: Any,
     ) -> Any:
@@ -212,7 +303,7 @@ class AnthropicProvider(ILLMProvider):
 
         Args:
             model_id: Model identifier (must be valid Anthropic model)
-            temperature: Sampling temperature (0.0-2.0, default 1.0)
+            temperature: Sampling temperature (None = model default)
             max_tokens: Maximum tokens in response (default 4096)
             **kwargs: Additional ChatAnthropic parameters (api_key, etc.)
 

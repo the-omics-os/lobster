@@ -13,7 +13,7 @@ All tools follow the Lobster AI tool pattern:
 
 Cloud visualization integration:
 - prepare_molecule_3d writes .sdf files to workspace/data/ for Mol* rendering
-- fingerprint_similarity creates Plotly heatmaps via plot_manager
+- fingerprint_similarity computes results only; figures are drawn on request
 """
 
 import hashlib
@@ -22,10 +22,83 @@ from typing import Callable, List
 
 from langchain_core.tools import tool
 
+from lobster.core.figures.errors import ManagedPathError
+from lobster.core.figures.export_dirs import assert_dirs_allowed
+from lobster.core.figures.export_guard import (
+    MANAGED_EXPORT_MESSAGE,
+    MANAGED_EXPORT_REASON,
+    assert_export_allowed,
+    export_refused,
+)
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+
+def _persist_similarity_result(
+    data_manager, stats, smiles, fingerprint, radius, agent_name
+):
+    """Keep analysis output in the existing workspace metadata cache, not figures.
+
+    The returned path is a declared pointer, not immutable identity. A later
+    submit_figure must freeze its source payload through the trusted saver.
+    """
+    import json
+    import uuid
+    from datetime import datetime, timezone
+
+    from lobster.services.data_access.workspace_content_service import (
+        ContentType,
+        MetadataContent,
+        WorkspaceContentService,
+    )
+
+    matrix = stats["similarity_matrix"]
+    identifiers = stats["compound_ids"]
+    n = len(identifiers)
+    if n != len(smiles) or len(matrix) != n or any(len(row) != n for row in matrix):
+        raise ValueError(
+            "Similarity result must contain the complete labelled NxN matrix"
+        )
+    payload = {
+        "schema": "lobster.fingerprint_similarity_result/1",
+        "analysis": dict(stats),
+        "parameters": {
+            "fingerprint": fingerprint,
+            "radius": radius,
+            "n_bits": stats.get("n_bits"),
+        },
+        "compound_mapping": [
+            {"id": str(identifier), "smiles": smi}
+            for identifier, smi in zip(identifiers, smiles)
+        ],
+        "coverage": f"all {n}x{n}, unsampled",
+    }
+    if len(json.dumps(payload, allow_nan=False).encode("utf-8")) > 64 * 1024 * 1024:
+        raise ValueError(
+            "Similarity result exceeds the 64 MiB source limit; it was not sampled"
+        )
+    key = f"fingerprint_similarity_{uuid.uuid4().hex}"
+    content = MetadataContent(
+        identifier=key,
+        content_type="fingerprint_similarity",
+        data=payload,
+        description="Complete precomputed Tanimoto similarity result",
+        source=agent_name,
+        cached_at=datetime.now(timezone.utc).isoformat(),
+    )
+    # Folders are created only once this result's file is allowed: a refusal
+    # (typed) leaves the workspace unchanged.
+    workspace = Path(data_manager.workspace_path)
+    service = WorkspaceContentService(data_manager, create_dirs=False)
+    assert_export_allowed(
+        workspace, service.content_target(content, ContentType.METADATA)
+    )
+    assert_dirs_allowed(workspace, service.metadata_dir)
+    service.ensure_content_dirs()
+    path = Path(service.write_content(content, ContentType.METADATA))
+    return key, path.relative_to(workspace).as_posix()
 
 
 def create_cheminformatics_tools(
@@ -34,6 +107,7 @@ def create_cheminformatics_tools(
     admet_service,
     pubchem_service,
     compound_prep_service,
+    agent_name: str = "drug_discovery_expert",
 ) -> List[Callable]:
     """
     Create cheminformatics tools for the cheminformatics expert child agent.
@@ -65,6 +139,7 @@ def create_cheminformatics_tools(
                 {"smiles": smiles},
                 stats,
                 ir=ir,
+                agent=agent_name,
             )
 
             return (
@@ -100,6 +175,7 @@ def create_cheminformatics_tools(
                 {"smiles": smiles},
                 stats,
                 ir=ir,
+                agent=agent_name,
             )
 
             verdict = "PASS" if stats.get("overall_pass") else "FAIL"
@@ -141,53 +217,21 @@ def create_cheminformatics_tools(
             if "error" in stats:
                 return f"Error: {stats['error']}"
 
+            result_key, result_ref = _persist_similarity_result(
+                data_manager, stats, parsed, fingerprint, radius, agent_name
+            )
             data_manager.log_tool_usage(
                 "fingerprint_similarity",
                 {
                     "smiles_list": parsed,
                     "fingerprint": fingerprint,
                     "radius": radius,
+                    "result_ref": result_ref,
                 },
                 stats,
                 ir=ir,
+                agent=agent_name,
             )
-
-            # Create Plotly heatmap for cloud UI canvas visualization
-            matrix = stats.get("similarity_matrix")
-            plot_manager = getattr(data_manager, "plot_manager", None)
-            if matrix and plot_manager:
-                try:
-                    import plotly.graph_objects as go
-
-                    labels = stats.get(
-                        "compound_ids",
-                        [f"Mol {i + 1}" for i in range(len(matrix))],
-                    )
-                    fig = go.Figure(
-                        data=go.Heatmap(
-                            z=matrix,
-                            x=labels,
-                            y=labels,
-                            colorscale="Viridis",
-                            text=[[f"{v:.3f}" for v in row] for row in matrix],
-                            texttemplate="%{text}",
-                            hovertemplate=(
-                                "Similarity(%{x}, %{y}) = %{z:.3f}<extra></extra>"
-                            ),
-                        )
-                    )
-                    fig.update_layout(
-                        title=f"Tanimoto Similarity ({fingerprint.title()} Fingerprints)",
-                        width=600,
-                        height=500,
-                    )
-                    plot_manager.add_plot(
-                        fig,
-                        title=f"Fingerprint Similarity ({len(parsed)} compounds)",
-                        source="cheminformatics_expert",
-                    )
-                except Exception as plot_err:
-                    logger.warning(f"Failed to create similarity heatmap: {plot_err}")
 
             n = stats.get("n_compounds", 0)
             mean_sim = stats.get("mean_similarity", 0)
@@ -200,12 +244,21 @@ def create_cheminformatics_tools(
                 f"  Mean similarity: {mean_sim:.4f}\n"
                 f"  Max similarity: {max_sim:.4f}\n"
                 f"  Min similarity: {min_sim:.4f}\n"
-                f"  Matrix computed ({n}x{n} Tanimoto distances)"
+                f"  Matrix computed ({n}x{n} Tanimoto similarities)\n"
+                f"  Result: {result_ref} (workspace_key={result_key})\n"
+                "  Standard figure (on request): `chem.similarity_heatmap`"
             )
+        except ManagedPathError:
+            # The result file is inside the managed figure folder: nothing written.
+            return MANAGED_EXPORT_MESSAGE
         except Exception as e:
             return f"Error computing fingerprint similarity: {e}"
 
-    fingerprint_similarity.metadata = {"categories": ["ANALYZE"], "provenance": True}
+    fingerprint_similarity.metadata = {
+        "categories": ["ANALYZE"],
+        "provenance": True,
+        "suggests_templates": ["chem.similarity_heatmap"],
+    }
     fingerprint_similarity.tags = ["ANALYZE"]
 
     @tool
@@ -222,6 +275,7 @@ def create_cheminformatics_tools(
                 {"smiles": smiles},
                 stats,
                 ir=ir,
+                agent=agent_name,
             )
 
             predictions = stats.get("predictions", {})
@@ -303,6 +357,7 @@ def create_cheminformatics_tools(
                 {"smiles": smiles, "n_conformers": n_conformers},
                 stats,
                 ir=ir,
+                agent=agent_name,
             )
 
             # Write .sdf file to workspace for Mol* visualization in cloud UI
@@ -311,15 +366,29 @@ def create_cheminformatics_tools(
             ws_path = getattr(data_manager, "workspace_path", None)
             if mol_block and ws_path:
                 try:
-                    smiles_hash = hashlib.md5(smiles.encode()).hexdigest()[:8]
+                    smiles_hash = hashlib.md5(
+                        smiles.encode(), usedforsecurity=False
+                    ).hexdigest()[:8]
                     safe_name = f"molecule_{smiles_hash}"
                     sdf_filename = f"{safe_name}.sdf"
                     data_dir = Path(ws_path) / "data"
-                    data_dir.mkdir(parents=True, exist_ok=True)
                     sdf_path = data_dir / sdf_filename
-                    sdf_path.write_text(mol_block)
-                    sdf_file_info = f"\n  Structure file: data/{sdf_filename}"
-                    logger.info(f"Wrote 3D structure to {sdf_path}")
+                    # A side file: inside the managed figure folder it is skipped.
+                    if export_refused(ws_path, data_dir, sdf_path):
+                        sdf_file_info = (
+                            f"\n  Structure file: not written ({MANAGED_EXPORT_REASON})"
+                        )
+                    else:
+                        data_dir.mkdir(parents=True, exist_ok=True)
+                        if export_refused(ws_path, sdf_path):
+                            sdf_file_info = (
+                                "\n  Structure file: not written "
+                                f"({MANAGED_EXPORT_REASON})"
+                            )
+                        else:
+                            sdf_path.write_text(mol_block)
+                            sdf_file_info = f"\n  Structure file: data/{sdf_filename}"
+                            logger.info(f"Wrote 3D structure to {sdf_path}")
                 except Exception as write_err:
                     logger.warning(f"Failed to write SDF file: {write_err}")
 
@@ -357,6 +426,7 @@ def create_cheminformatics_tools(
                 {"cas_numbers": parsed},
                 stats,
                 ir=ir,
+                agent=agent_name,
             )
 
             n_resolved = stats.get("n_resolved", 0)
@@ -364,9 +434,7 @@ def create_cheminformatics_tools(
             mapping = stats.get("cas_to_smiles", {})
             errors = stats.get("errors", {})
 
-            lines = [
-                f"CAS-to-SMILES conversion: {n_resolved}/{n_requested} resolved"
-            ]
+            lines = [f"CAS-to-SMILES conversion: {n_resolved}/{n_requested} resolved"]
             for cas, smi in mapping.items():
                 lines.append(f"  {cas} -> {smi}")
             for cas, err in errors.items():
@@ -397,6 +465,7 @@ def create_cheminformatics_tools(
                 {"smiles": smiles, "threshold": threshold, "limit": limit},
                 stats,
                 ir=ir,
+                agent=agent_name,
             )
 
             n_results = stats.get("n_results", 0)
@@ -412,8 +481,10 @@ def create_cheminformatics_tools(
                 cid = comp.get("cid", "N/A")
                 lipinski = comp.get("lipinski", {})
                 lip_status = (
-                    "pass" if lipinski.get("compliant") else "fail"
-                ) if lipinski else "N/A"
+                    ("pass" if lipinski.get("compliant") else "fail")
+                    if lipinski
+                    else "N/A"
+                )
                 lines.append(
                     f"  {i}. CID={cid}: MW={mw}, XLogP={xlogp}, Lipinski={lip_status}"
                 )
@@ -466,6 +537,7 @@ def create_cheminformatics_tools(
                 },
                 stats,
                 ir=ir,
+                agent=agent_name,
             )
 
             n_residues = stats.get("n_residues", 0)
@@ -482,9 +554,9 @@ def create_cheminformatics_tools(
             ]
 
             if res_counts:
-                top_res = sorted(
-                    res_counts.items(), key=lambda x: x[1], reverse=True
-                )[:5]
+                top_res = sorted(res_counts.items(), key=lambda x: x[1], reverse=True)[
+                    :5
+                ]
                 lines.append(
                     f"  Top residue types: "
                     + ", ".join(f"{r}({c})" for r, c in top_res)
@@ -522,6 +594,7 @@ def create_cheminformatics_tools(
                 {"smiles_a": smiles_a, "smiles_b": smiles_b},
                 stats,
                 ir=ir,
+                agent=agent_name,
             )
 
             tanimoto = stats.get("tanimoto_similarity", 0)

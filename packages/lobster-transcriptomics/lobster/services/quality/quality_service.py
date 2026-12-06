@@ -7,6 +7,8 @@ RNA-seq data, generating quality metrics and plots.
 This service emits Intermediate Representation (IR) for automatic notebook export.
 """
 
+import inspect
+from types import SimpleNamespace
 from typing import Any, Dict, List, Tuple
 
 import anndata
@@ -16,7 +18,14 @@ import plotly.express as px
 import plotly.graph_objects as go
 
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
-from lobster.utils.gene_annotation import ANNOTATE_QC_GENES_HELPER
+from lobster.core.utils.dtype_guards import boolean_flag_mask
+from lobster.core.utils.gene_annotation import (
+    ANNOTATE_QC_GENES_HELPER,
+    _detect_mt,
+    _detect_ribo,
+    count_matrix,
+    qc_gene_names,
+)
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -26,6 +35,206 @@ class QualityError(Exception):
     """Base exception for quality assessment operations."""
 
     pass
+
+
+def _add_drawing_qc_metrics(adata, total_counts, n_genes, hb_counts):
+    """Persist descriptive drawing metrics during QC, never during plotting."""
+    adata.obs["n_counts"] = total_counts
+    adata.obs["n_genes"] = n_genes
+    adata.obs["gene_detection_rate"] = n_genes / max(adata.n_vars, 1) * 100
+    adata.obs["log10_counts"] = np.log10(total_counts + 1)
+    adata.obs["log10_genes"] = np.log10(n_genes + 1)
+    adata.obs["percent_mito"] = adata.obs["mt_pct"].to_numpy()
+    adata.obs["percent_ribo"] = adata.obs["ribo_pct"].to_numpy()
+    adata.obs["percent_hb"] = np.divide(
+        hb_counts * 100,
+        total_counts,
+        out=np.zeros(adata.n_obs, dtype=float),
+        where=total_counts != 0,
+    )
+
+
+# Per-cell QC metrics that are sums of counts: on normalized values they are not counts,
+# so they come from raw counts or are not computed (NaN).
+QC_COUNT_METRICS = ("total_counts", "mt_pct", "ribo_pct", "housekeeping_score")
+
+
+def _qc_count_metrics(adata, mt_mask_of, ribo_mask_of):
+    """Count-based QC metrics from raw counts, never from normalized values.
+
+    The counts come from `count_matrix` (X without `uns["log1p"]`, `layers["counts"]`,
+    `adata.raw` with its own genes); else the totals an earlier step left in obs
+    (`total_counts`, `pct_counts_mt`, `pct_counts_ribo`). A metric without a source is
+    NaN. `mt_mask_of` / `ribo_mask_of` map gene names and their var to a boolean mask.
+    Returns (metrics, source); source is None when there are no counts at all.
+    """
+    source, matrix, var = count_matrix(adata)
+    if source is None:
+        unknown = np.full(adata.n_obs, np.nan)
+        obs = adata.obs
+
+        def carried(column):
+            if column in obs.columns:
+                return obs[column].to_numpy(dtype=float)
+            return unknown
+
+        metrics = {
+            "total_counts": carried("total_counts"),
+            "mt_pct": carried("pct_counts_mt"),
+            "ribo_pct": carried("pct_counts_ribo"),
+            "housekeeping_score": unknown,
+            "hb_counts": unknown,
+        }
+        return metrics, "obs" if "total_counts" in obs.columns else None
+    names = var.index
+
+    def row_sum(mask):
+        if not mask.any():
+            return np.zeros(adata.n_obs)
+        return np.asarray(matrix[:, mask].sum(axis=1)).ravel()
+
+    total_counts = np.asarray(matrix.sum(axis=1)).ravel()
+    mt_mask = np.asarray(mt_mask_of(names, var), dtype=bool)
+    ribo_mask = np.asarray(ribo_mask_of(names, var), dtype=bool)
+    symbols = np.array(qc_gene_names(names, var), dtype=str)
+    hk_mask = np.isin(symbols, ["ACTB", "GAPDH", "MALAT1"])
+    hb_mask = np.array(
+        [s.startswith(("HBA", "HBB", "hba", "hbb")) for s in symbols], dtype=bool
+    )
+    metrics = {
+        "total_counts": total_counts,
+        # Add small epsilon to avoid division by zero
+        "mt_pct": (row_sum(mt_mask) / (total_counts + 1e-8)) * 100,
+        "ribo_pct": (row_sum(ribo_mask) / (total_counts + 1e-8)) * 100,
+        "housekeeping_score": row_sum(hk_mask),
+        "hb_counts": np.asarray(matrix[:, hb_mask].sum(axis=1)).ravel(),
+    }
+    return metrics, source
+
+
+# The thresholds a QC assessment applied, written as two arrays of the same length in
+# `uns`: `qc_thresholds` (float64 values) and `qc_threshold_names` (strings, object
+# dtype), read by name never by position. A threshold that was not set is in neither
+# array; if none is set neither key is written. Arrays, because the save path keeps
+# arrays but turns numbers inside a dict into strings and None into "". The IR template
+# writes the same arrays from the same parameters, so a replayed notebook and the saved
+# file agree.
+QC_THRESHOLD_KEYS = (
+    "min_genes",
+    "max_genes",
+    "max_mt_pct",
+    "max_ribo_pct",
+    "min_housekeeping_score",
+)
+
+# Per criterion: label, the obs column it reads, comparison, the threshold key it uses
+# and the filter_and_normalize parameter that corresponds to it (None = no such filter).
+_QC_CRITERIA = (
+    ("genes per cell below minimum", "n_genes", "<", "min_genes", "min_genes_per_cell"),
+    ("genes per cell above maximum", "n_genes", ">", "max_genes", "max_genes_per_cell"),
+    ("mitochondrial %", "mt_pct", ">", "max_mt_pct", "max_mito_percent"),
+    ("ribosomal %", "ribo_pct", ">", "max_ribo_pct", "max_ribo_percent"),
+    ("housekeeping score", "housekeeping_score", "<", "min_housekeeping_score", None),
+)
+
+
+def qc_flags_kept(adata, applied_filters: Dict[str, Any]) -> Dict[str, Any] | None:
+    """Cells that an earlier QC assessment flagged (`obs["qc_pass"]` False) and that are
+    still in `adata`, with the reasons counted from the recorded thresholds.
+
+    Returns None when the modality has no `qc_pass`. `reasons` is None when the
+    thresholds were not recorded (older modalities) or the obs columns are missing.
+    Reasons are independent counts: one cell can fail several, so they do not sum.
+    `applied_filters` holds the filter's own values by parameter name (None = off).
+    """
+    if "qc_pass" not in adata.obs.columns:
+        return None
+    flagged = ~boolean_flag_mask(adata.obs["qc_pass"]).to_numpy()
+    result = {
+        "n_flagged": int(flagged.sum()),
+        "n_kept": int(adata.n_obs),
+        "reasons": None,
+    }
+    thresholds = _read_qc_thresholds(adata.uns)
+    if thresholds is None:
+        result["thresholds"] = "absent"
+        return result
+    if thresholds == "unreadable":
+        result["thresholds"] = "unreadable"
+        return result
+    reasons = []
+    for label, column, op, key, filter_param in _QC_CRITERIA:
+        limit = thresholds.get(key)
+        if limit is None or column not in adata.obs.columns:
+            continue
+        if key == "min_housekeeping_score" and not limit > 0:
+            continue  # a floor of zero is the disabled state
+        values = adata.obs[column].to_numpy()
+        hit = values < limit if op == "<" else values > limit
+        count = int((hit & flagged).sum())
+        if count:
+            reasons.append(
+                {
+                    "criterion": label,
+                    "operator": op,
+                    "threshold": float(limit),
+                    "count": count,
+                    "filter_value": (
+                        applied_filters.get(filter_param) if filter_param else None
+                    ),
+                    "filter_applies": filter_param is not None
+                    and applied_filters.get(filter_param) is not None,
+                }
+            )
+    result["reasons"] = reasons
+    return result
+
+
+def set_qc_thresholds(
+    uns, min_genes, max_genes, max_mt_pct, max_ribo_pct, min_housekeeping_score
+) -> None:
+    """Write `uns["qc_thresholds"]` and `uns["qc_threshold_names"]` (set thresholds only).
+
+    Stale keys from an earlier assessment are removed first; with no threshold set
+    neither key is written.
+    """
+    given = {
+        "min_genes": min_genes,
+        "max_genes": max_genes,
+        "max_mt_pct": max_mt_pct,
+        "max_ribo_pct": max_ribo_pct,
+        "min_housekeeping_score": min_housekeeping_score,
+    }
+    uns.pop("qc_thresholds", None)
+    uns.pop("qc_threshold_names", None)
+    names = [k for k in QC_THRESHOLD_KEYS if given[k] is not None]
+    if names:
+        uns["qc_thresholds"] = np.array([given[k] for k in names], dtype=np.float64)
+        uns["qc_threshold_names"] = np.array(names, dtype=object)
+
+
+def _read_qc_thresholds(uns):
+    """Recorded thresholds by name; None when neither key exists; "unreadable" when the
+    pair is incomplete, of unequal length, has repeated or non-string names or
+    non-numeric values."""
+    has_values, has_names = "qc_thresholds" in uns, "qc_threshold_names" in uns
+    if not has_values and not has_names:
+        return None
+    if has_values != has_names:
+        return "unreadable"
+    try:
+        values = np.asarray(uns["qc_thresholds"], dtype=np.float64).ravel()
+        names = list(np.asarray(uns["qc_threshold_names"], dtype=object).ravel())
+    except (TypeError, ValueError):
+        return "unreadable"
+    if (
+        len(values) != len(names)
+        or len(set(names)) != len(names)
+        or not all(isinstance(n, str) for n in names)
+        or np.isnan(values).any()
+    ):
+        return "unreadable"
+    return {n: float(v) for n, v in zip(names, values)}
 
 
 class QualityService:
@@ -97,28 +306,105 @@ class QualityService:
             adata_qc.obs["mt_pct"] = qc_metrics["mt_pct"]
             adata_qc.obs["ribo_pct"] = qc_metrics["ribo_pct"]
             adata_qc.obs["housekeeping_score"] = qc_metrics["housekeeping_score"]
+            _add_drawing_qc_metrics(
+                adata_qc,
+                qc_metrics["total_counts"].to_numpy(),
+                qc_metrics["n_genes"].to_numpy(),
+                qc_metrics["hb_counts"].to_numpy(),
+            )
 
-            # Filter cells based on QC metrics (with upper bound for doublets)
+            # Filter cells based on QC metrics (with upper bound for doublets).
+            # A count-based metric that is NaN (no raw counts) is not applied.
+            mt_pct = qc_metrics["mt_pct"]
+            ribo_pct = qc_metrics["ribo_pct"]
+            housekeeping = qc_metrics["housekeeping_score"]
             passing_cells = (
                 (qc_metrics["n_genes"] >= min_genes)
                 & (qc_metrics["n_genes"] <= max_genes)
-                & (qc_metrics["mt_pct"] <= max_mt_pct)
-                & (qc_metrics["ribo_pct"] <= max_ribo_pct)
-                & (qc_metrics["housekeeping_score"] >= min_housekeeping_score)
+                & (mt_pct.isna() | (mt_pct <= max_mt_pct))
+                & (ribo_pct.isna() | (ribo_pct <= max_ribo_pct))
+                & (housekeeping.isna() | (housekeeping >= min_housekeeping_score))
             )
 
             # Add QC pass/fail flag to observations
             adata_qc.obs["qc_pass"] = passing_cells
+            # What qc_pass was judged against; the IR template writes the same two keys.
+            set_qc_thresholds(
+                adata_qc.uns,
+                min_genes,
+                max_genes,
+                max_mt_pct,
+                max_ribo_pct,
+                min_housekeeping_score,
+            )
 
             cells_before = len(qc_metrics)
             cells_after = passing_cells.sum()
 
+            count_source = qc_metrics.attrs["count_source"]
+            unavailable = [
+                metric
+                for metric in QC_COUNT_METRICS
+                if cells_before > 0 and qc_metrics[metric].isna().all()
+            ]
+            count_note = (
+                "Not computed: count-based metrics need raw counts; this modality is "
+                f"normalized and has none for {', '.join(unavailable)} (looked in "
+                "layers['counts'], adata.raw and obs)."
+                if unavailable
+                else None
+            )
+
             # Generate summary
             summary = self._generate_qc_summary(qc_metrics)
+            if count_note:
+                summary = f"{count_note} {summary}".strip()
+
+            # Distribution statistics describe every input observation, not only
+            # QC-pass rows. Quantile interpolation is part of the report contract.
+            def distribution(values, unit):
+                valid = len(values) > 0 and np.isfinite(values.to_numpy()).all()
+                return {
+                    "unit": unit,
+                    "median": float(values.median()) if valid else None,
+                    "p95": (
+                        float(values.quantile(0.95, interpolation="linear"))
+                        if valid
+                        else None
+                    ),
+                }
+
+            genes_above = qc_metrics["n_genes"] > max_genes
+            mito_above = qc_metrics["mt_pct"] > max_mt_pct
 
             # Compile assessment statistics
             assessment_stats = {
                 "analysis_type": "quality_assessment",
+                "qc_cohort": {
+                    "n_observations": cells_before,
+                    "stage": "pre_filter",
+                    "quantile_method": "linear",
+                },
+                "qc_distributions": {
+                    "n_genes": distribution(qc_metrics["n_genes"], "genes/observation"),
+                    "total_counts": distribution(
+                        qc_metrics["total_counts"], "counts/observation"
+                    ),
+                    "mt_pct": distribution(qc_metrics["mt_pct"], "percent"),
+                },
+                "threshold_exceedances": {
+                    "n_genes": {
+                        "threshold": max_genes,
+                        "operator": ">",
+                        "count": int(genes_above.sum()),
+                    },
+                    "mt_pct": {
+                        "threshold": max_mt_pct,
+                        "operator": ">",
+                        "count": int(mito_above.sum()),
+                    },
+                    "either_genes_or_mt": int((genes_above | mito_above).sum()),
+                },
                 "min_genes": min_genes,
                 "max_genes": max_genes,
                 "max_mt_pct": max_mt_pct,
@@ -127,10 +413,21 @@ class QualityService:
                 "cells_before_qc": cells_before,
                 "cells_after_qc": cells_after,
                 "cells_removed": cells_before - cells_after,
-                "cells_retained_pct": (cells_after / cells_before) * 100 if cells_before > 0 else 0.0,
-                "quality_status": (
-                    "Pass" if cells_before > 0 and cells_after / cells_before > 0.7 else "Warning"
+                "cells_retained_pct": (
+                    (cells_after / cells_before) * 100 if cells_before > 0 else 0.0
                 ),
+                "quality_status": (
+                    "Not assessed: count-based metrics need raw counts"
+                    if count_source is None and cells_before > 0
+                    else (
+                        "Pass"
+                        if cells_before > 0 and cells_after / cells_before > 0.7
+                        else "Warning"
+                    )
+                ),
+                "count_source": count_source,
+                "count_metrics_unavailable": unavailable,
+                "count_metrics_note": count_note,
                 "mean_total_counts": float(qc_metrics["total_counts"].mean()),
                 "mean_genes_per_cell": float(qc_metrics["n_genes"].mean()),
                 "mean_mt_pct": float(qc_metrics["mt_pct"].mean()),
@@ -271,168 +568,15 @@ class QualityService:
             raise QualityError(f"Adaptive threshold calculation failed: {str(e)}")
 
     def _detect_mitochondrial_genes(self, adata: anndata.AnnData) -> np.ndarray:
-        """
-        Detect mitochondrial genes using multiple nomenclature patterns.
-
-        Tries patterns in order of specificity:
-        1. Human HGNC: MT-* (dash)
-        2. Mouse MGI: mt-* (lowercase)
-        3. Alternative: MT.* (dot delimiter)
-        4. Ensembl: ENSG00000198*, ENSG00000210* (known MT gene ID ranges)
-        5. Generic: contains "mito" or "mitochondr"
-
-        Scientific Note:
-        ----------------
-        Mitochondrial percentage is a critical QC metric for single-cell RNA-seq.
-        Dying cells leak cytoplasmic RNA, increasing relative MT content.
-        Standard thresholds: 15-20% MT for healthy cells, >50% indicates dying cells.
-
-        Args:
-            adata: AnnData object
-
-        Returns:
-            Boolean array indicating mitochondrial genes
-        """
-        var_names = adata.var_names.str
-
-        # Pattern 1: HGNC (MT-)
-        mt_mask = var_names.startswith("MT-")
-        n_found = mt_mask.sum()
-        if n_found > 0:
-            logger.debug(
-                f"Detected {n_found} mitochondrial genes using HGNC pattern (MT-)"
-            )
-            return mt_mask
-
-        # Pattern 2: Mouse (mt- lowercase)
-        mt_mask = var_names.lower().str.startswith("mt-")
-        n_found = mt_mask.sum()
-        if n_found > 0:
-            logger.debug(
-                f"Detected {n_found} mitochondrial genes using mouse pattern (mt-)"
-            )
-            return mt_mask
-
-        # Pattern 3: Alternative delimiter (MT.)
-        mt_mask = var_names.startswith("MT.")
-        n_found = mt_mask.sum()
-        if n_found > 0:
-            logger.debug(
-                f"Detected {n_found} mitochondrial genes using alternative pattern (MT.)"
-            )
-            return mt_mask
-
-        # Pattern 4: Ensembl IDs (known MT genome ranges)
-        # Human: ENSG00000198* (ENSG00000198888-ENSG00000198938)
-        # Also check ENSG00000210* range
-        ensembl_mt_prefixes = ["ENSG00000198", "ENSG00000210"]
-        mt_mask = var_names.startswith(tuple(ensembl_mt_prefixes))
-        n_found = mt_mask.sum()
-        if n_found > 0:
-            logger.debug(
-                f"Detected {n_found} mitochondrial genes using Ensembl ID pattern"
-            )
-            return mt_mask
-
-        # Pattern 5: Generic fallback (contains "mito")
-        mt_mask = var_names.lower().str.contains(
-            "mito|mitochondr", regex=True, na=False
-        )
-        n_found = mt_mask.sum()
-        if n_found > 0:
-            logger.warning(
-                f"Detected {n_found} mitochondrial genes using generic fallback pattern "
-                "(may include false positives)"
-            )
-            return mt_mask
-
-        # No MT genes found
-        logger.warning(
-            "No mitochondrial genes detected using any pattern. "
-            "Mitochondrial QC metrics will be 0.0% (may be inaccurate)."
-        )
-        return np.zeros(len(adata.var_names), dtype=bool)
+        """Mitochondrial genes by the shared 5-pattern cascade (lobster.core.utils.gene_annotation),
+        on the symbols when the index holds Ensembl ids."""
+        names = qc_gene_names(adata.var_names, getattr(adata, "var", None))
+        return _detect_mt(names)
 
     def _detect_ribosomal_genes(self, adata: anndata.AnnData) -> np.ndarray:
-        """
-        Detect ribosomal genes using multiple nomenclature patterns.
-
-        Tries patterns in order of specificity:
-        1. Human HGNC: RPS*, RPL* (uppercase)
-        2. Mouse MGI: Rps*, Rpl* (capitalized)
-        3. Generic: rps*, rpl* (lowercase)
-        4. Alternative: RP[SL]* (compact notation)
-        5. Fallback: contains "ribosom"
-
-        Scientific Note:
-        ----------------
-        High ribosomal content (>50%) may indicate:
-        - Metabolic stress
-        - Low-quality libraries
-        - Actively proliferating cells (context-dependent)
-
-        Args:
-            adata: AnnData object
-
-        Returns:
-            Boolean array indicating ribosomal genes
-        """
-        var_names = adata.var_names.str
-
-        # Pattern 1: HGNC (RPS*, RPL*)
-        ribo_mask = var_names.startswith("RPS") | var_names.startswith("RPL")
-        n_found = ribo_mask.sum()
-        if n_found > 0:
-            logger.debug(
-                f"Detected {n_found} ribosomal genes using HGNC pattern (RPS/RPL)"
-            )
-            return ribo_mask
-
-        # Pattern 2: Mouse (Rps*, Rpl* - capitalized)
-        ribo_mask = var_names.startswith("Rps") | var_names.startswith("Rpl")
-        n_found = ribo_mask.sum()
-        if n_found > 0:
-            logger.debug(
-                f"Detected {n_found} ribosomal genes using mouse pattern (Rps/Rpl)"
-            )
-            return ribo_mask
-
-        # Pattern 3: Generic lowercase (rps*, rpl*)
-        ribo_mask = var_names.lower().str.startswith(
-            "rps"
-        ) | var_names.lower().str.startswith("rpl")
-        n_found = ribo_mask.sum()
-        if n_found > 0:
-            logger.debug(
-                f"Detected {n_found} ribosomal genes using lowercase pattern (rps/rpl)"
-            )
-            return ribo_mask
-
-        # Pattern 4: Compact notation (RP[SL]*)
-        ribo_mask = var_names.match(r"^RP[SL]\d+", na=False)
-        n_found = ribo_mask.sum()
-        if n_found > 0:
-            logger.debug(
-                f"Detected {n_found} ribosomal genes using compact pattern (RP[SL])"
-            )
-            return ribo_mask
-
-        # Pattern 5: Generic fallback (contains "ribosom")
-        ribo_mask = var_names.lower().str.contains("ribosom", regex=False, na=False)
-        n_found = ribo_mask.sum()
-        if n_found > 0:
-            logger.warning(
-                f"Detected {n_found} ribosomal genes using generic fallback pattern "
-                "(may include false positives)"
-            )
-            return ribo_mask
-
-        # No ribosomal genes found
-        logger.warning(
-            "No ribosomal genes detected using any pattern. "
-            "Ribosomal QC metrics will be 0.0% (may be inaccurate)."
-        )
-        return np.zeros(len(adata.var_names), dtype=bool)
+        """Ribosomal genes by the shared 5-pattern cascade, as for mitochondrial genes."""
+        names = qc_gene_names(adata.var_names, getattr(adata, "var", None))
+        return _detect_ribo(names)
 
     def _calculate_qc_metrics_from_adata(self, adata: anndata.AnnData) -> pd.DataFrame:
         """
@@ -442,85 +586,69 @@ class QualityService:
             adata: AnnData object
 
         Returns:
-            DataFrame: DataFrame with QC metrics
+            DataFrame: DataFrame with QC metrics. The count-based ones come from raw
+            counts (see `_qc_count_metrics`) and are NaN without them;
+            `attrs["count_source"]` says where the counts came from.
         """
         logger.debug("Calculating quality metrics from AnnData")
 
-        # Identify mitochondrial genes using multi-pattern cascade
-        mt_genes = self._detect_mitochondrial_genes(adata)
-
-        # Identify ribosomal genes using multi-pattern cascade
-        ribo_genes = self._detect_ribosomal_genes(adata)
-
-        # Identify housekeeping genes for score
-        housekeeping_genes = ["ACTB", "GAPDH", "MALAT1"]
-
-        # Calculate basic metrics
-        if hasattr(adata.X, "toarray"):
-            # Sparse matrix
-            total_counts = np.array(adata.X.sum(axis=1)).flatten()
-            n_genes = np.array((adata.X > 0).sum(axis=1)).flatten()
-        else:
-            # Dense matrix
-            total_counts = adata.X.sum(axis=1)
-            n_genes = (adata.X > 0).sum(axis=1)
-
-        # Calculate mitochondrial percentage
-        if mt_genes.sum() > 0:
-            if hasattr(adata.X, "toarray"):
-                mt_counts = np.array(adata[:, mt_genes].X.sum(axis=1)).flatten()
-            else:
-                mt_counts = adata[:, mt_genes].X.sum(axis=1)
-            mt_pct = (
-                mt_counts / (total_counts + 1e-8)
-            ) * 100  # Add small epsilon to avoid division by zero
-        else:
-            logger.warning(
-                "No mitochondrial genes found. Setting mitochondrial percentage to 0."
+        # Identify mitochondrial / ribosomal genes using the multi-pattern cascades,
+        # on the genes of whichever matrix holds the counts
+        def mt_mask_of(names, var):
+            mask = self._detect_mitochondrial_genes(
+                SimpleNamespace(var_names=names, var=var)
             )
-            mt_pct = np.zeros(adata.n_obs)
+            if not mask.any():
+                logger.warning(
+                    "No mitochondrial genes found. Setting mitochondrial percentage to 0."
+                )
+            return mask
 
-        # Calculate ribosomal percentage
-        if ribo_genes.sum() > 0:
-            if hasattr(adata.X, "toarray"):
-                ribo_counts = np.array(adata[:, ribo_genes].X.sum(axis=1)).flatten()
-            else:
-                ribo_counts = adata[:, ribo_genes].X.sum(axis=1)
-            ribo_pct = (ribo_counts / (total_counts + 1e-8)) * 100
-        else:
-            logger.warning(
-                "No ribosomal genes found. Setting ribosomal percentage to 0."
+        def ribo_mask_of(names, var):
+            mask = self._detect_ribosomal_genes(
+                SimpleNamespace(var_names=names, var=var)
             )
-            ribo_pct = np.zeros(adata.n_obs)
+            if not mask.any():
+                logger.warning(
+                    "No ribosomal genes found. Setting ribosomal percentage to 0."
+                )
+            return mask
 
-        # Calculate housekeeping gene score
-        available_hk_genes = [
-            gene for gene in housekeeping_genes if gene in adata.var_names
-        ]
-        if available_hk_genes:
-            if hasattr(adata.X, "toarray"):
-                housekeeping_score = np.array(
-                    adata[:, available_hk_genes].X.sum(axis=1)
-                ).flatten()
-            else:
-                housekeeping_score = adata[:, available_hk_genes].X.sum(axis=1)
-        else:
+        counts, source = _qc_count_metrics(adata, mt_mask_of, ribo_mask_of)
+        if source is None or source == "obs":
+            logger.warning(
+                "Count-based QC metrics need raw counts; this modality is normalized "
+                f"(count source: {source})."
+            )
+        elif not set(("ACTB", "GAPDH", "MALAT1")) & set(
+            qc_gene_names(
+                *(
+                    (adata.raw.var_names, adata.raw.var)
+                    if source == "raw"
+                    else (adata.var_names, adata.var)
+                )
+            )
+        ):
             logger.warning(
                 "No housekeeping genes found. Setting housekeeping score to 0."
             )
-            housekeeping_score = np.zeros(adata.n_obs)
+
+        # Genes per cell: normalization keeps zeros, so X answers this either way
+        n_genes = np.asarray((adata.X > 0).sum(axis=1)).ravel()
 
         # Combine metrics into a DataFrame
         qc_df = pd.DataFrame(
             {
-                "total_counts": total_counts,
+                "total_counts": counts["total_counts"],
                 "n_genes": n_genes,
-                "mt_pct": mt_pct,
-                "ribo_pct": ribo_pct,
-                "housekeeping_score": housekeeping_score,
+                "mt_pct": counts["mt_pct"],
+                "ribo_pct": counts["ribo_pct"],
+                "housekeeping_score": counts["housekeeping_score"],
+                "hb_counts": counts["hb_counts"],
             },
             index=adata.obs_names,
         )
+        qc_df.attrs["count_source"] = source
 
         logger.debug(f"Generated QC metrics for {len(qc_df)} cells")
         return qc_df
@@ -901,8 +1029,10 @@ class QualityService:
 
         issues = []
 
-        # Check mitochondrial percentage
-        if mt_mean < 5:
+        # Check mitochondrial percentage (NaN: no raw counts, nothing to judge)
+        if np.isnan(mt_mean):
+            mt_status = None
+        elif mt_mean < 5:
             mt_status = "low mitochondrial gene expression (healthy)"
         elif mt_mean < 10:
             mt_status = (
@@ -928,7 +1058,7 @@ class QualityService:
             issues.append("low gene count per cell")
 
         # Generate summary text
-        quality_assessment = f"The cells show {mt_status}."
+        quality_assessment = f"The cells show {mt_status}." if mt_status else ""
 
         if issues:
             quality_assessment += f" Quality concerns detected: {', '.join(issues)}."
@@ -945,12 +1075,14 @@ class QualityService:
                 )
 
             quality_assessment += " Consider adjusting filtering thresholds if many cells are being removed."
+        elif mt_status is None:
+            quality_assessment += " Only genes per cell could be assessed."
         else:
             quality_assessment += (
                 " Overall cell quality appears good based on standard metrics."
             )
 
-        return quality_assessment
+        return quality_assessment.strip()
 
     def _format_quality_report(
         self,
@@ -1094,35 +1226,74 @@ class QualityService:
         }
 
         # Jinja2 template with parameter placeholders
-        code_template = """# Annotate mitochondrial and ribosomal genes (5-pattern cascade)
-annotate_qc_genes(adata)
-
-# Calculate QC metrics
-sc.pp.calculate_qc_metrics(
+        # Keep the template aligned with _calculate_qc_metrics_from_adata().
+        # It must use the same output columns and include the housekeeping floor
+        # in qc_pass, so replayed notebooks preserve service behavior.
+        code_template = """# Detect mitochondrial and ribosomal genes (5-pattern cascade) exactly as
+# the service does: from the gene names, without persisting var['mt'] /
+# var['ribo'] and without reading or changing those columns if the data
+# already has them (an adapter adds them on load). The filtering stage
+# annotates them itself, so nothing downstream loses them.
+# QC metrics — computed exactly as QualityService._calculate_qc_metrics_from_adata.
+# Count-based metrics come from raw counts (X when it holds counts, else
+# layers['counts'], else adata.raw, else totals carried in obs), never from
+# normalized values; without raw counts they are NaN.
+_qc, _qc_count_source = _qc_count_metrics(
     adata,
-    qc_vars=['mt', 'ribo'],
-    percent_top=None,
-    log1p=False,
-    inplace=True
+    lambda names, var: _detect_mt(qc_gene_names(names, var)),
+    lambda names, var: _detect_ribo(qc_gene_names(names, var)),
+)
+_total_counts = _qc['total_counts']
+_n_genes = np.asarray((adata.X > 0).sum(axis=1)).ravel()
+
+adata.obs['mt_pct'] = _qc['mt_pct']
+adata.obs['ribo_pct'] = _qc['ribo_pct']
+adata.obs['housekeeping_score'] = _qc['housekeeping_score']
+if _qc_count_source in (None, 'obs'):
+    print("Count-based metrics need raw counts; this modality is normalized "
+          f"(count source: {_qc_count_source}). Missing ones are NaN, not applied.")
+
+# Drawing metrics are analysis outputs, not figure side effects.
+_add_drawing_qc_metrics(adata, _total_counts, _n_genes, _qc['hb_counts'])
+
+# QC pass/fail — all FIVE criteria, including the housekeeping floor; a count-based
+# metric that is NaN (no raw counts) is not applied
+adata.obs['qc_pass'] = (
+    (_n_genes >= {{ min_genes }}) &
+    (_n_genes <= {{ max_genes }}) &
+    (np.isnan(adata.obs['mt_pct'].values) | (adata.obs['mt_pct'].values <= {{ max_mt_pct }})) &
+    (np.isnan(adata.obs['ribo_pct'].values) | (adata.obs['ribo_pct'].values <= {{ max_ribo_pct }})) &
+    (np.isnan(adata.obs['housekeeping_score'].values) | (adata.obs['housekeeping_score'].values >= {{ min_housekeeping_score }}))
 )
 
-# Add QC pass/fail flags (with upper bound for doublet filtering)
-adata.obs['qc_pass'] = (
-    (adata.obs['n_genes_by_counts'] >= {{ min_genes }}) &
-    (adata.obs['n_genes_by_counts'] <= {{ max_genes }}) &
-    (adata.obs['pct_counts_mt'] <= {{ max_mt_pct }}) &
-    (adata.obs['pct_counts_ribo'] <= {{ max_ribo_pct }})
-)
+# The thresholds qc_pass was judged against, as the service records them: two arrays of
+# the same length, values (float64) and names (strings); unset thresholds are left out
+_qc_given = {
+__QC_THRESHOLD_ENTRIES__
+}
+adata.uns.pop('qc_thresholds', None)
+adata.uns.pop('qc_threshold_names', None)
+_qc_set = [(k, v) for k, v in _qc_given.items() if v is not None]
+if _qc_set:
+    adata.uns['qc_thresholds'] = np.array([v for _, v in _qc_set], dtype=np.float64)
+    adata.uns['qc_threshold_names'] = np.array([k for k, _ in _qc_set], dtype=object)
 
 # Display QC summary
 print(f"Cells before QC: {adata.n_obs}")
 print(f"Cells passing QC: {adata.obs['qc_pass'].sum()}")
 print(f"Cells removed: {(~adata.obs['qc_pass']).sum()}")
-print(f"Mean genes per cell: {adata.obs['n_genes_by_counts'].mean():.0f}")
-print(f"Mean mitochondrial %: {adata.obs['pct_counts_mt'].mean():.2f}")
+print(f"Mean genes per cell: {_n_genes.mean():.0f}")
+print(f"Mean mitochondrial %: {adata.obs['mt_pct'].mean():.2f}")
 """
 
         # Create AnalysisStep
+        # One order for both paths: the template's entries come from QC_THRESHOLD_KEYS,
+        # the same constant set_qc_thresholds iterates.
+        code_template = code_template.replace(
+            "__QC_THRESHOLD_ENTRIES__",
+            "\n".join(f"    '{k}': {{{{ {k} }}}}," for k in QC_THRESHOLD_KEYS),
+        )
+
         ir = AnalysisStep(
             operation="scanpy.pp.calculate_qc_metrics",
             tool_name="assess_quality",
@@ -1146,7 +1317,11 @@ print(f"Mean mitochondrial %: {adata.obs['pct_counts_mt'].mean():.2f}")
             },
             validates_on_export=True,
             requires_validation=False,
-            helper_code=[ANNOTATE_QC_GENES_HELPER],
+            helper_code=[
+                ANNOTATE_QC_GENES_HELPER,
+                inspect.getsource(_qc_count_metrics),
+                inspect.getsource(_add_drawing_qc_metrics),
+            ],
         )
 
         logger.debug(f"Created IR for quality assessment: {ir.operation}")

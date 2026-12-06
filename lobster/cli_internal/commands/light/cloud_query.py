@@ -8,6 +8,7 @@ from typing import Callable, Optional
 
 import httpx
 
+from lobster.config.cloud_setup import rejected_key_message
 from lobster.config.credentials import get_api_key, get_endpoint
 from lobster.config.endpoint_policy import (
     EndpointPolicyError,
@@ -90,10 +91,11 @@ def resolve_auth(token_override: Optional[str] = None) -> dict:
 
     token = token or get_api_key()
     if not token:
-        raise CloudQueryError("Not authenticated. Run 'lobster cloud login' first.")
+        raise CloudQueryError(
+            "Not authenticated. Get an API key at app.omics-os.com/account and run 'lobster cloud login --api-key <key>'."
+        )
 
-    if token.startswith("omk_"):
-        return {"X-API-Key": token}
+    # API keys too: app.omics-os.com forwards only Authorization to the API.
     return {"Authorization": f"Bearer {token}"}
 
 
@@ -156,7 +158,7 @@ def create_cloud_session(
         raise CloudQueryError(f"Cannot reach cloud: {e}") from e
 
     if resp.status_code == 401:
-        raise CloudQueryError("Authentication failed (401). Run 'lobster cloud login'.")
+        raise CloudQueryError(rejected_key_message(rest_base))
     if resp.status_code == 402:
         raise CloudQueryError(
             "Monthly budget exhausted. Check usage: lobster cloud status"
@@ -320,7 +322,7 @@ def stream_cloud_query(
 ) -> CloudStreamResult:
     """POST /api/v1/sessions/{id}/chat/stream via DataStream protocol.
 
-    Uses stream.omics-os.com to bypass CloudFront OriginReadTimeout.
+    Uses the long-wait endpoint (stream.omics-os.com) for this request.
     DataStream is newline-delimited prefix:payload (NOT standard SSE).
     """
     url = f"{stream_base}/api/v1/sessions/{session_id}/chat/stream"
@@ -337,9 +339,7 @@ def stream_cloud_query(
                 headers={**headers, "Content-Type": "application/json"},
             ) as resp:
                 if resp.status_code == 401:
-                    result.set_error(
-                        "Authentication failed (401). Run 'lobster cloud login'."
-                    )
+                    result.set_error(rejected_key_message(stream_base))
                     return result
                 if resp.status_code == 402:
                     result.set_error(

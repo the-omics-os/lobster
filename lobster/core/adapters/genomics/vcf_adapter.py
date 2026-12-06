@@ -7,6 +7,7 @@ with appropriate schema enforcement and quality control.
 """
 
 import logging
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
@@ -108,6 +109,11 @@ class VCFAdapter(BaseAdapter):
             try:
                 import cyvcf2
             except ImportError:
+                if sys.platform == "win32":
+                    raise ImportError(
+                        "Reading VCF files needs WSL 2 on Windows: the cyvcf2 "
+                        "package it uses does not install on Windows."
+                    )
                 from lobster.core.component_registry import get_install_command
 
                 cmd = get_install_command("cyvcf2")

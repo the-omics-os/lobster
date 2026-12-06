@@ -21,7 +21,9 @@ from lobster.agents.metabolomics.config import (
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.services.analysis.metabolomics_analysis_service import (
+    MetabolomicsAnalysisError,
     MetabolomicsAnalysisService,
+    check_fold_change_threshold,
 )
 from lobster.services.annotation.metabolomics_annotation_service import (
     MetabolomicsAnnotationService,
@@ -37,6 +39,20 @@ from lobster.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
+def _with_fold_changes(stats_ir: AnalysisStep, fc_ir: AnalysisStep) -> AnalysisStep:
+    """One step for both calls: the session stores the fold changes computed on
+    the statistics result, so the notebook computes them there too."""
+    fc_code = fc_ir.code_template.replace("    adata,\n", "    adata_stats,\n", 1)
+    stats_ir.code_template += "\n\n" + fc_code
+    stats_ir.description = (
+        "Run univariate statistics with FDR correction and fold changes"
+    )
+    stats_ir.parameters.update(fc_ir.parameters)
+    stats_ir.parameter_schema.update(fc_ir.parameter_schema)
+    stats_ir.output_entities = list(fc_ir.output_entities)
+    return stats_ir
+
+
 # =============================================================================
 # SHARED TOOL FACTORY
 # =============================================================================
@@ -49,6 +65,7 @@ def create_shared_tools(
     analysis_service: MetabolomicsAnalysisService,
     annotation_service: MetabolomicsAnnotationService,
     force_platform_type: Optional[str] = None,
+    agent_name: str = "metabolomics_expert",
 ) -> List[Callable]:
     """
     Create shared metabolomics tools with platform auto-detection.
@@ -133,6 +150,7 @@ def create_shared_tools(
                 },
                 description="Assessed metabolomics data quality",
                 ir=ir,
+                agent=agent_name,
             )
 
             response = f"Quality assessment complete for '{modality_name}'.\n\n"
@@ -158,7 +176,10 @@ def create_shared_tools(
             logger.error(f"Error in quality assessment: {e}")
             return f"Error assessing quality: {str(e)}"
 
-    assess_metabolomics_quality.metadata = {"categories": ["QUALITY"], "provenance": True}
+    assess_metabolomics_quality.metadata = {
+        "categories": ["QUALITY"],
+        "provenance": True,
+    }
     assess_metabolomics_quality.tags = ["QUALITY"]
 
     # =========================================================================
@@ -218,6 +239,7 @@ def create_shared_tools(
                 },
                 description="Filtered metabolomics features",
                 ir=ir,
+                agent=agent_name,
             )
 
             response = f"Feature filtering complete for '{modality_name}'.\n\n"
@@ -235,7 +257,10 @@ def create_shared_tools(
             logger.error(f"Error in feature filtering: {e}")
             return f"Error filtering features: {str(e)}"
 
-    filter_metabolomics_features.metadata = {"categories": ["FILTER"], "provenance": True}
+    filter_metabolomics_features.metadata = {
+        "categories": ["FILTER"],
+        "provenance": True,
+    }
     filter_metabolomics_features.tags = ["FILTER"]
 
     # =========================================================================
@@ -293,6 +318,7 @@ def create_shared_tools(
                 },
                 description=f"Imputed missing values using {method}",
                 ir=ir,
+                agent=agent_name,
             )
 
             response = f"Missing value imputation complete for '{modality_name}'.\n\n"
@@ -375,6 +401,7 @@ def create_shared_tools(
                 },
                 description=f"Normalized metabolomics data using {actual_method}",
                 ir=ir,
+                agent=agent_name,
             )
 
             response = f"Normalization complete for '{modality_name}'.\n\n"
@@ -447,6 +474,7 @@ def create_shared_tools(
                 },
                 description=f"Corrected batch effects using {method}",
                 ir=ir,
+                agent=agent_name,
             )
 
             response = f"Batch correction complete for '{modality_name}'.\n\n"
@@ -490,11 +518,15 @@ def create_shared_tools(
             group_column: Column in obs containing group labels (e.g., "condition")
             method: Statistical test: "auto", "ttest", "wilcoxon", "anova", or "kruskal"
             fdr_method: FDR correction method (default: Benjamini-Hochberg)
-            fold_change_threshold: Fold change threshold for reporting
+            fold_change_threshold: Fold change (> 1) for up/down: |log2FC| > log2(threshold)
 
         Returns:
             str: Statistical analysis results with significant features and fold changes
         """
+        try:
+            check_fold_change_threshold(fold_change_threshold)
+        except MetabolomicsAnalysisError as e:
+            return str(e)
         try:
             adata = data_manager.get_modality(modality_name)
         except ValueError:
@@ -508,7 +540,9 @@ def create_shared_tools(
 
             # Step 2: Calculate fold changes on the same data
             adata_fc, fc_stats, fc_ir = analysis_service.calculate_fold_changes(
-                adata_stats, group_column=group_column
+                adata_stats,
+                group_column=group_column,
+                fold_change_threshold=fold_change_threshold,
             )
 
             result_name = f"{modality_name}_statistics"
@@ -532,7 +566,8 @@ def create_shared_tools(
                     "fold_change_threshold": fold_change_threshold,
                 },
                 description="Ran univariate statistics with fold change analysis",
-                ir=stats_ir,
+                ir=_with_fold_changes(stats_ir, fc_ir),
+                agent=agent_name,
             )
 
             response = f"Statistical analysis complete for '{modality_name}'.\n\n"
@@ -544,10 +579,11 @@ def create_shared_tools(
             response += f"- Groups: {stats['groups']}\n"
 
             response += f"\n**Fold Change Summary ({fc_stats['comparison']} vs {fc_stats['reference']}):**\n"
-            response += f"- Upregulated (log2FC > 1): {fc_stats['n_upregulated']}\n"
+            cut = np.log2(fold_change_threshold)
             response += (
-                f"- Downregulated (log2FC < -1): {fc_stats['n_downregulated']}\n"
+                f"- Upregulated (log2FC > {cut:.3g}): {fc_stats['n_upregulated']}\n"
             )
+            response += f"- Downregulated (log2FC < -{cut:.3g}): {fc_stats['n_downregulated']}\n"
 
             response += f"\n**New modality created**: '{result_name}'"
             return response
@@ -556,7 +592,10 @@ def create_shared_tools(
             logger.error(f"Error in statistical analysis: {e}")
             return f"Error running statistics: {str(e)}"
 
-    run_metabolomics_statistics.metadata = {"categories": ["ANALYZE"], "provenance": True}
+    run_metabolomics_statistics.metadata = {
+        "categories": ["ANALYZE"],
+        "provenance": True,
+    }
     run_metabolomics_statistics.tags = ["ANALYZE"]
 
     # =========================================================================
@@ -639,6 +678,7 @@ def create_shared_tools(
                 },
                 description=f"Ran {method.upper()} multivariate analysis",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Build method-specific response
@@ -756,6 +796,7 @@ def create_shared_tools(
                 },
                 description="Annotated metabolites by m/z matching",
                 ir=ir,
+                agent=agent_name,
             )
 
             response = f"Metabolite annotation complete for '{modality_name}'.\n\n"
@@ -820,6 +861,7 @@ def create_shared_tools(
                 parameters={"modality_name": modality_name},
                 description="Classified features by lipid class",
                 ir=ir,
+                agent=agent_name,
             )
 
             response = f"Lipid class analysis complete for '{modality_name}'.\n\n"
@@ -879,7 +921,7 @@ def create_shared_tools(
                 from lobster.core.component_registry import component_registry
 
                 pathway_service = component_registry.get_service("pathway_enrichment")
-            except Exception:
+            except Exception:  # nosec B110 # Optional pathway service discovery retains the supported fallback.
                 pass
 
             if pathway_service is None:
@@ -890,11 +932,7 @@ def create_shared_tools(
 
                     pathway_service = PathwayEnrichmentBridgeService()
                 except ImportError:
-                    return (
-                        "Pathway enrichment service not available. "
-                        "Install lobster-ai with pathway support or ensure "
-                        "PathwayEnrichmentBridgeService is accessible."
-                    )
+                    return "Metabolomics pathway enrichment is not available in this release."
 
             # Extract significant metabolite names
             metabolite_names = []
@@ -1005,6 +1043,7 @@ results = service.overrepresentation_analysis(
                 },
                 description="Ran pathway enrichment analysis",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -1026,7 +1065,7 @@ results = service.overrepresentation_analysis(
 
                 sig_pathways.sort(key=lambda x: x[1])
                 n_sig = len(sig_pathways)
-                response += f"\n**Significant Pathways: {n_sig}**\n"
+                response += f"\n**Significant Pathways (raw p < 0.05, not corrected): {n_sig}**\n"
                 for name, pval in sig_pathways[:5]:
                     response += f"- {name}: p={pval:.4f}\n"
                 if n_sig > 5:

@@ -20,7 +20,11 @@ AGENT_CONFIG = AgentRegistryConfig(
     factory_function="lobster.agents.proteomics.proteomics_expert.proteomics_expert",
     handoff_tool_name="handoff_to_proteomics_expert",
     handoff_tool_description="Assign proteomics tasks: import proteomics data (CSV, MaxQuant, DIA-NN, Spectronaut, Olink NPX, SomaScan ADAT, Luminex MFI), QC assessment, normalization, batch correction, filtering, imputation, differential expression, pathway enrichment, network analysis. Use for ANY task involving protein expression data.",
-    child_agents=["proteomics_de_analysis_expert", "biomarker_discovery_expert", "peptide_expert"],
+    child_agents=[
+        "proteomics_de_analysis_expert",
+        "biomarker_discovery_expert",
+        "peptide_expert",
+    ],
     supervisor_accessible=True,
     tier_requirement="free",  # All agents free — commercial value in Omics-OS Cloud
 )
@@ -36,6 +40,11 @@ from langgraph.prebuilt import create_react_agent
 from lobster.agents.proteomics.prompts import create_proteomics_expert_prompt
 from lobster.agents.proteomics.shared_tools import create_shared_tools
 from lobster.agents.proteomics.state import ProteomicsExpertState
+from lobster.config.inference_context import (
+    BoundModelFactory,
+    InferenceContext,
+    validate_inference_binding,
+)
 from lobster.config.llm_factory import create_llm
 from lobster.config.settings import get_settings
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
@@ -43,6 +52,7 @@ from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.services.analysis.proteomics_analysis_service import (
     ProteomicsAnalysisService,
 )
+from lobster.services.quality.intensity_space import space_line
 from lobster.services.quality.proteomics_preprocessing_service import (
     ProteomicsPreprocessingService,
 )
@@ -73,6 +83,8 @@ def proteomics_expert(
     workspace_path: Optional[Path] = None,
     provider_override: Optional[str] = None,
     model_override: Optional[str] = None,
+    inference_context: Optional[InferenceContext] = None,
+    model_factory: Optional[BoundModelFactory] = None,
 ):
     """
     Factory function for unified proteomics expert parent agent.
@@ -95,14 +107,22 @@ def proteomics_expert(
     Returns:
         Configured ReAct agent with proteomics analysis capabilities
     """
-    settings = get_settings()
-    model_params = settings.get_agent_llm_params("proteomics_expert")
+    strict_binding = validate_inference_binding(inference_context, model_factory)
+    model_params = {}
+    if not strict_binding:
+        settings = get_settings()
+        model_params = settings.get_agent_llm_params("proteomics_expert")
     llm = create_llm(
         "proteomics_expert",
         model_params,
         provider_override=provider_override,
         model_override=model_override,
         workspace_path=workspace_path,
+        **(
+            {"inference_context": inference_context, "model_factory": model_factory}
+            if strict_binding
+            else {}
+        ),
     )
 
     # Normalize callbacks to a flat list (fix double-nesting bug)
@@ -129,6 +149,7 @@ def proteomics_expert(
         preprocessing_service,
         analysis_service,
         force_platform_type=force_platform_type,
+        agent_name=agent_name,
     )
 
     # =========================================================================
@@ -226,7 +247,9 @@ def proteomics_expert(
                 adata_validated.var.loc[protein_i, "cross_reactive"] = True
                 adata_validated.var.loc[protein_j, "cross_reactive"] = True
 
-            validated_name = f"{modality_name}_antibody_validated"
+            validated_name = data_manager.unloaded_name(
+                f"{modality_name}_antibody_validated"
+            )
             data_manager.store_modality(
                 name=validated_name,
                 adata=adata_validated,
@@ -235,7 +258,7 @@ def proteomics_expert(
             )
 
             if save_result:
-                save_path = f"{modality_name}_antibody_validated.h5ad"
+                save_path = f"{validated_name}.h5ad"
                 data_manager.save_modality(validated_name, save_path)
 
             ir = AnalysisStep(
@@ -288,6 +311,7 @@ for i, j, _ in cross_reactive_pairs:
                 },
                 description="Validated antibody specificity for affinity data",
                 ir=ir,
+                agent=agent_name,
             )
 
             response = f"Successfully validated antibody specificity for '{modality_name}'!\n\n"
@@ -315,7 +339,7 @@ for i, j, _ in cross_reactive_pairs:
 
             response += f"\n**New modality created**: '{validated_name}'"
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             return response
 
@@ -323,7 +347,10 @@ for i, j, _ in cross_reactive_pairs:
             logger.error(f"Error validating antibody specificity: {e}")
             return f"Error in antibody validation: {str(e)}"
 
-    validate_antibody_specificity.metadata = {"categories": ["QUALITY"], "provenance": True}
+    validate_antibody_specificity.metadata = {
+        "categories": ["QUALITY"],
+        "provenance": True,
+    }
     validate_antibody_specificity.tags = ["QUALITY"]
 
     @tool
@@ -332,6 +359,7 @@ for i, j, _ in cross_reactive_pairs:
         plate_column: str = "plate_id",
         method: str = "combat",
         save_result: bool = True,
+        space: str = "auto",
     ) -> str:
         """
         Correct batch effects from plate layout in affinity proteomics data.
@@ -344,6 +372,8 @@ for i, j, _ in cross_reactive_pairs:
             plate_column: Column in obs containing plate identifiers
             method: Correction method ("combat", "median_centering")
             save_result: Whether to save the corrected modality
+            space: "auto" detects whether the values are log or linear; "log" or
+                "linear" states it when the detection reads them wrong
 
         Returns:
             str: Plate correction results
@@ -362,10 +392,11 @@ for i, j, _ in cross_reactive_pairs:
                     adata,
                     batch_key=plate_column,
                     method=method,
+                    space=space,
                 )
             )
 
-            # BUG-13 fix: Post-correction validation -- compare inter-plate correlation before vs after
+            # Validate after correction by comparing inter-plate correlation before and after.
             import pandas as pd
 
             validation_msg = ""
@@ -439,7 +470,9 @@ for i, j, _ in cross_reactive_pairs:
                 logger.warning(f"Post-correction validation failed: {val_err}")
                 validation_msg = "\n**Post-Correction Validation:** Could not compute (insufficient data)\n"
 
-            corrected_name = f"{modality_name}_plate_corrected"
+            corrected_name = data_manager.unloaded_name(
+                f"{modality_name}_plate_corrected"
+            )
             data_manager.store_modality(
                 name=corrected_name,
                 adata=corrected_adata,
@@ -448,7 +481,7 @@ for i, j, _ in cross_reactive_pairs:
             )
 
             if save_result:
-                save_path = f"{modality_name}_plate_corrected.h5ad"
+                save_path = f"{corrected_name}.h5ad"
                 data_manager.save_modality(corrected_name, save_path)
 
             data_manager.log_tool_usage(
@@ -457,15 +490,18 @@ for i, j, _ in cross_reactive_pairs:
                     "modality_name": modality_name,
                     "plate_column": plate_column,
                     "method": method,
+                    "space": space,
                 },
                 description="Corrected plate effects for affinity data",
                 ir=batch_ir,
+                agent=agent_name,
             )
 
             response = f"Successfully corrected plate effects in '{modality_name}'!\n\n"
             response += "**Plate Correction Results:**\n"
             response += f"- Method: {method}\n"
             response += f"- Plate column: {plate_column}\n"
+            response += "- " + space_line(batch_stats)
 
             if "n_batches_corrected" in batch_stats:
                 response += (
@@ -476,7 +512,7 @@ for i, j, _ in cross_reactive_pairs:
 
             response += f"\n**New modality created**: '{corrected_name}'"
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             response += "\n\n**Affinity Platform Notes:**"
             response += "\n- Plate correction essential for multi-plate studies"
@@ -511,6 +547,16 @@ for i, j, _ in cross_reactive_pairs:
 
     # Create system prompt
     system_prompt = create_proteomics_expert_prompt()
+
+    from lobster.tools.code_tool_switch import attach_code_tool
+
+    tools = attach_code_tool(
+        tools,
+        data_manager,
+        AGENT_CONFIG.name,
+        default=AGENT_CONFIG.code_tool_default,
+        tool_agent_name=agent_name,
+    )
 
     return create_react_agent(
         model=llm,

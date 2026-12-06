@@ -32,8 +32,14 @@ from langchain_core.tools import tool
 from langgraph.prebuilt import create_react_agent
 
 from lobster.agents.genomics.prompts import create_genomics_expert_prompt
+from lobster.config.inference_context import (
+    BoundModelFactory,
+    InferenceContext,
+    validate_inference_binding,
+)
 from lobster.config.llm_factory import create_llm
 from lobster.config.settings import get_settings
+from lobster.core import session_inputs
 from lobster.core.adapters.genomics.plink_adapter import PLINKAdapter
 from lobster.core.adapters.genomics.vcf_adapter import VCFAdapter
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
@@ -71,6 +77,8 @@ def genomics_expert(
     workspace_path: Optional[Path] = None,
     provider_override: Optional[str] = None,
     model_override: Optional[str] = None,
+    inference_context: Optional[InferenceContext] = None,
+    model_factory: Optional[BoundModelFactory] = None,
 ):
     """
     Factory function for genomics expert agent.
@@ -88,14 +96,22 @@ def genomics_expert(
     Returns:
         Configured ReAct agent with genomics analysis capabilities
     """
-    settings = get_settings()
-    model_params = settings.get_agent_llm_params("genomics_expert")
+    strict_binding = validate_inference_binding(inference_context, model_factory)
+    model_params = {}
+    if not strict_binding:
+        settings = get_settings()
+        model_params = settings.get_agent_llm_params("genomics_expert")
     llm = create_llm(
         "genomics_expert",
         model_params,
         provider_override=provider_override,
         model_override=model_override,
         workspace_path=workspace_path,
+        **(
+            {"inference_context": inference_context, "model_factory": model_factory}
+            if strict_binding
+            else {}
+        ),
     )
 
     # Normalize callbacks to a flat list
@@ -161,6 +177,8 @@ def genomics_expert(
                 filter_pass=filter_pass,
                 max_variants=max_variants,
             )
+            # An export never overwrites the file this read.
+            read_files = session_inputs.note_import(data_manager, file_path)
 
             # Store in data manager
             n_samples = adata.n_obs
@@ -232,9 +250,11 @@ adata = adapter.from_source(
                     "samples": sample_list,
                     "filter_pass": filter_pass,
                     "max_variants": max_variants,
+                    "read_files": read_files,
                 },
                 description=f"Loaded VCF file: {n_samples} samples x {n_variants} variants",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Check if variants were truncated
@@ -303,6 +323,11 @@ adata = adapter.from_source(
                 source=file_path,
                 maf_min=maf_min,
             )
+            # An export never overwrites the files this read.
+            bed = adapter._resolve_plink_path(file_path)
+            read_files = session_inputs.note_import(
+                data_manager, bed, bed.with_suffix(".bim"), bed.with_suffix(".fam")
+            )
 
             # Store in data manager
             n_individuals = adata.n_obs
@@ -369,9 +394,11 @@ adata = adapter.from_source(
                     "file_path": file_path,
                     "modality_name": modality_name,
                     "maf_min": maf_min,
+                    "read_files": read_files,
                 },
                 description=f"Loaded PLINK file: {n_individuals} individuals x {n_snps} SNPs",
                 ir=ir,
+                agent=agent_name,
             )
 
             response = f"""Successfully loaded PLINK file: '{modality_name}'
@@ -477,6 +504,7 @@ adata = adapter.from_source(
                 },
                 description=f"Quality assessment: {stats['n_variants_pass_qc']}/{stats['n_variants']} variants pass QC",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -588,6 +616,7 @@ adata = adapter.from_source(
                 },
                 description=f"Sample filtering: {stats['samples_after']}/{stats['samples_before']} samples retained",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -688,6 +717,7 @@ adata = adapter.from_source(
                 },
                 description=f"Variant filtering: {stats['variants_after']}/{stats['variants_before']} variants retained",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -790,7 +820,7 @@ This dataset can now be used for downstream analysis (GWAS, annotation - coming 
                 name=gwas_modality_name,
                 adata=adata_gwas,
                 parent_name=modality_name,
-                step_summary=f"GWAS: {stats.get('n_significant', 0)} significant hits",
+                step_summary=f"GWAS: {stats['n_variants_significant']} significant hits",
             )
 
             # Log operation with IR
@@ -805,6 +835,7 @@ This dataset can now be used for downstream analysis (GWAS, annotation - coming 
                 },
                 description=f"GWAS: {stats['n_variants_significant']}/{stats['n_variants_tested']} significant variants",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -914,6 +945,7 @@ Lambda GC > 1.1 suggests uncorrected population structure.
                 },
                 description=f"PCA: {n_components} components, PC1 explains {stats['variance_explained_pc1']:.1%}",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -1020,6 +1052,7 @@ Lambda GC > 1.1 suggests uncorrected population structure.
                 },
                 description=f"Annotation: {stats['n_variants_annotated']}/{stats['n_variants']} variants annotated",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -1122,6 +1155,7 @@ Lambda GC > 1.1 suggests uncorrected population structure.
                 },
                 description=f"LD pruning: {stats['n_variants_after']}/{stats['n_variants_before']} variants retained (r²>{threshold})",
                 ir=ir,
+                agent=agent_name,
             )
 
             response = f"""LD pruning completed: '{pruned_modality_name}'
@@ -1211,24 +1245,24 @@ Lambda GC > 1.1 suggests uncorrected population structure.
                 },
                 description=f"Kinship analysis: {stats['n_related_pairs']} related pairs (threshold={kinship_threshold})",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format related pairs info
+            # The pair list is returned on the new modality, not in the stats
+            related_pairs = adata_kinship.uns["related_pairs"]
             related_info = ""
-            if stats.get("related_pairs") and len(stats["related_pairs"]) > 0:
+            if len(related_pairs) > 0:
                 related_info = "\n**Related Pairs (above threshold):**\n"
-                for i, pair in enumerate(stats["related_pairs"][:10], 1):
-                    related_info += f"  {i}. {pair['sample_1']} <-> {pair['sample_2']}: kinship={pair['kinship']:.4f}\n"
-                if len(stats["related_pairs"]) > 10:
-                    related_info += (
-                        f"  ... and {len(stats['related_pairs']) - 10} more pairs\n"
-                    )
+                for i, pair in enumerate(related_pairs[:10], 1):
+                    related_info += f"  {i}. {pair['sample_i']} <-> {pair['sample_j']}: kinship={pair['kinship_coeff']:.4f}\n"
+                if len(related_pairs) > 10:
+                    related_info += f"  ... and {len(related_pairs) - 10} more pairs\n"
 
             response = f"""Kinship analysis completed: '{kinship_modality_name}'
 
 **Kinship Summary:**
 - Samples: {stats['n_samples']:,}
-- Sample pairs evaluated: {stats['n_pairs']:,}
 - Related pairs (kinship > {kinship_threshold}): {stats['n_related_pairs']:,}
 - Mean kinship: {stats['mean_kinship']:.4f}
 - Max kinship: {stats['max_kinship']:.4f}
@@ -1304,7 +1338,7 @@ Lambda GC > 1.1 suggests uncorrected population structure.
                 name=clumped_modality_name,
                 adata=adata_clumped,
                 parent_name=modality_name,
-                step_summary=f"Clumped: {stats['n_clumps']} independent loci from {stats['n_significant_variants']} significant variants",
+                step_summary=f"Clumped: {stats['n_clumps']} independent loci from {stats['n_significant']} significant variants",
             )
 
             # Log operation with IR
@@ -1316,8 +1350,9 @@ Lambda GC > 1.1 suggests uncorrected population structure.
                     "clump_kb": clump_kb,
                     "pvalue_col": pvalue_col,
                 },
-                description=f"GWAS clumping: {stats['n_clumps']} loci from {stats['n_significant_variants']} significant variants",
+                description=f"GWAS clumping: {stats['n_clumps']} loci from {stats['n_significant']} significant variants",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format top clumps
@@ -1344,7 +1379,7 @@ variant_analysis_expert."""
             response = f"""GWAS clumping completed: '{clumped_modality_name}'
 
 **Clumping Summary:**
-- Significant variants (p < {pvalue_threshold}): {stats['n_significant_variants']:,}
+- Significant variants (p < {pvalue_threshold}): {stats['n_significant']:,}
 - Independent loci (clumps): {stats['n_clumps']:,}
 - Clumping window: {clump_kb} kb
 - P-value column: {pvalue_col}
@@ -1401,6 +1436,16 @@ variant_analysis_expert."""
 
     # Create system prompt
     system_prompt = create_genomics_expert_prompt()
+
+    from lobster.tools.code_tool_switch import attach_code_tool
+
+    tools = attach_code_tool(
+        tools,
+        data_manager,
+        AGENT_CONFIG.name,
+        default=AGENT_CONFIG.code_tool_default,
+        tool_agent_name=agent_name,
+    )
 
     return create_react_agent(
         model=llm,

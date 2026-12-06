@@ -403,14 +403,21 @@ class TestIntensityNormalization:
             assert "pseudocount" in stats
 
     def test_normalization_with_negative_values(self, service):
-        """Test normalization handling negative values."""
-        X = np.random.randn(10, 5)  # Contains negative values
+        """Values that are half negative are log values: a second log transform is
+        refused, and median normalization without one shifts them."""
+        X = np.random.randn(10, 5)
         adata = ad.AnnData(X=X)
 
-        # Should still work but may log warning
-        result_adata, stats, ir = service.normalize_intensities(adata, method="median")
+        with pytest.raises(ProteomicsPreprocessingError, match="already log2"):
+            service.normalize_intensities(adata, method="median")
 
-        assert result_adata is not None
+        result_adata, stats, ir = service.normalize_intensities(
+            adata, method="median", log_transform=False
+        )
+
+        assert stats["input_space"] == "log"
+        assert stats["correction_form"] == "difference"
+        assert np.isfinite(result_adata.X).all()
 
     def test_normalization_statistics(self, service, mock_adata_no_missing):
         """Test normalization statistics calculation."""

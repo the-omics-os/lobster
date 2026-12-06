@@ -10,7 +10,7 @@ Usage:
       export LOBSTER_LLM_PROVIDER=omics-os
 
     Or authenticate via CLI:
-      lobster cloud login
+      lobster cloud login --api-key <key>
 """
 
 import logging
@@ -63,16 +63,29 @@ class OmicsOSProvider(ILLMProvider):
 
     _default_context_window = 200_000
 
+    # The default is the one GET /api/v1/gateway/models names (read 2026-12-06).
+    # Claude Sonnet 4.5 is Legacy on Bedrock (AWS model-lifecycle page, read 2026-12-06).
     KNOWN_MODELS = [
+        ModelInfo(
+            name="global.anthropic.claude-sonnet-5-5",
+            display_name="Claude Sonnet 5.5 (Omics-OS Cloud)",
+            description="Default gateway model — best balance of speed and capability",
+            provider="omics-os",
+            context_window=1000000,
+            is_default=True,
+            input_cost_per_million=2.00,
+            output_cost_per_million=10.00,
+        ),
         ModelInfo(
             name="us.anthropic.claude-sonnet-4-5-20250929-v1:0",
             display_name="Claude Sonnet 4.5 (Omics-OS Cloud)",
-            description="Default gateway model — best balance of speed and capability",
+            description="Previous default; Legacy on Bedrock, end of life 2027-04-08",
             provider="omics-os",
             context_window=200000,
-            is_default=True,
-            input_cost_per_million=3.00,
-            output_cost_per_million=15.00,
+            is_default=False,
+            # The us. profile's regional rate, as Omics-OS Cloud charges it.
+            input_cost_per_million=3.30,
+            output_cost_per_million=16.50,
         ),
     ]
 
@@ -96,7 +109,7 @@ class OmicsOSProvider(ILLMProvider):
         return self.KNOWN_MODELS.copy()
 
     def get_default_model(self) -> str:
-        return "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+        return "global.anthropic.claude-sonnet-5-5"
 
     @staticmethod
     def _to_bedrock_model_id(model_id: str) -> str:
@@ -116,10 +129,11 @@ class OmicsOSProvider(ILLMProvider):
     def create_chat_model(
         self,
         model_id: str,
-        temperature: float = 1.0,
-        max_tokens: int = 4096,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
         **kwargs: Any,
     ) -> Any:
+        # max_tokens=None sends the model's documented output bound (output_bound).
         from lobster.config.credentials import get_api_key, get_endpoint
         from lobster.config.providers.bedrock_builder import build_bedrock_converse
         from lobster.config.providers.gateway_bedrock_client import (
@@ -131,10 +145,9 @@ class OmicsOSProvider(ILLMProvider):
 
         api_key = kwargs.pop("api_key", None) or get_api_key()
         if not api_key:
-            raise ValueError(
-                "Omics-OS Cloud not configured. "
-                "Run 'lobster cloud login' or set OMICS_OS_API_KEY."
-            )
+            from lobster.config.cloud_setup import OMICS_OS_AUTH_GUIDANCE
+
+            raise ValueError("Omics-OS Cloud not configured. " + OMICS_OS_AUTH_GUIDANCE)
 
         # Validate the endpoint before attaching the token: this is the default
         # `lobster chat` path, so a poisoned profile/env endpoint would exfil the
@@ -160,14 +173,12 @@ class OmicsOSProvider(ILLMProvider):
         )
 
     def get_configuration_help(self) -> str:
+        from lobster.config.cloud_setup import OMICS_OS_AUTH_GUIDANCE
+
         return (
-            "Configure Omics-OS Cloud (managed Bedrock via gateway):\n\n"
-            "1. Authenticate via CLI:\n"
-            "   lobster cloud login\n\n"
-            "2. Or set environment variable:\n"
-            "   export OMICS_OS_API_KEY=omk_...\n\n"
-            "Get your API key at: https://app.omics-os.com/settings/api-keys\n\n"
-            f"Default model: {self.get_default_model()}"
+            "Configure the Python Omics-OS Cloud provider (managed Bedrock gateway):\n\n"
+            + OMICS_OS_AUTH_GUIDANCE
+            + f"\n\nDefault model: {self.get_default_model()}"
         )
 
 

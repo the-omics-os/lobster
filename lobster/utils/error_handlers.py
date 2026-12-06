@@ -17,6 +17,7 @@ import logging
 import os
 import re
 from abc import ABC, abstractmethod
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Any, Callable, Dict, List, Optional, Union
@@ -1124,6 +1125,13 @@ class RateLimitErrorHandler(ErrorHandler):
         )
 
 
+# The provider of the caller's client, for one handle_error call: a --provider
+# override or a provider switch, which the environment and providers.json do not show.
+_PROVIDER_IN_USE: ContextVar[Optional[str]] = ContextVar(
+    "provider_in_use", default=None
+)
+
+
 class AuthenticationErrorHandler(ErrorHandler):
     """
     Handles API authentication errors (401, invalid keys).
@@ -1145,20 +1153,49 @@ class AuthenticationErrorHandler(ErrorHandler):
         return any(pattern in error_lower for pattern in patterns)
 
     def handle(self, error: Exception, error_str: str) -> ErrorGuidance:
-        """Generate authentication troubleshooting guidance."""
+        """Generate authentication troubleshooting guidance for the provider in use."""
+        from lobster.config.constants import PROVIDER_DISPLAY_NAMES
+        from lobster.ui.bridge.init_adapter import _PROVIDER_ENV_KEYS
+
+        # The running client names its provider; without one, project setup puts
+        # LOBSTER_LLM_PROVIDER in .env and global setup (the installer route) keeps
+        # the provider in providers.json.
+        # shortcut: without a client, a provider set only in a workspace's
+        # provider_config.json gets the general advice; resolve it if that shows up.
+        provider = (
+            (_PROVIDER_IN_USE.get() or os.environ.get("LOBSTER_LLM_PROVIDER", ""))
+            .strip()
+            .lower()
+        )
+        if not provider:
+            try:
+                from lobster.config.global_config import GlobalProviderConfig
+
+                provider = (GlobalProviderConfig.load().default_provider or "").lower()
+            except Exception:  # advice only; never mask the original error
+                provider = ""
+        keys = " and ".join(_PROVIDER_ENV_KEYS.get(provider) or [])
+        # A provider without a key variable (local Ollama) gets the plain sentence.
+        name = PROVIDER_DISPLAY_NAMES.get(provider, "").split(" (")[0] if keys else ""
         return ErrorGuidance(
             error_type="authentication",
             title="🔑 Authentication Failed",
             description=(
-                "Your API key is invalid or not configured correctly. "
-                "Lobster AI requires a valid API key to access LLM services."
+                f"The {name} key was refused or is not set."
+                if name
+                else "The API key was refused or is not set."
             ),
             solutions=[
-                "Check your .env file contains: ANTHROPIC_API_KEY=sk-ant-...",
-                "Verify the API key is valid at: https://console.anthropic.com/",
-                "Ensure .env file is in the project root directory",
-                "Reload environment variables: source .env && lobster chat",
-                "For AWS Bedrock: Verify AWS credentials are configured correctly",
+                (
+                    f"Check {keys} in your project's .env file or in "
+                    "~/.config/lobster/credentials.env"
+                    if keys
+                    else "Check the API key in your project's .env file or in "
+                    "~/.config/lobster/credentials.env"
+                ),
+                "Enter a new key: lobster init --force",
+                "See which provider is in use: lobster status",
+                "Contact us for assistance: info@omics-os.com",
             ],
             severity="error",
             documentation_url="https://github.com/the-omics-os/lobster/wiki/03-configuration",
@@ -1250,6 +1287,41 @@ class NetworkErrorHandler(ErrorHandler):
             severity="error",
             can_retry=True,
             retry_delay=30,
+            metadata={"original_error": error_str[:200]},
+        )
+
+
+# How each provider SDK says that it has no model by the configured name:
+# Bedrock, Anthropic, OpenAI (with and without its error code), Ollama, Gemini,
+# Omics-OS Cloud (old and current gateway wording), OpenRouter.
+UNKNOWN_MODEL = re.compile(
+    r"model identifier is invalid|not_found_error.{0,80}model|model_not_found"
+    r"|the model `[^`]+` does not exist|invalid model id|MODEL_UNKNOWN"
+    r"|not a valid model id"
+    r'|model "[^"]+" not found|models/\S+ is not found',
+    re.IGNORECASE,
+)
+
+
+class UnknownModelErrorHandler(ErrorHandler):
+    """Handles a model name the provider does not have."""
+
+    def can_handle(self, error: Exception, error_str: str) -> bool:
+        return bool(UNKNOWN_MODEL.search(error_str))
+
+    def handle(self, error: Exception, error_str: str) -> ErrorGuidance:
+        return ErrorGuidance(
+            error_type="model_not_found",
+            title="Model Not Available",
+            description="The provider has no model by the name in your settings.",
+            solutions=[
+                "List the models: /config model",
+                "Switch and keep it: /config model <name> --save",
+                'For one run: lobster chat --model <name>, or lobster query --model <name> "…"',
+                "From the shell: lobster init --force",
+            ],
+            severity="error",
+            can_retry=False,
             metadata={"original_error": error_str[:200]},
         )
 
@@ -1452,6 +1524,7 @@ class ErrorHandlerRegistry:
         # Order matters - first match wins
         # Context limit must come before rate limit (both can have 429 status)
         self.register(ContextLimitErrorHandler())
+        self.register(UnknownModelErrorHandler())
         self.register(RateLimitErrorHandler())
         self.register(AuthenticationErrorHandler())
         self.register(QuotaExceededErrorHandler())
@@ -1467,7 +1540,11 @@ class ErrorHandlerRegistry:
         self.handlers.append(handler)
         logger.debug("Registered error handler: %s", handler.__class__.__name__)
 
-    def handle_error(self, error: Union[Exception, KeyboardInterrupt]) -> ErrorGuidance:
+    def handle_error(
+        self,
+        error: Union[Exception, KeyboardInterrupt],
+        provider: Optional[str] = None,
+    ) -> ErrorGuidance:
         """
         Process error through registered handlers.
 
@@ -1476,6 +1553,7 @@ class ErrorHandlerRegistry:
 
         Args:
             error: The exception to handle
+            provider: The provider the caller's client runs, when it knows it
 
         Returns:
             ErrorGuidance with structured information
@@ -1502,7 +1580,11 @@ class ErrorHandlerRegistry:
                         handler.__class__.__name__,
                         error_str[:100],
                     )
-                    return handler.handle(error, error_str)
+                    token = _PROVIDER_IN_USE.set(provider)
+                    try:
+                        return handler.handle(error, error_str)
+                    finally:
+                        _PROVIDER_IN_USE.reset(token)
             except Exception as handler_error:
                 # Don't let handler errors break the system
                 logger.error(
@@ -1663,12 +1745,16 @@ def get_retry_delay(
     if rate_limit_info and rate_limit_info.retry_delay > 0:
         # Use parsed delay with small jitter
         parsed_delay = float(rate_limit_info.retry_delay)
-        jitter = random.uniform(-config.jitter, config.jitter) * parsed_delay
+        # Retry jitter spreads out retries; it guards nothing, so B311 does not apply.
+        jitter = (
+            random.uniform(-config.jitter, config.jitter) * parsed_delay  # nosec B311
+        )
         return min(parsed_delay + jitter, config.max_delay)
 
     # Fallback to exponential backoff
     delay = config.base_delay * (config.backoff_multiplier**attempt)
-    jitter = random.uniform(-config.jitter, config.jitter) * delay
+    # Retry jitter spreads out retries; it guards nothing, so B311 does not apply.
+    jitter = random.uniform(-config.jitter, config.jitter) * delay  # nosec B311
     return min(delay + jitter, config.max_delay)
 
 

@@ -5,8 +5,9 @@ This module handles downloading and parsing data from the Gene Expression Omnibu
 database, providing structured access to gene expression datasets.
 """
 
-import ftplib
+import ftplib  # nosec B402 # GEO serves files from the NCBI FTP site
 import hashlib
+import os
 import random
 import re
 import tarfile
@@ -27,9 +28,72 @@ from rich.progress import (
 )
 
 from lobster.core.archive_utils import ArchiveExtractor
+from lobster.utils import download_activity
 from lobster.utils.logger import get_logger
+from lobster.utils.safe_paths import safe_download_path
 
 logger = get_logger(__name__)
+
+# A slow line that drops the connection is resumed, not restarted. A download gives up only
+# after this many attempts in a row that gained no bytes.
+_MAX_ATTEMPTS_WITHOUT_PROGRESS = 5
+_PROGRESS_LOG_INTERVAL_S = 30
+
+
+class _Progress:
+    """When a download call gives up: after ``limit`` failures in a row that did not beat
+    the most bytes ever held for the file in this call. A failure that does beat it resets
+    the count, so a slow line that keeps gaining bytes is never abandoned, and one that
+    drops at the same point (or restarts from zero) every time is."""
+
+    def __init__(self, limit: int):
+        self.limit, self.peak, self.count = limit, 0, 0
+
+    @property
+    def exhausted(self) -> bool:
+        return self.count >= self.limit
+
+    def after_failure(self, size: int) -> bool:
+        """Record a failed attempt that left ``size`` bytes; True = keep trying."""
+        if size > self.peak:
+            self.peak, self.count = size, 0
+        else:
+            self.count += 1
+        return not self.exhausted
+
+
+def _continues(response, have: int, sent: str, answered: Optional[str]) -> bool:
+    """True if a 206 carries the bytes after the first ``have`` of the file we hold: it
+    starts there and is the same version (a server may ignore If-Range)."""
+    start = re.match(r"bytes (\d+)-", response.headers.get("Content-Range", ""))
+    return bool(start) and int(start[1]) == have and answered in (None, sent)
+
+
+_QUIT_TIMEOUT_S = 5.0
+
+
+def _end_session(ftp: ftplib.FTP) -> None:
+    """QUIT, waiting only briefly on a control connection a stall left silent; the
+    session ending badly never fails the attempt or the file it fetched."""
+    if ftp.sock is None:  # already closed: nothing to end
+        return
+    try:
+        ftp.sock.settimeout(_QUIT_TIMEOUT_S)
+        ftp.quit()
+    except ftplib.all_errors:
+        ftp.close()
+
+
+def _size(path: Path) -> int:
+    return path.stat().st_size if path.exists() else 0
+
+
+def _idle_timeout_s() -> float:
+    """Seconds without a byte before a download counts as dropped (default 60)."""
+    try:
+        return max(float(os.environ.get("LOBSTER_DOWNLOAD_IDLE_TIMEOUT_S", 60)), 1.0)
+    except ValueError:
+        return 60.0
 
 
 class GEODownloadError(Exception):
@@ -394,7 +458,13 @@ class GEODownloadManager:
                 file_sizes = {}
                 for file_url in suppl_files:
                     file_name = file_url.split("/")[-1]
-                    local_path = self.cache_dir / f"{gse_id}_suppl_{file_name}"
+                    try:
+                        local_path = safe_download_path(
+                            self.cache_dir, f"{gse_id}_suppl_{file_name}"
+                        )
+                    except ValueError as e:
+                        logger.warning(f"Skipping supplementary file: {e}")
+                        continue
 
                     # Check if file is already cached and get its size
                     if local_path.exists():
@@ -460,7 +530,9 @@ class GEODownloadManager:
 
             # Download the file
             file_name = selected_file.split("/")[-1]
-            local_path = self.cache_dir / f"{gse_id}_suppl_{file_name}"
+            local_path = safe_download_path(
+                self.cache_dir, f"{gse_id}_suppl_{file_name}"
+            )
 
             # Check if already cached
             if local_path.exists():
@@ -497,6 +569,8 @@ class GEODownloadManager:
             bool: True if download succeeded, False otherwise
         """
         try:
+            if download_activity.stopped():  # the run was cancelled: start nothing
+                return False
             logger.debug(f"Downloading from: {url}")
 
             # Parse the URL to determine protocol
@@ -518,6 +592,8 @@ class GEODownloadManager:
                 if success:
                     return True
 
+                if download_activity.stopped():
+                    return False
                 # HTTPS failed - fall back to FTP
                 logger.info(f"HTTPS download failed, falling back to FTP: {url}")
                 return self._download_ftp(url, local_path, description)
@@ -533,69 +609,115 @@ class GEODownloadManager:
         except Exception as e:
             logger.warning(f"Failed to download {url}: {e}")
             return False
+        finally:
+            download_activity.clear()
 
-    def _download_http(self, url: str, local_path: Path, description: str) -> bool:
+    def _download_http(
+        self,
+        url: str,
+        local_path: Path,
+        description: str,
+        _refetch_if_corrupt: bool = True,
+    ) -> bool:
         """
-        Download file from HTTP/HTTPS URL with progress tracking.
-
-        Args:
-            url: HTTP/HTTPS URL to download from
-            local_path: Path to save file to
-            description: Description for the progress bar
+        Download a file over HTTP/HTTPS into ``<file>.part``, resuming after a dropped
+        connection with a Range request (guarded by If-Range, so a file that changed on the
+        server is fetched whole, never spliced). A stall longer than the idle bound
+        (``LOBSTER_DOWNLOAD_IDLE_TIMEOUT_S``, default 60 s) counts as a dropped connection.
+        Gives up after several attempts in a row that gained no bytes.
 
         Returns:
             bool: True if download succeeded, False otherwise
         """
-        try:
-            # Get file size for progress tracking
-            head_response = self.session.head(url, timeout=30)
-            file_size = int(head_response.headers.get("content-length", 0))
-
-            # Start the actual download with progress tracking
-            response = self.session.get(url, stream=True, timeout=60)
-            response.raise_for_status()
-
-            # Create progress columns for a rich display
-            progress_columns = [
-                BarColumn(),
-                DownloadColumn(),
-                TransferSpeedColumn(),
-                "•",
-                TimeElapsedColumn(),
-                "•",
-                TimeRemainingColumn(),
-            ]
-
-            # Download with progress tracking
-            with Progress(*progress_columns, console=self.console) as progress:
-                # Create the download task
-                task_id = progress.add_task(description, total=file_size)
-
-                with open(local_path, "wb") as f:
-                    downloaded = 0
-                    # Use a slightly larger chunk size for better performance
-                    for chunk in response.iter_content(chunk_size=32768):
-                        if chunk:
-                            f.write(chunk)
-                            downloaded += len(chunk)
-                            progress.update(task_id, completed=downloaded)
-
-            logger.info(f"Downloaded to: {local_path}")
-
-            # Validate gzip files before considering download successful
-            if local_path.name.endswith(".gz"):
-                if not self._validate_gzip_integrity(local_path):
-                    logger.error(
-                        f"Gzip validation failed, removing corrupted file: {local_path}"
-                    )
-                    local_path.unlink()
+        part = local_path.with_name(local_path.name + ".part")
+        part.unlink(
+            missing_ok=True
+        )  # a leftover from another run has no known validator
+        idle, validator, resumed = _idle_timeout_s(), None, False
+        progress = _Progress(_MAX_ATTEMPTS_WITHOUT_PROGRESS)
+        while not progress.exhausted:
+            if download_activity.stopped():
+                return False  # the partial file stays for a retry in this session
+            have = part.stat().st_size if part.exists() else 0
+            if have and validator is None:  # nothing proves the file is unchanged
+                part.unlink()
+                have = 0
+            headers = {"Range": f"bytes={have}-", "If-Range": validator} if have else {}
+            try:
+                response = self.session.get(
+                    url, stream=True, timeout=(30, idle), headers=headers
+                )
+                if response.status_code == 416:  # our partial is not part of this file
+                    part.unlink(missing_ok=True)
+                    progress.after_failure(0)
+                    continue
+                response.raise_for_status()
+                if have and response.status_code != 206:
+                    have = 0  # the server sent the whole file
+                sent_validator = validator
+                validator = response.headers.get("ETag") or response.headers.get(
+                    "Last-Modified"
+                )
+                if have and not _continues(response, have, sent_validator, validator):
+                    response.close()  # a tail of some other file: start the file again
+                    part.unlink(missing_ok=True)
+                    progress.after_failure(0)
+                    continue
+                total = int(response.headers.get("content-length", 0)) + have
+                resumed = resumed or have > 0
+                started, logged, shown = time.monotonic(), time.monotonic(), 0.0
+                with open(part, "ab" if have else "wb") as f:
+                    for chunk in response.iter_content(chunk_size=8192):
+                        if download_activity.stopped():
+                            return False
+                        f.write(chunk)
+                        now = time.monotonic()
+                        done = f.tell()
+                        rate = (done - have) / max(now - started, 1.0)
+                        if now - shown >= 1:
+                            shown = now
+                            download_activity.report(local_path.name, done, total, rate)
+                        if now - logged >= _PROGRESS_LOG_INTERVAL_S:
+                            logged = now
+                            logger.info(
+                                "GEO download %s: %.1f of %.1f MB at %.0f KB/s",
+                                local_path.name,
+                                done / 1e6,
+                                total / 1e6,
+                                rate / 1e3,
+                            )
+                if total and part.stat().st_size < total:
+                    raise requests.exceptions.ChunkedEncodingError("short body")
+                break
+            except requests.exceptions.HTTPError as e:
+                status = e.response.status_code if e.response is not None else 0
+                if status < 500 and status not in (408, 429):
+                    logger.warning(f"Failed to download HTTP {url}: {e}")
+                    part.unlink(missing_ok=True)
                     return False
-
-            return True
-
-        except requests.exceptions.RequestException as e:
-            logger.warning(f"Failed to download HTTP {url}: {e}")
+                progress.after_failure(_size(part))
+            except requests.exceptions.RequestException as e:
+                progress.after_failure(_size(part))
+                logger.warning(f"Download of {url} interrupted ({e}); resuming")
+        else:
+            logger.warning(f"Failed to download HTTP {url}: no progress")
+            part.unlink(missing_ok=True)
             return False
+
+        part.replace(local_path)
+        logger.info(f"Downloaded to: {local_path}")
+        # Validate gzip files before considering download successful
+        if local_path.name.endswith(".gz") and not self._validate_gzip_integrity(
+            local_path
+        ):
+            logger.error(
+                f"Gzip validation failed, removing corrupted file: {local_path}"
+            )
+            local_path.unlink()
+            if resumed and _refetch_if_corrupt:  # a splice may be the cause
+                return self._download_http(url, local_path, description, False)
+            return False
+        return True
 
     def _calculate_md5(self, file_path: Path) -> str:
         """
@@ -607,7 +729,7 @@ class GEODownloadManager:
         Returns:
             str: Hexadecimal MD5 checksum
         """
-        md5 = hashlib.md5()
+        md5 = hashlib.md5(usedforsecurity=False)  # integrity check only
         with open(file_path, "rb") as f:
             # Read in 8KB chunks for memory efficiency
             for chunk in iter(lambda: f.read(8192), b""):
@@ -652,20 +774,37 @@ class GEODownloadManager:
             # Download with progress tracking
             with Progress(*progress_columns, console=self.console) as progress:
                 task_id = progress.add_task(description, total=file_size)
+                have = local_path.stat().st_size if local_path.exists() else 0
+                started, shown = time.monotonic(), 0.0
 
-                with open(local_path, "wb") as f:
-                    downloaded = 0
+                with open(local_path, "ab" if have else "wb") as f:
+                    downloaded = have
 
                     def callback(data):
-                        nonlocal downloaded
+                        nonlocal downloaded, shown
+                        if download_activity.stopped():
+                            raise GEODownloadError("cancelled")
                         f.write(data)
                         downloaded += len(data)
                         progress.update(task_id, completed=downloaded)
+                        now = time.monotonic()
+                        if now - shown >= 1:
+                            shown = now
+                            rate = (downloaded - have) / max(now - started, 1.0)
+                            download_activity.report(
+                                local_path.name.removesuffix(".part"),
+                                downloaded,
+                                file_size,
+                                rate,
+                            )
 
                     # Set binary mode and download with specified chunk size
                     ftp.voidcmd("TYPE I")  # Set binary mode
                     ftp.retrbinary(
-                        f"RETR {remote_path}", callback, blocksize=chunk_size
+                        f"RETR {remote_path}",
+                        callback,
+                        blocksize=chunk_size,
+                        **({"rest": have} if have else {}),  # continue a partial file
                     )
 
             return True
@@ -673,6 +812,8 @@ class GEODownloadManager:
         except Exception as e:
             logger.error(f"Chunked FTP download failed: {e}")
             return False
+        finally:
+            download_activity.clear()
 
     def _download_with_retry(
         self,
@@ -703,14 +844,25 @@ class GEODownloadManager:
         username = parsed_url.username or "anonymous"
         password = parsed_url.password or "anonymous@"
         filepath = parsed_url.path
+        # Attempts that gained bytes do not count: a slow line that drops the connection
+        # is resumed from the partial file; a server that refuses REST starts again.
+        part = local_path.with_name(local_path.name + ".part")
+        part.unlink(missing_ok=True)
+        progress = _Progress(max_retries)
 
-        for attempt in range(1, max_retries + 1):
+        while not progress.exhausted:
+            attempt = progress.count + 1
+            if download_activity.stopped():
+                return False
+            have = part.stat().st_size if part.exists() else 0
             try:
                 # Exponential backoff with jitter: 2^attempt ± 20% seconds
                 # Jitter prevents synchronized retry storms (thundering herd problem)
                 if attempt > 1:
                     base_delay = 2**attempt
-                    jitter = base_delay * 0.2 * (2 * random.random() - 1)  # ±20%
+                    jitter = (
+                        base_delay * 0.2 * (2 * random.random() - 1)  # nosec B311
+                    )  # ±20% retry jitter, not security
                     wait_time = base_delay + jitter
                     logger.info(
                         f"Retry attempt {attempt}/{max_retries} after {wait_time:.1f}s delay "
@@ -719,8 +871,9 @@ class GEODownloadManager:
                     time.sleep(wait_time)
 
                 # Connect to FTP server
-                ftp = ftplib.FTP()
-                ftp.connect(hostname, parsed_url.port or 21, timeout=30)
+                ftp = ftplib.FTP()  # nosec B321 # NCBI FTP site
+                # the socket timeout also bounds each read of the data connection
+                ftp.connect(hostname, parsed_url.port or 21, timeout=_idle_timeout_s())
                 ftp.login(username, password)
 
                 try:
@@ -733,7 +886,7 @@ class GEODownloadManager:
                     success = self._chunked_ftp_download(
                         ftp,
                         filepath,
-                        local_path,
+                        part,
                         file_size,
                         description,
                         chunk_size=8192,
@@ -743,9 +896,12 @@ class GEODownloadManager:
                         logger.warning(
                             f"Chunked download failed on attempt {attempt}/{max_retries}"
                         )
-                        if local_path.exists():
-                            local_path.unlink()
+                        size = _size(part)
+                        if size <= have:
+                            part.unlink(missing_ok=True)
+                        progress.after_failure(size)
                         continue
+                    part.replace(local_path)
 
                     # Verify file size matches expected size
                     # CRITICAL: Detects truncated files from FTP throttling
@@ -758,6 +914,7 @@ class GEODownloadManager:
                                 f"File likely truncated by FTP throttling."
                             )
                             local_path.unlink()
+                            progress.after_failure(0)
                             continue
 
                     # Verify MD5 checksum if provided
@@ -769,6 +926,7 @@ class GEODownloadManager:
                                 f"expected {md5_checksum}, got {calculated_md5}"
                             )
                             local_path.unlink()
+                            progress.after_failure(0)
                             continue
 
                     # Verify gzip integrity for compressed files
@@ -778,6 +936,7 @@ class GEODownloadManager:
                                 f"Gzip validation failed on attempt {attempt}/{max_retries}"
                             )
                             local_path.unlink()
+                            progress.after_failure(0)
                             continue
 
                     # Success - all validations passed
@@ -788,19 +947,16 @@ class GEODownloadManager:
                     return True
 
                 finally:
-                    ftp.quit()
+                    _end_session(ftp)
 
             except (*ftplib.all_errors, OSError) as e:
                 logger.error(f"Download attempt {attempt}/{max_retries} failed: {e}")
                 if local_path.exists():
                     local_path.unlink()
+                progress.after_failure(_size(part))
 
-                if attempt == max_retries:
-                    logger.error(
-                        f"All {max_retries} download attempts failed for {url}"
-                    )
-                    return False
-
+        logger.error(f"All {max_retries} download attempts failed for {url}")
+        part.unlink(missing_ok=True)
         return False
 
     def _download_ftp(self, url: str, local_path: Path, description: str) -> bool:

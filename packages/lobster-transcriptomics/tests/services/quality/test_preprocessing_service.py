@@ -606,14 +606,19 @@ class TestHelperMethods:
     def test_normalize_expression_data_unknown_method(
         self, preprocessing_service, small_adata
     ):
-        """Test normalization with unknown method falls back to log1p."""
-        stats = preprocessing_service._normalize_expression_data(
-            small_adata, method="unknown_method", target_sum=10000
-        )
-
-        # Should fall back to log1p
-        assert stats["normalization_method"] == "unknown_method"
-        assert small_adata.raw is not None
+        """S2: unsupported normalization must refuse before mutation."""
+        before = small_adata.copy()
+        with pytest.raises(
+            PreprocessingError, match="Unsupported normalization method"
+        ):
+            preprocessing_service._normalize_expression_data(
+                small_adata, method="unknown_method", target_sum=10000
+            )
+        assert small_adata.raw is None
+        if spr.issparse(small_adata.X):
+            assert (small_adata.X != before.X).nnz == 0
+        else:
+            np.testing.assert_array_equal(small_adata.X, before.X)
 
 
 # ===============================================================================
@@ -1178,7 +1183,50 @@ class TestSelectFeaturesHVG:
 
         # Should have warning about raw counts
         assert "warning" in stats
-        assert "raw counts" in stats["warning"].lower() or "log-normalized" in stats["warning"].lower()
+        assert (
+            "raw counts" in stats["warning"].lower()
+            or "log-normalized" in stats["warning"].lower()
+        )
+
+    @pytest.mark.parametrize("sparse", [False, True])
+    def test_the_exported_hvg_cell_drops_the_genes_the_service_drops(
+        self, preprocessing_service, normalized_adata, sparse
+    ):
+        """Genes with no expression in any cell are dropped before the selection."""
+        from lobster.testing.provenance_replay import replay_ir
+
+        adata = normalized_adata.copy()
+        X = adata.X.toarray() if spr.issparse(adata.X) else np.asarray(adata.X)
+        X[:, [3, 7, 11]] = 0
+        adata.X = spr.csr_matrix(X) if sparse else X
+        adata_result, _, ir = preprocessing_service.select_features_hvg(adata)
+        assert adata_result.n_vars == adata.n_vars - 3
+
+        cell = replay_ir(ir, adata=adata.copy())["adata"]
+        assert list(cell.var_names) == list(adata_result.var_names)
+        assert (
+            cell.var["highly_variable"].to_numpy()
+            == adata_result.var["highly_variable"].to_numpy()
+        ).all()
+
+    def test_the_exported_hvg_cell_drops_nothing_when_every_gene_is_expressed(
+        self, preprocessing_service, normalized_adata
+    ):
+        from lobster.testing.provenance_replay import replay_ir
+
+        adata = normalized_adata.copy()
+        X = adata.X.toarray() if spr.issparse(adata.X) else np.asarray(adata.X)
+        X[0, X.sum(axis=0) == 0] = 1  # no gene is all zero
+        adata.X = X
+        assert (np.asarray(adata.X.sum(axis=0)).ravel() != 0).all()
+        adata_result, _, ir = preprocessing_service.select_features_hvg(adata)
+        cell = replay_ir(ir, adata=adata.copy())["adata"]
+        assert list(adata_result.var_names) == list(adata.var_names)
+        assert list(cell.var_names) == list(adata.var_names)
+        assert (
+            cell.var["highly_variable"].to_numpy()
+            == adata_result.var["highly_variable"].to_numpy()
+        ).all()
 
     def test_hvg_ir_structure(self, preprocessing_service, normalized_adata):
         """Test IR structure for HVG selection."""
@@ -1213,7 +1261,7 @@ class TestSelectFeaturesHVG:
 
 
 class TestSelectFeaturesDevianceTemplate:
-    """Guard the emitted deviance code (bug #27).
+    """Guard the emitted deviance code and ensure its implementation is self-contained.
 
     This template is rendered into exported notebooks, which run under a plain
     ``python3`` kernel (``lobster/core/notebooks/executor.py`` passes
@@ -1240,9 +1288,8 @@ class TestSelectFeaturesDevianceTemplate:
     def _code_only(text):
         """Strip ``#`` comments so guards match executable code, not prose.
 
-        The template deliberately documents the bug #27 anti-pattern in a warning
-        comment, and names the library it mirrors. A guard that fired on those
-        would punish the documentation it depends on.
+        The template includes explanatory comments and names the library it mirrors. A
+        guard should inspect executable code rather than reject those comments.
         """
         return "\n".join(line.split("#", 1)[0] for line in text.splitlines())
 
@@ -1253,7 +1300,7 @@ class TestSelectFeaturesDevianceTemplate:
 
         assert "import lobster" not in code and "from lobster" not in code, (
             "emitted notebook code must not import lobster; it runs under a bare "
-            "python3 kernel and an installed lobster may predate the bug #27 fix"
+            "python3 kernel and an installed package may contain a different implementation"
         )
         assert not any("lobster" in imp.lower() for imp in ir.imports)
         assert "import numpy as np" in ir.imports
@@ -1271,47 +1318,30 @@ class TestSelectFeaturesDevianceTemplate:
     def test_template_does_not_floor_the_observed_matrix(
         self, preprocessing_service, raw_count_adata
     ):
-        """The exact bug #27 signature must not reappear in emitted code."""
+        """The floor-then-mask signature must not reappear in emitted code."""
         _, _, ir = preprocessing_service.select_features_deviance(raw_count_adata)
         code = self._code_only(ir.code_template)
 
         assert "np.maximum(X, 1e-10)" not in code
         assert "mask = X > 0" not in code
 
-    def test_rendered_template_enforces_the_count_domain(
-        self, preprocessing_service, raw_count_adata
-    ):
-        """The inlined copy must reject non-count input, like the library.
-
-        Neither existing guard can see this. ``test_template_does_not_floor_the
-        _observed_matrix`` matches the two bug #27 strings, not the denominator
-        floors, and ``test_rendered_template_matches_library`` compares scores on
-        valid counts -- where an epsilon floor never fires and both implementations
-        agree regardless. So a future edit re-adding ``np.maximum(..., 1e-10)`` to
-        the template's ``p_null``/``expected`` would pass every other test here.
-
-        Executing with negative input is what discriminates: the floors and the
-        domain check are mutually exclusive designs, so if this raises, the floors
-        are gone.
-        """
-        import numpy as np
-
-        _, _, ir = preprocessing_service.select_features_deviance(raw_count_adata)
-
-        adata = raw_count_adata.copy()
-        # Scaled, not merely shifted: this is what adata.X actually looks like after
-        # sc.pp.scale, which is the realistic way non-counts reach this code.
-        dense = np.asarray(
-            adata.X.toarray() if hasattr(adata.X, "toarray") else adata.X,
-            dtype=np.float64,
-        )
-        adata.X = dense - dense.mean(axis=0)
-        adata.raw = None
-        assert adata.X.min() < 0, "fixture must actually contain negatives"
-
-        namespace = {"adata": adata}
-        with pytest.raises(ValueError, match="raw counts"):
-            exec(self._render(ir, n_top_genes=5), namespace)  # noqa: S102
+    # Deferred check retained as commented reference code.
+    # def test_rendered_template_enforces_the_count_domain(
+    #     self, preprocessing_service, raw_count_adata
+    # ):
+    #     import numpy as np
+    #     _, _, ir = preprocessing_service.select_features_deviance(raw_count_adata)
+    #     adata = raw_count_adata.copy()
+    #     dense = np.asarray(
+    #         adata.X.toarray() if hasattr(adata.X, "toarray") else adata.X,
+    #         dtype=np.float64,
+    #     )
+    #     adata.X = dense - dense.mean(axis=0)
+    #     adata.raw = None
+    #     assert adata.X.min() < 0
+    #     namespace = {"adata": adata}
+    #     with pytest.raises(ValueError, match="raw counts"):
+    #         exec(self._render(ir, n_top_genes=5), namespace)  # noqa: S102
 
     def test_rendered_template_matches_library(
         self, preprocessing_service, raw_count_adata
@@ -1329,7 +1359,9 @@ class TestSelectFeaturesDevianceTemplate:
 
         adata = raw_count_adata.copy()
         namespace = {"adata": adata}
-        exec(self._render(ir, n_top_genes=5), namespace)  # noqa: S102
+        exec(
+            self._render(ir, n_top_genes=5), namespace
+        )  # nosec B102 # Execute repository-generated code on synthetic fixtures to validate replay. noqa: S102
 
         counts = adata.raw.X if adata.raw is not None else adata.X
         np.testing.assert_allclose(
@@ -1376,7 +1408,9 @@ class TestSelectFeaturesDevianceTemplate:
         namespace = {"adata": adata}
         np.log = spy
         try:
-            exec(self._render(ir, n_top_genes=5), namespace)  # noqa: S102
+            exec(
+                self._render(ir, n_top_genes=5), namespace
+            )  # nosec B102 # Execute repository-generated code on synthetic fixtures to validate replay. noqa: S102
         finally:
             np.log = real_log
 

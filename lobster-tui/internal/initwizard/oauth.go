@@ -4,13 +4,13 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -92,13 +92,28 @@ func randomState() string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
+// browserOpen is the wizard's one way to open a page; tests replace it.
+var browserOpen = openBrowser
+
 // openBrowser opens a URL in the user's default browser.
 func openBrowser(rawURL string) error {
 	switch runtime.GOOS {
 	case "darwin":
 		return exec.Command("open", rawURL).Start()
 	case "linux":
-		return exec.Command("xdg-open", rawURL).Start()
+		// With no display xdg-open falls back to a console browser (w3m, lynx) that can
+		// open our controlling terminal and draw over the wizard. The callers print the
+		// address, so say no and start nothing.
+		if os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
+			return errors.New("no display to open a browser on")
+		}
+		cmd := exec.Command("xdg-open", rawURL)
+		detachFromTerminal(cmd)
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		go func() { _ = cmd.Wait() }() // reap it; nothing to report
+		return nil
 	case "windows":
 		// Use rundll32 instead of cmd /c start to avoid shell interpretation
 		// of & characters in the URL (which cmd.exe treats as command separators).
@@ -261,7 +276,7 @@ func startOAuthFlow(params *oauthFlowParams, cancel <-chan struct{}) tea.Cmd {
 			}
 		}()
 
-		_ = openBrowser(params.AuthURL)
+		_ = browserOpen(params.AuthURL)
 
 		// Wait for result, cancel, timeout, or server error.
 		defer server.Close()
@@ -283,63 +298,10 @@ func startOAuthFlow(params *oauthFlowParams, cancel <-chan struct{}) tea.Cmd {
 // Credential persistence
 // ---------------------------------------------------------------------------
 
-// saveOAuthCredentials writes OAuth credentials to
-// ~/.config/omics-os/credentials.json with mode 0600.
-// This mirrors the Python credentials.py format.
-//
-// Note: email, tier, and user_id are NOT populated here — they come from
-// gateway validation which happens in Python postprocessing.
+// saveOAuthCredentials saves nothing: Lobster keeps only an Omics-OS Cloud API
+// key (OMICS_OS_API_KEY in its own settings) and never writes the omics-os
+// CLI's ~/.config/omics-os.
+// shortcut: nothing starts the browser flow that calls this; remove both in 1.3.3.
 func saveOAuthCredentials(msg oauthSucceededMsg) error {
-	configDir := filepath.Join(homeDir(), ".config", "omics-os")
-	if err := os.MkdirAll(configDir, 0700); err != nil {
-		return fmt.Errorf("create config dir: %w", err)
-	}
-	if err := os.Chmod(configDir, 0700); err != nil {
-		return fmt.Errorf("chmod config dir: %w", err)
-	}
-
-	expiresIn := msg.ExpiresIn
-	if expiresIn <= 0 {
-		expiresIn = 3600
-	}
-
-	creds := map[string]interface{}{
-		"auth_mode":     "oauth",
-		"access_token":  msg.AccessToken,
-		"refresh_token": msg.RefreshToken,
-		"id_token":      msg.IDToken,
-		"endpoint":      msg.Endpoint,
-		"token_expiry":  time.Now().UTC().Add(time.Duration(expiresIn) * time.Second).Format(time.RFC3339),
-	}
-
-	data, err := json.MarshalIndent(creds, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal credentials: %w", err)
-	}
-	data = append(data, '\n')
-
-	credPath := filepath.Join(configDir, "credentials.json")
-
-	f, err := os.OpenFile(credPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
-	if err != nil {
-		return fmt.Errorf("open credentials file: %w", err)
-	}
-	defer f.Close()
-
-	if err := f.Chmod(0600); err != nil {
-		return fmt.Errorf("chmod credentials file: %w", err)
-	}
-	if _, err := f.Write(data); err != nil {
-		return fmt.Errorf("write credentials: %w", err)
-	}
-
-	return nil
-}
-
-// homeDir returns the user's home directory.
-func homeDir() string {
-	if h, err := os.UserHomeDir(); err == nil {
-		return h
-	}
-	return os.Getenv("HOME")
+	return errors.New("browser sign-in is not supported; enter an Omics-OS Cloud API key")
 }

@@ -50,6 +50,22 @@ class ProviderRegistry:
     _providers: Dict[str, ILLMProvider] = {}
     _initialized: bool = False
 
+    # Built-in provider modules and their provider class names. Their order, not
+    # the order modules happened to be imported in, decides which provider wins
+    # a model id two providers list (get_all_models_with_pricing).
+    _PROVIDER_SPECS = (
+        ("lobster.config.providers.anthropic_provider", "AnthropicProvider"),
+        ("lobster.config.providers.bedrock_provider", "BedrockProvider"),
+        ("lobster.config.providers.ollama_provider", "OllamaProvider"),
+        ("lobster.config.providers.gemini_provider", "GeminiProvider"),
+        ("lobster.config.providers.azure_provider", "AzureProvider"),
+        ("lobster.config.providers.openai_provider", "OpenAIProvider"),
+        ("lobster.config.providers.openrouter_provider", "OpenRouterProvider"),
+        ("lobster.config.providers.omics_os_provider", "OmicsOSProvider"),
+        ("lobster.config.providers.nebius_provider", "NebiusProvider"),
+        ("lobster.config.providers.ollama_cloud_provider", "OllamaCloudProvider"),
+    )
+
     @classmethod
     def register(cls, provider: ILLMProvider) -> None:
         """
@@ -171,22 +187,9 @@ class ProviderRegistry:
         if cls._initialized:
             return
 
-        # Provider modules and their provider class names
-        _provider_specs = [
-            ("lobster.config.providers.anthropic_provider", "AnthropicProvider"),
-            ("lobster.config.providers.bedrock_provider", "BedrockProvider"),
-            ("lobster.config.providers.ollama_provider", "OllamaProvider"),
-            ("lobster.config.providers.gemini_provider", "GeminiProvider"),
-            ("lobster.config.providers.azure_provider", "AzureProvider"),
-            ("lobster.config.providers.openai_provider", "OpenAIProvider"),
-            ("lobster.config.providers.openrouter_provider", "OpenRouterProvider"),
-            ("lobster.config.providers.omics_os_provider", "OmicsOSProvider"),
-            ("lobster.config.providers.nebius_provider", "NebiusProvider"),
-        ]
-
         import sys
 
-        for module_path, class_name in _provider_specs:
+        for module_path, class_name in cls._PROVIDER_SPECS:
             try:
                 if module_path in sys.modules:
                     # Module already imported — re-register from cached module
@@ -213,20 +216,28 @@ class ProviderRegistry:
         cls._initialized = False
 
     @classmethod
-    def get_all_models_with_pricing(cls) -> Dict[str, Dict[str, float]]:
+    def get_all_models_with_pricing(
+        cls, provider: Optional[str] = None
+    ) -> Dict[str, Dict[str, float]]:
         """
         Generate unified pricing dictionary from all registered providers.
 
         This is the single source of truth for model pricing, collecting
         pricing data from each provider's ModelInfo definitions.
 
+        Args:
+            provider: Only this provider's catalog (so a model id that two providers
+                list at different prices keeps its own price); None merges all, the
+                later provider in ``_PROVIDER_SPECS`` winning an id (providers not
+                listed there come last).
+
         Returns:
             Dict mapping model names to pricing info:
             {
-                "gemini-3-pro-preview": {
-                    "input_per_million": 2.00,
-                    "output_per_million": 12.00,
-                    "display_name": "Gemini 3 Pro"
+                "gemini-4-neon": {
+                    "input_per_million": 3.00,
+                    "output_per_million": 15.00,
+                    "display_name": "Gemini 4 Neon"
                 },
                 ...
             }
@@ -237,24 +248,36 @@ class ProviderRegistry:
 
         Example:
             >>> pricing = ProviderRegistry.get_all_models_with_pricing()
-            >>> cost_info = pricing.get("gemini-3-pro-preview")
+            >>> cost_info = pricing.get("gemini-4-neon")
             >>> if cost_info:
             ...     print(f"Input: ${cost_info['input_per_million']}/M tokens")
         """
         cls._ensure_initialized()
 
         pricing_dict: Dict[str, Dict[str, float]] = {}
+        only = provider  # the loop below reuses the name
 
-        for provider in cls._providers.values():
+        rank = {path: i for i, (path, _) in enumerate(cls._PROVIDER_SPECS)}
+        ordered = sorted(
+            cls._providers.values(),
+            key=lambda p: rank.get(type(p).__module__, len(rank)),
+        )
+        for provider in ordered:
             # Skip local providers (Ollama) - they have no cost and require network calls
             # to list models. Cloud providers have static KNOWN_MODELS catalogs.
             if provider.name == "ollama":
                 continue
+            if only is not None and provider.name != only:
+                continue
 
             try:
-                # Use static KNOWN_MODELS attribute if available (avoids unnecessary calls)
+                # Pricing is read at settings import time, so it must never need
+                # the network: use a static catalog. Providers with a live
+                # catalog expose a static fallback via ``static_models()``.
                 if hasattr(provider, "KNOWN_MODELS"):
                     models = provider.KNOWN_MODELS
+                elif callable(getattr(provider, "static_models", None)):
+                    models = provider.static_models()
                 else:
                     models = provider.list_models()
 

@@ -7,6 +7,9 @@ analysis of transcriptomics, proteomics, and other modalities.
 """
 
 import logging
+import os
+import shutil
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
@@ -17,6 +20,7 @@ import mudata
 import numpy as np
 
 from lobster.core.backends.base import BaseBackend
+from lobster.core.utils.layer_keys import layer_names
 
 MUDATA_AVAILABLE = True
 
@@ -139,9 +143,19 @@ class MuDataBackend(BaseBackend):
 
         # Create backup if file exists
         if resolved_path.exists():
-            backup_path = self.create_backup(resolved_path)
+            backup_path = self.create_backup(
+                resolved_path, stamp=kwargs.get("backup_stamp")
+            )
             if backup_path:
                 self.logger.info(f"Created backup: {backup_path}")
+
+        # Write to a sibling staging file and replace the target only on success,
+        # so a failed write never truncates or deletes an existing file. Resolve
+        # symlinks so the replacement lands on the link's target, not the link.
+        target_path = resolved_path.resolve()
+        staging_path = target_path.with_name(
+            f".lobster-h5mu-{uuid.uuid4().hex}{target_path.suffix}"
+        )
 
         try:
             # Extract saving parameters
@@ -179,11 +193,14 @@ class MuDataBackend(BaseBackend):
 
             # Save to MuData format
             mudata.write_h5mu(
-                resolved_path,
+                staging_path,
                 mdata,
                 compression=compression,
                 compression_opts=compression_opts,
             )
+            if target_path.exists():
+                shutil.copymode(target_path, staging_path)
+            os.replace(staging_path, target_path)
 
             self._log_operation(
                 "save",
@@ -196,12 +213,11 @@ class MuDataBackend(BaseBackend):
             )
 
         except Exception as e:
-            # Remove failed file if it was created
-            if resolved_path.exists():
-                try:
-                    resolved_path.unlink()
-                except Exception:
-                    pass
+            # Remove only the staging file; the target is untouched on failure.
+            try:
+                staging_path.unlink(missing_ok=True)
+            except Exception:  # nosec B110 # keep the original save error
+                pass
             raise ValueError(f"Failed to save MuData file {resolved_path}: {e}")
 
     def supports_format(self, format_name: str) -> bool:
@@ -343,7 +359,7 @@ class MuDataBackend(BaseBackend):
                 "n_vars": mod_data.n_vars,
                 "obs_columns": list(mod_data.obs.columns),
                 "var_columns": list(mod_data.var.columns),
-                "layers": list(mod_data.layers.keys()) if mod_data.layers else [],
+                "layers": layer_names(mod_data),
                 "obsm": list(mod_data.obsm.keys()) if mod_data.obsm else [],
                 "varm": list(mod_data.varm.keys()) if mod_data.varm else [],
                 "uns": list(mod_data.uns.keys()) if mod_data.uns else [],
@@ -515,7 +531,8 @@ class MuDataBackend(BaseBackend):
 
         Args:
             mudata_list: List of MuData objects to merge
-            merge_strategy: How to merge ('outer', 'inner')
+            merge_strategy: 'outer' keeps every observation; 'inner' keeps only
+                observations present in every modality
 
         Returns:
             mudata.MuData: Merged MuData object
@@ -554,6 +571,17 @@ class MuDataBackend(BaseBackend):
                     self.logger.warning(
                         f"Renamed modality '{mod_name}' to '{unique_mod_name}' to avoid conflicts"
                     )
+
+        if merge_strategy == "inner":
+            # Keep only observations present in every modality.
+            shared = set.intersection(
+                *(set(mod_data.obs_names) for mod_data in merged.mod.values())
+            )
+            for mod_name, mod_data in list(merged.mod.items()):
+                merged.mod[mod_name] = mod_data[mod_data.obs_names.isin(shared)].copy()
+
+        # Rebuild global obs/var from the modalities added above.
+        merged.update()
 
         self.logger.info(
             f"Merged {len(mudata_list)} MuData objects into one with {len(merged.mod)} modalities"

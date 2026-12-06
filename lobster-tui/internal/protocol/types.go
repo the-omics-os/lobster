@@ -112,6 +112,13 @@ const (
 	// TypeComponentSetData pushes updated data to an active BioComp component.
 	// Used for streaming updates (e.g. threshold slider count refresh).
 	TypeComponentSetData = "component_set_data"
+
+	// TypeComponentClose removes a component Python stopped waiting for
+	// (no answer in time, or an error), and says why. The Message.ID names
+	// the component; an empty ID closes whichever is active.
+	TypeComponentClose = "component_close"
+	// TypeSetLang switches the UI language at runtime (e.g. after /lang zh).
+	TypeSetLang = "set_lang"
 )
 
 // ---- Go → Python message type constants -----------------------------------
@@ -266,6 +273,11 @@ type StatusPayload struct {
 	Text string `json:"text"`
 }
 
+// SetLangPayload carries the new UI language code (e.g. "en", "zh").
+type SetLangPayload struct {
+	Lang string `json:"lang"`
+}
+
 // ClearPayload optionally targets a specific region.
 type ClearPayload struct {
 	// Target is "all" (default), "output", or "status".
@@ -274,7 +286,15 @@ type ClearPayload struct {
 
 // DonePayload signals the end of an assistant turn.
 type DonePayload struct {
-	// Summary may contain a brief end-of-turn note.
+	// Summary names how the turn ended:
+	//
+	//	""          completed normally
+	//	"cancelled" cancelled or abandoned; unfinished output is discarded
+	//	"error"     failed; partial output is kept and marked incomplete
+	//	"interrupt" paused for a human-in-the-loop prompt (not terminal)
+	//
+	// Every turn ends with exactly one terminal summary. Unknown values are
+	// treated as a normal completion so older builds keep working.
 	Summary string `json:"summary,omitempty"`
 }
 
@@ -348,6 +368,12 @@ type ComponentRenderPayload struct {
 // ComponentSetDataPayload pushes updated data to an active BioComp component.
 // The ID must match the active component's MsgID; mismatches are silently
 // discarded (stale guard).
+// ComponentClosePayload explains why a component was closed. Nothing is
+// sent back: Python has already stopped waiting for its reply.
+type ComponentClosePayload struct {
+	Message string `json:"message,omitempty"`
+}
+
 type ComponentSetDataPayload struct {
 	// ID matches the Message.ID of the originating ComponentRenderPayload.
 	ID string `json:"id"`

@@ -7,6 +7,9 @@ S3 integration without API changes.
 """
 
 import logging
+import os
+import stat
+import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional, Union
 
@@ -15,8 +18,13 @@ import numpy as np
 import pandas as pd
 
 from lobster.core.backends.base import BaseBackend
+from lobster.core.utils.h5ad_utils import _default_index_name, anndata_keeps_native
+from lobster.core.utils.h5ad_utils import repair_log1p_base as _repair_log1p_base
+from lobster.core.utils.h5ad_utils import repair_marker_names
 from lobster.core.utils.h5ad_utils import sanitize_key as util_sanitize_key
+from lobster.core.utils.h5ad_utils import sanitize_keys as util_sanitize_keys
 from lobster.core.utils.h5ad_utils import sanitize_value as util_sanitize_value
+from lobster.core.utils.h5ad_utils import within_key
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +37,9 @@ class H5ADBackend(BaseBackend):
     with path parsing that's ready for future S3 integration
     without requiring API changes.
     """
+
+    # A save writes a new file and renames it over the old one (never in place).
+    replaces_file = True
 
     def __init__(
         self,
@@ -53,7 +64,7 @@ class H5ADBackend(BaseBackend):
             "bucket": None,
             "region": None,
             "access_key": None,
-            "secret_key": None,
+            "secret_key": None,  # nosec B105 # Unset credential field, not an embedded secret.
         }
 
     def load(self, path: Union[str, Path], **kwargs) -> anndata.AnnData:
@@ -93,6 +104,7 @@ class H5ADBackend(BaseBackend):
             else:
                 # Load fully into memory
                 adata = anndata.read_h5ad(resolved_path)
+            _repair_log1p_base(adata)
 
             self._log_operation(
                 "load",
@@ -114,7 +126,8 @@ class H5ADBackend(BaseBackend):
         - Converts tuple → list
         - Converts numpy scalars → Python scalars
         - Replaces '/' in keys with '__' (HDF5 safe)
-        - Converts boolean columns to strings (HDF5 requirement)
+        - Leaves bool/boolean dtype columns ALONE (anndata writes them natively);
+          only object-dtype columns holding bool objects are stringified
         - Handles mixed-type columns (converts to strings)
         - Converts None/NaN to "NA" for HDF5 compatibility
         - Recursively applies to .uns, .obsm, .varm, .layers
@@ -167,24 +180,40 @@ class H5ADBackend(BaseBackend):
                     return False
             return True
 
-        # Sanitize uns (unstructured metadata) using centralized utility
-        adata.uns = {
-            util_sanitize_key(k, slash_replacement): util_sanitize_value(
-                v, slash_replacement
-            )
-            for k, v in adata.uns.items()
-        }
+        # Preserve structured ranking fields; repair only missing text names
+        # on the serialization copy, never numeric statistical NaNs.
+        repair_marker_names(adata)
 
-        # Sanitize obsm, varm, layers (keys must be safe)
-        adata.obsm = {
-            util_sanitize_key(k, slash_replacement): v for k, v in adata.obsm.items()
-        }
-        adata.varm = {
-            util_sanitize_key(k, slash_replacement): v for k, v in adata.varm.items()
-        }
-        adata.layers = {
-            util_sanitize_key(k, slash_replacement): v for k, v in adata.layers.items()
-        }
+        # Normalize only injective key mappings; never choose a surviving payload.
+        uns_keys = util_sanitize_keys(adata.uns, slash_replacement)
+        sanitized_uns = {}
+        for key, value in zip(uns_keys, adata.uns.values()):
+            with within_key(key):
+                sanitized_uns[key] = (
+                    None
+                    if value is None and anndata_keeps_native()
+                    else util_sanitize_value(value, slash_replacement)
+                )
+        adata.uns = sanitized_uns
+
+        # Apply the same refusal contract to each other rewritten AnnData slot.
+        for slot in ("obsm", "varm", "layers"):
+            values = getattr(adata, slot)
+            is_x_alias = slot == "layers" and None in values and values[None] is adata.X
+            if is_x_alias:
+                # anndata >=0.13 exposes X through layers[None]. Confirm the
+                # identity alias, not equal values or mere None membership:
+                # older non-alias mappings may contain genuine None-key data.
+                values = {
+                    key: value for key, value in values.items() if key is not None
+                }
+            keys = util_sanitize_keys(values, slash_replacement)
+            sanitized = dict(zip(keys, values.values()))
+            if is_x_alias:
+                # Explicitly preserve X when assigning the new layer mapping;
+                # do not rely on anndata's deprecated implicit-X preservation.
+                sanitized[None] = adata.X
+            setattr(adata, slot, sanitized)
 
         # CRITICAL FIX: Remove columns with None names BEFORE sanitization
         # (Prevents TypeError: PurePosixPath() argument must be str, not 'NoneType')
@@ -210,14 +239,17 @@ class H5ADBackend(BaseBackend):
         )
         logger.debug(f"SANITIZE: First 10 var columns: {list(adata.var.columns[:10])}")
 
-        # CRITICAL FIX: Check and fix None/empty index names in obs and var
-        # Use falsy check to catch both None AND empty string ("") which also breaks H5AD
-        if not adata.obs.index.name:
-            logger.debug("SANITIZE: obs.index.name is None/empty, setting to 'index'")
-            adata.obs.index.name = "index"
-        if not adata.var.index.name:
-            logger.debug("SANITIZE: var.index.name is None/empty, setting to 'gene_id'")
-            adata.var.index.name = "gene_id"
+        # An index name is kept when anndata writes and reads it back unchanged, so an
+        # unnamed index stays unnamed; only an empty name ("") cannot be stored and is
+        # replaced: 'index' for obs, 'gene_id' for var, as before.
+        obs_name = _default_index_name(adata.obs.index, "index")
+        if obs_name != adata.obs.index.name:
+            logger.debug("SANITIZE: obs.index.name is empty, setting to 'index'")
+            adata.obs.index.name = obs_name
+        var_name = _default_index_name(adata.var.index, "gene_id")
+        if var_name != adata.var.index.name:
+            logger.debug("SANITIZE: var.index.name is empty, setting to 'gene_id'")
+            adata.var.index.name = var_name
 
         none_columns_var = [col for col in adata.var.columns if col is None]
         if none_columns_var:
@@ -244,14 +276,15 @@ class H5ADBackend(BaseBackend):
                 return "unnamed_column"
             return sanitized
 
-        adata.obs.columns = [
-            safe_sanitize_column_name(col, slash_replacement)
-            for col in adata.obs.columns
-        ]
-        adata.var.columns = [
-            safe_sanitize_column_name(col, slash_replacement)
-            for col in adata.var.columns
-        ]
+        for frame in (adata.obs, adata.var):
+            columns = [
+                safe_sanitize_column_name(column, slash_replacement)
+                for column in frame.columns
+            ]
+            # Include fallback names without applying slash replacement twice.
+            if len(set(columns)) != len(columns):
+                raise ValueError("H5AD key collision after column sanitization")
+            frame.columns = columns
 
         # Sanitize DataFrame VALUES in obs and var (COMPREHENSIVE)
         # This prevents serialization errors when writing to H5AD
@@ -264,17 +297,47 @@ class H5ADBackend(BaseBackend):
                     logger.debug(f"Dropping column '{col}' - all values are None/NaN")
                     continue
 
-                # Step 2: Handle boolean columns (convert to string values)
-                # Use map(str) to convert bool VALUES to string, not just dtype.
-                # .astype("object") only changes the dtype but leaves Python bool
-                # objects in cells, which HDF5 can't serialize in object columns.
-                # Do NOT use .astype(str) — pandas >=2.2 re-creates ArrowStringArray.
+                # Step 2: Boolean columns.
+                #
+                # `bool` and `boolean` (nullable) dtypes are written NATIVELY by anndata,
+                # including pd.NA — verified against anndata 0.13.2 / pandas 3.0.5. They are
+                # left ALONE, and this is load-bearing: converting them to 'True'/'False'
+                # strings here had no inverse in load(), so a column written as bool came back
+                # as a categorical of strings and every downstream boolean mask raised
+                # IndexError. `adata.var['highly_variable']` is the canonical scanpy idiom, so
+                # this silently broke HVG-style analyses — worse than a crash, because the
+                # agent's code was correct and it would retry equally-correct formulations.
+                #
+                # The `continue` is required, not decorative: without it a nullable `boolean`
+                # column with pd.NA falls through to step 3, whose `fillna("NA")` raises
+                # `TypeError: Invalid value 'NA' for dtype 'boolean'` on pandas >= 3.0.
                 if df[col].dtype == bool or df[col].dtype == "boolean":
-                    df[col] = df[col].map(lambda x: str(x) if x is not None else "NA")
-                    logger.debug(
-                        f"Sanitized column '{col}' - converted bool values to string"
-                    )
                     continue
+
+                # Step 2b: `object` dtype holding bool objects DOES still need stringifying —
+                # HDF5 raises "Can't implicitly convert non-string objects to strings". This is
+                # the narrow case the original blanket guard was really written for.
+                #
+                # Tested with `isinstance`, NOT `type(x) is bool`: `np.bool_` is not a subclass
+                # of `bool`, so an identity check silently skips numpy-bool object columns and
+                # turns this into a write crash.
+                if df[col].dtype == object:
+                    _non_null = df[col].dropna()
+                    if (
+                        len(_non_null) > 0
+                        and _non_null.map(
+                            lambda x: isinstance(x, (bool, np.bool_))
+                        ).any()
+                    ):
+                        df[col] = df[col].map(
+                            lambda x: (
+                                str(x) if x is not None and x is not pd.NA else "NA"
+                            )
+                        )
+                        logger.debug(
+                            f"Sanitized column '{col}' - object-dtype bool values converted to string"
+                        )
+                        continue
 
                 # Step 2.5: Handle categorical columns BEFORE numeric checks.
                 # np.issubdtype() crashes on CategoricalDtype (and other pandas
@@ -292,6 +355,14 @@ class H5ADBackend(BaseBackend):
                         )
                     # Categorical columns with string categories are already
                     # H5AD-safe — skip remaining steps.
+                    continue
+
+                # Nullable integer columns (Int8..Int64, UInt8..UInt64) are written
+                # natively by anndata, with or without pd.NA; without NA they
+                # already reach it unchanged. Step 3 would fillna("NA") and raise.
+                if pd.api.types.is_integer_dtype(df[col].dtype) and isinstance(
+                    df[col].dtype, pd.api.extensions.ExtensionDtype
+                ):
                     continue
 
                 # Step 3: Handle None/NaN in numeric columns
@@ -450,139 +521,123 @@ class H5ADBackend(BaseBackend):
         if self._is_s3_path(path):
             return self._save_to_s3(adata, path, **kwargs)
 
-        # Ensure parent directory exists
+        # Resolve relative symlinks too: replacement must preserve the link itself.
+        resolved_path = resolved_path.resolve()
         self._ensure_directory(resolved_path)
 
-        # Create backup if file exists
-        # if resolved_path.exists():
-        #     backup_path = self.create_backup(resolved_path)
-        #     if backup_path:
-        #         self.logger.info(f"Created backup: {backup_path}")
+        # Until replacement succeeds, cleanup owns only the staging file.
+        temporary_path = None
+        mode_probe = None
+        committed = False
+        settings_restored = False
+        failure = None
+        _prev_infer = pd.options.future.infer_string
+        _prev_nullable = anndata.settings.allow_write_nullable_strings
 
         try:
-            # Disable Arrow string inference for the entire save path — pandas 3.0+
-            # re-creates ArrowStringArray on copy()/sanitize() even after conversion.
-            import pandas as _pd
+            # Refuse read-only existing files before preparing or creating anything.
+            target_mode = None
+            if resolved_path.exists():
+                target_mode = stat.S_IMODE(resolved_path.stat().st_mode)
+                if not target_mode & 0o222 or not os.access(resolved_path, os.W_OK):
+                    raise PermissionError("Existing H5AD target is read-only")
 
-            _prev_infer = _pd.options.future.infer_string
-            _pd.options.future.infer_string = False
+            # The session's settings for the write (write_session_h5ad does not set
+            # them again here; it puts them back itself when called on its own).
+            # Arrow string inference off for the whole save path: pandas 3.0+
+            # re-creates ArrowStringArray on copy()/sanitize() even after conversion.
+            pd.options.future.infer_string = False
+            # Current anndata releases reject the default nullable-string
+            # representation during serialization unless this is on.
+            anndata.settings.allow_write_nullable_strings = True
 
             # Extract saving parameters
             compression = kwargs.get("compression", self.compression)
             compression_opts = kwargs.get("compression_opts", self.compression_opts)
             as_dense = kwargs.get("as_dense", False)
 
-            # PRE-SAVE DIAGNOSTIC: Check for None column names BEFORE sanitization
-            # (Helps identify where None columns are being introduced)
-            for df_name, df in [("obs", adata.obs), ("var", adata.var)]:
-                none_cols = [col for col in df.columns if col is None]
-                if none_cols:
-                    logger.warning(
-                        f"PRE-SAVE DIAGNOSTIC: Found {len(none_cols)} column(s) with None names "
-                        f"in adata.{df_name} before sanitization. These will be removed. "
-                        f"This indicates a bug in data loading or processing. "
-                        f"Total columns in {df_name}: {len(df.columns)}"
-                    )
-                    # Log first few rows to help debug
-                    logger.debug(
-                        f"Sample column names in {df_name}: {list(df.columns[:20])}"
-                    )
+            # Observe the ordinary fresh-file mode without changing the umask.
+            # This exclusively owned probe stays empty and is removed before writing.
+            if target_mode is None:
+                probe = resolved_path.parent / f".lobster-h5ad-{uuid.uuid4().hex}.mode"
+                descriptor = os.open(probe, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o666)
+                mode_probe = probe
+                try:
+                    target_mode = stat.S_IMODE(os.fstat(descriptor).st_mode)
+                finally:
+                    os.close(descriptor)
+                mode_probe.unlink()
+                mode_probe = None
 
-            # Convert ArrowExtensionArray to standard types FIRST
-            # (pandas >=2.2.0 uses PyArrow-backed strings by default)
-            # Must be done before sanitization to ensure proper handling
-            adata_converted = self._convert_arrow_to_standard(adata)
-
-            # saniztize Anndata before storing
-            adata_sanitized = self.sanitize_anndata(adata_converted)
-
-            # FIX #5.2: Post-sanitization validation (diagnostic safety check)
-            # Verify that sanitization actually worked before attempting write
-            if hasattr(adata_sanitized, "uns") and adata_sanitized.uns:
-                from lobster.core.utils.h5ad_utils import validate_for_h5ad
-
-                post_issues = validate_for_h5ad(adata_sanitized.uns, "adata.uns")
-                if post_issues and logger.isEnabledFor(logging.DEBUG):
-                    logger.warning(
-                        f"Post-sanitization check found {len(post_issues)} remaining issues (may be false positives):"
-                    )
-                    for issue in post_issues[:5]:
-                        logger.warning(f"  - {issue}")
-                    # Don't raise error - these might be false positives from validation
-                    # The write will catch real issues
-
-            # make variables unique
-            adata_sanitized.var_names_make_unique(join="__")
-
-            # Prepare AnnData for saving
-            # FIX #5.3: Explicit deep copy of uns to ensure sanitization is preserved
-            import copy
-
-            adata_to_save = adata_sanitized.copy()
-            if hasattr(adata_sanitized, "uns") and adata_sanitized.uns:
-                # Force deep copy of uns to prevent shallow copy issues
-                adata_to_save.uns = copy.deepcopy(adata_sanitized.uns)
-
-            if as_dense and hasattr(adata_to_save.X, "toarray"):
-                # Convert sparse to dense if requested
-                adata_to_save.X = adata_to_save.X.toarray()
-
-            # FINAL CHECK: Verify no None/empty index names or column names right before write
-            # CRITICAL: Check if index name is None/empty and fix it
-            # Use falsy check to catch both None AND empty string ("") which also breaks H5AD
-            if not adata_to_save.obs.index.name:
-                logger.debug(
-                    "Pre-write fix: obs.index.name is None/empty, setting to 'index'"
-                )
-                adata_to_save.obs.index.name = "index"
-            if not adata_to_save.var.index.name:
-                logger.debug(
-                    "Pre-write fix: var.index.name is None/empty, setting to 'index'"
-                )
-                adata_to_save.var.index.name = "index"
-
-            final_none_obs = [col for col in adata_to_save.obs.columns if col is None]
-            final_none_var = [col for col in adata_to_save.var.columns if col is None]
-
-            if final_none_obs or final_none_var:
-                logger.error(
-                    f"🚨 PRE-WRITE CHECK: Found None columns after sanitization! "
-                    f"obs: {len(final_none_obs)}, var: {len(final_none_var)}. "
-                    f"Removing them now as emergency fallback."
-                )
-                if final_none_obs:
-                    logger.error(f"🚨 Dropping None columns from obs: {final_none_obs}")
-                    adata_to_save.obs = adata_to_save.obs.drop(columns=final_none_obs)
-                if final_none_var:
-                    logger.error(f"🚨 Dropping None columns from var: {final_none_var}")
-                    adata_to_save.var = adata_to_save.var.drop(columns=final_none_var)
-
-            # Save to H5AD format
-            adata_to_save.write_h5ad(
-                resolved_path,
+            # Actual data staging is private from creation. An owner-restrictive
+            # umask may remove write permission, so restore owner-RW on the open FD.
+            staging = resolved_path.parent / f".lobster-h5ad-{uuid.uuid4().hex}.h5ad"
+            descriptor = os.open(staging, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+            temporary_path = staging
+            try:
+                if hasattr(os, "fchmod"):
+                    os.fchmod(descriptor, 0o600)
+                else:
+                    temporary_path.chmod(0o600)
+            finally:
+                os.close(descriptor)
+            write_session_h5ad(
+                adata,
+                temporary_path,
                 compression=compression,
                 compression_opts=compression_opts,
+                as_dense=as_dense,
+                backend=self,
+                manage_settings=False,
             )
 
-            self._log_operation(
-                "save",
-                resolved_path,
+            # Every fallible preparation/check happens before the atomic commit.
+            temporary_path.chmod(target_mode)
+            size_mb = temporary_path.stat().st_size / 1024**2
+            details = dict(
                 compression=compression,
                 compression_opts=compression_opts,
                 shape=adata.shape,
-                size_mb=resolved_path.stat().st_size / 1024**2,
+                size_mb=size_mb,
             )
+            self._log_operation("save_prepared", resolved_path, **details)
+            pd.options.future.infer_string = _prev_infer
+            anndata.settings.allow_write_nullable_strings = _prev_nullable
+            settings_restored = True
+
+            os.replace(temporary_path, resolved_path)
+            committed = True
+            temporary_path = None
+            # Post-commit diagnostics cannot roll back or delete the saved data.
+            self._log_operation("save", resolved_path, **details)
 
         except Exception as e:
-            # Remove failed file if it was created
-            if resolved_path.exists():
-                try:
-                    resolved_path.unlink()
-                except Exception:
-                    pass
-            raise ValueError(f"Failed to save H5AD file {resolved_path}: {e}")
+            failure = e
+            for owned_path in (temporary_path, mode_probe):
+                if owned_path is not None:
+                    try:
+                        owned_path.unlink(missing_ok=True)
+                    except (
+                        Exception
+                    ):  # nosec B110 # Cleanup failure must not replace the original save error.
+                        pass
         finally:
-            _pd.options.future.infer_string = _prev_infer
+            if not settings_restored:
+                try:
+                    pd.options.future.infer_string = _prev_infer
+                    anndata.settings.allow_write_nullable_strings = _prev_nullable
+                except Exception as restore_error:
+                    if failure is None:
+                        failure = restore_error
+
+        if failure is not None:
+            if committed:
+                raise ValueError(
+                    f"Data was saved at {resolved_path}; bookkeeping failed: {failure}"
+                ) from failure
+            raise ValueError(
+                f"Failed to save H5AD file {resolved_path}: {failure}"
+            ) from failure
 
     def supports_format(self, format_name: str) -> bool:
         """
@@ -858,3 +913,120 @@ class H5ADBackend(BaseBackend):
             return "h5"
         else:
             return "unknown"
+
+
+def write_session_h5ad(
+    adata: anndata.AnnData,
+    path: Union[str, Path],
+    compression: Optional[str] = "gzip",
+    compression_opts: Optional[int] = None,
+    as_dense: bool = False,
+    backend: Optional[Any] = None,
+    manage_settings: bool = True,
+) -> None:
+    """Write ``adata`` to ``path`` exactly as a session saves a modality.
+
+    The one writer: ``H5ADBackend.save`` calls it, and so does the save cell of an
+    exported notebook, so a notebook writes the bytes the session wrote. It
+    converts Arrow columns, sanitizes ``uns``/``obs``/``var`` and the like, repairs
+    ``uns['log1p']['base']``, makes gene names unique and writes. The caller's
+    object is not changed. Anndata settings are put back afterwards, unless the
+    caller manages them (``manage_settings=False``, as ``save`` does around its
+    staged write); ``backend`` is the instance whose hooks are used.
+    """
+    backend = backend or H5ADBackend
+    _prev_infer = pd.options.future.infer_string
+    _prev_nullable = anndata.settings.allow_write_nullable_strings
+    try:
+        if manage_settings:
+            pd.options.future.infer_string = False
+            anndata.settings.allow_write_nullable_strings = True
+        # PRE-SAVE DIAGNOSTIC: Check for None column names BEFORE sanitization
+        # (Helps identify where None columns are being introduced)
+        for df_name, df in [("obs", adata.obs), ("var", adata.var)]:
+            none_cols = [col for col in df.columns if col is None]
+            if none_cols:
+                logger.warning(
+                    f"PRE-SAVE DIAGNOSTIC: Found {len(none_cols)} column(s) with None names "
+                    f"in adata.{df_name} before sanitization. These will be removed. "
+                    f"This indicates a bug in data loading or processing. "
+                    f"Total columns in {df_name}: {len(df.columns)}"
+                )
+                # Log first few rows to help debug
+                logger.debug(
+                    f"Sample column names in {df_name}: {list(df.columns[:20])}"
+                )
+
+        # Convert ArrowExtensionArray to standard types FIRST
+        # (pandas >=2.2.0 uses PyArrow-backed strings by default)
+        # Must be done before sanitization to ensure proper handling
+        adata_converted = backend._convert_arrow_to_standard(adata)
+
+        # saniztize Anndata before storing
+        adata_sanitized = backend.sanitize_anndata(adata_converted)
+        _repair_log1p_base(adata_sanitized)
+
+        # FIX #5.2: Post-sanitization validation (diagnostic safety check)
+        # Verify that sanitization actually worked before attempting write
+        if hasattr(adata_sanitized, "uns") and adata_sanitized.uns:
+            from lobster.core.utils.h5ad_utils import validate_for_h5ad
+
+            post_issues = validate_for_h5ad(adata_sanitized.uns, "adata.uns")
+            if post_issues and logger.isEnabledFor(logging.DEBUG):
+                logger.warning(
+                    f"Post-sanitization check found {len(post_issues)} remaining issues (may be false positives):"
+                )
+                for issue in post_issues[:5]:
+                    logger.warning(f"  - {issue}")
+                # Don't raise error - these might be false positives from validation
+                # The write will catch real issues
+
+        # make variables unique
+        adata_sanitized.var_names_make_unique(join="__")
+
+        # Prepare AnnData for saving
+        # FIX #5.3: Explicit deep copy of uns to ensure sanitization is preserved
+        import copy
+
+        adata_to_save = adata_sanitized.copy()
+        if hasattr(adata_sanitized, "uns") and adata_sanitized.uns:
+            # Force deep copy of uns to prevent shallow copy issues
+            adata_to_save.uns = copy.deepcopy(adata_sanitized.uns)
+
+        if as_dense and hasattr(adata_to_save.X, "toarray"):
+            # Convert sparse to dense if requested
+            adata_to_save.X = adata_to_save.X.toarray()
+
+        # FINAL CHECK: same rule as in sanitize_anndata (only an empty name is replaced)
+        obs_name = _default_index_name(adata_to_save.obs.index, "index")
+        if obs_name != adata_to_save.obs.index.name:
+            logger.debug("Pre-write fix: obs.index.name is empty, setting to 'index'")
+            adata_to_save.obs.index.name = obs_name
+        var_name = _default_index_name(adata_to_save.var.index, "gene_id")
+        if var_name != adata_to_save.var.index.name:
+            logger.debug("Pre-write fix: var.index.name is empty, setting to 'gene_id'")
+            adata_to_save.var.index.name = var_name
+
+        final_none_obs = [col for col in adata_to_save.obs.columns if col is None]
+        final_none_var = [col for col in adata_to_save.var.columns if col is None]
+
+        if final_none_obs or final_none_var:
+            logger.error(
+                f"🚨 PRE-WRITE CHECK: Found None columns after sanitization! "
+                f"obs: {len(final_none_obs)}, var: {len(final_none_var)}. "
+                f"Removing them now as emergency fallback."
+            )
+            if final_none_obs:
+                logger.error(f"🚨 Dropping None columns from obs: {final_none_obs}")
+                adata_to_save.obs = adata_to_save.obs.drop(columns=final_none_obs)
+            if final_none_var:
+                logger.error(f"🚨 Dropping None columns from var: {final_none_var}")
+                adata_to_save.var = adata_to_save.var.drop(columns=final_none_var)
+
+        adata_to_save.write_h5ad(
+            path, compression=compression, compression_opts=compression_opts
+        )
+    finally:
+        if manage_settings:
+            pd.options.future.infer_string = _prev_infer
+            anndata.settings.allow_write_nullable_strings = _prev_nullable

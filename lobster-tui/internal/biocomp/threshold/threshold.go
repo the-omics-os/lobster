@@ -18,6 +18,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/the-omics-os/lobster-tui/internal/biocomp"
+	"github.com/the-omics-os/lobster-tui/internal/i18n"
 )
 
 func init() {
@@ -50,8 +51,12 @@ func (c *ThresholdSliderComponent) Init(data json.RawMessage) error {
 		}
 	}
 	c.data = d
+	// Shown and sent as proposed: the precision covers the default's digits,
+	// and the default is never moved onto a grid.
+	c.precision = max(
+		decimalPlaces(d.Step), decimalPlaces(math.Abs(d.Min)), decimalPlaces(math.Abs(d.Default)),
+	)
 	c.value = clamp(d.Default, d.Min, d.Max)
-	c.precision = decimalPlaces(d.Step)
 	c.pendingChange = false
 	return nil
 }
@@ -157,7 +162,7 @@ func (c *ThresholdSliderComponent) View(width, height int) string {
 	if c.data.Total > 0 {
 		pct := float64(c.data.Count) / float64(c.data.Total) * 100
 		countLine = countStyle.Render(fmt.Sprintf(
-			"%d / %d items passing (%.1f%%)",
+			i18n.P("%d / %d items passing (%.1f%%)"),
 			c.data.Count, c.data.Total, pct,
 		))
 	}
@@ -191,11 +196,17 @@ func (c *ThresholdSliderComponent) Mode() string     { return "overlay" }
 
 func (c *ThresholdSliderComponent) KeyBindings() []key.Binding {
 	return []key.Binding{
-		key.NewBinding(key.WithKeys("left", "right"), key.WithHelp("</>", "adjust")),
-		key.NewBinding(key.WithKeys("shift+left", "shift+right"), key.WithHelp("S-</>", "coarse")),
-		key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "go")),
-		key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "cancel")),
+		key.NewBinding(key.WithKeys("left", "right"), key.WithHelp("</>", i18n.P("adjust"))),
+		key.NewBinding(key.WithKeys("shift+left", "shift+right"), key.WithHelp("S-</>", i18n.P("coarse"))),
+		key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", i18n.P("go"))),
+		key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", i18n.P("cancel"))),
 	}
+}
+
+// Draft returns the value on screen in the reply's shape, so a dashboard can
+// tell a moved slider from the answer it recorded.
+func (c *ThresholdSliderComponent) Draft() map[string]any {
+	return map[string]any{"value": roundTo(c.value, c.precision)}
 }
 
 func (c *ThresholdSliderComponent) ChangeEvent() map[string]any {
@@ -206,11 +217,13 @@ func (c *ThresholdSliderComponent) ChangeEvent() map[string]any {
 	return map[string]any{"value": roundTo(c.value, c.precision)}
 }
 
-// adjustValue changes the current value by delta, clamped to [min, max].
-// Only sets pendingChange if the value actually changed.
+// adjustValue changes the current value by delta, rounded to the shown
+// precision (repeated steps never drift: 0.75, not 0.7499999) and clamped to
+// [min, max], so both ends stay reachable. Only sets pendingChange if the
+// value actually changed.
 func (c *ThresholdSliderComponent) adjustValue(delta float64) {
 	old := c.value
-	c.value = clamp(c.value+delta, c.data.Min, c.data.Max)
+	c.value = clamp(roundTo(c.value+delta, c.precision), c.data.Min, c.data.Max)
 	if c.value != old {
 		c.pendingChange = true
 	}
@@ -227,12 +240,10 @@ func clamp(v, lo, hi float64) float64 {
 	return v
 }
 
-// decimalPlaces returns the number of decimal places in a float step value.
-// Handles scientific notation (e.g. 1e-06 → 6 decimal places).
+// decimalPlaces returns the number of decimal places in a float value (a
+// step, a bound or a proposed value; 12.5 has one). Handles scientific
+// notation (e.g. 1e-06 → 6 decimal places).
 func decimalPlaces(step float64) int {
-	if step >= 1 {
-		return 0
-	}
 	s := fmt.Sprintf("%g", step)
 	// Handle scientific notation: 1e-06 means 6 decimal places.
 	if eIdx := strings.Index(s, "e-"); eIdx >= 0 {

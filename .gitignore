@@ -104,6 +104,7 @@ celerybeat.pid
 .lobster/
 .lobster_workspace*/
 .lobster_workspace/
+/provider_config.json
 .geo_cache/
 .geo_cache/*
 geo_cache/
@@ -193,7 +194,7 @@ STRESS_TEST_*.md
 *_TEST_REPORT.md
 kevin_notes/*
 kevin_notes_completed/*
-#kevin notes
+# personal notes
 open_deep_research/*
 #open deep research
 wiki/
@@ -243,4 +244,5 @@ MANIFEST
 # These MUST come after the patterns they negate
 !data/exports/.gitkeep
 !skills/**/MANIFEST
+!lobster/skills/**/MANIFEST
 #pytorch lighning logs

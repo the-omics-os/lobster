@@ -23,6 +23,7 @@ from sklearn.impute import KNNImputer, SimpleImputer
 
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.core.sparse_utils import safe_toarray
+from lobster.services.quality.intensity_space import intensity_space, space_stats
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -32,6 +33,17 @@ class ProteomicsPreprocessingError(Exception):
     """Base exception for proteomics preprocessing operations."""
 
     pass
+
+
+def _shift_to(values, median, target, log):
+    """Move per-protein `median` onto `target`: added on log values, multiplied
+    on linear values (1 where either median is zero or missing)."""
+    if log:
+        return values + np.nan_to_num(target - median)
+    factor = np.divide(
+        target, median, out=np.ones_like(median, dtype=float), where=median != 0
+    )
+    return values * np.where(np.isfinite(factor), factor, 1.0)
 
 
 class ProteomicsPreprocessingService:
@@ -79,7 +91,7 @@ adata_imputed, stats, _ = service.impute_missing_values(
     mnar_width={{ mnar_width }},
     mnar_downshift={{ mnar_downshift }}
 )
-print(f"Imputed {stats['original_missing_count']} values using {method}")""",
+print(f"Imputed {stats['original_missing_count']} values using", {{ method | repr }})""",
             imports=[
                 "from lobster.services.quality.proteomics_preprocessing_service import ProteomicsPreprocessingService"
             ],
@@ -142,6 +154,7 @@ print(f"Imputed {stats['original_missing_count']} values using {method}")""",
         log_transform: bool,
         pseudocount_strategy: str,
         reference_sample: Optional[str],
+        space: str,
     ) -> AnalysisStep:
         """Create IR for intensity normalization."""
         return AnalysisStep(
@@ -158,9 +171,10 @@ adata_norm, stats, _ = service.normalize_intensities(
     method={{ method | tojson }},
     log_transform={{ log_transform | tojson }},
     pseudocount_strategy={{ pseudocount_strategy | tojson }},
-    reference_sample={{ reference_sample | tojson }}
+    reference_sample={{ reference_sample | tojson }},
+    space={{ space | tojson }}
 )
-print(f"Normalized using {method}, log_transform={log_transform}")""",
+print("Normalized using", {{ method | repr }}, "log_transform:", {{ log_transform | repr }})""",
             imports=[
                 "from lobster.services.quality.proteomics_preprocessing_service import ProteomicsPreprocessingService"
             ],
@@ -169,6 +183,7 @@ print(f"Normalized using {method}, log_transform={log_transform}")""",
                 "log_transform": log_transform,
                 "pseudocount_strategy": pseudocount_strategy,
                 "reference_sample": reference_sample,
+                "space": space,
             },
             parameter_schema={
                 "method": ParameterSpec(
@@ -201,6 +216,14 @@ print(f"Normalized using {method}, log_transform={log_transform}")""",
                     required=False,
                     description="Reference sample for normalization (if applicable)",
                 ),
+                "space": ParameterSpec(
+                    param_type="str",
+                    papermill_injectable=True,
+                    default_value="auto",
+                    required=False,
+                    validation_rule="space in ['auto', 'log', 'linear']",
+                    description="Space of the input values; the export records the space the run used",
+                ),
             },
             input_entities=["adata"],
             output_entities=["adata_norm"],
@@ -212,6 +235,7 @@ print(f"Normalized using {method}, log_transform={log_transform}")""",
         method: str,
         n_pcs: int,
         reference_batch: Optional[str],
+        space: str,
     ) -> AnalysisStep:
         """Create IR for batch effect correction."""
         return AnalysisStep(
@@ -228,9 +252,10 @@ adata_corrected, stats, _ = service.correct_batch_effects(
     batch_key={{ batch_key | tojson }},
     method={{ method | tojson }},
     n_pcs={{ n_pcs }},
-    reference_batch={{ reference_batch | tojson }}
+    reference_batch={{ reference_batch | tojson }},
+    space={{ space | tojson }}
 )
-print(f"Batch correction applied: {method}, batches: {stats['n_batches']}")""",
+print("Batch correction applied:", {{ method | repr }}, f"batches: {stats['n_batches']}")""",
             imports=[
                 "from lobster.services.quality.proteomics_preprocessing_service import ProteomicsPreprocessingService"
             ],
@@ -239,6 +264,7 @@ print(f"Batch correction applied: {method}, batches: {stats['n_batches']}")""",
                 "method": method,
                 "n_pcs": n_pcs,
                 "reference_batch": reference_batch,
+                "space": space,
             },
             parameter_schema={
                 "batch_key": ParameterSpec(
@@ -270,6 +296,14 @@ print(f"Batch correction applied: {method}, batches: {stats['n_batches']}")""",
                     default_value=None,
                     required=False,
                     description="Reference batch for correction (if applicable)",
+                ),
+                "space": ParameterSpec(
+                    param_type="str",
+                    papermill_injectable=True,
+                    default_value="auto",
+                    required=False,
+                    validation_rule="space in ['auto', 'log', 'linear']",
+                    description="Space of the input values; the export records the space the run used",
                 ),
             },
             input_entities=["adata"],
@@ -792,6 +826,7 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
         log_transform: bool = True,
         pseudocount_strategy: str = "adaptive",
         reference_sample: Optional[str] = None,
+        space: Optional[str] = None,
     ) -> Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]:
         """
         Normalize proteomics intensity data using appropriate methods.
@@ -802,6 +837,9 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
             log_transform: Whether to apply log2 transformation
             pseudocount_strategy: Strategy for pseudocount ('adaptive', 'fixed', 'min_observed')
             reference_sample: Reference sample for normalization (if applicable)
+            space: "log" or "linear" to state the space of the input; None or
+                "auto" detects it. Median normalization divides linear values and
+                subtracts on log values; an unknown space is taken as linear.
 
         Returns:
             Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]: Normalized AnnData,
@@ -826,17 +864,29 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
 
             X = adata_norm.X.copy()
 
-            # Check for negative values
-            if np.any(X < 0):
-                logger.warning(
-                    "Negative values detected in data - may indicate pre-processed data"
+            verdict = intensity_space(adata, space)
+            if verdict.space == "log" and log_transform:
+                raise ProteomicsPreprocessingError(
+                    f"The values are already log2 ({verdict.reason}). Run it again "
+                    "with log_transform=False, or pass space='linear' if they are "
+                    "linear intensities."
                 )
+            if verdict.space == "log" and method in ("vsn", "total_sum"):
+                raise ProteomicsPreprocessingError(
+                    f"{method} works on linear intensities, but the values are log2 "
+                    f"({verdict.reason}). Use method='median' or 'quantile', or pass "
+                    "space='linear' if they are linear intensities."
+                )
+            used = "log" if verdict.space == "log" else "linear"
 
             # Apply normalization
+            form = "none"
             if method == "median":
-                X_norm = self._median_normalization(X)
+                X_norm = self._median_normalization(X, log=used == "log")
+                form = "difference" if used == "log" else "ratio"
             elif method == "quantile":
                 X_norm = self._quantile_normalization(X)
+                form = "ranks"
             elif method == "vsn":
                 X_norm = self._vsn_normalization(X)
             elif method == "total_sum":
@@ -872,13 +922,14 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
                 "median_intensity_after": float(np.nanmedian(X_norm)),
                 "analysis_type": "intensity_normalization",
                 **log_stats,
+                **space_stats(verdict, used, form),
             }
 
             logger.info(f"Normalization completed: {method} method applied")
 
             # Create IR for provenance tracking
             ir = self._create_ir_normalize_intensities(
-                method, log_transform, pseudocount_strategy, reference_sample
+                method, log_transform, pseudocount_strategy, reference_sample, used
             )
             return adata_norm, normalization_stats, ir
 
@@ -895,6 +946,7 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
         method: str = "combat",
         n_pcs: int = 50,
         reference_batch: Optional[str] = None,
+        space: Optional[str] = None,
     ) -> Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]:
         """
         Correct for batch effects in proteomics data.
@@ -905,6 +957,10 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
             method: Batch correction method ('combat', 'median_centering', 'reference_based')
             n_pcs: Number of principal components for analysis
             reference_batch: Reference batch for correction (if applicable)
+            space: "log" or "linear" to state the space of the input; None or
+                "auto" detects it. Median centering and the reference correction
+                subtract on log values and divide linear values; an unknown space
+                is taken as log.
 
         Returns:
             Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]: Batch-corrected AnnData,
@@ -929,6 +985,9 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
                     f"Batch key '{batch_key}' not found in obs"
                 )
 
+            verdict = intensity_space(adata, space)
+            used = "linear" if verdict.space == "linear" else "log"
+
             batch_counts = adata_corrected.obs[batch_key].value_counts().to_dict()
             n_batches = len(batch_counts)
             logger.info(f"Found {n_batches} batches: {batch_counts}")
@@ -936,7 +995,7 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
             if n_batches < 2:
                 logger.warning("Less than 2 batches found, skipping batch correction")
                 ir = self._create_ir_correct_batch_effects(
-                    batch_key, method, n_pcs, reference_batch
+                    batch_key, method, n_pcs, reference_batch, used
                 )
                 return (
                     adata_corrected,
@@ -945,6 +1004,7 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
                         "batch_correction_performed": False,
                         "n_batches": n_batches,
                         "analysis_type": "batch_correction",
+                        **space_stats(verdict, used, "none"),
                     },
                     ir,
                 )
@@ -956,15 +1016,20 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
             X = adata_corrected.X.copy()
 
             # Apply batch correction method
+            form = "difference" if used == "log" else "ratio"
             if method == "combat":
                 X_corrected = self._combat_correction(X, adata_corrected.obs[batch_key])
+                form = "standardized"
             elif method == "median_centering":
                 X_corrected = self._median_centering_correction(
-                    X, adata_corrected.obs[batch_key]
+                    X, adata_corrected.obs[batch_key], log=used == "log"
                 )
             elif method == "reference_based":
                 X_corrected = self._reference_based_correction(
-                    X, adata_corrected.obs[batch_key], reference_batch
+                    X,
+                    adata_corrected.obs[batch_key],
+                    reference_batch,
+                    log=used == "log",
                 )
             else:
                 raise ProteomicsPreprocessingError(
@@ -994,13 +1059,14 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
                 "proteins_processed": adata_corrected.n_vars,
                 "analysis_type": "batch_correction",
                 **batch_stats,
+                **space_stats(verdict, used, form),
             }
 
             logger.info(f"Batch correction completed: {method} method applied")
 
             # Create IR for provenance tracking
             ir = self._create_ir_correct_batch_effects(
-                batch_key, method, n_pcs, reference_batch
+                batch_key, method, n_pcs, reference_batch, used
             )
             return adata_corrected, correction_stats, ir
 
@@ -1028,7 +1094,7 @@ adata_protein, stats, _ = service.summarize_peptide_to_protein(
     method={{ method | tojson }},
     protein_column={{ protein_column | tojson }}
 )
-print(f"Summarized {stats['n_peptides_input']} peptides to {stats['n_proteins_output']} proteins using {method}")""",
+print(f"Summarized {stats['n_peptides_input']} peptides to {stats['n_proteins_output']} proteins using", {{ method | repr }})""",
             imports=[
                 "from lobster.services.quality.proteomics_preprocessing_service import ProteomicsPreprocessingService"
             ],
@@ -1060,6 +1126,7 @@ print(f"Summarized {stats['n_peptides_input']} peptides to {stats['n_proteins_ou
     def _create_ir_normalize_ptm_to_protein(
         self,
         method: str,
+        space: str,
     ) -> AnalysisStep:
         """Create IR for PTM-to-protein normalization."""
         return AnalysisStep(
@@ -1074,7 +1141,8 @@ service = ProteomicsPreprocessingService()
 adata_norm, stats, _ = service.normalize_ptm_to_protein(
     ptm_adata,
     protein_adata,
-    method={{ method | tojson }}
+    method={{ method | tojson }},
+    space={{ space | tojson }}
 )
 print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matching_rate']:.1%})")""",
             imports=[
@@ -1082,6 +1150,7 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
             ],
             parameters={
                 "method": method,
+                "space": space,
             },
             parameter_schema={
                 "method": ParameterSpec(
@@ -1090,7 +1159,15 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
                     default_value="ratio",
                     required=False,
                     validation_rule="method in ['ratio', 'regression']",
-                    description="Normalization method: ratio (log subtraction) or regression (residuals)",
+                    description="Normalization method: ratio (a division on linear values, a subtraction on log values) or regression (residuals)",
+                ),
+                "space": ParameterSpec(
+                    param_type="str",
+                    papermill_injectable=True,
+                    default_value="auto",
+                    required=False,
+                    validation_rule="space in ['auto', 'log', 'linear']",
+                    description="Space of the input values; the export records the space the run used",
                 ),
             },
             input_entities=["ptm_adata", "protein_adata"],
@@ -1221,6 +1298,7 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
         ptm_adata: anndata.AnnData,
         protein_adata: anndata.AnnData,
         method: str = "ratio",
+        space: Optional[str] = None,
     ) -> Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]:
         """
         Normalize PTM site abundances against total protein levels.
@@ -1231,7 +1309,11 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
         Args:
             ptm_adata: PTM site-level AnnData (var_names are site IDs like EGFR_Y1068)
             protein_adata: Protein-level AnnData (var_names are protein/gene IDs)
-            method: "ratio" (log subtraction) or "regression" (residuals)
+            method: "ratio" (a subtraction on log values, a division on linear
+                values) or "regression" (residuals)
+            space: "log" or "linear" to state the space of both inputs; None or
+                "auto" detects each. An unknown space is taken as log; inputs in
+                different spaces are refused.
 
         Returns:
             Tuple of (normalized PTM AnnData, stats_dict, AnalysisStep)
@@ -1241,6 +1323,31 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
         """
         try:
             logger.info(f"Starting PTM-to-protein normalization with method: {method}")
+
+            ptm_space = intensity_space(ptm_adata, space)
+            protein_space = intensity_space(protein_adata, space)
+            ptm_used = "linear" if ptm_space.space == "linear" else "log"
+            protein_used = "linear" if protein_space.space == "linear" else "log"
+            if ptm_used != protein_used:
+                raise ProteomicsPreprocessingError(
+                    f"The PTM values are {ptm_used} ({ptm_space.reason}) but the "
+                    f"protein values are {protein_used} ({protein_space.reason}). "
+                    "Bring both to the same space first, or pass space='log' or "
+                    "space='linear' if one of them is read wrong."
+                )
+            used = ptm_used
+            if ptm_space.reason == protein_space.reason:
+                verdict = ptm_space
+            else:
+                verdict = ptm_space._replace(
+                    space=(
+                        ptm_space.space
+                        if ptm_space.space == protein_space.space
+                        else "unknown"
+                    ),
+                    reason=f"PTM values: {ptm_space.reason}; protein values: "
+                    f"{protein_space.reason}",
+                )
 
             # Get matrices
             ptm_X = safe_toarray(ptm_adata.X)
@@ -1293,11 +1400,19 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
             X_normalized = np.full_like(ptm_X, np.nan)
 
             if method == "ratio":
-                # Log subtraction: normalized = ptm_intensity - protein_intensity
+                # A subtraction on log values, a division on linear values
                 for j in range(n_sites):
                     prot_idx = matched_protein_indices[j]
-                    if prot_idx is not None:
+                    if prot_idx is not None and used == "log":
                         X_normalized[:, j] = ptm_X[:, j] - prot_X[:, prot_idx]
+                    elif prot_idx is not None:
+                        protein = prot_X[:, prot_idx]
+                        X_normalized[:, j] = np.divide(
+                            ptm_X[:, j],
+                            protein,
+                            out=np.full(len(protein), np.nan),
+                            where=protein != 0,
+                        )
                     else:
                         # Unmatched sites: keep PTM values as-is (no normalization)
                         X_normalized[:, j] = ptm_X[:, j]
@@ -1363,6 +1478,15 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
                 "n_sites_total": n_sites,
                 "n_proteins_available": protein_adata.n_vars,
                 "analysis_type": "ptm_to_protein_normalization",
+                **space_stats(
+                    verdict,
+                    used,
+                    (
+                        "residuals"
+                        if method == "regression"
+                        else ("difference" if used == "log" else "ratio")
+                    ),
+                ),
             }
 
             logger.info(
@@ -1371,7 +1495,7 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
             )
 
             # 7. Create IR
-            ir = self._create_ir_normalize_ptm_to_protein(method)
+            ir = self._create_ir_normalize_ptm_to_protein(method, used)
             return adata_norm, stats, ir
 
         except Exception as e:
@@ -1498,11 +1622,14 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
         return impute_values
 
     # Helper methods for normalization
-    def _median_normalization(self, X: np.ndarray) -> np.ndarray:
-        """Apply median normalization."""
+    def _median_normalization(self, X: np.ndarray, log: bool = False) -> np.ndarray:
+        """Bring every sample's median to the global median: a shift on log
+        values, a factor on linear values."""
         logger.info("Applying median normalization")
         sample_medians = np.nanmedian(X, axis=1)
         global_median = np.nanmedian(sample_medians)
+        if log:
+            return X - (sample_medians - global_median)[:, np.newaxis]
 
         # Avoid division by zero
         sample_medians[sample_medians == 0] = 1
@@ -1626,9 +1753,10 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
         return X_corrected
 
     def _median_centering_correction(
-        self, X: np.ndarray, batch_labels: pd.Series
+        self, X: np.ndarray, batch_labels: pd.Series, log: bool = True
     ) -> np.ndarray:
-        """Apply median centering batch correction."""
+        """Bring every batch's per-protein median to the overall median: a shift
+        on log values, a factor on linear values."""
         logger.info("Applying median centering batch correction")
 
         X_corrected = X.copy()
@@ -1639,17 +1767,21 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
             batch_mask = batch_labels == batch
             batch_data = X[batch_mask, :]
             batch_median = np.nanmedian(batch_data, axis=0)
-
-            # Apply median centering
-            correction = overall_median - batch_median
-            X_corrected[batch_mask, :] = batch_data + correction
+            X_corrected[batch_mask, :] = _shift_to(
+                batch_data, batch_median, overall_median, log
+            )
 
         return X_corrected
 
     def _reference_based_correction(
-        self, X: np.ndarray, batch_labels: pd.Series, reference_batch: Optional[str]
+        self,
+        X: np.ndarray,
+        batch_labels: pd.Series,
+        reference_batch: Optional[str],
+        log: bool = True,
     ) -> np.ndarray:
-        """Apply reference-based batch correction."""
+        """Bring every batch's per-protein median to the reference batch's: a
+        shift on log values, a factor on linear values."""
         logger.info(
             f"Applying reference-based batch correction (reference: {reference_batch})"
         )
@@ -1677,9 +1809,9 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
                 batch_mask = batch_labels == batch
                 batch_data = X[batch_mask, :]
                 batch_median = np.nanmedian(batch_data, axis=0)
-
-                correction = ref_median - batch_median
-                X_corrected[batch_mask, :] = batch_data + correction
+                X_corrected[batch_mask, :] = _shift_to(
+                    batch_data, batch_median, ref_median, log
+                )
 
         return X_corrected
 

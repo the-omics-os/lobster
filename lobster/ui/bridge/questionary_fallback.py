@@ -5,10 +5,11 @@ Canonical question order (matches Go TUI wizard):
   1. Provider selection  (from manifest.providers)
   2. Credentials         (from selected_provider.credentials)
   3. Model selection     (routed by selected_provider.model_selection)
-  4. Profile selection   (if model_selection == "profile")
-  5. Agent packages      (from manifest.agent_packages)
-  6. Optional keys       (NCBI, Cloud key — skip Cloud if Omics-OS)
-  7. Smart Standardization (if selected agents benefit)
+  4. Agent packages      (from manifest.agent_packages)
+  5. Optional keys       (NCBI, Cloud key — skip Cloud if Omics-OS)
+  6. Smart Standardization (if selected agents benefit)
+  7. Typed questions     (when ``typed_questions_default`` is given; default Yes)
+  8. LaminDB catalog     (when ``lamin_default`` is given; default No)
 
 Returns the exact same JSON dict as the Go TUI wizard so that
 ``apply_tui_init_result()`` handles both paths without branching.
@@ -21,7 +22,10 @@ from __future__ import annotations
 
 import logging
 import os
+from typing import Optional, Sequence
 
+from lobster.cli_internal.agent_packages import DEFAULT_AGENT_PACKAGES
+from lobster.i18n import h
 from lobster.ui.wizard.manifest import WizardManifest
 
 logger = logging.getLogger(__name__)
@@ -38,11 +42,12 @@ _EMPTY_RESULT: dict = {
     "profile": "",
     "agents": [],
     "ncbi_key": "",
-    "cloud_key": "",
     "ollama_model": "",
     "model_id": "",
     "smart_standardization_enabled": False,
     "smart_standardization_openai_key": "",
+    "lamin_enabled": None,
+    "typed_questions": None,
     "cancelled": False,
 }
 
@@ -55,6 +60,11 @@ _CUSTOM_OLLAMA_MODEL = "__custom_ollama_model__"
 # ---------------------------------------------------------------------------
 
 
+def _filled(answer: str):
+    """questionary ``validate``: a blank answer keeps the question open."""
+    return True if answer.strip() else h("Fill in this field to continue.")
+
+
 def _cancelled(result: dict) -> dict:
     result["cancelled"] = True
     return result
@@ -65,10 +75,38 @@ def _cancelled(result: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def run_questionary_init(manifest: WizardManifest) -> dict:
+def _has_omics_os_account(questionary) -> bool:
+    """Ask the account question; "No" shows the access request, cancel goes back."""
+    from lobster.config.cloud_setup import request_access
+
+    answer = questionary.select(
+        h("Do you have an Omics-OS account?"),
+        choices=[
+            questionary.Choice(h("Yes, I have an account"), value="yes"),
+            questionary.Choice(h("No, request access"), value="no"),
+        ],
+    ).ask()
+    if answer == "no":
+        print()
+        request_access(print, lambda prompt: input(f"{prompt} "))
+        print()
+    return answer == "yes"
+
+
+def run_questionary_init(
+    manifest: WizardManifest,
+    *,
+    lamin_default: Optional[bool] = None,
+    typed_questions_default: Optional[bool] = None,
+    agent_packages: Optional[Sequence[str]] = None,
+) -> dict:
     """Run questionary-based init wizard using WizardManifest data.
 
-    Returns the same dict structure as the Go TUI wizard.
+    Returns the same dict structure as the Go TUI wizard. The LaminDB question is
+    asked only when ``lamin_default`` is given (the answer it starts at), the
+    typed-questions question only when ``typed_questions_default`` is.
+    ``agent_packages`` are the packages ticked at the start (default: the
+    DEFAULT_AGENT_PACKAGES).
 
     Raises:
         ImportError: when ``questionary`` is not installed.
@@ -92,14 +130,18 @@ def run_questionary_init(manifest: WizardManifest) -> dict:
             questionary.Choice(f"{p.display_name:<24} {p.description}", value=p.name)
             for p in manifest.providers
         ]
-        provider = questionary.select(
-            "Select your LLM provider:",
-            choices=provider_choices,
-            default="omics-os",
-        ).ask()
-
-        if provider is None:
-            return _cancelled(result)
+        default = "omics-os"
+        while True:
+            provider = questionary.select(
+                h("Select your LLM provider:"),
+                choices=provider_choices,
+                default=default,
+            ).ask()
+            if provider is None:
+                return _cancelled(result)
+            if provider != "omics-os" or _has_omics_os_account(questionary):
+                break
+            default = None  # back to the list with Omics-OS not picked
 
         result["provider"] = provider
 
@@ -112,22 +154,15 @@ def run_questionary_init(manifest: WizardManifest) -> dict:
         # Step 2 — Credentials (from provider_def.credentials)               #
         # ================================================================== #
         if provider == "omics-os":
-            try:
-                from lobster.cli_internal.commands.light.cloud_commands import (
-                    attempt_login_for_init,
-                )
+            from lobster.config.cloud_setup import OMICS_OS_AUTH_GUIDANCE
 
-                success = attempt_login_for_init()
-            except Exception:
-                success = False
-
-            if not success:
-                key = questionary.password(
-                    "Enter your Omics-OS API key (from app.omics-os.com/settings/api-keys):"
-                ).ask()
-                if key is None:
-                    return _cancelled(result)
-                result["api_key"] = key.strip()
+            print(OMICS_OS_AUTH_GUIDANCE)
+            key = questionary.password(
+                h("Enter your Omics-OS API key:"), validate=_filled
+            ).ask()
+            if key is None:
+                return _cancelled(result)
+            result["api_key"] = key.strip()
 
         elif provider == "ollama":
             # Ollama has no credentials — handled via model selection below
@@ -138,11 +173,11 @@ def run_questionary_init(manifest: WizardManifest) -> dict:
             for i, cred in enumerate(provider_def.credentials):
                 if not cred.required:
                     continue
-                prompt = f"Enter your {cred.label}:"
+                prompt = h("Enter your {label}:").format(label=cred.label)
                 if cred.secret:
-                    value = questionary.password(prompt).ask()
+                    value = questionary.password(prompt, validate=_filled).ask()
                 else:
-                    value = questionary.text(prompt).ask()
+                    value = questionary.text(prompt, validate=_filled).ask()
                 if value is None:
                     return _cancelled(result)
                 # Map to result dict keys
@@ -163,14 +198,16 @@ def run_questionary_init(manifest: WizardManifest) -> dict:
 
             for m in manifest.ollama_status.models:
                 ollama_choices.append(
-                    questionary.Choice(f"{m:<24} detected locally", value=m)
+                    questionary.Choice(
+                        h("{name:<24} detected locally").format(name=m), value=m
+                    )
                 )
                 if not default_model:
                     default_model = m
 
             ollama_choices.append(
                 questionary.Choice(
-                    "Other model               Type a custom model name",
+                    h("Other model               Type a custom model name"),
                     value=_CUSTOM_OLLAMA_MODEL,
                 )
             )
@@ -178,7 +215,7 @@ def run_questionary_init(manifest: WizardManifest) -> dict:
                 default_model = ollama_choices[0].value
 
             model = questionary.select(
-                "Choose an Ollama model:",
+                h("Choose an Ollama model:"),
                 choices=ollama_choices,
                 default=default_model or None,
             ).ask()
@@ -186,7 +223,9 @@ def run_questionary_init(manifest: WizardManifest) -> dict:
                 return _cancelled(result)
 
             if model == _CUSTOM_OLLAMA_MODEL:
-                custom_model = questionary.text("Enter your Ollama model name:").ask()
+                custom_model = questionary.text(
+                    h("Enter your Ollama model name:")
+                ).ask()
                 if custom_model is None:
                     return _cancelled(result)
                 result["ollama_model"] = custom_model.strip()
@@ -205,7 +244,9 @@ def run_questionary_init(manifest: WizardManifest) -> dict:
 
             model_choices.append(
                 questionary.Choice(
-                    "Other model                                      Enter a custom model ID",
+                    h(
+                        "Other model                                      Enter a custom model ID"
+                    ),
                     value=_CUSTOM_MODEL_SENTINEL,
                 )
             )
@@ -214,7 +255,7 @@ def run_questionary_init(manifest: WizardManifest) -> dict:
                 default_model = model_choices[0].value
 
             selected_model = questionary.select(
-                "Select default model (you can change this later):",
+                h("Select default model (you can change this later):"),
                 choices=model_choices,
                 default=default_model,
             ).ask()
@@ -223,7 +264,7 @@ def run_questionary_init(manifest: WizardManifest) -> dict:
 
             if selected_model == _CUSTOM_MODEL_SENTINEL:
                 custom_id = questionary.text(
-                    "Enter your model ID:", default=default_model
+                    h("Enter your model ID:"), default=default_model
                 ).ask()
                 if custom_id is None:
                     return _cancelled(result)
@@ -234,34 +275,9 @@ def run_questionary_init(manifest: WizardManifest) -> dict:
         # mode == "managed" → skip model selection (Omics-OS)
 
         # ================================================================== #
-        # Step 4 — Profile (if model_selection == "profile")                 #
-        # ================================================================== #
-        if mode == "profile" and provider_def.profiles:
-            profile_choices = [
-                questionary.Choice(
-                    f"{p.display_name:<14} ({p.description})", value=p.name
-                )
-                for p in provider_def.profiles
-            ]
-            default_profile = next(
-                (p.name for p in provider_def.profiles if p.is_default),
-                "production",
-            )
-
-            profile = questionary.select(
-                "Select agent configuration profile:",
-                choices=profile_choices,
-                default=default_profile,
-            ).ask()
-
-            if profile is None:
-                return _cancelled(result)
-
-            result["profile"] = profile
-
-        # ================================================================== #
         # Step 5 — Agent packages (from manifest)                            #
         # ================================================================== #
+        ticked = DEFAULT_AGENT_PACKAGES if agent_packages is None else agent_packages
         agent_choices = []
         for pkg in manifest.agent_packages:
             exp_tag = " [experimental]" if pkg.experimental else ""
@@ -269,13 +285,13 @@ def run_questionary_init(manifest: WizardManifest) -> dict:
                 f"({len(pkg.agents)} agent{'s' if len(pkg.agents) != 1 else ''})"
             )
             label = f"{pkg.package_name}{exp_tag:<26} {pkg.description} {agents_str}"
-            checked = pkg.published and not pkg.experimental
+            checked = pkg.package_name in ticked
             agent_choices.append(
                 questionary.Choice(label, value=pkg.package_name, checked=checked)
             )
 
         selected_pkgs = questionary.checkbox(
-            "Select agent packages to install (Space to toggle, Enter to confirm):",
+            h("Select agent packages to install (Space to toggle, Enter to confirm):"),
             choices=agent_choices,
         ).ask()
 
@@ -288,7 +304,7 @@ def run_questionary_init(manifest: WizardManifest) -> dict:
         # Step 6 — Optional NCBI key                                         #
         # ================================================================== #
         add_ncbi = questionary.confirm(
-            "Add an NCBI API key? (enhances literature search, optional)",
+            h("Add an NCBI API key? (enhances literature search, optional)"),
             default=False,
         ).ask()
 
@@ -296,43 +312,26 @@ def run_questionary_init(manifest: WizardManifest) -> dict:
             return _cancelled(result)
 
         if add_ncbi:
-            ncbi = questionary.password("Enter your NCBI API key:").ask()
+            ncbi = questionary.password(h("Enter your NCBI API key:")).ask()
             if ncbi is None:
                 return _cancelled(result)
             result["ncbi_key"] = ncbi.strip()
 
         # ================================================================== #
-        # Step 7 — Optional Cloud key (skip when already via Omics-OS Cloud) #
-        # ================================================================== #
-        if provider != "omics-os":
-            add_cloud = questionary.confirm(
-                "Add an Omics-OS Cloud API key? (enables premium tier, optional)",
-                default=False,
-            ).ask()
-
-            if add_cloud is None:
-                return _cancelled(result)
-
-            if add_cloud:
-                ckey = questionary.password("Enter your Omics-OS Cloud API key:").ask()
-                if ckey is None:
-                    return _cancelled(result)
-                result["cloud_key"] = ckey.strip()
-
-        # ================================================================== #
-        # Step 8 — Smart Standardization / vector search                     #
+        # Step 7 — Smart Standardization / vector search                     #
         # ================================================================== #
         beneficiaries = _get_smart_standardization_beneficiaries(result["agents"])
-        smart_std_prompt = "Enable Smart Standardization / vector search? (OpenAI embeddings + ontology matching, optional)"
+        smart_std_prompt = h(
+            "Enable Smart Standardization / vector search? (OpenAI embeddings + ontology matching, optional)"
+        )
         if beneficiaries:
-            smart_std_prompt = (
+            smart_std_prompt = h(
                 "Enable Smart Standardization / vector search? Helpful for "
-                + ", ".join(beneficiaries)
-            )
+            ) + ", ".join(beneficiaries)
 
         enable_smart_std = questionary.confirm(
             smart_std_prompt,
-            default=bool(beneficiaries),
+            default=False,
         ).ask()
 
         if enable_smart_std is None:
@@ -348,11 +347,39 @@ def run_questionary_init(manifest: WizardManifest) -> dict:
                 result["smart_standardization_openai_key"] = existing_openai_key
             else:
                 embedding_key = questionary.password(
-                    "Enter your OpenAI API key for embeddings:",
+                    h("Enter your OpenAI API key for embeddings:"),
                 ).ask()
                 if embedding_key is None:
                     return _cancelled(result)
                 result["smart_standardization_openai_key"] = embedding_key.strip()
+
+        # ================================================================== #
+        # Step 8 — Typed questions, then the LaminDB catalog                 #
+        # ================================================================== #
+        if typed_questions_default is not None:
+            from lobster.config import typed_questions
+
+            title, text = typed_questions.init_question()
+            print(f"\n{title}\n{text}")
+            use = questionary.confirm(
+                typed_questions.init_prompt(), default=typed_questions_default
+            ).ask()
+            if use is None:
+                return _cancelled(result)
+            result["typed_questions"] = bool(use)
+        if lamin_default is not None:
+            from lobster.cli_internal.commands.light.lamin_commands import (
+                init_question,
+            )
+
+            title, text = init_question()
+            print(f"\n{title}\n{text}")
+            keep = questionary.confirm(
+                h("Keep a LaminDB catalog?"), default=lamin_default
+            ).ask()
+            if keep is None:
+                return _cancelled(result)
+            result["lamin_enabled"] = bool(keep)
 
     except KeyboardInterrupt:
         result["cancelled"] = True

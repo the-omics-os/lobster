@@ -24,11 +24,20 @@ from typing import Any, Dict, List, Optional
 from langchain_core.tools import tool
 from langgraph.prebuilt import create_react_agent
 
+from lobster.config.inference_context import (
+    BoundModelFactory,
+    InferenceContext,
+    validate_inference_binding,
+)
+from lobster.config.inference_runtime import capture_inference_binding
 from lobster.config.llm_factory import create_llm
 from lobster.config.settings import get_settings
+from lobster.core.exceptions import InferenceRefused
+from lobster.core.interfaces.validator import ValidationResult
 from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.core.runtime.data_manager import DataManagerV2
-from lobster.core.interfaces.validator import ValidationResult
+from lobster.core.figures.errors import ManagedPathError
+from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
 
 # Graceful fallback: Import premium DiseaseOntologyService if available
 # Public version (lobster-local) will use hardcoded fallback
@@ -43,6 +52,7 @@ except ImportError:
 
 # Import helper functions from config module
 from lobster.agents.metadata_assistant.config import (
+    DISEASE_ENRICHMENT_FIELDS,
     convert_list_to_dict,
     detect_metadata_pattern,
     phase1_column_rescan,
@@ -57,19 +67,14 @@ from lobster.agents.metadata_assistant.prompts import create_metadata_assistant_
 
 # Publication queue schemas
 from lobster.core.schemas.publication_queue import HandoffStatus, PublicationStatus
-from lobster.services.execution.custom_code_execution_service import (
-    CustomCodeExecutionService,
-)
 from lobster.services.metadata.metadata_standardization_service import (
     MetadataStandardizationService,
 )
 
 # Sample mapping service
 from lobster.services.metadata.sample_mapping_service import SampleMappingService
-from lobster.tools.custom_code_tool import (
-    create_execute_custom_code_tool,
-    metadata_store_post_processor,
-)
+from lobster.tools.code_tool_switch import attach_code_tool
+from lobster.tools.custom_code_tool import metadata_store_post_processor
 from lobster.tools.knowledgebase_tools import create_cross_database_id_mapping_tool
 from lobster.utils.logger import get_logger
 
@@ -120,6 +125,84 @@ except ImportError:
 logger = get_logger(__name__)
 
 
+_ENRICHMENT_MODES = frozenset({"column_scan", "llm_auto", "manual", "hybrid"})
+
+# Sample fields written by the disease-enrichment phases.
+_DISEASE_FIELDS = DISEASE_ENRICHMENT_FIELDS
+
+
+def _plain_value(value: Any) -> Any:
+    """Return a plain-Python version of numpy scalars for IR literals."""
+    if hasattr(value, "item") and not isinstance(value, (str, bytes)):
+        try:
+            return value.item()
+        except (TypeError, ValueError):
+            return value
+    return value
+
+
+def _disease_enrichment_ir(
+    workspace_key: str,
+    enrichment_mode: str,
+    before: List[Dict[str, Any]],
+    samples: List[Dict[str, Any]],
+    dry_run: bool,
+) -> AnalysisStep:
+    """IR that records, and can re-apply, the disease labels this enrichment wrote.
+
+    The labels come from column re-scans, LLM extraction and manual mappings.
+    LLM output is not deterministic, so the IR records each changed sample's
+    new disease fields rather than re-running the extraction.
+
+    Exported notebooks only carry ``adata``; sample records in the metadata
+    store have no notebook binding. So the step is exported as a record (its
+    cell applies the updates only when ``samples`` is bound) but is not
+    replayable. A dry run changed nothing and is not exported at all.
+    """
+    updates = []
+    for index, (old, sample) in enumerate(zip(before, samples)):
+        changed = {
+            field: _plain_value(sample[field])
+            for field in _DISEASE_FIELDS
+            if field in sample and sample[field] != old.get(field)
+        }
+        if changed:
+            updates.append({"index": index, "fields": changed})
+    return AnalysisStep(
+        operation="lobster.metadata.enrich_samples_with_disease",
+        tool_name="enrich_samples_with_disease",
+        description=(
+            f"Disease enrichment ({enrichment_mode}) of '{workspace_key}': "
+            f"{len(updates)} samples updated"
+        ),
+        library="lobster",
+        code_template=(
+            "# Disease labels written by enrichment of metadata key {{ workspace_key | repr }}\n"
+            "# (mode {{ enrichment_mode | repr }}). LLM extraction is not deterministic,\n"
+            "# so the recorded labels are re-applied rather than re-extracted.\n"
+            "disease_updates = {{ updates | repr }}\n"
+            "if 'samples' in globals():\n"
+            "    for update in disease_updates:\n"
+            "        samples[update['index']].update(update['fields'])\n"
+            "else:\n"
+            "    binding = 'metadata_store[%r][\"samples\"]' % {{ workspace_key | repr }}\n"
+            "    print(f'{len(disease_updates)} recorded disease updates; bind `samples` to {binding} to apply them.')"
+        ),
+        imports=[],
+        parameters={
+            "workspace_key": workspace_key,
+            "enrichment_mode": enrichment_mode,
+            "updates": updates,
+        },
+        parameter_schema={},
+        input_entities=["samples"],
+        output_entities=["samples"],
+        execution_context={"dry_run": dry_run},
+        exportable=not dry_run,
+        replayable=False,
+    )
+
+
 # =========================================================================
 # Helper: Log Suppression for Progress UI
 # =========================================================================
@@ -143,6 +226,8 @@ def metadata_assistant(
     workspace_path: Optional[Path] = None,
     provider_override: Optional[str] = None,
     model_override: Optional[str] = None,
+    inference_context: Optional[InferenceContext] = None,
+    model_factory: Optional[BoundModelFactory] = None,
 ):
     """Create metadata assistant agent for metadata operations.
 
@@ -164,14 +249,33 @@ def metadata_assistant(
     Returns:
         Compiled LangGraph agent with metadata tools
     """
-    settings = get_settings()
-    model_params = settings.get_agent_llm_params("metadata_assistant")
+    strict_binding = validate_inference_binding(inference_context, model_factory)
+    binding_kwargs = {
+        name: value
+        for name, value in (
+            ("inference_context", inference_context),
+            ("model_factory", model_factory),
+        )
+        if value is not None
+    }
+    capture_inference_binding(
+        data_manager, inference_context, model_factory, inherit=False
+    )
+    model_params = {}
+    if not strict_binding:
+        settings = get_settings()
+        model_params = settings.get_agent_llm_params("metadata_assistant")
     llm = create_llm(
         "metadata_assistant",
         model_params,
         provider_override=provider_override,
         model_override=model_override,
         workspace_path=workspace_path,
+        **(
+            {"inference_context": inference_context, "model_factory": model_factory}
+            if strict_binding
+            else {}
+        ),
     )
 
     # Normalize callbacks to a flat list (fix double-nesting bug)
@@ -186,7 +290,8 @@ def metadata_assistant(
     # Initialize services (Phase 3: new services)
     sample_mapping_service = SampleMappingService(data_manager=data_manager)
     metadata_standardization_service = MetadataStandardizationService(
-        data_manager=data_manager
+        data_manager=data_manager,
+        **binding_kwargs,
     )
 
     # Initialize optional microbiome services if available
@@ -205,22 +310,22 @@ def metadata_assistant(
     else:
         logger.debug("Microbiome features not available (optional)")
 
-    # Custom code execution service for sample-level operations
-    custom_code_service = CustomCodeExecutionService(data_manager)
+    # Shared execute_custom_code tool for sample-level operations, switchable per agent
+    # (lobster.tools.code_tool_switch). AGENT_CONFIG lives in the package __init__.
+    from lobster.agents.metadata_assistant import AGENT_CONFIG
 
-    # Create shared execute_custom_code tool via factory (v2.7+: unified tool)
-    execute_custom_code = create_execute_custom_code_tool(
-        data_manager=data_manager,
-        custom_code_service=custom_code_service,
-        agent_name="metadata_assistant",
+    code_tools = attach_code_tool(
+        [],
+        data_manager,
+        AGENT_CONFIG.name,
+        default=AGENT_CONFIG.code_tool_default,
+        tool_agent_name="metadata_assistant",
         post_processor=metadata_store_post_processor,
     )
 
     # Cross-database ID mapping tool (UniProt + Ensembl)
     map_cross_database_ids = create_cross_database_id_mapping_tool(data_manager)
 
-    execute_custom_code.metadata = {"categories": ["CODE_EXEC"], "provenance": False}
-    execute_custom_code.tags = ["CODE_EXEC"]
     map_cross_database_ids.metadata = {"categories": ["ANNOTATE"], "provenance": True}
     map_cross_database_ids.tags = ["ANNOTATE"]
 
@@ -365,6 +470,7 @@ def metadata_assistant(
                 },
                 description=f"Mapped {result.summary['exact_matches']} exact, {result.summary['fuzzy_matches']} fuzzy, {result.summary['unmapped']} unmapped ({result.summary['mapping_rate']:.1%} rate)",
                 ir=None,
+                agent=agent_name,
             )
 
             # Format report
@@ -382,8 +488,9 @@ def metadata_assistant(
             logger.error(f"Unexpected mapping error: {e}", exc_info=True)
             return f"❌ Unexpected error during mapping: {str(e)}"
 
-    map_samples_by_id.metadata = {"categories": ["ANNOTATE"], "provenance": True}
-    map_samples_by_id.tags = ["ANNOTATE"]
+    # Read-only: builds a mapping report and stores nothing, so it is a UTILITY.
+    map_samples_by_id.metadata = {"categories": ["UTILITY"], "provenance": False}
+    map_samples_by_id.tags = ["UTILITY"]
 
     # =========================================================================
     # Tool 2: Read Sample Metadata
@@ -523,6 +630,7 @@ def metadata_assistant(
                     "return_format": return_format,
                 },
                 description=f"Read {len(sample_df)} samples in {return_format} format",
+                agent=agent_name,
             )
 
             # Format output based on return_format
@@ -648,6 +756,7 @@ def metadata_assistant(
                 },
                 description=f"Standardized {len(result.standardized_metadata)} valid samples, {len(result.validation_errors)} errors, {len(result.warnings)} warnings",
                 ir=ir,  # Pass IR for provenance tracking
+                agent=agent_name,
             )
 
             # Format report
@@ -701,7 +810,10 @@ def metadata_assistant(
             logger.error(f"Unexpected standardization error: {e}", exc_info=True)
             return f"❌ Unexpected error during standardization: {str(e)}"
 
-    standardize_sample_metadata.metadata = {"categories": ["ANNOTATE"], "provenance": True}
+    standardize_sample_metadata.metadata = {
+        "categories": ["ANNOTATE"],
+        "provenance": True,
+    }
     standardize_sample_metadata.tags = ["ANNOTATE"]
 
     # =========================================================================
@@ -821,7 +933,8 @@ def metadata_assistant(
                 )
 
                 validation_service = MetadataValidationService(
-                    data_manager=data_manager
+                    data_manager=data_manager,
+                    **binding_kwargs,
                 )
 
                 result = validation_service.validate_sample_metadata(
@@ -854,6 +967,7 @@ def metadata_assistant(
                 },
                 description=f"Validated: samples={'✓' if result.has_required_samples else '✗'}, platform={'✓' if result.platform_consistency else '✗'}, {len(result.duplicate_ids)} duplicates, {len(result.warnings)} warnings",
                 ir=ir,  # Pass IR for provenance tracking (None for metadata_store)
+                agent=agent_name,
             )
 
             # Format report
@@ -920,6 +1034,8 @@ def metadata_assistant(
             logger.info(f"Validation complete for {source}")
             return report
 
+        except InferenceRefused:
+            raise
         except ValueError as e:
             logger.error(f"Validation error: {e}")
             return f"❌ Validation failed: {str(e)}"
@@ -1055,27 +1171,8 @@ def metadata_assistant(
                     # If multiple diseases, join with semicolon
                     return ";".join(active_diseases)
 
-                # Check for negative controls (all flags FALSE)
-                all_false = all(
-                    row.get(flag_col)
-                    in [
-                        "No",
-                        "NO",
-                        "no",
-                        "N",
-                        "n",
-                        "FALSE",
-                        "False",
-                        "false",
-                        False,
-                        0,
-                        "0",
-                    ]
-                    for flag_col in disease_flag_cols
-                )
-                if all_false:
-                    return "healthy"
-
+                # All flags negative (or unrecognised) is NOT evidence of health:
+                # the sample may simply be unannotated for other conditions.
                 return "unknown"
 
             # Apply extraction
@@ -1393,6 +1490,7 @@ Which approach would you prefer?"""
                 },
                 description=f"Filtered {original_count}→{final_count} samples ({retention_rate:.1f}% retention), {len(irs)} filters applied",
                 ir=composite_ir,
+                agent=agent_name,
             )
 
             # Format report
@@ -1438,10 +1536,15 @@ Which approach would you prefer?"""
     workspace_service = WorkspaceContentService(data_manager=data_manager)
 
     # Create shared workspace tools
-    get_content_from_workspace = create_get_content_from_workspace_tool(data_manager)
+    get_content_from_workspace = create_get_content_from_workspace_tool(
+        data_manager, agent_name="metadata_assistant"
+    )
     write_to_workspace = create_write_to_workspace_tool(data_manager)
 
-    get_content_from_workspace.metadata = {"categories": ["UTILITY"], "provenance": False}
+    get_content_from_workspace.metadata = {
+        "categories": ["UTILITY"],
+        "provenance": False,
+    }
     get_content_from_workspace.tags = ["UTILITY"]
     write_to_workspace.metadata = {"categories": ["UTILITY"], "provenance": False}
     write_to_workspace.tags = ["UTILITY"]
@@ -1798,6 +1901,16 @@ Which approach would you prefer?"""
             logger.error(error_msg, exc_info=True)
             return [], {}, error_msg
 
+    def _queue_refusal(dispatched: bool) -> str:
+        """The fixed refusal of a queue run. Once entries were dispatched, some of
+        their queue updates may already have been written; they are not undone."""
+        if not dispatched:
+            return MANAGED_EXPORT_MESSAGE
+        return (
+            MANAGED_EXPORT_MESSAGE
+            + "\nSome queue entries may already have been updated."
+        )
+
     def _process_queue_with_progress(
         entries,
         filter_criteria,
@@ -1951,6 +2064,10 @@ Which approach would you prefer?"""
                     for future in as_completed(futures):
                         try:
                             future.result()
+                        except InferenceRefused:
+                            raise
+                        except ManagedPathError:  # a refused queue update
+                            raise
                         except Exception as e:
                             logger.error(f"Worker error: {e}")
                 finally:
@@ -2057,6 +2174,7 @@ Use `write_to_workspace(identifier="{output_key}", workspace="metadata", output_
         Example:
             process_metadata_queue(filter_criteria="16S V4 human fecal CRC")
         """
+        dispatched = False
         try:
             from lobster.services.data_access.workspace_content_service import (
                 ContentType,
@@ -2112,6 +2230,12 @@ Use `write_to_workspace(identifier="{output_key}", workspace="metadata", output_
                     )
                 logger.info(f"No entries found with status '{status_filter}'")
                 return f"No entries found with status '{status_filter}'"
+
+            # Before any entry is processed, the writes below must be allowed: the
+            # queue updates and the aggregated output file.
+            queue._assert_writable()
+            workspace_service.check_content_allowed(output_key, ContentType.METADATA)
+            dispatched = True  # entries are processed (and updated) from here on
 
             # Route to parallel processing if requested and available
             if parallel_workers and parallel_workers > 1 and PROGRESS_UI_AVAILABLE:
@@ -2346,6 +2470,8 @@ Should I proceed with automatic enrichment?"""
                         handoff_status=HandoffStatus.METADATA_COMPLETE,
                     )
 
+                except ManagedPathError:  # a refused queue update: no failure status
+                    raise
                 except Exception as e:
                     # Graceful degradation: log error but continue with other entries
                     error_msg = f"Failed to process entry {entry.entry_id}: {str(e)}"
@@ -2588,6 +2714,8 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
             response += f'\nUse `write_to_workspace(identifier="{output_key}", workspace="metadata", output_format="csv")` to export as CSV.\n'
 
             return response
+        except ManagedPathError:
+            return _queue_refusal(dispatched)
         except Exception as e:
             logger.error(f"Error processing queue: {e}")
             return f"❌ Error processing queue: {str(e)}"
@@ -2666,6 +2794,12 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
         Example:
             enrich_samples_with_disease(workspace_key="aggregated_filtered_samples")
         """
+        if enrichment_mode not in _ENRICHMENT_MODES:
+            return (
+                f"❌ Invalid enrichment_mode {enrichment_mode!r}. "
+                f"Use one of: {', '.join(sorted(_ENRICHMENT_MODES))}"
+            )
+
         # Step 1: Load samples from workspace
         if workspace_key not in data_manager.metadata_store:
             return f"❌ Workspace key '{workspace_key}' not found in metadata_store"
@@ -2705,6 +2839,9 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
 
         # Make a copy of samples for dry_run to avoid modifying original
         working_samples = [s.copy() for s in samples] if dry_run else samples
+        disease_before = [
+            {field: s.get(field) for field in _DISEASE_FIELDS} for s in working_samples
+        ]
 
         # Phase 1: Column re-scan (always run unless manual-only mode)
         if enrichment_mode in ["column_scan", "hybrid"]:
@@ -2838,12 +2975,18 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
                 "dry_run": dry_run,
             },
             description=f"Disease enrichment: {total_enriched} samples enriched, {final_coverage:.1f}% coverage",
-            ir=None,
+            ir=_disease_enrichment_ir(
+                workspace_key, enrichment_mode, disease_before, working_samples, dry_run
+            ),
+            agent=agent_name,
         )
 
         return "\n".join(report)
 
-    enrich_samples_with_disease.metadata = {"categories": ["ANNOTATE"], "provenance": True}
+    enrich_samples_with_disease.metadata = {
+        "categories": ["ANNOTATE"],
+        "provenance": True,
+    }
     enrich_samples_with_disease.tags = ["ANNOTATE"]
 
     # Helper functions for queue processing
@@ -3291,10 +3434,10 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
                 library="lobster.services.vector",
                 description="Semantic tissue term standardization via Uberon ontology",
                 code_template=(
-                    'from lobster.vector.service import VectorSearchService\n'
-                    'service = VectorSearchService()\n'
-                    'matches = service.match_ontology("{{ term }}", "uberon", k={{ k }})\n'
-                    'filtered = [m for m in matches if m.score >= {{ min_confidence }}]'
+                    "from lobster.vector.service import VectorSearchService\n"
+                    "service = VectorSearchService()\n"
+                    'matches = service.match_ontology({{ term | string | repr }}, "uberon", k={{ k }})\n'
+                    "filtered = [m for m in matches if m.score >= {{ min_confidence }}]"
                 ),
                 imports=["from lobster.vector.service import VectorSearchService"],
                 parameters={"term": term, "k": k, "min_confidence": min_confidence},
@@ -3303,15 +3446,23 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
 
             # Log with mandatory IR
             data_manager.log_tool_usage(
-                "standardize_tissue_term", {"term": term, "k": k}, stats, ir=ir
+                "standardize_tissue_term",
+                {"term": term, "k": k},
+                stats,
+                ir=ir,
+                agent=agent_name,
             )
 
             if not filtered:
-                return f"No matches found above confidence {min_confidence} for '{term}'."
+                return (
+                    f"No matches found above confidence {min_confidence} for '{term}'."
+                )
 
             lines = [f"Tissue standardization for '{term}':"]
             for i, m in enumerate(filtered, 1):
-                lines.append(f"  {i}. {m.term} ({m.ontology_id}) - score: {m.score:.4f}")
+                lines.append(
+                    f"  {i}. {m.term} ({m.ontology_id}) - score: {m.score:.4f}"
+                )
             return "\n".join(lines)
 
         except Exception as e:
@@ -3375,11 +3526,13 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
                 library="lobster.services.metadata.disease_ontology_service",
                 description="Disease term standardization via MONDO ontology",
                 code_template=(
-                    'from lobster.services.metadata.disease_ontology_service import DiseaseOntologyService\n'
-                    'service = DiseaseOntologyService.get_instance()\n'
-                    'matches = service.match_disease("{{ term }}", k={{ k }}, min_confidence={{ min_confidence }})'
+                    "from lobster.services.metadata.disease_ontology_service import DiseaseOntologyService\n"
+                    "service = DiseaseOntologyService.get_instance()\n"
+                    "matches = service.match_disease({{ term | string | repr }}, k={{ k }}, min_confidence={{ min_confidence }})"
                 ),
-                imports=["from lobster.services.metadata.disease_ontology_service import DiseaseOntologyService"],
+                imports=[
+                    "from lobster.services.metadata.disease_ontology_service import DiseaseOntologyService"
+                ],
                 parameters={"term": term, "k": k, "min_confidence": min_confidence},
                 parameter_schema={},
             )
@@ -3390,7 +3543,9 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
             )
 
             if not matches:
-                return f"No matches found above confidence {min_confidence} for '{term}'."
+                return (
+                    f"No matches found above confidence {min_confidence} for '{term}'."
+                )
 
             lines = [f"Disease standardization for '{term}':"]
             for i, m in enumerate(matches, 1):
@@ -3423,7 +3578,7 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
         get_content_from_workspace,
         write_to_workspace,
         # Custom code execution for sample-level operations
-        execute_custom_code,
+        *code_tools,
         # Cross-database ID mapping (UniProt + Ensembl)
         map_cross_database_ids,
     ]

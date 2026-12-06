@@ -12,14 +12,18 @@ replaced with vector database embedding searches for semantic field matching
 in a future release.
 """
 
+import hashlib
 import json
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field, validator
 
+from lobster.config.inference_context import BoundModelFactory, InferenceContext
+from lobster.config.inference_runtime import InferenceBoundHelper
 from lobster.config.llm_factory import create_llm
 from lobster.config.settings import get_settings
+from lobster.core.exceptions import InferenceRefused, reraise_inference_refusal
 from lobster.utils.json_extractor import extract_json_from_text
 from lobster.utils.llm_response_utils import extract_text_from_llm_response
 from lobster.utils.logger import get_logger
@@ -106,7 +110,7 @@ class FieldMapping(BaseModel):
     )
 
 
-class MetadataValidationService:
+class MetadataValidationService(InferenceBoundHelper):
     """
     Service for validating dataset metadata against required fields.
 
@@ -194,32 +198,42 @@ class MetadataValidationService:
         ),
     }
 
-    def __init__(self, data_manager=None):
-        """
-        Initialize the Metadata Validation Service.
-
-        Args:
-            data_manager: Optional DataManagerV2 instance for provenance tracking
-        """
-        self.data_manager = data_manager
-        self.settings = get_settings()
+    def __init__(
+        self,
+        data_manager=None,
+        *,
+        inference_context: InferenceContext | None = None,
+        model_factory: BoundModelFactory | None = None,
+    ):
+        """Capture the explicit pair or the owner's runtime-only legacy bridge."""
+        self._capture_binding(data_manager, inference_context, model_factory)
+        self.settings = get_settings() if self._inference_binding is None else None
         self._llm = None
 
     @property
     def llm(self):
-        """Lazy initialization of LLM using provider-agnostic factory."""
+        """Lazy initialization; cached models never outlive their run binding."""
+        context, factory = self._check_binding()
         if self._llm is None:
-            llm_params = self.settings.get_agent_llm_params(
-                "metadata_validation_service"
-            )
-            workspace_path = (
-                self.data_manager.workspace_path if self.data_manager else None
-            )
-            self._llm = create_llm(
-                "metadata_validation_service",
-                llm_params,
-                workspace_path=workspace_path,
-            )
+            if context is not None:
+                self._llm = create_llm(
+                    "metadata_validation_service",
+                    {},
+                    inference_context=context,
+                    model_factory=factory,
+                )
+            else:
+                llm_params = self.settings.get_agent_llm_params(
+                    "metadata_validation_service"
+                )
+                workspace_path = (
+                    self.data_manager.workspace_path if self.data_manager else None
+                )
+                self._llm = create_llm(
+                    "metadata_validation_service",
+                    llm_params,
+                    workspace_path=workspace_path,
+                )
         return self._llm
 
     def normalize_field_name(self, field: str) -> str:
@@ -287,6 +301,7 @@ class MetadataValidationService:
         Returns:
             MetadataValidationConfig object if successful, None otherwise
         """
+        response_text = ""
         try:
             # Normalize required fields
             normalized_required = [
@@ -380,12 +395,13 @@ IMPORTANT:
 """
 
             # Invoke the LLM with structured output expectation
-            response = self.llm.invoke(
-                [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": prompt},
-                ]
-            )
+            with self._inference_scope():
+                response = self.llm.invoke(
+                    [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": prompt},
+                    ]
+                )
 
             # Extract text from response (provider-agnostic, skips thinking blocks)
             response_text = extract_text_from_llm_response(response)
@@ -394,8 +410,11 @@ IMPORTANT:
             try:
                 validation_dict = extract_json_from_text(response_text)
             except ValueError as e:
-                logger.error(f"Failed to parse JSON from LLM response: {e}")
-                logger.debug(f"Response text: {response_text[:500]}...")
+                logger.error(
+                    "Failed to parse JSON from helper response (error_type=%s, length=%d)",
+                    type(e).__name__,
+                    len(response_text),
+                )
 
                 # Create a fallback validation with warnings
                 validation_dict = {
@@ -493,23 +512,34 @@ IMPORTANT:
             logger.debug(f"Validation result: {validation_config.recommendation}")
             return validation_config
 
+        except InferenceRefused:
+            raise
         except Exception as e:
-            logger.warning(f"Failed to validate metadata for {geo_id}: {e}")
-
-            # Return a conservative validation result on error
-            return MetadataValidationConfig(
-                has_required_fields=False,
-                missing_fields=required_fields,
-                available_fields={},
-                sample_count_by_field={},
-                total_samples=metadata.get("n_samples", 0),
-                field_coverage={},
-                recommendation="manual_check",
-                severity=ValidationSeverity.WARNING,
-                blocking_issues=[],
-                confidence_score=0.0,
-                warnings=[f"Validation error: {str(e)}"],
+            reraise_inference_refusal(e)
+            logger.warning(
+                "Metadata validation failed (error_type=%s, response_length=%d, response_sha256=%s)",
+                type(e).__name__,
+                len(response_text),
+                hashlib.sha256(
+                    response_text.encode("utf-8", errors="surrogatepass")
+                ).hexdigest(),
             )
+
+        # Construct outside the handler so caller-side validation cannot chain
+        # the response-bearing helper exception into a caller traceback.
+        return MetadataValidationConfig(
+            has_required_fields=False,
+            missing_fields=required_fields,
+            available_fields={},
+            sample_count_by_field={},
+            total_samples=metadata.get("n_samples", 0),
+            field_coverage={},
+            recommendation="manual_check",
+            severity=ValidationSeverity.WARNING,
+            blocking_issues=[],
+            confidence_score=0.0,
+            warnings=["Metadata validation failed - manual validation recommended"],
+        )
 
     def format_validation_report(
         self, validation_config: MetadataValidationConfig, geo_id: str

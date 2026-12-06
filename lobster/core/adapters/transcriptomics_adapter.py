@@ -15,9 +15,18 @@ import numpy as np
 import pandas as pd
 
 from lobster.core.adapters.base import BaseAdapter
+from lobster.core.exceptions import HdfReadRefusal, InferenceRefused
+from lobster.core.figures.errors import ManagedPathError
 from lobster.core.interfaces.validator import ValidationResult
 from lobster.core.schemas.transcriptomics import TranscriptomicsSchema
-from lobster.core.utils.h5ad_utils import sanitize_value
+from lobster.core.utils.dtype_guards import boolean_flag_mask
+from lobster.core.utils.gene_annotation import (
+    _detect_mt,
+    _detect_ribo,
+    count_matrix,
+    qc_gene_names,
+)
+from lobster.core.utils.h5ad_utils import repair_log1p_base, sanitize_value
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +113,19 @@ class TranscriptomicsAdapter(BaseAdapter):
             FileNotFoundError: If source file doesn't exist
         """
         self._log_operation("loading", source=str(source), data_type=self.data_type)
+        compressed_text = (
+            self.data_type == "single_cell"
+            and isinstance(source, (str, Path))
+            and Path(source).suffix.casefold() == ".gz"
+            and self.detect_format(source) in ("csv", "tsv", "txt")
+        )
+        text_refusals = ()
+        if compressed_text:
+            from lobster.services.data_access.geo.parser import (
+                SingleCellTextMatrixRefusal,
+            )
+
+            text_refusals = (SingleCellTextMatrixRefusal,)
 
         try:
             # Extract metadata fields that should be stored in uns
@@ -148,6 +170,12 @@ class TranscriptomicsAdapter(BaseAdapter):
             else:
                 raise TypeError(f"Unsupported source type: {type(source)}")
 
+            text_policy = (
+                dict(adata.uns["numeric_storage_policy"]) if compressed_text else None
+            )
+            text_orientation = (
+                dict(adata.uns["transpose_info"]) if compressed_text else None
+            )
             # Store metadata fields in uns (sanitized for H5AD compatibility)
             if metadata_fields:
                 for key, value in metadata_fields.items():
@@ -167,11 +195,23 @@ class TranscriptomicsAdapter(BaseAdapter):
             #     processing_params=kwargs
             # )
 
+            if text_policy is not None:
+                from scipy import sparse
+
+                stored = adata.X.data if sparse.issparse(adata.X) else adata.X
+                if not np.isfinite(stored).all():
+                    raise SingleCellTextMatrixRefusal("float32_range")
+                adata.uns["numeric_storage_policy"] = text_policy
+                adata.uns["transpose_info"] = text_orientation
             self.logger.info(
                 f"Loaded transcriptomics data: {adata.n_obs} obs × {adata.n_vars} vars"
             )
             return adata
 
+        except (HdfReadRefusal, InferenceRefused, ManagedPathError):
+            raise
+        except text_refusals:
+            raise
         except Exception as e:
             self.logger.error(f"Failed to load transcriptomics data from {source}: {e}")
             raise
@@ -266,6 +306,17 @@ class TranscriptomicsAdapter(BaseAdapter):
             raise FileNotFoundError(f"File not found: {path}")
 
         format_type = self.detect_format(path)
+        text_refusals = ()
+        if (
+            self.data_type == "single_cell"
+            and path.suffix.casefold() == ".gz"
+            and format_type in ("csv", "tsv", "txt")
+        ):
+            from lobster.services.data_access.geo.parser import (
+                SingleCellTextMatrixRefusal,
+            )
+
+            text_refusals = (SingleCellTextMatrixRefusal,)
 
         try:
             if format_type == "h5ad":
@@ -282,6 +333,10 @@ class TranscriptomicsAdapter(BaseAdapter):
                 return self._load_mtx_data(path, **kwargs)
             else:
                 raise ValueError(f"Unsupported file format: {format_type}")
+        except (HdfReadRefusal, InferenceRefused, ManagedPathError):
+            raise
+        except text_refusals:
+            raise
         except Exception as e:
             logger.error(
                 f"Transcriptomics adapter failed to load from file with path {path}: {e}"
@@ -292,6 +347,40 @@ class TranscriptomicsAdapter(BaseAdapter):
         self, path: Union[str, Path], **kwargs
     ) -> anndata.AnnData:
         """Load transcriptomics data from CSV/TSV with proper handling."""
+        if self.data_type == "single_cell" and Path(path).suffix.casefold() == ".gz":
+            from lobster.services.data_access.geo.parser import (
+                GEOParser,
+                SingleCellTextMatrixRefusal,
+                resolve_text_matrix_format,
+            )
+
+            text_format, compression = resolve_text_matrix_format(Path(path))
+            if text_format is not None and compression == "gzip":
+                if (
+                    kwargs.get("first_column_names", True) is not True
+                    or kwargs.get("gene_symbols_col") is not None
+                ):
+                    raise SingleCellTextMatrixRefusal()
+                if "transpose" in kwargs and type(kwargs["transpose"]) is not bool:
+                    raise SingleCellTextMatrixRefusal()
+                if kwargs.get("compression", "gzip") not in ("gzip", "infer"):
+                    raise SingleCellTextMatrixRefusal()
+                result = GEOParser().parse_single_cell_text_matrix(
+                    Path(path),
+                    sep=kwargs.get("sep"),
+                    transpose=kwargs.get("transpose"),
+                    declared_counts=kwargs.get("declared_counts", False),
+                )
+                info = result.data.attrs["transpose_info"]
+                adata = self._create_anndata_from_dataframe(
+                    result.data,
+                    transpose=info["transpose_applied"],
+                )
+                adata.uns["transpose_info"] = dict(info)
+                adata.uns["numeric_storage_policy"] = dict(
+                    result.data.attrs["numeric_storage_policy"]
+                )
+                return adata
         # Extract parameters
         transpose = kwargs.get("transpose", True)  # Genes as rows by default
         first_column_names = kwargs.get("first_column_names", True)
@@ -357,22 +446,23 @@ class TranscriptomicsAdapter(BaseAdapter):
         try:
             # Try to load as H5AD format first (anndata native)
             adata = anndata.read_h5ad(path)
+            repair_log1p_base(adata)
             return adata
-        except Exception:
-            # Fallback to pandas HDF5 (requires PyTables)
-            try:
-                key = kwargs.get("key", "expression_data")
-                df = pd.read_hdf(path, key=key)
-            except ImportError:
-                from lobster.core.component_registry import get_install_command
+        except (HdfReadRefusal, InferenceRefused, ManagedPathError):
+            raise
+        except Exception as native:
+            # Every native failure becomes the fixed refusal below; keep only
+            # the type, since the message may carry file content or paths.
+            logger.debug("h5ad read failed (%s); refusing", type(native).__name__)
 
-                cmd = get_install_command("tables")
-                raise ImportError(
-                    f"This HDF5 file requires PyTables for pandas.read_hdf(). "
-                    f"Install with: {cmd}"
-                )
-            transpose = kwargs.get("transpose", True)
-            return self._create_anndata_from_dataframe(df, transpose=transpose)
+        # The alternative is excluded, not a verdict about the native failure.
+        # Clear both native and caller-ambient chains on this new fixed refusal.
+        try:
+            raise HdfReadRefusal()
+        except HdfReadRefusal as refusal:
+            refusal.__context__ = None
+            refusal.__cause__ = None
+            raise
 
     def _load_loom_data(self, path: Union[str, Path], **kwargs) -> anndata.AnnData:
         """Load transcriptomics data from Loom format.
@@ -565,8 +655,10 @@ class TranscriptomicsAdapter(BaseAdapter):
                     (adata.X > 0).sum(axis=1)
                 ).flatten()
 
-            if "total_counts" not in adata.obs.columns:
-                adata.obs["total_counts"] = np.array(adata.X.sum(axis=1)).flatten()
+            # Per-cell totals are sums of raw counts, never of normalized values
+            source, counts, _ = count_matrix(adata)
+            if "total_counts" not in adata.obs.columns and source is not None:
+                adata.obs["total_counts"] = np.asarray(counts.sum(axis=1)).ravel()
 
         # Calculate per-gene metrics
         if "n_cells_by_counts" not in adata.var.columns:
@@ -583,66 +675,36 @@ class TranscriptomicsAdapter(BaseAdapter):
         return adata
 
     def _flag_special_genes(self, adata: anndata.AnnData) -> anndata.AnnData:
-        """Flag mitochondrial and ribosomal genes."""
+        """Flag mitochondrial and ribosomal genes and, for single-cell data, their
+        share of each cell's raw counts (left out when there are no raw counts; done
+        again when the flags were)."""
+        names = qc_gene_names(adata.var_names, adata.var)
+        detected = set()
+        for kind, detect in (("mt", _detect_mt), ("ribo", _detect_ribo)):
+            # a stored column that flags no gene is detected again
+            if kind not in adata.var.columns or not adata.var[kind].isin([True]).any():
+                adata.var[kind] = detect(names)
+                detected.add(kind)
 
-        # Get gene symbols for pattern matching
-        gene_symbols = None
-        if "gene_symbol" in adata.var.columns:
-            gene_symbols = adata.var["gene_symbol"]
-        elif adata.var_names is not None:
-            gene_symbols = adata.var_names
-
-        if gene_symbols is not None:
-            # Flag mitochondrial genes
-            if "mt" not in adata.var.columns:
-                mt_genes = gene_symbols.str.startswith(("MT-", "mt-", "Mt-"), na=False)
-                adata.var["mt"] = mt_genes
-
-            # Flag ribosomal genes
-            if "ribo" not in adata.var.columns:
-                ribo_genes = gene_symbols.str.startswith(
-                    ("RPL", "RPS", "rpl", "rps"), na=False
-                )
-                adata.var["ribo"] = ribo_genes
-
-            # Calculate mitochondrial and ribosomal percentages for single-cell
-            if self.data_type == "single_cell":
-                if (
-                    "mt" in adata.var.columns
-                    and "pct_counts_mt" not in adata.obs.columns
-                ):
-                    adata.obs["pct_counts_mt"] = (
-                        (
-                            adata[:, adata.var["mt"]].X.sum(axis=1)
-                            / adata.X.sum(axis=1)
-                            * 100
-                        ).A1
-                        if hasattr(adata.X, "A1")
-                        else (
-                            adata[:, adata.var["mt"]].X.sum(axis=1)
-                            / adata.X.sum(axis=1)
-                            * 100
-                        )
-                    )
-
-                if (
-                    "ribo" in adata.var.columns
-                    and "pct_counts_ribo" not in adata.obs.columns
-                ):
-                    adata.obs["pct_counts_ribo"] = (
-                        (
-                            adata[:, adata.var["ribo"]].X.sum(axis=1)
-                            / adata.X.sum(axis=1)
-                            * 100
-                        ).A1
-                        if hasattr(adata.X, "A1")
-                        else (
-                            adata[:, adata.var["ribo"]].X.sum(axis=1)
-                            / adata.X.sum(axis=1)
-                            * 100
-                        )
-                    )
-
+        if self.data_type != "single_cell":
+            return adata
+        source, counts, var = count_matrix(adata)
+        if source is None:
+            return adata
+        totals = np.asarray(counts.sum(axis=1)).ravel()
+        for kind, detect in (("mt", _detect_mt), ("ribo", _detect_ribo)):
+            column = f"pct_counts_{kind}"
+            if column in adata.obs.columns and kind not in detected:
+                continue
+            # raw keeps its own genes, so its flags come from its own names
+            if source == "raw":
+                mask = detect(qc_gene_names(var.index, var))
+            else:
+                mask = boolean_flag_mask(adata.var[kind]).to_numpy()
+            part = np.asarray(counts[:, mask].sum(axis=1)).ravel()
+            adata.obs[column] = np.divide(
+                part * 100, totals, out=np.zeros(adata.n_obs), where=totals != 0
+            )
         return adata
 
     def get_quality_metrics(self, adata: anndata.AnnData) -> Dict[str, Any]:

@@ -58,7 +58,9 @@ class HistoryConsole(Console):
                 history_path.parent.mkdir(parents=True, exist_ok=True)
 
                 self.history = FileHistory(str(history_path))
-                self.session = PromptSession(history=self.history)
+                # Built on first input(): constructing it opens the terminal
+                # input, which warns on stderr when stdin is not a terminal.
+                self.session = None
                 self._has_history = True
             except Exception:
                 # Fall back to no history if there are any issues
@@ -102,7 +104,12 @@ class HistoryConsole(Console):
             return result.rstrip("\n\r") if result else ""
 
         # Use prompt-toolkit for enhanced input if available
-        if self._has_history and self.session:
+        if self._has_history and self.session is None:
+            try:
+                self.session = PromptSession(history=self.history)
+            except Exception:
+                self._has_history = False  # as before: no history, plain input()
+        if self._has_history:
             try:
                 result = self.session.prompt("")
                 return result
@@ -110,7 +117,7 @@ class HistoryConsole(Console):
                 raise
             except Exception:
                 # Fall back to built-in input on any error
-                pass
+                pass  # nosec B110 # fall back to built-in input on any prompt error
 
         # Fall back to built-in input
         return input()
@@ -148,6 +155,11 @@ class LobsterConsoleManager:
 
     def _setup_consoles(self):
         """Setup main and error consoles with orange theming."""
+        from lobster.cli_internal.process_group import enable_vt_output
+
+        # Rich writes ANSI with legacy_windows=False. A console that refuses VT
+        # mode gets Rich's own detection, which falls back to the Win32 calls.
+        legacy_windows = False if enable_vt_output() else None
         # Main console with orange theme and advanced input capabilities
         self._console = HistoryConsole(
             history_file="lobster_history",
@@ -155,7 +167,7 @@ class LobsterConsoleManager:
             width=None,  # Auto-detect terminal width
             force_terminal=None,  # Auto-detect terminal capability
             color_system="auto",
-            legacy_windows=False,
+            legacy_windows=legacy_windows,
             safe_box=True,
             get_datetime=True,
             highlight=True,
@@ -171,7 +183,7 @@ class LobsterConsoleManager:
             width=None,
             force_terminal=None,
             color_system="auto",
-            legacy_windows=False,
+            legacy_windows=legacy_windows,
             safe_box=True,
             highlight=True,
             markup=True,
@@ -197,12 +209,15 @@ class LobsterConsoleManager:
         log_level = log_level_map.get(log_level_name, logging.WARNING)
 
         # Configure rich handler for main logging
+        # Logs go to stderr: stdout is the command's output, which hosts and
+        # scripts parse (the --json commands, the init protocol).
         rich_handler = RichHandler(
-            console=self._console,
+            console=self._error_console,
             show_time=True,
             show_level=True,
             show_path=True,
-            markup=True,
+            # Log text is plain: an install command's [extras] is not a style tag.
+            markup=False,
             rich_tracebacks=True,
             tracebacks_show_locals=False,
             tracebacks_max_frames=10,
@@ -218,6 +233,10 @@ class LobsterConsoleManager:
             datefmt="[%X]",
             handlers=[rich_handler],
         )
+
+        # The engine owns a "lobster" namespace logger pinned at INFO; root's
+        # level never reaches it, so the CLI host must set it explicitly.
+        _set_engine_log_level(log_level)
 
         # Adjust levels for specific loggers (always suppress noisy libraries)
         logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -425,8 +444,11 @@ class LobsterConsoleManager:
             return False
 
         muted_file = open(os.devnull, "w", encoding="utf-8")
-        self._saved_console_file = self._console.file
-        self._saved_error_console_file = self._error_console.file
+        # Keep the raw override (None = follow sys.stdout/sys.stderr), not the
+        # resolved stream: restoring that would pin the console to a stream the
+        # caller may close later (a captured stdout, a pipe).
+        self._saved_console_file = self._console._file
+        self._saved_error_console_file = self._error_console._file
         self._console.file = muted_file
         self._error_console.file = muted_file
         self._muted_console_file = muted_file
@@ -438,10 +460,8 @@ class LobsterConsoleManager:
         if muted_file is None:
             return
 
-        if self._saved_console_file is not None:
-            self._console.file = self._saved_console_file
-        if self._saved_error_console_file is not None:
-            self._error_console.file = self._saved_error_console_file
+        self._console.file = self._saved_console_file
+        self._error_console.file = self._saved_error_console_file
 
         self._saved_console_file = None
         self._saved_error_console_file = None
@@ -450,7 +470,7 @@ class LobsterConsoleManager:
         try:
             muted_file.close()
         except Exception:
-            pass
+            pass  # nosec B110 # best-effort close of a muted output file
 
     def has_history_support(self) -> bool:
         """Check if the console has command history support enabled."""
@@ -492,6 +512,18 @@ def get_console() -> Console:
     return _console_manager.console
 
 
+def _set_engine_log_level(level: int) -> None:
+    """Apply the CLI log level to the engine's ``lobster`` namespace logger.
+
+    The engine configures that logger once, lazily, on the first
+    ``get_logger`` call (INFO by default). Trigger that configuration first so
+    a later first call cannot reset the level we set here.
+    """
+    from lobster.utils.logger import get_logger
+
+    get_logger("lobster").setLevel(level)
+
+
 def get_console_manager() -> LobsterConsoleManager:
     """Get the console manager instance."""
     global _console_manager
@@ -524,6 +556,7 @@ def setup_logging(level: int = None):
     get_console_manager()
     root_logger = logging.getLogger()
     root_logger.setLevel(level)
+    _set_engine_log_level(level)
 
     # Update all existing handlers to respect the new level
     for handler in root_logger.handlers:

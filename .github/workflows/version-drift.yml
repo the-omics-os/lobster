@@ -1,0 +1,32 @@
+# Published version drift
+#
+# Each day, compare what Lobster publishes beside PyPI with PyPI's newest lobster-ai:
+# server.json, the Claude Code plugin and the MCP Registry's latest entry. A red run
+# means one of them was not released with the package. npm pi-lobster is only noted.
+
+name: Published version drift
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  drift:
+    name: Compare published versions with PyPI
+    if: github.repository == 'the-omics-os/lobster'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+
+      - name: Compare with PyPI
+        run: python scripts/verify_release_artifacts.py drift --index pypi

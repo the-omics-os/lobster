@@ -29,16 +29,24 @@ AGENT_CONFIG = AgentRegistryConfig(
 from pathlib import Path
 from typing import Optional
 
+import numpy as np
 from langchain_core.tools import tool
 from langgraph.prebuilt import create_react_agent
 
 from lobster.agents.proteomics.config import detect_platform_type, get_platform_config
 from lobster.agents.proteomics.prompts import create_de_analysis_expert_prompt
 from lobster.agents.proteomics.state import DEAnalysisExpertState
+from lobster.config.inference_context import (
+    BoundModelFactory,
+    InferenceContext,
+    validate_inference_binding,
+)
 from lobster.config.llm_factory import create_llm
 from lobster.config.settings import get_settings
+from lobster.core import session_inputs
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.services.analysis.proteomics_differential_service import (
+    MIN_CORRELATION_SAMPLES,
     ProteomicsDifferentialService,
 )
 from lobster.utils.logger import get_logger
@@ -58,6 +66,155 @@ class ModalityNotFoundError(DEAnalysisError):
     pass
 
 
+def _without_pvalue_text(stats: dict, why: str) -> str:
+    """The reply line counting the tests that gave no p-value, or "" if none did."""
+    n = stats.get("n_tests_without_pvalue", 0)
+    if not n:
+        return ""
+    return f"- Tests without a p-value: {n:,} ({why}); left out of the FDR correction\n"
+
+
+def _tested_text(stats: dict, label: str) -> str:
+    """The reply line counting what was tested, and what was not and why."""
+    tested = stats.get("n_proteins_tested", 0)
+    total = stats.get("proteins_processed", 0)
+    if tested == total:
+        return f"- {label}: {tested}\n"
+    return (
+        f"- {label}: {tested} of {total}; not tested: {total - tested} (fewer "
+        "than 2 values in a compared group, or the test could not run)\n"
+    )
+
+
+def _no_pvalue_refusal(what: str, n: int, stats: dict, cause: str, advice: str):
+    """The refusal when none of the ``n`` tests has a p-value, else None: there is
+    no result, so nothing is stored or logged."""
+    if not n or stats.get("n_tests_without_pvalue", 0) < n:
+        return None
+    tests = "test" if n == 1 else "tests"
+    return (
+        f"**{what} refused: no protein has a p-value.**\n\n"
+        f"Of {n:,} {tests}, none has a p-value: {cause}. {advice} "
+        "No result modality was stored."
+    )
+
+
+_FLAT_ADVICE = "Check the values loaded for this modality."
+
+
+def _correlation_refusal(adata, target_column: str, stats: dict):
+    """The refusal when the correlation tested no protein, or none has a
+    p-value (naming a target with one value where the proteins have values),
+    else None."""
+    n = stats.get("n_tests_performed")
+    target = adata.obs[target_column].astype(float)  # as the service reads it
+    if n == 0:
+        k = int(target.notna().sum())
+        cause = (
+            f"Of {adata.n_obs:,} samples, {k:,} {'has' if k == 1 else 'have'} a "
+            f"value of '{target_column}'"
+            if k < MIN_CORRELATION_SAMPLES
+            else f"No protein has a value in at least {MIN_CORRELATION_SAMPLES} "
+            f"of the {k:,} samples with a value of '{target_column}'"
+        )
+        return (
+            "**Correlation refused: no protein was tested.**\n\n"
+            f"{cause}; a correlation needs at least {MIN_CORRELATION_SAMPLES}. "
+            "No result modality was stored."
+        )
+    if not n or stats.get("n_tests_without_pvalue", 0) < n:
+        return None
+    # the samples a test could use: with a value of the target and of a protein
+    usable = target.notna().to_numpy() & ~np.isnan(adata.X).all(axis=1)
+    values = target[usable]
+    if values.nunique() > 1:
+        # the target over each tested protein's samples (as the service pairs them)
+        both = ~np.isnan(adata.X) & target.notna().to_numpy()[:, None]
+        tested = np.flatnonzero(both.sum(axis=0) >= MIN_CORRELATION_SAMPLES)
+        within = [target[both[:, j]] for j in tested]
+        if all(t.nunique() == 1 for t in within):
+            shown = [
+                f"{adata.var_names[j]}: {len(t):,} samples, all {t.iloc[0]:g}"
+                for j, t in zip(tested[:3], within)
+            ]
+            if len(tested) > 3:
+                shown.append(f"{len(tested) - 3:,} more")
+            return _no_pvalue_refusal(
+                "Correlation",
+                n,
+                stats,
+                "the proteins have values in different samples, and within the "
+                f"samples of each protein every value of '{target_column}' is the "
+                f"same ({'; '.join(shown)}), so no protein can be correlated with it",
+                "Choose a target that varies within the samples where each protein "
+                "has a value.",
+            )
+        if any(t.nunique() == 1 for t in within):
+            return _no_pvalue_refusal(
+                "Correlation",
+                n,
+                stats,
+                f"in the samples where a protein and '{target_column}' both have a "
+                f"value, the protein or '{target_column}' has one value",
+                _FLAT_ADVICE,
+            )
+        return _no_pvalue_refusal(
+            "Correlation",
+            n,
+            stats,
+            "every protein has the same value in every sample",
+            _FLAT_ADVICE,
+        )
+    where = (
+        ""
+        if usable.sum() == target.notna().sum()
+        else " in the samples with a protein value"
+    )
+    return _no_pvalue_refusal(
+        "Correlation",
+        n,
+        stats,
+        f"every value of '{target_column}'{where} is the same "
+        f"({values.iloc[0]:g}), so no protein can be correlated with it",
+        "Choose a target that varies across samples.",
+    )
+
+
+_SPLIT_TEST_NAMES = {"welch_t_test": "Welch t-test", "limma_like": "limma-like test"}
+
+
+def _split_text(stats: dict, method: str) -> str:
+    """The reply line naming the proteins with one value in each group, different
+    between them, that the test gave no p-value, or "" if there is none."""
+    n = stats.get("n_zero_within_group_variance", 0)
+    if not n:
+        return ""
+    have, them = ("has", "it") if n == 1 else ("have", "them")
+    test = _SPLIT_TEST_NAMES.get(method, "t-test")
+    # Mann-Whitney is not reliable with fewer than 4 samples in a group
+    small = stats.get("zero_within_group_variance_in_small_groups")
+    no_test = "; with fewer than 4 samples in a group, no test can show the difference reliably"
+    mann_whitney = no_test if small else f"; check {them} with Mann-Whitney"
+    # limma_like flags one only without a prior, i.e. with fewer than 10 proteins
+    if method == "limma_like":
+        advice = (
+            " (fewer than 10 proteins tested: no variance to borrow)" + mann_whitney
+        )
+    elif stats.get("zero_within_group_variance_in_few_proteins"):
+        few = " (fewer than 10 proteins tested: limma_like has no variance to borrow)"
+        advice = few + no_test if small else mann_whitney + few
+    else:
+        advice = (
+            f"; check {them} with limma_like, which borrows variance from the "
+            "other proteins" + ("" if small else ", or with Mann-Whitney")
+        )
+    return (
+        f"- Of the proteins tested, {n:,} {have} the same value in every sample of "
+        f"each group (different between the groups): the {test} gives {them} no "
+        f"p-value{advice}\n"
+    )
+
+
 def de_analysis_expert(
     data_manager: DataManagerV2,
     callback_handler=None,
@@ -66,6 +223,8 @@ def de_analysis_expert(
     workspace_path: Optional[Path] = None,
     provider_override: Optional[str] = None,
     model_override: Optional[str] = None,
+    inference_context: Optional[InferenceContext] = None,
+    model_factory: Optional[BoundModelFactory] = None,
 ):
     """
     Factory function for proteomics differential expression analysis sub-agent.
@@ -86,14 +245,22 @@ def de_analysis_expert(
     Returns:
         Configured ReAct agent with proteomics DE analysis capabilities
     """
-    settings = get_settings()
-    model_params = settings.get_agent_llm_params("proteomics_de_analysis_expert")
+    strict_binding = validate_inference_binding(inference_context, model_factory)
+    model_params = {}
+    if not strict_binding:
+        settings = get_settings()
+        model_params = settings.get_agent_llm_params("proteomics_de_analysis_expert")
     llm = create_llm(
         "proteomics_de_analysis_expert",
         model_params,
         provider_override=provider_override,
         model_override=model_override,
         workspace_path=workspace_path,
+        **(
+            {"inference_context": inference_context, "model_factory": model_factory}
+            if strict_binding
+            else {}
+        ),
     )
 
     # Normalize callbacks to a flat list (fix double-nesting bug)
@@ -185,7 +352,7 @@ def de_analysis_expert(
             adata = data_manager.get_modality(modality_name)
             adata_copy = adata.copy()
 
-            # BUG-02 FIX: Initialize min_group before conditional block
+            # Initialize min_group before the conditional block
             min_group = None
 
             # M5 FIX: Sample size warning
@@ -233,6 +400,16 @@ def de_analysis_expert(
                 )
             )
 
+            refusal = _no_pvalue_refusal(
+                "DE",
+                de_stats.get("total_tests_performed", 0),
+                de_stats,
+                "every protein has the same value in every sample compared",
+                _FLAT_ADVICE,
+            )
+            if refusal:
+                return refusal
+
             # Store result as new modality
             de_modality_name = f"{modality_name}_de_analysis"
             data_manager.store_modality(
@@ -261,6 +438,7 @@ def de_analysis_expert(
                     f"significant proteins ({detected_platform})"
                 ),
                 ir=de_ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -277,10 +455,14 @@ def de_analysis_expert(
 
             response += "**Results:**\n"
             response += f"- Samples processed: {de_stats.get('samples_processed', 0)}\n"
-            response += f"- Proteins tested: {de_stats.get('proteins_processed', 0)}\n"
+            response += _tested_text(de_stats, "Proteins tested")
             response += (
                 f"- Total tests performed: {de_stats.get('total_tests_performed', 0)}\n"
             )
+            response += _without_pvalue_text(
+                de_stats, "a protein with the same value in every sample compared"
+            )
+            response += _split_text(de_stats, method)
             response += (
                 f"- Significant proteins: {de_stats.get('n_significant_proteins', 0)}\n"
             )
@@ -313,95 +495,7 @@ def de_analysis_expert(
                 "\n**Detailed results stored in**: adata.uns['differential_expression']"
             )
 
-            # Auto-generate volcano plot as side-effect
-            _volcano_fig = None
-            try:
-                from lobster.services.visualization.proteomics_visualization_service import (
-                    ProteomicsVisualizationService,
-                )
-
-                viz_service = ProteomicsVisualizationService()
-
-                # Build DataFrame from upstream DE results (bypass service schema guessing)
-                de_uns = adata_de.uns.get("differential_expression", {})
-                de_list = (
-                    de_uns.get("all_results")
-                    or de_uns.get("significant_results")
-                    or de_uns.get("results", [])
-                )
-                if de_list:
-                    import pandas as _pd
-
-                    de_df = _pd.DataFrame(de_list)
-
-                    # Build global AnnData var index lookup for customdata
-                    var_name_to_idx = {
-                        name: i for i, name in enumerate(adata_de.var_names)
-                    }
-                    protein_col = (
-                        "protein" if "protein" in de_df.columns else de_df.columns[0]
-                    )
-                    global_indices = [
-                        var_name_to_idx.get(str(name), -1)
-                        for name in de_df[protein_col]
-                    ]
-
-                    _volcano_fig, plot_stats = viz_service.create_volcano_plot(
-                        adata_de,
-                        comparison_results=de_list,
-                        fc_threshold=(
-                            fold_change_threshold if fold_change_threshold else 1.0
-                        ),
-                        pvalue_threshold=fdr_threshold,
-                    )
-
-                    # Patch customdata with global indices on main trace
-                    if (
-                        _volcano_fig.data
-                        and hasattr(_volcano_fig.data[0], "customdata")
-                        and _volcano_fig.data[0].customdata is not None
-                    ):
-                        protein_names = [
-                            str(entry[1]) for entry in _volcano_fig.data[0].customdata
-                        ]
-                        _volcano_fig.data[0].customdata = list(
-                            zip(
-                                [
-                                    var_name_to_idx.get(name, idx)
-                                    for name, idx in zip(
-                                        protein_names, range(len(protein_names))
-                                    )
-                                ],
-                                protein_names,
-                            )
-                        )
-            except Exception as viz_err:
-                logger.warning(f"Volcano figure creation failed: {viz_err}")
-                response += "\n**Volcano plot**: figure creation failed, use visualization tools manually"
-
-            # Register + save plot (separate try/except so registration errors are visible)
-            if _volcano_fig is not None:
-                try:
-                    import uuid as _uuid
-
-                    plot_id = str(_uuid.uuid4())[:8]
-                    data_manager.plot_manager.add_plot(
-                        plot=_volcano_fig,
-                        title=f"Volcano Plot — {de_stats.get('n_significant_proteins', 0)} significant proteins",
-                        source="proteomics_de_analysis_expert",
-                        dataset_info={
-                            "plot_id": plot_id,
-                            "modality_name": de_modality_name,
-                            "plot_type": "volcano",
-                            "n_significant": de_stats.get("n_significant_proteins", 0),
-                        },
-                    )
-                    # Save HTML + PNG to workspace (same pattern as visualization_expert)
-                    data_manager.plot_manager.save_plots_to_workspace()
-                    response += f"\n**Volcano plot generated**: plot_id={plot_id}"
-                except Exception as reg_err:
-                    logger.error(f"PLOT REGISTRATION FAILED for volcano: {reg_err}", exc_info=True)
-                    response += f"\n**Volcano plot**: registration failed ({reg_err})"
+            response += "\n**Standard figure (on request)**: `proteomics.volcano`"
 
             # Sample size warning
             if min_group is not None and min_group < 6:
@@ -452,7 +546,9 @@ def de_analysis_expert(
                         vc = _adata.obs[group_column].value_counts()
                         if len(vc) > 10:
                             vc = vc.head(10)
-                        parts.append(f"Group distribution ({group_column}): {vc.to_dict()}")
+                        parts.append(
+                            f"Group distribution ({group_column}): {vc.to_dict()}"
+                        )
                     else:
                         parts.append(
                             f"Group distribution: column '{group_column}' NOT in obs"
@@ -462,8 +558,12 @@ def de_analysis_expert(
 
                 # Shape for context
                 try:
-                    parts.append(f"Data shape: {_adata.shape[0]} obs x {_adata.shape[1]} vars")
-                except Exception:
+                    parts.append(
+                        f"Data shape: {_adata.shape[0]} obs x {_adata.shape[1]} vars"
+                    )
+                except (
+                    Exception
+                ):  # nosec B110 # Optional response-summary metadata must not replace the analysis result.
                     pass
             else:
                 parts.append("adata: not loaded (modality retrieval may have failed)")
@@ -473,6 +573,7 @@ def de_analysis_expert(
     find_differential_proteins.metadata = {
         "categories": ["ANALYZE"],
         "provenance": True,
+        "suggests_templates": ["proteomics.volcano"],
     }
     find_differential_proteins.tags = ["ANALYZE"]
 
@@ -546,6 +647,16 @@ def de_analysis_expert(
                 )
             )
 
+            refusal = _no_pvalue_refusal(
+                "Time course",
+                tc_stats.get("n_tests_performed", 0),
+                tc_stats,
+                "every protein has the same value at every time point",
+                _FLAT_ADVICE,
+            )
+            if refusal:
+                return refusal
+
             # Store result as new modality
             tc_modality_name = f"{modality_name}_time_course"
             data_manager.store_modality(
@@ -573,6 +684,7 @@ def de_analysis_expert(
                     f"significant time-dependent proteins"
                 ),
                 ir=tc_ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -598,6 +710,9 @@ def de_analysis_expert(
 
             response += "**Results:**\n"
             response += f"- Tests performed: {tc_stats.get('n_tests_performed', 0)}\n"
+            response += _without_pvalue_text(
+                tc_stats, "a protein with the same value at every time point"
+            )
             response += f"- Significant time-dependent proteins: {tc_stats.get('n_significant_results', 0)}\n"
             response += (
                 f"- Significance rate: {tc_stats.get('significance_rate', 0):.1%}\n"
@@ -697,6 +812,10 @@ def de_analysis_expert(
                 )
             )
 
+            refusal = _correlation_refusal(adata_copy, target_column, corr_stats)
+            if refusal:
+                return refusal
+
             # Store result as new modality
             corr_modality_name = f"{modality_name}_correlation"
             data_manager.store_modality(
@@ -724,6 +843,7 @@ def de_analysis_expert(
                     f"significant correlations with {target_column}"
                 ),
                 ir=corr_ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -751,6 +871,10 @@ def de_analysis_expert(
 
             response += "**Results:**\n"
             response += f"- Tests performed: {corr_stats.get('n_tests_performed', 0)}\n"
+            response += _without_pvalue_text(
+                corr_stats,
+                "a protein, or the target, with the same value in every sample",
+            )
             response += f"- Significant correlations: {corr_stats.get('n_significant_results', 0)}\n"
             response += (
                 f"- Significance rate: {corr_stats.get('significance_rate', 0):.1%}\n"
@@ -898,6 +1022,7 @@ def de_analysis_expert(
                     f"significant terms from {enrich_stats.get('n_genes_input', 0)} proteins"
                 ),
                 ir=enrich_ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -906,7 +1031,15 @@ def de_analysis_expert(
             response += f"**Databases**: {', '.join(enrich_stats.get('databases_queried', []))}\n\n"
 
             response += "**Summary:**\n"
-            response += f"- Proteins analyzed: {enrich_stats.get('n_genes_input', 0)}\n"
+            n_input = enrich_stats.get("n_genes_input", 0)
+            n_significant = enrich_stats.get("n_genes_significant", n_input)
+            response += f"- Proteins analyzed: {n_input}"
+            if n_significant > n_input:
+                response += (
+                    f" (the {n_input} with the smallest adjusted p-value, "
+                    f"out of {n_significant} significant)"
+                )
+            response += "\n"
             response += f"- Total terms found: {enrich_stats.get('n_total_terms', 0)}\n"
             response += f"- Significant terms (FDR < {fdr_threshold}): {enrich_stats.get('n_significant_terms', 0)}\n\n"
 
@@ -927,92 +1060,9 @@ def de_analysis_expert(
                 "\n**Detailed results stored in**: adata.uns['pathway_enrichment']"
             )
 
-            # Auto-generate pathway enrichment plot as side-effect
-            _pathway_fig = None
-            try:
-                from lobster.services.visualization.proteomics_visualization_service import (
-                    ProteomicsVisualizationService,
-                )
-
-                viz_service = ProteomicsVisualizationService()
-
-                # Normalize gseapy schema to what the viz service expects
-                pathway_uns = adata_enriched.uns.get("pathway_enrichment", {})
-                pathway_list = pathway_uns.get("results", [])
-                if pathway_list:
-                    import pandas as _pd
-
-                    pw_df = _pd.DataFrame(pathway_list)
-
-                    # gseapy Enrichr → canonical column names
-                    rename_map = {}
-                    if "Term" in pw_df.columns:
-                        rename_map["Term"] = "pathway_name"
-                    if "Adjusted P-value" in pw_df.columns:
-                        rename_map["Adjusted P-value"] = "p_value"
-                    elif "P-value" in pw_df.columns:
-                        rename_map["P-value"] = "p_value"
-                    if rename_map:
-                        pw_df.rename(columns=rename_map, inplace=True)
-
-                    # Parse "5/200" overlap string → int
-                    if (
-                        "Overlap" in pw_df.columns
-                        and "overlap_count" not in pw_df.columns
-                    ):
-                        pw_df["overlap_count"] = (
-                            pw_df["Overlap"].str.split("/").str[0].astype(int)
-                        )
-
-                    # Compute enrichment_ratio if missing
-                    if (
-                        "enrichment_ratio" not in pw_df.columns
-                        and "Overlap" in pw_df.columns
-                    ):
-                        parts = pw_df["Overlap"].str.split("/")
-                        pw_df["enrichment_ratio"] = parts.str[0].astype(
-                            float
-                        ) / parts.str[1].astype(float).replace(0, 1)
-
-                    if "pathway_name" in pw_df.columns and "p_value" in pw_df.columns:
-                        # Store normalized results back for the viz service
-                        normalized_results = pw_df.to_dict("records")
-
-                        _pathway_fig, plot_stats = viz_service.create_pathway_enrichment_plot(
-                            adata_enriched,
-                            enrichment_results=normalized_results,
-                            plot_type="bubble",
-                            top_n=20,
-                        )
-            except Exception as viz_err:
-                logger.warning(f"Pathway figure creation failed: {viz_err}")
-                response += "\n**Pathway plot**: figure creation failed, use visualization tools manually"
-
-            # Register + save plot (separate try/except so registration errors are visible)
-            if _pathway_fig is not None:
-                try:
-                    import uuid as _uuid
-
-                    plot_id = str(_uuid.uuid4())[:8]
-                    data_manager.plot_manager.add_plot(
-                        plot=_pathway_fig,
-                        title=f"Pathway Enrichment — {enrich_stats.get('n_significant_terms', 0)} significant terms",
-                        source="proteomics_de_analysis_expert",
-                        dataset_info={
-                            "plot_id": plot_id,
-                            "modality_name": enriched_name,
-                            "plot_type": "pathway_enrichment",
-                            "n_significant": enrich_stats.get(
-                                "n_significant_terms", 0
-                            ),
-                        },
-                    )
-                    # Save HTML + PNG to workspace (same pattern as visualization_expert)
-                    data_manager.plot_manager.save_plots_to_workspace()
-                    response += f"\n**Pathway enrichment plot generated**: plot_id={plot_id}"
-                except Exception as reg_err:
-                    logger.error(f"PLOT REGISTRATION FAILED for pathway: {reg_err}", exc_info=True)
-                    response += f"\n**Pathway plot**: registration failed ({reg_err})"
+            response += (
+                "\n**Standard figure (on request)**: `proteomics.pathway_bubble`"
+            )
 
             return response
 
@@ -1020,7 +1070,11 @@ def de_analysis_expert(
             logger.error(f"Error in pathway enrichment: {e}")
             return f"Error in pathway enrichment: {str(e)}"
 
-    run_pathway_enrichment.metadata = {"categories": ["ANALYZE"], "provenance": True}
+    run_pathway_enrichment.metadata = {
+        "categories": ["ANALYZE"],
+        "provenance": True,
+        "suggests_templates": ["proteomics.pathway_bubble"],
+    }
     run_pathway_enrichment.tags = ["ANALYZE"]
 
     # =========================================================================
@@ -1177,6 +1231,7 @@ def de_analysis_expert(
                     f"Differential PTM analysis: {len(significant_sites)} significant sites"
                 ),
                 ir=ptm_ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -1185,13 +1240,9 @@ def de_analysis_expert(
             response += f"**Protein Modality**: '{protein_modality_name}'\n\n"
 
             response += "**Summary:**\n"
-            response += (
-                f"- PTM sites tested: {ptm_stats.get('proteins_processed', 0)}\n"
-            )
+            response += _tested_text(ptm_stats, "PTM sites tested")
             response += f"- Significant PTM sites: {len(significant_sites)}\n"
-            response += (
-                f"- Proteins tested: {prot_stats.get('proteins_processed', 0)}\n"
-            )
+            response += _tested_text(prot_stats, "Proteins tested")
             n_discordant = sum(1 for s in significant_sites if s["discordant"])
             response += (
                 f"- Discordant sites (PTM vs protein direction): {n_discordant}\n\n"
@@ -1309,7 +1360,8 @@ def de_analysis_expert(
                 ),
             )
 
-            # Log tool usage
+            # An export never overwrites the mapping file this read.
+            read_files = session_inputs.note_import(data_manager, custom_mapping_path)
             data_manager.log_tool_usage(
                 tool_name="run_kinase_enrichment",
                 parameters={
@@ -1317,12 +1369,14 @@ def de_analysis_expert(
                     "custom_mapping_path": custom_mapping_path,
                     "min_substrates": min_substrates,
                     "fdr_threshold": fdr_threshold,
+                    "read_files": read_files,
                 },
                 description=(
                     f"KSEA: {ksea_stats.get('n_significant', 0)} significant kinases "
                     f"from {ksea_stats.get('n_kinases_tested', 0)} tested"
                 ),
                 ir=ksea_ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -1447,6 +1501,7 @@ def de_analysis_expert(
                     f"interactions, {net_stats.get('n_hub_proteins', 0)} hub proteins"
                 ),
                 ir=net_ir,
+                agent=agent_name,
             )
 
             # Format response
@@ -1519,6 +1574,17 @@ def de_analysis_expert(
     # =========================================================================
 
     system_prompt = create_de_analysis_expert_prompt()
+
+    # Shared execution boundary; figure guidance belongs to this tool, not prompts.
+    from lobster.tools.code_tool_switch import attach_code_tool
+
+    tools = attach_code_tool(
+        tools,
+        data_manager,
+        AGENT_CONFIG.name,
+        default=AGENT_CONFIG.code_tool_default,
+        tool_agent_name=agent_name,
+    )
 
     return create_react_agent(
         model=llm,

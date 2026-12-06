@@ -13,13 +13,14 @@ Test coverage:
 4. Utility methods (get_info, reset)
 """
 
-from pathlib import Path
+import sys
 from typing import Any, Dict
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
 from lobster.core.component_registry import (
+    ComponentConflictError,
     ComponentRegistry,
     component_registry,
     get_install_command,
@@ -338,8 +339,16 @@ class TestAgentAPI:
     def test_list_agents_merges_core_and_custom(self, mock_load_ep, fresh_registry):
         """list_agents should return all agents in the unified _agents dict."""
         # Add agents (in unified architecture, core and custom are all in _agents)
-        mock_core_config = Mock(name="research_agent", display_name="Research Agent")
-        mock_custom_config = Mock(name="premium_agent", display_name="Premium Agent")
+        mock_core_config = Mock(
+            name="research_agent",
+            display_name="Research Agent",
+            package_name="lobster-research",
+        )
+        mock_custom_config = Mock(
+            name="premium_agent",
+            display_name="Premium Agent",
+            package_name="lobster-custom-example",
+        )
         fresh_registry._agents["research_agent"] = mock_core_config
         fresh_registry._agents["premium_agent"] = mock_custom_config
         fresh_registry._loaded = True
@@ -360,24 +369,20 @@ class TestCustomAgentOverride:
     """Test that custom agent name collisions are detected and raise errors."""
 
     @patch("lobster.core.component_registry.ComponentRegistry._load_entry_point_group")
-    def test_custom_agents_override_core(self, mock_load_ep, fresh_registry):
-        """Custom agents with same names as core agents should override them (last-write-wins)."""
-        # Add a core agent first
-        core_research = Mock(name="research_agent", display_name="Core Research Agent")
-        fresh_registry._agents["research_agent"] = core_research
-        fresh_registry._loaded = True
-
-        # Override with custom agent of the same name
+    def test_custom_agent_with_a_core_name_is_refused(
+        self, mock_load_ep, fresh_registry
+    ):
+        """A custom package may not provide an agent under a first-party name."""
         custom_research = Mock(
-            name="research_agent", display_name="Custom Research Agent"
+            name="research_agent",
+            display_name="Custom Research Agent",
+            package_name="lobster-custom-example",
         )
         fresh_registry._agents["research_agent"] = custom_research
+        fresh_registry._loaded = True
 
-        # In unified registry, last-write-wins - no conflict error
-        all_agents = fresh_registry.list_agents()
-        assert "research_agent" in all_agents
-        # The custom agent should be the one stored
-        assert all_agents["research_agent"].display_name == "Custom Research Agent"
+        with pytest.raises(ComponentConflictError, match="research_agent"):
+            fresh_registry.list_agents()
 
 
 # =============================================================================
@@ -621,6 +626,29 @@ class TestEdgeCases:
 class TestInstallCommandHints:
     """Test environment-aware install command generation."""
 
+    def test_a_venv_hint_names_the_python_it_installs_into(self, monkeypatch):
+        # Without an activated venv a bare `uv pip install` finds no environment.
+        monkeypatch.setattr("lobster.core.uv_tool_env.is_uv_tool_env", lambda: False)
+        monkeypatch.setattr("sys.executable", "/opt/my env/bin/python")
+
+        assert get_install_command("anthropic", is_extra=True) == (
+            "uv pip install --python '/opt/my env/bin/python' 'lobster-ai[anthropic]'"
+        )
+        assert get_install_command("gseapy") == (
+            "uv pip install --python '/opt/my env/bin/python' gseapy"
+        )
+
+    def test_a_windows_venv_hint_quotes_for_powershell_and_cmd(self, monkeypatch):
+        # Single quotes are literal in cmd.exe; "[" and ">=" need quoting.
+        monkeypatch.setattr("lobster.core.uv_tool_env.is_uv_tool_env", lambda: False)
+        monkeypatch.setattr("sys.executable", r"C:\Program Files\Python312\python.exe")
+        monkeypatch.setattr("sys.platform", "win32")
+
+        assert get_install_command("anthropic", is_extra=True) == (
+            r'uv pip install --python "C:\Program Files\Python312\python.exe" '
+            '"lobster-ai[anthropic]"'
+        )
+
     def test_get_install_command_uses_uv_tool_builder_for_extras(self, monkeypatch):
         seen = {}
 
@@ -640,11 +668,11 @@ class TestInstallCommandHints:
 
         command = get_install_command("classic-tui", is_extra=True)
 
-        assert command == "uv tool install lobster-ai[bedrock,classic-tui]"
+        assert command == "uv tool install 'lobster-ai[bedrock,classic-tui]'"
         assert seen == {"extras": ["classic-tui"], "with_packages": None}
 
     def test_build_tool_install_command_preserves_existing_extras_and_packages(
-        self, monkeypatch
+        self, monkeypatch, tmp_path
     ):
         monkeypatch.setattr(
             "lobster.core.uv_tool_env.detect_uv_tool_env",
@@ -652,13 +680,14 @@ class TestInstallCommandHints:
                 tool_name="lobster-ai",
                 tool_extras=["bedrock"],
                 installed_packages=["lobster-ai", "lobster-research"],
-                prefix=Path("/tmp/lobster-tool"),
+                prefix=tmp_path / "lobster-tool",
             ),
         )
         monkeypatch.setattr(
             "lobster.core.uv_tool_env.shutil.which",
             lambda _name: "/usr/local/bin/uv",
         )
+        monkeypatch.setattr("lobster.version.__version__", "1.3.0")
 
         command = build_tool_install_command(
             extras=["classic-tui"],
@@ -669,9 +698,11 @@ class TestInstallCommandHints:
             "/usr/local/bin/uv",
             "tool",
             "install",
-            "lobster-ai[bedrock,classic-tui]",
+            "lobster-ai[bedrock,classic-tui]>=1.3.0",
             "--with",
             "lobster-research",
             "--with",
             "lobster-transcriptomics",
+            "--python",
+            f"{sys.version_info[0]}.{sys.version_info[1]}",
         ]

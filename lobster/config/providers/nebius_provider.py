@@ -25,9 +25,15 @@ Example:
 """
 
 import os
-from typing import Any, ClassVar, List
+from typing import Any, ClassVar, List, Optional
 
 from lobster.config.providers.base_provider import ILLMProvider, ModelInfo
+from lobster.config.providers.request_bounds import (
+    chat_openai_kwargs,
+    with_request_bounds,
+)
+from lobster.config.providers.retired import refuse_retired
+from lobster.config.providers.stream_usage_hint import with_stream_usage_hint
 
 # Nebius AI Studio (Token Factory) API constants
 _BASE_URL = "https://api.tokenfactory.nebius.com/v1/"
@@ -68,27 +74,26 @@ class NebiusProvider(ILLMProvider):
     _default_context_window = 128_000
 
     # Static catalog — pricing (USD per 1M tokens) verified against Nebius.
+    # Models Nebius removed on 2026-08-31 and 2026-11-09 are dropped, per its deprecation
+    # notices (read 2026-11-27): https://docs.tokenfactory.nebius.com/august-2026-deprecation-notice
+    # and https://docs.tokenfactory.nebius.com/november-2026-deprecation-notice
+    # Retired (Nebius December 2026 notice, read 2026-12-06): removed from Token Factory
+    # Serverless on 2026-12-24 with no reroute. The replacement is the nearest model in this
+    # catalog; Nebius recommends Nemotron 3.5 models that are not listed here.
+    RETIRED_MODELS: ClassVar[dict] = {
+        "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B": (
+            "Nebius",
+            "2026-12-24",
+            "Qwen/Qwen3-30B-A3B-Instruct-2507",
+        ),
+        "nvidia/nemotron-3-super-120b-a12b": (
+            "Nebius",
+            "2026-12-24",
+            "nvidia/Nemotron-3-Ultra-550b-a55b",
+        ),
+    }
+
     KNOWN_MODELS: ClassVar[List[ModelInfo]] = [
-        ModelInfo(
-            name="Qwen/Qwen3-235B-A22B-Instruct-2507",
-            display_name="Qwen3 235B A22B Instruct",
-            description="Qwen3 flagship for general reasoning",
-            provider="nebius",
-            context_window=262144,
-            is_default=False,
-            input_cost_per_million=0.20,
-            output_cost_per_million=0.60,
-        ),
-        ModelInfo(
-            name="Qwen/Qwen3-32B",
-            display_name="Qwen3 32B",
-            description="Qwen3 generalist: multilingual and coding",
-            provider="nebius",
-            context_window=40960,
-            is_default=False,
-            input_cost_per_million=0.10,
-            output_cost_per_million=0.30,
-        ),
         ModelInfo(
             name="Qwen/Qwen3-30B-A3B-Instruct-2507",
             display_name="Qwen3 30B A3B Instruct",
@@ -100,104 +105,24 @@ class NebiusProvider(ILLMProvider):
             output_cost_per_million=0.30,
         ),
         ModelInfo(
-            name="Qwen/Qwen3-Next-80B-A3B-Thinking",
-            display_name="Qwen3 Next 80B A3B Thinking",
-            description="Qwen3 thinking-optimized for multi-step reasoning",
-            provider="nebius",
-            context_window=128000,
-            is_default=False,
-            input_cost_per_million=0.15,
-            output_cost_per_million=1.20,
-        ),
-        ModelInfo(
-            name="Qwen/Qwen3.5-397B-A17B",
-            display_name="Qwen3.5 397B A17B",
-            description="Qwen3.5 MoE multimodal flagship",
-            provider="nebius",
-            context_window=262144,
-            is_default=False,
-            input_cost_per_million=0.60,
-            output_cost_per_million=3.60,
-        ),
-        ModelInfo(
-            name="moonshotai/Kimi-K2.6",
-            display_name="Kimi K2.6",
-            description="Moonshot multimodal agentic model",
-            provider="nebius",
-            context_window=262144,
-            is_default=False,
-            input_cost_per_million=0.95,
-            output_cost_per_million=4.00,
-        ),
-        ModelInfo(
-            name="moonshotai/Kimi-K2.7-Code",
-            display_name="Kimi K2.7 Code",
-            description="Moonshot code-focused reasoning model",
-            provider="nebius",
-            context_window=8000,
-            is_default=False,
-            input_cost_per_million=0.95,
-            output_cost_per_million=4.00,
-        ),
-        ModelInfo(
-            name="zai-org/GLM-5.1",
-            display_name="GLM-5.1",
-            description="Zhipu flagship multimodal bilingual model",
-            provider="nebius",
-            context_window=202752,
-            is_default=False,
-            input_cost_per_million=1.40,
-            output_cost_per_million=4.40,
-        ),
-        ModelInfo(
             name="zai-org/GLM-5.2",
             display_name="GLM-5.2",
             description="Zhipu latest flagship multimodal model",
             provider="nebius",
-            context_window=8000,
+            context_window=432000,
             is_default=False,
             input_cost_per_million=1.40,
             output_cost_per_million=4.40,
-        ),
-        ModelInfo(
-            name="deepseek-ai/DeepSeek-V4-Pro",
-            display_name="DeepSeek V4 Pro",
-            description="DeepSeek advanced reasoning, 1M context",
-            provider="nebius",
-            context_window=1048576,
-            is_default=False,
-            input_cost_per_million=1.75,
-            output_cost_per_million=3.50,
         ),
         ModelInfo(
             name="MiniMaxAI/MiniMax-M3",
             display_name="MiniMax M3",
             description="MiniMax 428B MoE reasoning model",
             provider="nebius",
-            context_window=8000,
+            context_window=1048576,
             is_default=False,
             input_cost_per_million=0.30,
             output_cost_per_million=1.20,
-        ),
-        ModelInfo(
-            name="MiniMaxAI/MiniMax-M2.5",
-            display_name="MiniMax M2.5",
-            description="MiniMax agentic coding model",
-            provider="nebius",
-            context_window=196608,
-            is_default=False,
-            input_cost_per_million=0.30,
-            output_cost_per_million=1.20,
-        ),
-        ModelInfo(
-            name="NousResearch/Hermes-4-70B",
-            display_name="Hermes 4 70B",
-            description="Nous Hermes-4 compact reasoning model",
-            provider="nebius",
-            context_window=131072,
-            is_default=False,
-            input_cost_per_million=0.13,
-            output_cost_per_million=0.40,
         ),
         ModelInfo(
             name="NousResearch/Hermes-4-405B",
@@ -210,26 +135,6 @@ class NebiusProvider(ILLMProvider):
             output_cost_per_million=3.00,
         ),
         ModelInfo(
-            name="nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B",
-            display_name="Nemotron 3 Nano 30B A3B",
-            description="NVIDIA Nemotron-3 nano, low cost",
-            provider="nebius",
-            context_window=262144,
-            is_default=False,
-            input_cost_per_million=0.06,
-            output_cost_per_million=0.24,
-        ),
-        ModelInfo(
-            name="nvidia/Nemotron-3-Nano-Omni",
-            display_name="Nemotron 3 Nano Omni",
-            description="NVIDIA Nemotron-3 nano omni model",
-            provider="nebius",
-            context_window=262144,
-            is_default=False,
-            input_cost_per_million=0.06,
-            output_cost_per_million=0.24,
-        ),
-        ModelInfo(
             name="nvidia/Nemotron-3-Ultra-550b-a55b",
             display_name="Nemotron 3 Ultra 550B A55B",
             description="NVIDIA Nemotron-3 ultra, 1M context",
@@ -238,26 +143,6 @@ class NebiusProvider(ILLMProvider):
             is_default=False,
             input_cost_per_million=1.00,
             output_cost_per_million=3.00,
-        ),
-        ModelInfo(
-            name="nvidia/nemotron-3-super-120b-a12b",
-            display_name="Nemotron 3 Super 120B A12B",
-            description="NVIDIA Nemotron-3 super model",
-            provider="nebius",
-            context_window=262144,
-            is_default=False,
-            input_cost_per_million=0.30,
-            output_cost_per_million=0.90,
-        ),
-        ModelInfo(
-            name="nvidia/Cosmos3-Super-Reasoner",
-            display_name="Cosmos3 Super Reasoner",
-            description="NVIDIA Cosmos3 reasoning model",
-            provider="nebius",
-            context_window=262144,
-            is_default=False,
-            input_cost_per_million=0.10,
-            output_cost_per_million=0.30,
         ),
         ModelInfo(
             name="google/gemma-3-27b-it",
@@ -310,7 +195,7 @@ class NebiusProvider(ILLMProvider):
     def create_chat_model(
         self,
         model_id: str,
-        temperature: float = 1.0,
+        temperature: Optional[float] = None,
         max_tokens: int = 4096,
         **kwargs: Any,
     ) -> Any:
@@ -320,6 +205,7 @@ class NebiusProvider(ILLMProvider):
         Uses the OpenAI-compatible API with Nebius's base URL. No branding
         headers are attached.
         """
+        refuse_retired(self.RETIRED_MODELS, model_id)
         try:
             from langchain_openai import ChatOpenAI
         except ImportError:
@@ -337,14 +223,18 @@ class NebiusProvider(ILLMProvider):
                 f"Set it with: export {_ENV_VAR}=..."
             )
 
-        return ChatOpenAI(
+        # langchain-openai asks for streamed usage only on the default OpenAI base URL;
+        # a custom one would return none, and the run would be costed as 0 tokens.
+        kwargs.setdefault("stream_usage", True)
+        llm = ChatOpenAI(
             model=model_id,
             api_key=api_key,
             base_url=_BASE_URL,
             temperature=temperature,
             max_tokens=max_tokens,
-            **kwargs,
+            **chat_openai_kwargs(kwargs),
         )
+        return with_stream_usage_hint(with_request_bounds(llm))
 
     def get_configuration_help(self) -> str:
         return (

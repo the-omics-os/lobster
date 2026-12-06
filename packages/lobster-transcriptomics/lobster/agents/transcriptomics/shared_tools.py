@@ -9,17 +9,55 @@ conventions. The auto-detection heuristics are designed to be robust across comm
 dataset characteristics.
 """
 
+import json
+import math
 from typing import Any, Callable, Dict, List, Optional
 
 from langchain_core.tools import tool
 
 from lobster.agents.transcriptomics.config import detect_data_type, get_qc_defaults
+from lobster.core.provenance.stage_contract import (
+    check_input_stage,
+    prepend_stage_warning,
+)
 from lobster.core.runtime.data_manager import DataManagerV2
-from lobster.services.quality.preprocessing_service import PreprocessingService
-from lobster.services.quality.quality_service import QualityError, QualityService
+from lobster.services.quality.preprocessing_service import (
+    PreprocessingService,
+    _validate_normalization_method,
+)
+from lobster.services.quality.quality_service import (
+    QualityError,
+    QualityService,
+    qc_flags_kept,
+)
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+
+# =============================================================================
+# DECLARED STAGE PRECONDITIONS
+# =============================================================================
+# Per-tool policy, checked by a shared domain-agnostic helper. Module-level constants let
+# contract tests inspect declarations without importing the tool factory.
+#
+# These use transcriptomics vocabulary. Other domains should define their own stages rather
+# than reuse terms that may have different meanings. See
+# `core/provenance/stage_contract.py`.
+
+#: PCA needs data that has been QC'd and normalized; raw counts are not a valid input stage.
+PCA_ACCEPTED_STAGES = frozenset(
+    {"filtered_normalized", "feature_selected", "batch_corrected"}
+)
+
+#: QC metrics (counts per cell, % mitochondrial, % ribosomal) are defined on RAW COUNTS.
+#: A per-tool declaration is necessary because some analyses require raw input while others
+#: require normalized data.
+QC_ACCEPTED_STAGES = frozenset({"raw", "filtered", "quality_assessed"})
+
+#: `cluster_cells` is deliberately NOT declared here. It runs the whole pipeline internally,
+#: including normalization, so raw is a legitimate input. Stage declarations alone cannot
+#: distinguish raw data that has passed quality assessment from raw data that has not.
 
 
 # =============================================================================
@@ -27,11 +65,55 @@ logger = get_logger(__name__)
 # =============================================================================
 
 
+def _qc_flags_line(adata_kept, filters: Dict[str, Any], obs_label: str) -> str:
+    """One sentence on QC-flagged observations that the filter kept, from the data itself.
+
+    Deterministic: counts come from `obs["qc_pass"]` and the thresholds recorded by the
+    assessment (`uns["qc_thresholds"]` with `uns["qc_threshold_names"]`); nothing here is model prose.
+    """
+    flags = qc_flags_kept(adata_kept, filters)
+    if flags is None:
+        return "no earlier QC assessment on this modality, so no QC flags to carry"
+    noun = obs_label[:-1] if flags["n_flagged"] == 1 else obs_label
+    head = f"{flags['n_flagged']:,} {noun} flagged by QC (qc_pass=False) were kept"
+    if flags["n_flagged"] == 0:
+        return head + "; none of the kept " + obs_label + " carry a QC flag"
+    reasons = flags["reasons"]
+    if reasons is None:
+        if flags.get("thresholds") == "unreadable":
+            return (
+                head + "; reasons unknown (the recorded QC thresholds are unreadable)"
+            )
+        return head + "; reasons unknown (this modality has no recorded QC thresholds)"
+    if not reasons:
+        return (
+            head
+            + "; no recorded threshold explains the flag (for example a missing metric)"
+        )
+    parts = []
+    for r in reasons:
+        applied = (
+            f"this filter: {r['filter_value']}"
+            if r["filter_applies"]
+            else "this filter: not applied"
+        )
+        parts.append(
+            f"{r['criterion']} {r['operator']} {r['threshold']:g}: "
+            f"{r['count']:,} ({applied})"
+        )
+    unapplied = [r["criterion"] for r in reasons if not r["filter_applies"]]
+    line = head + "; " + "; ".join(parts) + ". Reasons overlap, do not sum them"
+    if unapplied:
+        line += "; filters not applied here: " + ", ".join(unapplied)
+    return line
+
+
 def create_shared_tools(
     data_manager: DataManagerV2,
     quality_service: QualityService,
     preprocessing_service: PreprocessingService,
     clustering_service=None,
+    agent_name: str = "transcriptomics_expert",
 ) -> List[Callable]:
     """
     Create shared transcriptomics tools with auto-detection.
@@ -46,6 +128,12 @@ def create_shared_tools(
         preprocessing_service: PreprocessingService for filtering/normalization
         clustering_service: Optional ClusteringService for PCA/embedding tools.
             If None, PCA and embedding tools are not included.
+        agent_name: Name of the agent these tools belong to, recorded as the executing
+            agent in provenance. Defaults to ``"transcriptomics_expert"`` because
+            these tools are shared across the single-cell and bulk agents of that package;
+            other packages calling this factory MUST pass their own name. Without this,
+            provenance recorded ``agent="data_manager"`` for every activity and could not
+            say which agent ran a tool.
 
     Returns:
         List of tool functions to be added to agent tools
@@ -211,6 +299,13 @@ def create_shared_tools(
 
             # Get the modality and auto-detect type
             adata = data_manager.get_modality(modality_name)
+            # Declared stage precondition: QC statistics are
+            # defined on raw counts and are silently different on normalized input.
+            stage_warning = check_input_stage(
+                adata,
+                accepted=QC_ACCEPTED_STAGES,
+                tool_name="assess_data_quality",
+            )
             data_type = detect_data_type(adata)
             defaults = get_qc_defaults(data_type)
 
@@ -244,28 +339,40 @@ def create_shared_tools(
                 name=qc_modality_name,
                 adata=adata_qc,
                 parent_name=modality_name,
+                step="quality_assessed",
                 step_summary=f"QC assessed: {assessment_stats['cells_after_qc']:,} cells passing ({assessment_stats['cells_retained_pct']:.1f}%)",
             )
 
             # Log the operation
+            applied_parameters = {
+                "modality_name": modality_name,
+                "result_modality_name": qc_modality_name,
+                "data_type": data_type,
+                "min_genes": min_genes,
+                "max_genes": effective_max_genes,
+                "max_mt_pct": max_mt_pct,
+                "max_ribo_pct": max_ribo_pct,
+                "min_housekeeping_score": 0.0,
+            }
             data_manager.log_tool_usage(
                 tool_name="assess_data_quality",
-                parameters={
-                    "modality_name": modality_name,
-                    "data_type": data_type,
-                    "min_genes": min_genes,
-                    "max_genes": max_genes,
-                    "max_mt_pct": max_mt_pct,
-                    "max_ribo_pct": max_ribo_pct,
-                },
+                parameters=applied_parameters,
                 description=f"{data_type} quality assessment for {modality_name}",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format professional response
             obs_label = "Cells" if data_type == "single_cell" else "Samples"
             obs_label_lower = "cells" if data_type == "single_cell" else "samples"
             type_label = data_type.replace("_", " ").title()
+
+            def count_metric(key, fmt, unit=""):
+                # NaN: the service had no raw counts for it; never print "nan"
+                value = assessment_stats[key]
+                if math.isnan(value):
+                    return "not computed (no raw counts)"
+                return f"{value:{fmt}}{unit}"
 
             response = f"""Quality Assessment Complete for '{modality_name}'!
 
@@ -278,13 +385,13 @@ def create_shared_tools(
 
 **Quality Metrics:**
 - Mean genes per {obs_label_lower[:-1]}: {assessment_stats["mean_genes_per_cell"]:.0f}
-- Mean mitochondrial %: {assessment_stats["mean_mt_pct"]:.1f}%
-- Mean ribosomal %: {assessment_stats["mean_ribo_pct"]:.1f}%
-- Mean total counts: {assessment_stats["mean_total_counts"]:.0f}
+- Mean mitochondrial %: {count_metric("mean_mt_pct", ".1f", "%")}
+- Mean ribosomal %: {count_metric("mean_ribo_pct", ".1f", "%")}
+- Mean total counts: {count_metric("mean_total_counts", ".0f")}
 
 **QC Parameters Applied:**
 - Min genes: {min_genes}
-- Max genes: {max_genes if max_genes is not None else "None (no upper limit)"}
+- Max genes: {effective_max_genes}
 - Max MT%: {max_mt_pct}%
 - Max Ribo%: {max_ribo_pct}%
 
@@ -295,6 +402,22 @@ def create_shared_tools(
 
 Proceed with filtering and normalization for downstream analysis."""
 
+            computed = {
+                key: assessment_stats[key]
+                for key in ("qc_cohort", "qc_distributions", "threshold_exceedances")
+            }
+            response += (
+                "\n\n**Applied parameters (actual):**\n```json\n"
+                + json.dumps(applied_parameters, indent=2)
+                + "\n```"
+            )
+            response += (
+                "\n\n**Computed pre-filter QC statistics:**\n```json\n"
+                + json.dumps(computed, indent=2, allow_nan=False)
+                + "\n```"
+            )
+            response += "\nThreshold exceedances are independent of the combined QC-pass flag. Overlapping counts do not sum to total failures. Null distribution statistics are NOT COMPUTED."
+            response = prepend_stage_warning(response, stage_warning)
             analysis_results["details"]["quality_assessment"] = response
             return response
 
@@ -322,6 +445,7 @@ Proceed with filtering and normalization for downstream analysis."""
         normalization_method: Optional[str] = None,
         target_sum: Optional[int] = None,
         save_result: bool = True,
+        max_ribo_percent: Optional[float] = None,
     ) -> str:
         """
         Filter and normalize transcriptomics data. Auto-detects SC vs bulk defaults.
@@ -334,11 +458,18 @@ Proceed with filtering and normalization for downstream analysis."""
             min_cells_per_gene: Min cells per gene. Default: 3 (SC), 2 (bulk).
             max_mito_percent: Max mito %. Default: 20 (SC), 30 (bulk).
                 Tissue warning: use 30-50% for cardiac/muscle/neurons/hepatocytes.
-            normalization_method: 'log1p' (default), 'cpm', or 'tpm'
+            normalization_method: 'log1p' (default) or 'sctransform_like'. Other methods refuse.
             target_sum: Normalization target. Default: 10000 (SC), 1000000 (bulk).
             save_result: Whether to save
+            max_ribo_percent: Optional ribosomal percentage ceiling. None (default) disables it.
+                Raw counts are preserved in adata.raw, not a counts layer.
         """
         try:
+            # Reject an explicit unsupported request before retrieval can
+            # materialize a backed object or restore/spill a modality.
+            if normalization_method is not None:
+                _validate_normalization_method(normalization_method)
+
             # Validate modality exists
             if modality_name not in data_manager.list_modalities():
                 return (
@@ -399,40 +530,48 @@ Proceed with filtering and normalization for downstream analysis."""
                     max_genes_per_cell=effective_max_genes,
                     min_cells_per_gene=min_cells_per_gene,
                     max_mito_percent=max_mito_percent,
+                    max_ribo_percent=max_ribo_percent,
                     normalization_method=normalization_method,
                     target_sum=target_sum,
                 )
             )
 
             # Save as new modality
-            filtered_modality_name = f"{modality_name}_filtered_normalized"
+            filtered_modality_name = data_manager.unloaded_name(
+                f"{modality_name}_filtered_normalized"
+            )
             data_manager.store_modality(
                 name=filtered_modality_name,
                 adata=adata_processed,
                 parent_name=modality_name,
+                step="filtered_normalized",
                 step_summary=f"Filtered and normalized: {processing_stats['cells_retained_pct']:.1f}% cells retained",
             )
 
             # Save to file if requested
             if save_result:
-                save_path = f"{modality_name}_filtered_normalized.h5ad"
+                save_path = f"{filtered_modality_name}.h5ad"
                 data_manager.save_modality(filtered_modality_name, save_path)
 
             # Log the operation
+            applied_parameters = {
+                "modality_name": modality_name,
+                "result_modality_name": filtered_modality_name,
+                "data_type": data_type,
+                "min_genes_per_cell": min_genes_per_cell,
+                "max_genes_per_cell": effective_max_genes,
+                "min_cells_per_gene": min_cells_per_gene,
+                "max_mito_percent": max_mito_percent,
+                "max_ribo_percent": max_ribo_percent,
+                "normalization_method": normalization_method,
+                "target_sum": target_sum,
+            }
             data_manager.log_tool_usage(
                 tool_name="filter_and_normalize",
-                parameters={
-                    "modality_name": modality_name,
-                    "data_type": data_type,
-                    "min_genes_per_cell": min_genes_per_cell,
-                    "max_genes_per_cell": max_genes_per_cell,
-                    "min_cells_per_gene": min_cells_per_gene,
-                    "max_mito_percent": max_mito_percent,
-                    "normalization_method": normalization_method,
-                    "target_sum": target_sum,
-                },
+                parameters=applied_parameters,
                 description=f"{data_type} filtered and normalized {modality_name}",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Format professional response
@@ -456,15 +595,53 @@ Proceed with filtering and normalization for downstream analysis."""
 
 **Processing Parameters:**
 - Min genes/{obs_label[:-1]}: {min_genes_per_cell}
-- Max genes/{obs_label[:-1]}: {max_genes_per_cell if max_genes_per_cell is not None else "None"}
+- Max genes/{obs_label[:-1]}: {effective_max_genes}
 - Min {obs_label}/gene: {min_cells_per_gene}
 - Max mitochondrial %: {max_mito_percent}%
+- Max ribosomal %: {str(max_ribo_percent) + '%' if max_ribo_percent is not None else 'disabled'}
 - Normalization: {normalization_method} (target_sum={target_sum:,})
+- Raw counts location: adata.raw
 
 **New modality created**: '{filtered_modality_name}'"""
 
+            response += (
+                "\n\n**QC flags carried into this result:** "
+                + _qc_flags_line(
+                    adata_processed,
+                    {
+                        "min_genes_per_cell": min_genes_per_cell,
+                        "max_genes_per_cell": max_genes_per_cell,
+                        "max_mito_percent": max_mito_percent,
+                        "max_ribo_percent": max_ribo_percent,
+                    },
+                    obs_label,
+                )
+                + ".\nThe thresholds in this result are fixed defaults (or the values you set); "
+                "they are not fitted to this dataset."
+            )
+
+            response += (
+                "\n\n**Applied parameters (actual):**\n```json\n"
+                + json.dumps(applied_parameters, indent=2)
+                + "\n```"
+            )
+            failures = {
+                "filter_failure_cohort": processing_stats["filter_failure_cohort"],
+                "filter_failures_independent": processing_stats[
+                    "filter_failures_independent"
+                ],
+                "combined_cells_removed": processing_stats["cells_removed"],
+                "combined_genes_removed": processing_stats["genes_removed"],
+            }
+            response += (
+                "\n\n**Independent criterion failures on the original pre-filter cohort:**\n```json\n"
+                + json.dumps(failures, indent=2)
+                + "\n```"
+            )
+            response += "\nThe min_cells_per_gene criterion counts genes; other criteria count observations. Counts overlap: do not sum them. Combined totals reflect the actual ordered filters. Null ribosomal failures mean the filter was disabled."
+
             if save_result:
-                response += f"\n**Saved to**: {save_path}"
+                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
             response += "\n\nNext recommended steps: " + (
                 "doublet detection, then clustering and cell type annotation."
@@ -480,7 +657,10 @@ Proceed with filtering and normalization for downstream analysis."""
             return f"Error filtering and normalizing modality: {str(e)}"
 
     # AQUADIF metadata
-    filter_and_normalize.metadata = {"categories": ["PREPROCESS", "FILTER"], "provenance": True}
+    filter_and_normalize.metadata = {
+        "categories": ["PREPROCESS", "FILTER"],
+        "provenance": True,
+    }
     filter_and_normalize.tags = ["PREPROCESS", "FILTER"]
 
     # -------------------------
@@ -572,7 +752,9 @@ Proceed with filtering and normalization for downstream analysis."""
                                 sc_modalities.append((mod_name, adata))
                             else:
                                 bulk_modalities.append((mod_name, adata))
-                        except Exception:
+                        except (
+                            Exception
+                        ):  # nosec B110 # Best-effort modality inventory ignores unreadable entries.
                             pass
 
                     if sc_modalities:
@@ -717,6 +899,7 @@ Proceed with filtering and normalization for downstream analysis."""
                 name=result_name,
                 adata=adata_result,
                 parent_name=modality_name,
+                step="feature_selected",
                 step_summary=f"Feature selection ({method}): {stats['n_features_selected']} genes selected",
             )
 
@@ -724,12 +907,21 @@ Proceed with filtering and normalization for downstream analysis."""
                 tool_name="select_variable_features",
                 parameters={
                     "modality_name": modality_name,
+                    # Real stored output name, so the DAG's artifact edge resolves.
+                    "result_modality_name": result_name,
                     "method": method,
                     "n_top_genes": n_top_genes,
-                    "flavor": flavor,
+                    "flavor": stats.get("flavor") if method == "hvg" else None,
+                    "n_features_selected": stats["n_features_selected"],
+                    "requested_parameters": {
+                        "method": method,
+                        "n_top_genes": n_top_genes,
+                        "flavor": flavor,
+                    },
                 },
                 description=f"Selected {stats['n_features_selected']} features using {method}",
                 ir=ir,
+                agent=agent_name,
             )
 
             # Build response
@@ -743,6 +935,25 @@ Proceed with filtering and normalization for downstream analysis."""
                 response += f"\n\n**Warning**: {stats['warning']}"
 
             response += f"\n\n**New modality created**: '{result_name}'"
+            payload = {
+                "input_modality_name": modality_name,
+                "result_modality_name": result_name,
+                "requested_parameters": {
+                    "method": method,
+                    "n_top_genes": n_top_genes,
+                    "flavor": flavor,
+                },
+                "applied_parameters": {
+                    "method": stats["method"],
+                    "n_features_selected": int(stats["n_features_selected"]),
+                    "flavor": stats.get("flavor") if method == "hvg" else None,
+                },
+            }
+            response += (
+                "\n\n**Applied parameters (JSON):**\n```json\n"
+                + json.dumps(payload, allow_nan=False)
+                + "\n```"
+            )
 
             # Next-step guidance based on method
             if method == "deviance":
@@ -767,7 +978,7 @@ Proceed with filtering and normalization for downstream analysis."""
     @tool
     def run_pca(
         modality_name: str,
-        n_comps: int = 30,
+        n_comps: Optional[int] = None,
         scale_data: bool = True,
         use_highly_variable: bool = True,
     ) -> str:
@@ -805,6 +1016,15 @@ Proceed with filtering and normalization for downstream analysis."""
             adata = data_manager.get_modality(modality_name)
             logger.info(f"Running PCA for '{modality_name}' (n_comps={n_comps})")
 
+            # Declared stage precondition: PCA on raw counts does not satisfy
+            # the normalization prerequisite. Warn and proceed, with the
+            # declaration held by a contract test.
+            stage_warning = check_input_stage(
+                adata,
+                accepted=PCA_ACCEPTED_STAGES,
+                tool_name="run_pca",
+            )
+
             adata_result, stats, ir = clustering_service.run_pca(
                 adata,
                 n_comps=n_comps,
@@ -817,6 +1037,9 @@ Proceed with filtering and normalization for downstream analysis."""
                 name=result_name,
                 adata=adata_result,
                 parent_name=modality_name,
+                # Declared, not inferred: name-suffix inference reads only the TERMINAL
+                # suffix, so "<x>_filtered_normalized_pca" would report "raw".
+                step="reduced",
                 step_summary=f"PCA: {stats['n_comps_computed']} components, {stats['variance_explained']}% variance",
             )
 
@@ -824,12 +1047,19 @@ Proceed with filtering and normalization for downstream analysis."""
                 tool_name="run_pca",
                 parameters={
                     "modality_name": modality_name,
-                    "n_comps": n_comps,
-                    "scale_data": scale_data,
+                    # Real stored output name, so the DAG's artifact edge resolves.
+                    "result_modality_name": result_name,
+                    "n_comps": stats["n_comps_computed"],
+                    "n_features_used": stats["n_features_used"],
+                    "scale_data": stats["scaled"],
                     "use_highly_variable": use_highly_variable,
+                    "requested_parameters": stats["requested_parameters"],
+                    "applied_parameters": stats["applied_parameters"],
+                    "parameter_adjustments": stats["parameter_adjustments"],
                 },
                 description=f"PCA with {stats['n_comps_computed']} components on {modality_name}",
                 ir=ir,
+                agent=agent_name,
             )
 
             response = f"""PCA complete for '{modality_name}'!
@@ -843,6 +1073,19 @@ Proceed with filtering and normalization for downstream analysis."""
 
 **Next steps**: compute_neighbors_and_embed() for UMAP/tSNE visualization"""
 
+            payload = {
+                "input_modality_name": modality_name,
+                "result_modality_name": result_name,
+                "requested_parameters": stats["requested_parameters"],
+                "applied_parameters": stats["applied_parameters"],
+                "parameter_adjustments": stats["parameter_adjustments"],
+            }
+            response += (
+                "\n\n**Applied parameters (JSON):**\n```json\n"
+                + json.dumps(payload, allow_nan=False)
+                + "\n```"
+            )
+            response = prepend_stage_warning(response, stage_warning)
             analysis_results["details"]["pca"] = response
             return response
 
@@ -860,9 +1103,10 @@ Proceed with filtering and normalization for downstream analysis."""
     @tool
     def compute_neighbors_and_embed(
         modality_name: str,
-        n_neighbors: int = 15,
-        n_pcs: int = 30,
+        n_neighbors: Optional[int] = None,
+        n_pcs: Optional[int] = None,
         embedding_method: str = "umap",
+        use_rep: Optional[str] = None,
     ) -> str:
         """
         Compute neighborhood graph and embedding (UMAP or tSNE) as a standalone step.
@@ -871,9 +1115,10 @@ Proceed with filtering and normalization for downstream analysis."""
 
         Args:
             modality_name: Name of the modality to process
-            n_neighbors: Number of neighbors for KNN graph (default: 15)
-            n_pcs: Number of PCs for neighbor computation (default: 30)
+            n_neighbors: Unset resolves 15 with disclosed adjustment; explicit requests are strict
+            n_pcs: Unset resolves 30 with disclosed adjustment; explicit requests are strict
             embedding_method: Embedding method ('umap' or 'tsne', default: 'umap')
+            use_rep: Prepared representation key. Unset resolves X_pca; no suffix inference.
 
         Returns:
             Formatted embedding report with next-step guidance
@@ -901,6 +1146,7 @@ Proceed with filtering and normalization for downstream analysis."""
                 n_neighbors=n_neighbors,
                 n_pcs=n_pcs,
                 embedding_method=embedding_method,
+                use_rep=use_rep,
             )
 
             result_name = f"{modality_name}_embedded"
@@ -908,6 +1154,7 @@ Proceed with filtering and normalization for downstream analysis."""
                 name=result_name,
                 adata=adata_result,
                 parent_name=modality_name,
+                step="embedded",
                 step_summary=f"{embedding_method.upper()} embedding computed",
             )
 
@@ -915,12 +1162,19 @@ Proceed with filtering and normalization for downstream analysis."""
                 tool_name="compute_neighbors_and_embed",
                 parameters={
                     "modality_name": modality_name,
-                    "n_neighbors": n_neighbors,
-                    "n_pcs": n_pcs,
-                    "embedding_method": embedding_method,
+                    # Real stored output name, so the DAG's artifact edge resolves.
+                    "result_modality_name": result_name,
+                    "n_neighbors": stats["n_neighbors_used"],
+                    "n_pcs": stats["n_pcs_used"],
+                    "use_rep": stats["use_rep"],
+                    "embedding_method": stats["embedding_method"],
+                    "requested_parameters": stats["requested_parameters"],
+                    "applied_parameters": stats["applied_parameters"],
+                    "parameter_adjustments": stats["parameter_adjustments"],
                 },
                 description=f"Computed neighbors + {embedding_method} on {modality_name}",
                 ir=ir,
+                agent=agent_name,
             )
 
             response = f"""Neighbors + {embedding_method.upper()} embedding complete for '{modality_name}'!
@@ -933,6 +1187,18 @@ Proceed with filtering and normalization for downstream analysis."""
 
 **Next steps**: Use cluster_cells() for Leiden clustering, or visualize directly"""
 
+            payload = {
+                "input_modality_name": modality_name,
+                "result_modality_name": result_name,
+                "requested_parameters": stats["requested_parameters"],
+                "applied_parameters": stats["applied_parameters"],
+                "parameter_adjustments": stats["parameter_adjustments"],
+            }
+            response += (
+                "\n\n**Applied parameters (JSON):**\n```json\n"
+                + json.dumps(payload, allow_nan=False)
+                + "\n```"
+            )
             analysis_results["details"]["embedding"] = response
             return response
 
@@ -941,7 +1207,10 @@ Proceed with filtering and normalization for downstream analysis."""
             return f"Error computing neighbors/embedding: {str(e)}"
 
     # AQUADIF metadata
-    compute_neighbors_and_embed.metadata = {"categories": ["ANALYZE"], "provenance": True}
+    compute_neighbors_and_embed.metadata = {
+        "categories": ["ANALYZE"],
+        "provenance": True,
+    }
     compute_neighbors_and_embed.tags = ["ANALYZE"]
 
     # Return list of tools

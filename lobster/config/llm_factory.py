@@ -22,6 +22,14 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from lobster.config.inference_context import (
+    BoundModelFactory,
+    InferenceContext,
+    create_bound_model,
+    validate_inference_binding,
+)
+from lobster.config.output_bound import attach_output_limit_watch
+
 logger = logging.getLogger(__name__)
 
 
@@ -49,6 +57,8 @@ class LLMFactory:
         provider_override: Optional[str] = None,
         model_override: Optional[str] = None,
         workspace_path: Optional[Path] = None,
+        inference_context: Optional[InferenceContext] = None,
+        model_factory: Optional[BoundModelFactory] = None,
     ) -> Any:
         """
         Create an LLM instance based on configuration.
@@ -58,8 +68,10 @@ class LLMFactory:
 
         Args:
             model_config: Configuration dictionary with model parameters
-                - temperature: float (default: 1.0)
-                - max_tokens: int (default: 4096)
+                - temperature: float (optional; when absent the model default applies)
+                - max_tokens: int (optional; when absent the provider applies
+                  its own default, and Bedrock sends the model's documented
+                  output bound)
                 - model_id: str (optional, can be overridden)
             agent_name: Optional agent name for logging and per-agent config
             provider_override: Explicit provider name from CLI flag
@@ -80,6 +92,22 @@ class LLMFactory:
             ...     provider_override="anthropic"
             ... )
         """
+        from lobster.config.providers.replay_provider import replay_model_from_env
+
+        replay_model = replay_model_from_env(agent_name)
+        if replay_model is not None:
+            return replay_model
+
+        if validate_inference_binding(inference_context, model_factory):
+            return create_bound_model(
+                component=agent_name or "model",
+                inference_context=inference_context,
+                model_factory=model_factory,
+                model_config=model_config,
+                provider_override=provider_override,
+                model_override=model_override,
+            )
+
         from lobster.config.providers import ProviderRegistry, get_provider
         from lobster.core.config_resolver import ConfigResolver, ConfigurationError
 
@@ -130,22 +158,38 @@ class LLMFactory:
             )
 
         # Extract parameters
-        temperature = model_config.get("temperature", 1.0)
-        max_tokens = model_config.get("max_tokens", 4096)
+        # Send a temperature only when one is configured; the model default
+        # applies otherwise (newer models reject non-default sampling).
+        model_params: Dict[str, Any] = {"model_id": model_id}
+        if model_config.get("temperature") is not None:
+            model_params["temperature"] = model_config["temperature"]
+        # Forward an output-token limit only when the config sets one. Otherwise each
+        # provider applies its own default; Bedrock sends the model's documented
+        # output bound (a factory-wide default would cap every provider alike).
+        if "max_tokens" in model_config:
+            model_params["max_tokens"] = model_config["max_tokens"]
 
         # Extract additional model request fields (thinking config, etc.)
         additional_fields = model_config.get("additional_model_request_fields", {})
+
+        # Translate thinking presets into the shape this provider and model accept.
+        from lobster.config.thinking import translate_thinking
+
+        additional_fields = translate_thinking(
+            provider_name, model_id, dict(additional_fields or {})
+        )
 
         # Create model via provider
         # Pass additional_fields as kwargs to support provider-specific features:
         # - Bedrock: thinking config via additional_model_request_fields
         # - Anthropic: extended thinking via additional_model_request_fields
-        return provider.create_chat_model(
-            model_id=model_id,
-            temperature=temperature,
-            max_tokens=max_tokens,
+        llm = provider.create_chat_model(
+            **model_params,
             **additional_fields,  # Pass thinking config and other provider-specific params
         )
+        # A reply that ends at the output limit is logged with this agent's name.
+        attach_output_limit_watch(llm, agent_name)
+        return llm
 
     @classmethod
     def get_available_providers(cls) -> List[str]:
@@ -205,6 +249,8 @@ def create_llm(
     provider_override: Optional[str] = None,
     model_override: Optional[str] = None,
     workspace_path: Optional[Path] = None,
+    inference_context: Optional[InferenceContext] = None,
+    model_factory: Optional[BoundModelFactory] = None,
 ) -> Any:
     """
     Create an LLM instance for a specific agent.
@@ -225,10 +271,17 @@ def create_llm(
     Example:
         >>> llm = create_llm("supervisor", {"temperature": 0.7})
     """
+    binding_kwargs = {}
+    if inference_context is not None or model_factory is not None:
+        binding_kwargs = {
+            "inference_context": inference_context,
+            "model_factory": model_factory,
+        }
     return LLMFactory.create_llm(
         model_config=model_params,
         agent_name=agent_name,
         provider_override=provider_override,
         model_override=model_override,
         workspace_path=workspace_path,
+        **binding_kwargs,
     )

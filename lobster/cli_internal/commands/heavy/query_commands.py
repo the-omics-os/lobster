@@ -22,11 +22,14 @@ from lobster.cli_internal.commands.heavy.session_infra import (
     should_show_progress,
     validate_startup_or_raise_startup_diagnostic,
 )
+from lobster.cli_internal.response_style import forced as forced_response_style
 from lobster.cli_internal.startup_diagnostics import (
     StartupDiagnosticError,
+    classify_startup_exception,
     format_startup_diagnostic_text,
     render_startup_diagnostic_rich,
 )
+from lobster.i18n import h
 from lobster.ui import LobsterTheme
 from lobster.ui.console_manager import get_console_manager
 
@@ -57,7 +60,9 @@ def _query_callbacks_displayed_reasoning(callbacks: list[Any]) -> bool:
             try:
                 if checker():
                     return True
-            except Exception:
+            except (
+                Exception
+            ):  # nosec B112 # A faulty display callback must not fail the query.
                 continue
     return False
 
@@ -186,7 +191,7 @@ def _render_human_query_result(
         footer_parts.append(f"session={session}")
     if usage_summary and "\n" not in usage_summary:
         footer_parts.append(usage_summary)
-    footer_parts.append("continue with --session-id latest")
+    footer_parts.append(h("continue with --session-id latest"))
 
     console.print()
     console.print(
@@ -218,55 +223,65 @@ def query_impl(
         None,
         "--workspace",
         "-w",
-        help="Workspace directory. Can also be set via LOBSTER_WORKSPACE env var. Default: ./.lobster_workspace",
+        help=h(
+            "Workspace directory. Can also be set via LOBSTER_WORKSPACE env var. Default: ./.lobster_workspace"
+        ),
     ),
     session_id: Optional[str] = typer.Option(
         None,
         "--session-id",
         "-s",
-        help="Session ID to continue (use 'latest' for most recent session in workspace)",
+        help=h(
+            "Session ID to continue (use 'latest' for most recent session in workspace)"
+        ),
     ),
     reasoning: bool = typer.Option(
         False,
         "--reasoning",
         is_flag=True,
-        help="Show agent reasoning and thinking process",
+        help=h("Show agent reasoning and thinking process"),
     ),
     verbose: bool = typer.Option(
-        False, "--verbose", "-v", help="Show detailed tool usage and agent activity"
+        False, "--verbose", "-v", help=h("Show detailed tool usage and agent activity")
     ),
     debug: bool = typer.Option(
-        False, "--debug", "-d", help="Enable debug mode with detailed logging"
+        False, "--debug", "-d", help=h("Enable debug mode with detailed logging")
     ),
     output: Optional[Path] = typer.Option(None, "--output", "-o"),
     profile_timings: Optional[bool] = typer.Option(
         None,
         "--profile-timings/--no-profile-timings",
-        help="Enable timing diagnostics for data manager operations",
+        help=h("Enable timing diagnostics for data manager operations"),
     ),
     provider: Optional[str] = typer.Option(
         None,
         "--provider",
         "-p",
-        help="LLM provider to use (anthropic, bedrock, ollama, gemini, azure, openai, openrouter, nebius, omics-os). Overrides auto-detection.",
+        help=h(
+            "LLM provider to use (anthropic, bedrock, ollama, gemini, azure, openai, openrouter, nebius, ollama-cloud, omics-os). Overrides auto-detection."
+        ),
     ),
     model: Optional[str] = typer.Option(
         None,
         "--model",
         "-m",
-        help="Model to use (e.g., claude-4-sonnet, llama3:70b-instruct, mixtral:8x7b). Overrides configuration.",
+        help=h(
+            "Model to use (e.g., claude-sonnet-5-5, gpt-6.2-sol, glm-5.3). Overrides configuration."
+        ),
     ),
     stream: bool = typer.Option(
         False,
         "--stream/--no-stream",
-        help="Enable real-time text streaming (default: off for query mode)",
+        help=h("Enable real-time text streaming (default: off for query mode)"),
     ),
     json_output: bool = typer.Option(
         False,
         "--json",
         "-j",
         is_flag=True,
-        help="Output result as JSON for programmatic consumption. Suppresses all Rich formatting.",
+        help=h(
+            "Output result as JSON for programmatic consumption. Suppresses all Rich formatting."
+        ),
     ),
 ):
     """
@@ -303,20 +318,29 @@ def query_impl(
             workspace=workspace,
             provider_override=provider,
         )
-    except StartupDiagnosticError as exc:
+    except (StartupDiagnosticError, OSError) as exc:
+        # An unusable workspace path (OSError) gets a diagnostic, not a traceback.
+        diagnostic = getattr(exc, "diagnostic", None) or classify_startup_exception(
+            exc, workspace=workspace, provider_override=provider
+        )
         if json_output:
+            from lobster.core.runs import build_result, new_run_id
+
+            requested = None if session_id in (None, "latest") else session_id
+            # lobster.result/1 fields; the legacy keys after them win.
             print(
                 json.dumps(
                     {
+                        **build_result(None, new_run_id(), requested, {}),
                         "success": False,
-                        "error": format_startup_diagnostic_text(exc.diagnostic),
-                        "error_code": exc.diagnostic.code,
+                        "error": format_startup_diagnostic_text(diagnostic),
+                        "error_code": diagnostic.code,
                     }
                 )
             )
         else:
-            render_startup_diagnostic_rich(console, exc.diagnostic)
-        raise typer.Exit(exc.diagnostic.exit_code)
+            render_startup_diagnostic_rich(console, diagnostic)
+        raise typer.Exit(diagnostic.exit_code)
 
     # Handle session loading for continuity
     session_file_to_load = None
@@ -338,145 +362,197 @@ def query_impl(
         if session_id == "latest":
             if found_existing_session and session_id_for_client and not json_output:
                 console.print(
-                    f"[cyan]📂 Loading latest session: {session_id_for_client}[/cyan]"
+                    h("[cyan]📂 Loading latest session: {sid}[/cyan]").format(
+                        sid=session_id_for_client
+                    )
                 )
             elif not found_existing_session and not json_output:
                 console.print(
-                    "[yellow]⚠️  No previous sessions found - creating new session[/yellow]"
+                    h(
+                        "[yellow]⚠️  No previous sessions found - creating new session[/yellow]"
+                    )
                 )
                 session_id_for_client = None
         elif found_existing_session:
             if session_id_for_client and not json_output:
                 console.print(
-                    f"[cyan]📂 Loading session: {session_id_for_client}[/cyan]"
+                    h("[cyan]📂 Loading session: {sid}[/cyan]").format(
+                        sid=session_id_for_client
+                    )
                 )
         else:
             if not json_output:
-                console.print(f"[cyan]📂 Creating new session: {session_id}[/cyan]")
+                console.print(
+                    h("[cyan]📂 Creating new session: {sid}[/cyan]").format(
+                        sid=session_id
+                    )
+                )
 
     # Initialize client with custom session_id if new session
     # Non-interactive: excludes ask_user tool and adjusts supervisor prompt
-    client = init_client(
-        workspace,
-        reasoning,
-        verbose,
-        debug,
-        profile_timings,
-        provider,
-        model,
-        session_id_for_client,
-        interactive=False,
+    # The answer is read after the run: the supervisor prompt gets the "run" style.
+    with forced_response_style("run"):
+        client = init_client(
+            workspace,
+            reasoning,
+            verbose,
+            debug,
+            profile_timings,
+            provider,
+            model,
+            session_id_for_client,
+            interactive=False,
+        )
+
+    from lobster.core.catalog.factory import (
+        end_run_when_exit_begins,
+        note_run_status,
+        recorded_run_status,
     )
 
-    # Load session if found
-    if session_file_to_load:
-        try:
-            load_result = client.load_session(session_file_to_load)
-            if not json_output:
-                console.print(
-                    f"[green]✓ Loaded {load_result['messages_loaded']} "
-                    f"previous messages[/green]"
-                )
-                if load_result.get("original_session_id"):
+    with recorded_run_status(client):
+        # Load session if found
+        if session_file_to_load:
+            try:
+                load_result = client.load_session(session_file_to_load)
+                if not json_output:
                     console.print(
-                        f"[dim]  Original session: "
-                        f"{load_result['original_session_id']}[/dim]"
+                        h("[green]✓ Loaded {n} previous messages[/green]").format(
+                            n=load_result["messages_loaded"]
+                        )
                     )
-        except Exception as e:
-            if not json_output:
-                console.print(f"[red]❌ Failed to load session: {e}[/red]")
-                console.print("[yellow]   Creating new session instead[/yellow]")
-
-    # Process query
-    if json_output:
-        # JSON mode: no streaming, no Rich output, no spinners
-        result = client.query(question)
-    else:
-        # Determine if streaming is appropriate
-        trace_mode = reasoning or verbose
-        use_streaming = stream and not trace_mode
-
-        if use_streaming:
-            result = _display_streaming_response(client, question, console)
-        elif should_show_progress(client):
-            with console.status("[red]🦞 Processing query...[/red]"):
-                result = client.query(question)
-        else:
-            if trace_mode:
-                if stream:
+                    if load_result.get("original_session_id"):
+                        console.print(
+                            h("[dim]  Original session: {sid}[/dim]").format(
+                                sid=load_result["original_session_id"]
+                            )
+                        )
+            except Exception as e:
+                if not json_output:
                     console.print(
-                        "[dim]◀ Lobster  Trace mode active; final answer renders on completion.[/dim]"
+                        h("[red]❌ Failed to load session: {e}[/red]").format(e=e)
                     )
-                else:
-                    console.print("[dim]◀ Lobster  Working…[/dim]")
+                    console.print(h("[yellow]   Creating new session instead[/yellow]"))
+
+        # Process query
+        if json_output:
+            # JSON mode: no streaming, no Rich output, no spinners
+            from lobster.core.runs import mark_usage, with_run_cost
+
+            cost_mark = mark_usage(client)
             result = client.query(question)
+        else:
+            # Determine if streaming is appropriate
+            trace_mode = reasoning or verbose
+            use_streaming = stream and not trace_mode
 
-    # JSON output mode: emit structured JSON and exit
-    if json_output:
-        json_result = {
-            "success": result.get("success", False),
-            "response": result.get("response", ""),
-            "session_id": getattr(client, "session_id", None),
-        }
-        if result.get("success"):
-            json_result["last_agent"] = result.get("last_agent")
-            token_usage = result.get("token_usage")
-            if (
-                not token_usage
-                and hasattr(client, "token_tracker")
-                and client.token_tracker
-            ):
-                token_usage = (
-                    client.token_tracker.get_summary()
-                    if hasattr(client.token_tracker, "get_summary")
-                    else None
+            if use_streaming:
+                result = _display_streaming_response(client, question, console)
+            elif should_show_progress(client):
+                with console.status(h("[red]🦞 Processing query...[/red]")):
+                    result = client.query(question)
+            else:
+                if trace_mode:
+                    if stream:
+                        console.print(
+                            h(
+                                "[dim]◀ Lobster  Trace mode active; final answer renders on completion.[/dim]"
+                            )
+                        )
+                    else:
+                        console.print(h("[dim]◀ Lobster  Working…[/dim]"))
+                result = client.query(question)
+
+        # JSON output mode: emit structured JSON and exit
+        if json_output:
+            json_result = {
+                "success": result.get("success", False),
+                "response": result.get("response", ""),
+                "session_id": getattr(client, "session_id", None),
+            }
+            if result.get("success"):
+                json_result["last_agent"] = result.get("last_agent")
+                token_usage = result.get("token_usage")
+                if (
+                    not token_usage
+                    and hasattr(client, "token_tracker")
+                    and client.token_tracker
+                ):
+                    token_usage = (
+                        client.token_tracker.get_summary()
+                        if hasattr(client.token_tracker, "get_summary")
+                        else None
+                    )
+                if token_usage:
+                    json_result["token_usage"] = with_run_cost(
+                        token_usage, client, cost_mark
+                    )
+            else:
+                json_result["error"] = result.get("error", "Unknown error")
+            from lobster.core.runs import build_result, new_run_id
+
+            # Additive: lobster.result/1 fields; the legacy keys above win.
+            json_result = {
+                **build_result(client, new_run_id(), json_result["session_id"], result),
+                **json_result,
+            }
+            json_result["response"] = json_result["response"] or ""
+            print(json.dumps(json_result, default=str))
+            if not json_result["success"]:
+                # Scripts and CI rely on the exit code to detect a failed query.
+                raise typer.Exit(1)
+            return
+
+        # Display or save result (Rich mode)
+        if result["success"]:
+            if output:
+                output.write_text(result["response"])
+                console.print(
+                    h(
+                        "[bold red]✓[/bold red] [white]Response saved to:[/white] [grey74]{path}[/grey74]"
+                    ).format(path=output)
                 )
-            if token_usage:
-                json_result["token_usage"] = token_usage
-        else:
-            json_result["error"] = result.get("error", "Unknown error")
-        print(json.dumps(json_result))
-        return
-
-    # Display or save result (Rich mode)
-    if result["success"]:
-        if output:
-            output.write_text(result["response"])
-            console.print(
-                f"[bold red]✓[/bold red] [white]Response saved to:[/white] [grey74]{output}[/grey74]"
-            )
-        else:
-            _render_human_query_result(
-                console,
-                result,
-                client,
-                reasoning=reasoning,
-                verbose=verbose,
-            )
-    else:
-        error_msg = result.get("error", "Unknown error")
-        if "rate limit" in error_msg.lower() or "RateLimitError" in error_msg:
-            from rich.panel import Panel
-
-            console.print(
-                Panel(
-                    "[bold]Too many API requests in a short window.[/bold]\n\n"
-                    "This can happen when multiple browser tabs are open on app.omics-os.com "
-                    "(each tab polls the API).\n\n"
-                    "[bold]What to do:[/bold]\n"
-                    "  \u2022 Wait 10-15 seconds and retry\n"
-                    "  \u2022 Close extra browser tabs on app.omics-os.com\n"
-                    "  \u2022 Run: [bold]lobster cloud status[/bold]",
-                    title="\U0001f6ab Rate Limited",
-                    border_style="yellow",
+            else:
+                _render_human_query_result(
+                    console,
+                    result,
+                    client,
+                    reasoning=reasoning,
+                    verbose=verbose,
                 )
-            )
         else:
-            console.print(
-                f"[bold red on white] \u26a0\ufe0f  Error [/bold red on white] [red]{error_msg}[/red]"
-            )
+            error_msg = result.get("error", "Unknown error")
+            if "rate limit" in error_msg.lower() or "RateLimitError" in error_msg:
+                from rich.panel import Panel
 
-    _maybe_print_timings(client, "Query")
+                console.print(
+                    Panel(
+                        h(
+                            "[bold]Too many API requests in a short window.[/bold]\n\n"
+                            "This can happen when multiple browser tabs are open on app.omics-os.com "
+                            "(each tab polls the API).\n\n"
+                            "[bold]What to do:[/bold]\n"
+                            "  \u2022 Wait 10-15 seconds and retry\n"
+                            "  \u2022 Close extra browser tabs on app.omics-os.com\n"
+                            "  \u2022 Run: [bold]lobster cloud status[/bold]"
+                        ),
+                        title=h("\U0001f6ab Rate Limited"),
+                        border_style="yellow",
+                    )
+                )
+            else:
+                console.print(
+                    h(
+                        "[bold red on white] \u26a0\ufe0f  Error [/bold red on white] [red]{error}[/red]"
+                    ).format(error=error_msg)
+                )
+
+        _maybe_print_timings(client, "Query")
+        if not result["success"]:
+            if result.get("interrupted"):  # Ctrl-C while streaming
+                note_run_status(client, "aborted", reason="Ctrl-C")
+                end_run_when_exit_begins()
+            raise typer.Exit(1)
 
 
 # ============================================================================

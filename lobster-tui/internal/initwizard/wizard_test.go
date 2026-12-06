@@ -1,10 +1,24 @@
 package initwizard
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+
+	"github.com/the-omics-os/lobster-tui/internal/i18n"
 )
+
+func TestResearchDescriptionMatchesCatalog(t *testing.T) {
+	if initAgentPackages()[0].Name != "lobster-research" {
+		t.Fatalf("unexpected first package %s", initAgentPackages()[0].Name)
+	}
+	if initAgentPackages()[0].Description != i18n.T("wizard.pkg.research") {
+		t.Fatalf("description %q", initAgentPackages()[0].Description)
+	}
+}
 
 func TestExpandSelectedPackagesExpandsPackageIDs(t *testing.T) {
 	agents := expandSelectedPackages([]string{
@@ -211,15 +225,17 @@ func TestSingleSelectCancel(t *testing.T) {
 func TestConfirmModelYesNo(t *testing.T) {
 	cm := confirmModel{title: "Test?", value: false}
 
-	cm, done, _ := cm.Update(makeKeyPress("y"))
+	cm, _, _ = cm.Update(makeKeyPress("y"))
+	cm, done, _ := cm.Update(makeKeyPress("enter"))
 	if !done || !cm.value {
-		t.Fatal("expected done=true, value=true after 'y'")
+		t.Fatal("expected done=true, value=true after 'y', enter")
 	}
 
 	cm = confirmModel{title: "Test?", value: true}
-	cm, done, _ = cm.Update(makeKeyPress("n"))
+	cm, _, _ = cm.Update(makeKeyPress("n"))
+	cm, done, _ = cm.Update(makeKeyPress("enter"))
 	if !done || cm.value {
-		t.Fatal("expected done=true, value=false after 'n'")
+		t.Fatal("expected done=true, value=false after 'n', enter")
 	}
 }
 
@@ -315,7 +331,7 @@ func TestWizardModelOllamaUsesSelect(t *testing.T) {
 	}
 }
 
-func TestWizardModelAnthropicShowsProfileStep(t *testing.T) {
+func TestWizardModelAnthropicGoesFromModelToAgents(t *testing.T) {
 	m := NewWizardModel("", "")
 
 	// Select Anthropic (index 1).
@@ -340,16 +356,16 @@ func TestWizardModelAnthropicShowsProfileStep(t *testing.T) {
 	result, _ = m.Update(makeKeyPress("enter"))
 	m = result.(WizardModel)
 
-	if m.step != stepProfile {
-		t.Fatalf("expected stepProfile after model select for anthropic, got %d", m.step)
+	if m.step != stepAgentPackages {
+		t.Fatalf("expected stepAgentPackages after model select for anthropic, got %d", m.step)
 	}
 }
 
-func TestWizardModelNonAnthropicSkipsProfile(t *testing.T) {
+func TestWizardModelGeminiGoesFromModelToAgents(t *testing.T) {
 	m := NewWizardModel("", "")
 
-	// Select Gemini (index 4 — Omics-OS Cloud at 0).
-	for i := 0; i < 4; i++ {
+	// Select Gemini (index 5 — cloud providers precede it).
+	for i := 0; i < 5; i++ {
 		result, _ := m.Update(makeKeyPress("down"))
 		m = result.(WizardModel)
 	}
@@ -373,20 +389,23 @@ func TestWizardModelNonAnthropicSkipsProfile(t *testing.T) {
 		t.Fatalf("expected stepModelSelect for gemini, got %d", m.step)
 	}
 
-	// Accept default model and should skip profile → agent packages.
+	// Accept default model → agent packages.
 	result, _ = m.Update(makeKeyPress("enter"))
 	m = result.(WizardModel)
 
 	if m.step != stepAgentPackages {
-		t.Fatalf("expected stepAgentPackages after model select for gemini (non-profile), got %d", m.step)
+		t.Fatalf("expected stepAgentPackages after model select for gemini, got %d", m.step)
 	}
 }
 
-func TestOAuthStartedWithEmptyKey(t *testing.T) {
+func TestCloudEmptyKeyStaysAtCredentialStep(t *testing.T) {
 	m := NewWizardModel("", "")
 
 	// Select Omics-OS Cloud (index 0).
 	result, _ := m.Update(makeKeyPress("enter"))
+	m = result.(WizardModel)
+	// "Yes, I have an account": the question comes before the key step.
+	result, _ = m.Update(makeKeyPress("enter"))
 	m = result.(WizardModel)
 
 	if m.step != stepAPIKey {
@@ -396,30 +415,37 @@ func TestOAuthStartedWithEmptyKey(t *testing.T) {
 		t.Fatalf("expected omics-os, got %s", m.result.Provider)
 	}
 
-	// Press Enter with empty input → should start OAuth (oauthWaiting = true).
-	result, cmd := m.Update(makeKeyPress("enter"))
+	// Empty input must not start OAuth or advance to a configured result.
+	result, _ = m.Update(makeKeyPress("enter"))
 	m = result.(WizardModel)
 
-	if !m.oauthWaiting {
-		t.Fatal("expected oauthWaiting=true after empty Enter on omics-os")
+	if m.oauthWaiting || m.oauthCancel != nil || m.oauthAuthURL != "" {
+		t.Fatal("empty Cloud key started unsupported OAuth")
 	}
-	if cmd == nil {
-		t.Fatal("expected non-nil tea.Cmd for OAuth flow")
+	if m.step != stepAPIKey {
+		t.Fatal("empty Cloud key advanced beyond the credential step")
+	}
+	if m.oauthLastError == "" {
+		t.Fatal("empty Cloud key needs actionable guidance")
 	}
 }
 
-func TestOAuthSucceededAdvancesStep(t *testing.T) {
+func TestOAuthSucceededSavesNothingAndAsksForAKey(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
 	m := NewWizardModel("", "")
 
 	// Select omics-os -> stepAPIKey.
 	result, _ := m.Update(makeKeyPress("enter"))
 	m = result.(WizardModel)
+	// "Yes, I have an account": the question comes before the key step.
+	result, _ = m.Update(makeKeyPress("enter"))
+	m = result.(WizardModel)
 
-	// Simulate OAuth waiting state.
+	// Nothing starts the browser flow; should its message arrive, Lobster
+	// saves no token and never writes the omics-os CLI's folder.
 	m.oauthWaiting = true
 	m.oauthCancel = make(chan struct{})
-
-	// Send oauthSucceededMsg (no email/tier — those come from Python gateway validation).
 	result, _ = m.Update(oauthSucceededMsg{
 		AccessToken: "test-token",
 		Endpoint:    "https://app.omics-os.com",
@@ -427,14 +453,16 @@ func TestOAuthSucceededAdvancesStep(t *testing.T) {
 	m = result.(WizardModel)
 
 	if m.oauthWaiting {
-		t.Fatal("expected oauthWaiting=false after success")
+		t.Fatal("expected oauthWaiting=false after the message")
 	}
-	if !m.result.OAuthAuthenticated {
-		t.Fatal("expected OAuthAuthenticated=true")
+	if m.result.OAuthAuthenticated {
+		t.Fatal("expected no OAuth sign-in")
 	}
-	// Omics-OS has no model catalog and no profile, so should go to agent packages.
-	if m.step != stepAgentPackages {
-		t.Fatalf("expected stepAgentPackages after OAuth success, got %d", m.step)
+	if m.step != stepAPIKey || m.oauthLastError == "" {
+		t.Fatalf("expected the key step with guidance, got step %d", m.step)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "omics-os")); !os.IsNotExist(err) {
+		t.Fatalf("the omics-os CLI's folder was touched: %v", err)
 	}
 }
 
@@ -443,6 +471,9 @@ func TestOAuthFailedRefocusesInput(t *testing.T) {
 
 	// Select omics-os -> stepAPIKey.
 	result, _ := m.Update(makeKeyPress("enter"))
+	m = result.(WizardModel)
+	// "Yes, I have an account": the question comes before the key step.
+	result, _ = m.Update(makeKeyPress("enter"))
 	m = result.(WizardModel)
 
 	// Simulate OAuth waiting state.
@@ -466,6 +497,9 @@ func TestEscDuringOAuthCancels(t *testing.T) {
 
 	// Select omics-os -> stepAPIKey.
 	result, _ := m.Update(makeKeyPress("enter"))
+	m = result.(WizardModel)
+	// "Yes, I have an account": the question comes before the key step.
+	result, _ = m.Update(makeKeyPress("enter"))
 	m = result.(WizardModel)
 
 	// Simulate OAuth waiting state.
@@ -492,9 +526,8 @@ func TestCloudKeySkippedForOmicsOS(t *testing.T) {
 	m.initOptionalKeys()
 	m.step = stepOptionalKeys
 
-	// We're at NCBI confirm. Say no (n = done immediately).
-	result, _ := m.Update(makeKeyPress("n"))
-	m = result.(WizardModel)
+	// We're at NCBI confirm. Say no.
+	m = keys(m, "n", "enter")
 
 	// Should skip cloud and go to smart std.
 	if m.optionalSub != subStepSmartStdConfirm {
@@ -533,8 +566,8 @@ func TestCloudKeySkippedForOmicsOSAfterNCBIYes(t *testing.T) {
 	m.step = stepOptionalKeys
 
 	// NCBI confirm: say yes.
-	result, _ := m.Update(makeKeyPress("y"))
-	m = result.(WizardModel)
+	m = keys(m, "y", "enter")
+	var result tea.Model
 
 	if m.optionalSub != subStepNCBIKey {
 		t.Fatalf("expected subStepNCBIKey after 'y', got %d", m.optionalSub)
@@ -559,6 +592,9 @@ func TestOAuthFieldsResetOnProviderChange(t *testing.T) {
 
 	// Select omics-os (index 0) to get to API key step.
 	result, _ := m.Update(makeKeyPress("enter"))
+	m = result.(WizardModel)
+	// "Yes, I have an account": the question comes before the key step.
+	result, _ = m.Update(makeKeyPress("enter"))
 	m = result.(WizardModel)
 
 	// Simulate having authenticated via OAuth.
@@ -611,21 +647,38 @@ func TestOAuthSurvivesBackNavFromOptionalKeys(t *testing.T) {
 	}
 }
 
-func TestCloudKeyShownForOtherProviders(t *testing.T) {
+// No provider is asked for a separate Omics-OS Cloud key: NCBI leads straight
+// to Smart Standardization, and back again.
+func TestNoCloudKeyQuestionForOtherProviders(t *testing.T) {
 	m := NewWizardModel("", "")
-
-	// Navigate to optional keys with anthropic provider.
 	m.result.Provider = providerAnthropic
 	m.initOptionalKeys()
 	m.step = stepOptionalKeys
 
-	// We're at NCBI confirm. Say no (n = done immediately).
-	result, _ := m.Update(makeKeyPress("n"))
-	m = result.(WizardModel)
+	m = keys(m, "n", "enter")
+	var result tea.Model
+	if m.optionalSub != subStepSmartStdConfirm {
+		t.Fatalf("expected subStepSmartStdConfirm after NCBI no, got %d", m.optionalSub)
+	}
+	if strings.Contains(render(m), "Omics-OS Cloud API Key") {
+		t.Fatal("the wizard still shows the Omics-OS Cloud key question")
+	}
 
-	// Should go to cloud confirm for non-omics-os.
-	if m.optionalSub != subStepCloudConfirm {
-		t.Fatalf("expected subStepCloudConfirm for anthropic, got %d", m.optionalSub)
+	result, _ = m.Update(makeKeyPress("esc"))
+	m = result.(WizardModel)
+	if m.optionalSub != subStepNCBIConfirm {
+		t.Fatalf("expected subStepNCBIConfirm after esc, got %d", m.optionalSub)
+	}
+
+	m = keys(m, "y", "enter")
+	for _, ch := range "test-ncbi-key" {
+		result, _ = m.Update(tea.KeyPressMsg{Code: ch, Text: string(ch)})
+		m = result.(WizardModel)
+	}
+	result, _ = m.Update(makeKeyPress("enter"))
+	m = result.(WizardModel)
+	if m.optionalSub != subStepSmartStdConfirm {
+		t.Fatalf("expected subStepSmartStdConfirm after the NCBI key, got %d", m.optionalSub)
 	}
 }
 
@@ -646,5 +699,35 @@ func TestResolveDefaultOllamaSelectChoice(t *testing.T) {
 	idx2 := resolveDefaultOllamaSelectChoice(items2)
 	if idx2 != 0 {
 		t.Fatalf("expected index 0 when default not found, got %d", idx2)
+	}
+}
+
+func TestOllamaCloudWizardSelectionAndCredentials(t *testing.T) {
+	m := NewWizardModel("", "")
+	found := false
+	for _, item := range m.providerSelect.items {
+		if item.value == providerOllamaCloud {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("Ollama Cloud missing from provider selector")
+	}
+	m.result.Provider = providerOllamaCloud
+	m.initAPIKeyStep()
+	if len(m.apiKeyInputs) != 1 {
+		t.Fatal("cloud requires one masked key field")
+	}
+	m.apiKeyInputs[0].SetValue("test-only-cloud-key")
+	m.collectAPIKeys()
+	m.advanceFromAPIKey()
+	if m.step != stepModelSelect {
+		t.Fatal("cloud should offer model selection")
+	}
+	if m.modelSelect.items[m.modelSelect.cursor].value != "glm-5.3" {
+		t.Fatal("wrong cloud default")
+	}
+	if m.result.APIKey != "test-only-cloud-key" {
+		t.Fatal("key not retained for adapter")
 	}
 }

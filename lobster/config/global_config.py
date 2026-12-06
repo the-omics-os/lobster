@@ -5,8 +5,8 @@ This module provides user-level configuration management that applies across
 all Lobster workspaces unless overridden by workspace-specific settings.
 
 Storage Location (platform-specific):
-- Linux:   ~/.config/lobster/providers.json
-- macOS:   ~/Library/Application Support/lobster/providers.json
+- Linux and macOS: $XDG_CONFIG_HOME/lobster/providers.json
+  (~/.config/lobster/providers.json when XDG_CONFIG_HOME is unset)
 - Windows: %APPDATA%\\lobster\\providers.json
 
 Priority Hierarchy:
@@ -36,7 +36,7 @@ import platform
 from pathlib import Path
 from typing import Dict, Optional
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from lobster.config.base_config import ProviderConfigBase
 
@@ -46,12 +46,22 @@ logger = logging.getLogger(__name__)
 # Unix (Linux/macOS): ~/.config/lobster/ (CLI convention - consistent across Unix)
 # Windows: %APPDATA%\lobster\ (Windows convention)
 if platform.system() == "Windows":
-    CONFIG_DIR = Path(os.environ.get("APPDATA", Path.home())) / "lobster"
+    CONFIG_DIR = Path(os.environ.get("APPDATA") or Path.home()) / "lobster"
 else:
     # Unix: Use XDG_CONFIG_HOME or fallback to ~/.config (same for Linux and macOS)
     CONFIG_DIR = (
-        Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "lobster"
+        Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "lobster"
     )
+
+
+def pending_install_path() -> Path:
+    """Where ``lobster init`` leaves a uv tool reinstall it could not run.
+
+    Windows locks the running tool, so init prints the command and exits; the
+    Windows installer runs the command from this file after init.
+    """
+    return CONFIG_DIR / "pending_install.json"
+
 
 CONFIG_FILE_NAME = "providers.json"
 CREDENTIALS_FILE_NAME = "credentials.env"
@@ -89,6 +99,30 @@ def global_credentials_exist() -> bool:
         ...     load_dotenv(get_global_credentials_path())
     """
     return get_global_credentials_path().exists()
+
+
+def _open_private_file(path: Path, *, binary: bool = False, exclusive: bool = False):
+    """Open a secret file at 0600 before truncating or writing any contents.
+
+    Existing files are tightened before rewrite. Permission failures propagate;
+    this is not an atomic replacement or a rollback of an earlier configuration.
+    """
+    flags = os.O_WRONLY | os.O_CREAT
+    if exclusive:
+        flags |= os.O_EXCL
+    fd = os.open(path, flags, CREDENTIALS_FILE_MODE)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, CREDENTIALS_FILE_MODE)
+        else:
+            os.chmod(path, CREDENTIALS_FILE_MODE)
+        os.ftruncate(fd, 0)
+        return os.fdopen(
+            fd, "wb" if binary else "w", encoding=None if binary else "utf-8"
+        )
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def save_global_credentials(env_vars: dict, append: bool = False) -> Path:
@@ -149,16 +183,9 @@ def save_global_credentials(env_vars: dict, append: bool = False) -> Path:
     if not content.endswith("\n"):
         content += "\n"
 
-    credentials_path.write_text(content)
-
-    # Set secure permissions (owner read/write only)
-    try:
-        credentials_path.chmod(CREDENTIALS_FILE_MODE)
-        logger.info(f"Saved global credentials to {credentials_path} (mode: 0o600)")
-    except Exception as e:
-        # On some systems (Windows), chmod may not work as expected
-        logger.warning(f"Could not set secure permissions on {credentials_path}: {e}")
-        logger.info(f"Saved global credentials to {credentials_path}")
+    with _open_private_file(credentials_path) as stream:
+        stream.write(content)
+    logger.info(f"Saved global credentials to {credentials_path} (mode: 0o600)")
 
     return credentials_path
 
@@ -241,7 +268,7 @@ class GlobalProviderConfig(ProviderConfigBase):
 
     # Per-provider default models
     anthropic_default_model: Optional[str] = Field(
-        None, description="Default Anthropic model (e.g., 'claude-sonnet-4-20250514')"
+        None, description="Default Anthropic model (e.g., 'claude-sonnet-5-5')"
     )
 
     bedrock_default_model: Optional[str] = Field(
@@ -254,17 +281,25 @@ class GlobalProviderConfig(ProviderConfigBase):
     )
 
     gemini_default_model: Optional[str] = Field(
-        None, description="Default Gemini model (e.g., 'gemini-3-pro-preview')"
+        None, description="Default Gemini model (e.g., 'gemini-4-neon')"
     )
 
     azure_default_model: Optional[str] = Field(
         None,
-        description="Default Azure AI model (e.g., 'gpt-4o', 'deepseek-r1', 'phi-4')",
+        description="Default Azure AI model (e.g., 'gpt-6.2-sol', 'DeepSeek-V4-Pro', 'phi-4')",
+    )
+
+    openai_default_model: Optional[str] = Field(
+        None, description="Default OpenAI model (e.g., 'gpt-6.2-sol')"
     )
 
     openrouter_default_model: Optional[str] = Field(
         None,
-        description="Default OpenRouter model (e.g., 'anthropic/claude-sonnet-4-5', 'openai/gpt-4o')",
+        description="Default OpenRouter model (e.g., 'anthropic/claude-sonnet-5.5', 'openai/gpt-6.2-sol')",
+    )
+
+    ollama_cloud_default_model: Optional[str] = Field(
+        default=None, description="Ollama Cloud model"
     )
 
     nebius_default_model: Optional[str] = Field(
@@ -275,6 +310,32 @@ class GlobalProviderConfig(ProviderConfigBase):
     ollama_default_host: str = Field(
         "http://localhost:11434", description="Default Ollama server URL"
     )
+
+    lang: Optional[str] = Field(
+        None,
+        description="UI language (en, zh) for all workspaces. A workspace lang wins.",
+    )
+
+    lamin_enabled: Optional[bool] = Field(
+        None,
+        description="LaminDB catalog for workspaces without their own LOBSTER_LAMIN "
+        "(None: off).",
+    )
+
+    typed_questions: Optional[bool] = Field(
+        None,
+        description="Typed questions (the ask_user tool) for workspaces without "
+        "their own setting (None: on).",
+    )
+
+    @field_validator("lamin_enabled", mode="before")
+    @classmethod
+    def _lamin_flag(cls, value):
+        # The catalog ignores a value it cannot read; so does this model, rather
+        # than dropping the whole file.
+        from lobster.core.catalog.factory import parse_flag
+
+        return parse_flag(value)
 
     model_context_windows: Dict[str, int] = Field(
         default_factory=dict,
@@ -305,7 +366,8 @@ class GlobalProviderConfig(ProviderConfigBase):
             config_path.write_text(self.model_dump_json(indent=2))
             logger.info(f"Saved global config to {config_path}")
         except Exception as e:
-            logger.error(f"Failed to save global config: {e}")
+            # Callers (lobster init) tell the user; this is for the debug log.
+            logger.debug(f"Failed to save global config: {e}")
             raise
 
     @classmethod
@@ -335,7 +397,7 @@ class GlobalProviderConfig(ProviderConfigBase):
 
         try:
             # Parse JSON
-            data = json.loads(config_path.read_text())
+            data = json.loads(config_path.read_text(encoding="utf-8-sig"))
             config = cls(**data)
             logger.info(f"Loaded global config from {config_path}")
             return config
@@ -388,7 +450,10 @@ class GlobalProviderConfig(ProviderConfigBase):
         self.azure_default_model = None
         self.openrouter_default_model = None
         self.nebius_default_model = None
+        self.ollama_cloud_default_model = None
         self.ollama_default_host = "http://localhost:11434"
+        self.lamin_enabled = None
+        self.typed_questions = None
         self.model_context_windows = {}
         logger.info("Reset global config to defaults")
 
