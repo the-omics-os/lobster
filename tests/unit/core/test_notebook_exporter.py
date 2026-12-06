@@ -1516,23 +1516,28 @@ class TestStepRecordsHash:
 
     @staticmethod
     def _expected(tracker):
+        """What provenance.jsonl holds for each activity, as sorted compact JSON."""
         import hashlib
         import json
 
-        def plain(value):
-            if hasattr(value, "to_dict"):
-                return value.to_dict()
-            if isinstance(value, (set, frozenset)):
-                return sorted(value, key=str)
-            return str(value)
-
-        text = json.dumps(
-            list(tracker.activities),
-            sort_keys=True,
-            separators=(",", ":"),
-            default=plain,
-        )
+        stored = [json.loads(json.dumps(a, default=str)) for a in tracker.activities]
+        text = json.dumps(stored, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    def test_a_reopened_session_gives_the_same_hash(self, tmp_path, data_manager):
+        """The hash is of the records as stored, so it holds after a reload."""
+        live = ProvenanceTracker(session_dir=tmp_path / "s")
+        live.create_activity(
+            activity_type="filter",
+            agent="test",
+            parameters={"genes": {"b", "a", "c"}, "cut": np.array([1.5, 2.0])},
+        )
+        before = NotebookExporter(live, data_manager)._get_step_records_hash()
+        reopened = ProvenanceTracker(session_dir=tmp_path / "s")
+        after = NotebookExporter(reopened, data_manager)._get_step_records_hash()
+
+        assert after == before
+        assert before["sha256"] == self._expected(reopened)
 
     def test_the_hash_covers_every_step_record(self, provenance_tracker, data_manager):
         exporter = NotebookExporter(provenance_tracker, data_manager)
