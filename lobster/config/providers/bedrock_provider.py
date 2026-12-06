@@ -65,12 +65,21 @@ class BedrockProvider(ILLMProvider):
     # the us.openai rows are global x 1.1 and were not re-read.
     # Retired (AWS model-lifecycle pages, read 2026-12-06): a config naming one stops with
     # the replacement. Legacy models stay, with their end-of-life date in the description.
+    # AWS retires a model with every inference profile. Sonnet 5.5 is offered only as us.
+    # and global., so the in-region, eu. and apac. IDs point to global.
     RETIRED_MODELS = {
-        "us.anthropic.claude-sonnet-4-20250514-v1:0": (
+        f"{prefix}anthropic.claude-sonnet-4-20250514-v1:0": (
             "AWS Bedrock",
             "2026-10-14",
-            "us.anthropic.claude-sonnet-5-5",
-        ),
+            replacement,
+        )
+        for prefix, replacement in (
+            ("", "global.anthropic.claude-sonnet-5-5"),
+            ("us.", "us.anthropic.claude-sonnet-5-5"),
+            ("global.", "global.anthropic.claude-sonnet-5-5"),
+            ("eu.", "global.anthropic.claude-sonnet-5-5"),
+            ("apac.", "global.anthropic.claude-sonnet-5-5"),
+        )
     }
 
     # All cross-region IDs for maximum availability
