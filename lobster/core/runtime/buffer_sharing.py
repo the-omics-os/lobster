@@ -164,6 +164,14 @@ def unique_resident_bytes(adatas: Iterable[Any]) -> int:
     return total
 
 
+def _same_bytes(a: np.ndarray, b: np.ndarray) -> bool:
+    """Byte equality, so NaN and -0.0 compare as they hash."""
+    return np.array_equal(
+        np.ascontiguousarray(a).reshape(-1).view(np.uint8),
+        np.ascontiguousarray(b).reshape(-1).view(np.uint8),
+    )
+
+
 class BufferPool:
     """Content-addressed index of the buffers held by resident modalities."""
 
@@ -206,6 +214,14 @@ class BufferPool:
 
         entry = self._by_key.get(key)
         existing = entry[0]() if entry is not None else None
+        if (
+            existing is not None
+            and existing is not array
+            and not _same_bytes(existing, array)
+        ):
+            # Its digest is from store time; it was changed in place since.
+            self._by_key.pop(key)
+            existing = None
         if (
             existing is not None
             and existing is not array
