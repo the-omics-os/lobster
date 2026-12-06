@@ -3,6 +3,7 @@
 Every comparison here is bit-for-bit: no tolerances, no PCA sign alignment.
 """
 
+import threading
 from copy import deepcopy
 
 import anndata as ad
@@ -330,6 +331,64 @@ def test_a_shared_raw_is_frozen_and_markers_still_run(monkeypatch, layout):
     for part in ("data", "indices", "indptr"):
         assert not getattr(clustered.X, part).flags.writeable
     assert stats["has_marker_genes"]
+
+
+class _ReportingLock:
+    """A lock that says when a thread starts waiting for it."""
+
+    def __init__(self, lock):
+        self._lock = lock
+        self.waiting = threading.Event()
+
+    def __enter__(self):
+        if not self._lock.acquire(blocking=False):
+            self.waiting.set()
+            self._lock.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self._lock.release()
+
+
+def test_svds_patch_is_restored_when_two_threads_overlap(monkeypatch):
+    from sklearn.decomposition import _pca as sklearn_pca
+
+    original = sklearn_pca.svds
+    lock = _ReportingLock(clustering_module._SVDS_PATCH_LOCK)
+    monkeypatch.setattr(clustering_module, "_SVDS_PATCH_LOCK", lock)
+    target = np.zeros((4, 3))
+
+    def second():
+        with clustering_module._real_adjoint_svds(target):
+            pass
+
+    with clustering_module._real_adjoint_svds(target):
+        thread = threading.Thread(target=second)
+        thread.start()
+        assert lock.waiting.wait(5)
+    thread.join(5)
+
+    assert not thread.is_alive()
+    assert sklearn_pca.svds is original
+
+
+def test_svds_patch_can_nest():
+    from sklearn.decomposition import _pca as sklearn_pca
+
+    original = sklearn_pca.svds
+    target = np.zeros((4, 3))
+
+    def nested():
+        with clustering_module._real_adjoint_svds(target):
+            with clustering_module._real_adjoint_svds(target):
+                pass
+
+    thread = threading.Thread(target=nested, daemon=True)
+    thread.start()
+    thread.join(5)
+
+    assert not thread.is_alive()
+    assert sklearn_pca.svds is original
 
 
 def test_noop_eliminate_zeros_guard_is_scoped():

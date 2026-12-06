@@ -100,7 +100,8 @@ def _scale_for_pca(
     scratch.var["std"] = std
 
 
-_SVDS_PATCH_LOCK = threading.Lock()
+# Reentrant, so a nested call cannot deadlock.
+_SVDS_PATCH_LOCK = threading.RLock()
 
 
 @contextmanager
@@ -119,8 +120,7 @@ def _real_adjoint_svds(target: np.ndarray) -> Iterator[None]:
     except ImportError:  # pragma: no cover
         yield
         return
-    original = getattr(sklearn_pca, "svds", None)
-    if original is None or target.dtype.kind != "f":
+    if getattr(sklearn_pca, "svds", None) is None or target.dtype.kind != "f":
         yield
         return
     matrix_operator = type(aslinearoperator(np.zeros((1, 1))))
@@ -141,6 +141,8 @@ def _real_adjoint_svds(target: np.ndarray) -> Iterator[None]:
         return original(A, *args, **kwargs)
 
     with _SVDS_PATCH_LOCK:
+        # Read under the lock, so another thread's wrapper is never kept.
+        original = sklearn_pca.svds
         sklearn_pca.svds = svds
         try:
             yield
