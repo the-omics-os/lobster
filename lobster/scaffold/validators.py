@@ -1414,6 +1414,7 @@ def _module_tools(
     # A name for a tool; a name holding a tool's .metadata; a name bound to a
     # tool and bound again in its scope; the function whose result a name holds.
     aliases, held, ambiguous, called, plain = {}, {}, set(), {}, []
+    direct = set()  # names bound to a call of a plain name, not of a method
     for scope, node in nodes:
         if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(
             node.value, ast.Call
@@ -1423,6 +1424,8 @@ def _module_tools(
             for name in (n for t in targets for n in _target_names(t)):
                 if callee:
                     called[(id(scope), name)] = callee
+                if isinstance(node.value.func, ast.Name):
+                    direct.add((id(scope), name))
         for target, value in _assignments(node):
             if not isinstance(target, ast.Name):
                 continue
@@ -1654,7 +1657,7 @@ def _module_tools(
                 identified=False,
                 holds=(
                     called.get((scope, name), "")
-                    if binds(scopes[scope], name) == 1
+                    if (scope, name) in direct and binds(scopes[scope], name) == 1
                     else ""
                 ),
             )
