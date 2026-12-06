@@ -60,6 +60,22 @@ _COMMIT = re.compile(r"[0-9a-f]{40}")
 _RANDOM_STATE_PARAMETER = re.compile(r"(?:^|_)(?:random_state|seed)$")
 
 
+def _random_state_value(value: Any) -> Any:
+    """A seed as recorded: None, a bool or a number (a numpy scalar as a number),
+    text only if it is an integer; else ``"<type name>"``. A generator object's
+    text does not hold its state, and other text can be a private path."""
+    try:
+        if getattr(value, "ndim", None) == 0 and hasattr(value, "item"):
+            value = value.item()  # a numpy scalar
+        if value is None or isinstance(value, (bool, int, float)):
+            return value
+        if isinstance(value, str) and re.fullmatch(r"[+-]?\d+", value.strip()):
+            return value
+    except Exception as e:  # named by its type
+        logger.debug(f"Random state not read: {type(e).__name__}")
+    return f"<{type(value).__name__}>"
+
+
 def _installed_commit() -> str:
     """Short commit of the installed lobster-ai, or "unavailable".
 
@@ -1329,7 +1345,7 @@ Recorded when this notebook was exported, for your own checks.
 - `input_files`: SHA-256 of each modality's saved `.h5ad` file at export time: the file Lobster last saved it to, else `data/<name>.h5ad`, else its auto-save `data/<name>_autosave.h5ad`, else `data/<name>_raw.h5ad`, else `<name>.h5ad` in the workspace folder. `input_file_paths` names the file that was hashed, relative to the workspace. `not_saved`: the session never saved that modality; `file_not_found`: it saved it and the file is gone.
 - `input_roles`: `loaded` lists the name, SHA-256 and size of each file a modality was loaded from, read when it was loaded (no path); `saved` repeats `input_files`.
 - `provenance.sha256`: SHA-256 of the session ID (`null` when the client session identity was unavailable or ambiguous at export time), the provenance namespace and the activity and entity counts only. It does not cover the content of the provenance record.
-- `random_states`: each random state (a `random_state` or seed parameter) a step's record declares, by the step's position among the recorded activities. A step that passes none and relies on its library's default (for example scanpy's UMAP and Leiden, default 0) has no entry.
+- `random_states`: each random state (a `random_state` or seed parameter, also one level into a parameter that holds a dict) a step's record declares, by the step's position among the recorded activities. A value that is not a number is named by its type only, such as `<RandomState>`. A step that passes none and relies on its library's default (for example scanpy's UMAP and Leiden, default 0) has no entry.
 {MIGRATED_RECORD_LINE if origin is not None else ""}- `system`: Lobster and Python versions, the platform, and the short Git commit of the directory the export ran in (if any), as plain text.
 
 **Limits**
@@ -1376,29 +1392,32 @@ Recorded when this notebook was exported, for your own checks.
     def _get_random_states(self) -> List[Dict[str, Any]]:
         """Each random state a step's record declares, in step order.
 
-        From the parameters of each activity's IR whose name is ``random_state``
-        or ``seed`` or ends in ``_random_state`` or ``_seed``. A value JSON cannot
-        hold is kept as text. A library default the step never passes is not in
+        From the parameters of each activity's IR (else of the activity itself)
+        whose name is ``random_state`` or ``seed`` or ends in ``_random_state`` or
+        ``_seed``, at the top level and one level into a dict-valued parameter
+        (as ``outer.inner``). A library default the step never passes is not in
         its record, so not here.
         """
         found: List[Dict[str, Any]] = []
         for position, activity in enumerate(self.provenance.activities, start=1):
             parameters = self._ir_field(activity, "parameters")
             if not isinstance(parameters, dict):
+                parameters = activity.get("parameters")
+            if not isinstance(parameters, dict):
                 continue
-            for name, value in parameters.items():
+            named = list(parameters.items())
+            for outer, inner in list(named):
+                if isinstance(outer, str) and isinstance(inner, dict):
+                    named += [(f"{outer}.{k}", v) for k, v in inner.items()]
+            for name, value in named:
                 if not (isinstance(name, str) and _RANDOM_STATE_PARAMETER.search(name)):
                     continue
-                if getattr(value, "ndim", None) == 0 and hasattr(value, "item"):
-                    value = value.item()  # a numpy scalar
-                if not (value is None or isinstance(value, (bool, int, float, str))):
-                    value = str(value)
                 found.append(
                     {
                         "activity": position,
                         "type": self._step_label(activity),
                         "parameter": name,
-                        "value": value,
+                        "value": _random_state_value(value),
                     }
                 )
         return found
