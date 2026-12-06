@@ -56,3 +56,49 @@ def test_the_message_has_a_chinese_line(monkeypatch):
     message = str(caught.value)
     assert "gemini-4-carbon" in message
     assert any("一" <= ch <= "鿿" for ch in message)
+
+
+@pytest.mark.no_auto_config
+def test_a_per_agent_model_override_that_is_retired_names_the_replacement(
+    tmp_path, monkeypatch
+):
+    from lobster.config import global_config
+    from lobster.config.llm_factory import create_llm
+    from lobster.config.workspace_config import WorkspaceProviderConfig
+    from lobster.core.config_resolver import ConfigResolver
+
+    monkeypatch.setattr(global_config, "CONFIG_DIR", tmp_path / "xdg" / "lobster")
+    monkeypatch.delenv("LOBSTER_LLM_PROVIDER", raising=False)
+    WorkspaceProviderConfig(
+        global_provider="gemini", per_agent_models={"data_expert": "gemini-4-argon"}
+    ).save(tmp_path)
+    ConfigResolver.reset_instance()
+    try:
+        with pytest.raises(RetiredModelError, match="gemini-4-carbon") as caught:
+            create_llm("data_expert", {}, workspace_path=tmp_path)
+    finally:
+        ConfigResolver.reset_instance()
+    # A model set for one agent is changed with `lobster config models`.
+    assert "lobster config models" in str(caught.value)
+
+
+def test_an_agent_on_a_retired_model_stops_the_start_instead_of_vanishing(monkeypatch):
+    from types import SimpleNamespace
+
+    import lobster.agents.graph as graph
+
+    def factory(**_):
+        ProviderRegistry.get("gemini").create_chat_model("gemini-4-argon")
+
+    monkeypatch.setattr(graph, "import_agent_factory", lambda _path: factory)
+    config = SimpleNamespace(
+        name="data_expert",
+        display_name="Data Expert",
+        description="",
+        factory_function="unused.factory",
+        child_agents=[],
+    )
+    with pytest.raises(RetiredModelError, match="gemini-4-carbon"):
+        graph._create_agents_single_pass(
+            {"data_expert": config}, {}, None, None, None, "free", None, None, None
+        )
