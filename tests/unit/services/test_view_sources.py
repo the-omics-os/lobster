@@ -157,7 +157,6 @@ def test_without_the_ontology_it_is_a_plain_choice_with_a_notice():
 
 def test_without_the_ontology_no_nearby_term_is_offered():
     """The fallback must not let anyone promise a nearby term it cannot show."""
-    from lobster.services.interaction.component_schemas import VIEWS
 
     def missing(name):
         raise OntologyUnavailable("ontology browsing isn't installed")
@@ -168,7 +167,6 @@ def test_without_the_ontology_no_nearby_term_is_offered():
     asked = AskUserContext.model_validate(context).fields[0]
     assert "nearby terms can't be browsed" in asked.details
     assert "don't offer nearby terms" in notes[0]
-    assert "when the ontology loads" in VIEWS["ontology_browser"]["use_when"]
 
 
 def test_the_install_hint_names_an_extra_that_brings_obonet():

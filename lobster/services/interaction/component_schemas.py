@@ -381,8 +381,8 @@ VIEWS: Dict[str, Dict[str, Any]] = {
         "use_when": "picking ontology terms (tissue, cell type, disease), one "
         "per item with for_each or one in all; options_from names the ontology "
         '("uberon", "cell_ontology", "mondo") and suggests terms by exact name; '
-        "Python fills the options with real ids, so leave options out; when the "
-        "ontology loads, the user may pick a nearby term instead",
+        "Python fills the options with real ids, so leave options out; the user "
+        "may pick a nearby term instead",
         "example": {
             "key": "tissue",
             "type": "choice",
