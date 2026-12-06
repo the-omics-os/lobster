@@ -17,7 +17,6 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 import anndata
 import anndata as ad
-import numpy as np
 import pandas as pd
 import psutil
 
@@ -1191,78 +1190,12 @@ print(f"Concatenated {len(sample_adatas)} samples: {concatenated_adata.n_obs} ce
     def _is_valid_expression_matrix(self, matrix: pd.DataFrame) -> bool:
         """
         Optimized check if a matrix is a valid expression matrix.
-        Uses sampling and vectorized operations for better performance on large DataFrames.
-        Extracted from geo_service.py for reuse.
 
-        Args:
-            matrix: DataFrame to validate
-
-        Returns:
-            bool: True if valid expression matrix
+        The body lives in the GEO matrix parser; imported here so this module
+        does not load the GEO stack on import.
         """
-        try:
-            # Check if it's a DataFrame
-            if not isinstance(matrix, pd.DataFrame):
-                return False
+        from lobster.services.data_access.geo.matrix_parsing import (
+            is_valid_expression_matrix,
+        )
 
-            # Fast check: ensure we have numeric data by checking dtypes
-            # This is much faster than select_dtypes() for large DataFrames
-            numeric_dtypes = set(
-                ["int16", "int32", "int64", "float16", "float32", "float64"]
-            )
-            has_numeric = any(str(dtype) in numeric_dtypes for dtype in matrix.dtypes)
-
-            if not has_numeric:
-                return False
-
-            # For large matrices, use sampling to speed up validation
-            if matrix.size > 1_000_000:  # > 1M cells
-                # Sample 10% of the data or max 100k cells for validation
-                sample_size = min(100_000, int(matrix.size * 0.1))
-
-                # Get a random sample of the flattened matrix
-                flat_sample = matrix.select_dtypes(include=[np.number]).values.flatten()
-                if len(flat_sample) > sample_size:
-                    indices = np.random.choice(
-                        len(flat_sample), sample_size, replace=False
-                    )
-                    sample_data = flat_sample[indices]
-                else:
-                    sample_data = flat_sample
-
-                # Check for non-negative values in sample
-                if np.any(sample_data < 0):
-                    logger.warning(
-                        "Matrix contains negative values (detected in sample)"
-                    )
-
-                # Check for reasonable value ranges in sample
-                max_val = np.max(sample_data)
-                if max_val > 1e6:
-                    logger.info(
-                        "Matrix contains very large values (possibly raw counts)"
-                    )
-
-            else:
-                # For smaller matrices, do full validation but with optimized operations
-                numeric_data = matrix.select_dtypes(include=[np.number])
-
-                # Use numpy operations which are faster than pandas
-                values = numeric_data.values
-
-                # Check for non-negative values using numpy
-                if np.any(values < 0):
-                    logger.warning("Matrix contains negative values")
-
-                # Check for reasonable value ranges using numpy
-                max_val = np.max(values)
-                if max_val > 1e6:
-                    logger.info(
-                        "Matrix contains very large values (possibly raw counts)"
-                    )
-
-            return True
-
-        except Exception as e:
-            logger.error(f"Error validating matrix: {e}")
-            return False
+        return is_valid_expression_matrix(matrix)
