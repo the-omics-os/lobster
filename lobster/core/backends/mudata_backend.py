@@ -7,6 +7,9 @@ analysis of transcriptomics, proteomics, and other modalities.
 """
 
 import logging
+import os
+import shutil
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
@@ -146,6 +149,14 @@ class MuDataBackend(BaseBackend):
             if backup_path:
                 self.logger.info(f"Created backup: {backup_path}")
 
+        # Write to a sibling staging file and replace the target only on success,
+        # so a failed write never truncates or deletes an existing file. Resolve
+        # symlinks so the replacement lands on the link's target, not the link.
+        target_path = resolved_path.resolve()
+        staging_path = target_path.with_name(
+            f".lobster-h5mu-{uuid.uuid4().hex}{target_path.suffix}"
+        )
+
         try:
             # Extract saving parameters
             compression = kwargs.get("compression", self.compression)
@@ -182,11 +193,14 @@ class MuDataBackend(BaseBackend):
 
             # Save to MuData format
             mudata.write_h5mu(
-                resolved_path,
+                staging_path,
                 mdata,
                 compression=compression,
                 compression_opts=compression_opts,
             )
+            if target_path.exists():
+                shutil.copymode(target_path, staging_path)
+            os.replace(staging_path, target_path)
 
             self._log_operation(
                 "save",
@@ -199,12 +213,11 @@ class MuDataBackend(BaseBackend):
             )
 
         except Exception as e:
-            # Remove failed file if it was created
-            if resolved_path.exists():
-                try:
-                    resolved_path.unlink()
-                except Exception:
-                    pass
+            # Remove only the staging file; the target is untouched on failure.
+            try:
+                staging_path.unlink(missing_ok=True)
+            except Exception:  # nosec B110 # keep the original save error
+                pass
             raise ValueError(f"Failed to save MuData file {resolved_path}: {e}")
 
     def supports_format(self, format_name: str) -> bool:
