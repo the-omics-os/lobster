@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import ctypes
 import importlib.metadata
-import platform
 import sys
+import sysconfig
 from typing import Any, Optional
 
 from lobster.i18n import t
@@ -18,7 +18,9 @@ from lobster.i18n import t
 
 def vc_redist_url() -> str:
     """Microsoft's permalink to the package for this Python's architecture."""
-    arch = "arm64" if platform.machine().upper() == "ARM64" else "x64"
+    # Not platform.machine(): on Windows it reports the CPU, and an x64 Python
+    # under emulation on an Arm CPU needs the x64 package.
+    arch = "arm64" if sysconfig.get_platform() == "win-arm64" else "x64"
     return f"https://aka.ms/vc14/vc_redist.{arch}.exe"
 
 
