@@ -166,3 +166,40 @@ def test_excel_sheet_splits_pattern_metadata(cls, metadata_columns, tmp_path):
     assert adata.shape == (2, 2)
     assert list(adata.var.columns) == metadata_columns
     np.testing.assert_array_equal(adata.X, [[1.0, 3.0], [2.0, 4.0]])
+
+
+NUMERIC_PATTERN_CASES = [
+    pytest.param(
+        ProteomicsAdapter,
+        {"length": [10, 20], "mw": [1.5, 2.5]},
+        id="proteomics",
+    ),
+    pytest.param(
+        MetabolomicsAdapter,
+        {"mz": [100.1, 200.2], "retention_time": [1.0, 2.0]},
+        id="metabolomics",
+    ),
+]
+
+
+@pytest.mark.parametrize(("cls", "metadata_columns"), NUMERIC_PATTERN_CASES)
+def test_numeric_pattern_column_is_metadata(cls, metadata_columns):
+    """A numeric column named after the adapter's pattern list is metadata, not intensity.
+
+    Only the name pattern can route it: every value coerces to a number, so the
+    dtype branch would call it intensity.
+    """
+    frame = pd.DataFrame(
+        {
+            **{name: pd.Series(values) for name, values in metadata_columns.items()},
+            "sample_1": [1.0, 2.0],
+            "sample_2": [3.0, 4.0],
+        }
+    )
+
+    intensity_df, metadata_df = cls.__new__(cls)._separate_intensity_metadata_columns(
+        frame
+    )
+
+    assert list(metadata_df.columns) == list(metadata_columns)
+    assert list(intensity_df.columns) == ["sample_1", "sample_2"]
