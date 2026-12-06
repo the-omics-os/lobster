@@ -3649,3 +3649,277 @@ def test_a_load_and_save_handoff_is_recorded(tmp_path):
     assert "data/pbmc_qc.h5ad" in r["keys"], r
     assert "Saved modality 'pbmc_qc' to data/pbmc_qc.h5ad, as asked." in r["reply"]
     assert "recorded as `data/pbmc_qc.h5ad`" in r["reply"], r["reply"]
+
+
+# -- one child Run per tool call that saves or loads a recorded file ---------------
+
+CHILD_RUNS = """
+    from datetime import datetime, timezone
+    from pathlib import Path
+    from lobster.core.catalog.lamin import LaminCatalog
+    from lobster.core.catalog.port import SessionInfo, StepInfo
+    ws = Path(os.environ["WS"]).resolve()
+    (ws / "data").mkdir(parents=True)
+    def f(name, text):
+        p = ws / "data" / name
+        p.write_text(text)
+        return p
+    kw = dict(kind="dataset", otype=None, description="", meta={})
+    t0 = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    def step(sid, tool, session="s1", **extra):
+        return StepInfo(step_id=sid, tool=tool, started_at=t0, session_id=session, **extra)
+    eng = LaminCatalog(ws)
+    ln = eng.ln
+    eng.begin_run(SessionInfo("s1", ws, "9.9.9"))
+    session = eng._run
+    save = step("r-save", "save_x", description="Save x.", params={"name": "x"},
+                agent="data_expert")
+    a = eng.register_artifact(f("a.csv", "x\\n1\\n"), key="data/a.csv", step=save, **kw)
+    b = eng.register_artifact(f("b.csv", "x\\n2\\n"), key="data/b.csv", step=save, **kw)
+    eng.end_step("r-save", "completed")
+    eng.link_input(ws / "data" / "a.csv", step=step("r-load", "load_x"))
+    eng.end_step("r-load", "errored", "ValueError")
+    c = eng.register_artifact(f("c.csv", "x\\n3\\n"), key="data/c.csv", **kw)
+    d = eng.register_artifact(f("d.csv", "x\\n4\\n"), key="data/d.csv",
+                              step=step("r-open", "slow_tool"), **kw)
+    e = eng.register_artifact(f("e.csv", "x\\n5\\n"), key="data/e.csv",
+                              step=step("r-stale", "stale_tool", session="s0"), **kw)
+    # A child that cannot be made costs the child, never the record.
+    real = eng._tool_transform
+    eng._tool_transform = lambda s: (_ for _ in ()).throw(RuntimeError("no"))
+    g = eng.register_artifact(f("g.csv", "x\\n7\\n"), key="data/g.csv",
+                              step=step("r-broken", "broken_tool"), **kw)
+    eng._tool_transform = real
+    left_open = sorted(eng._child_runs)
+    # A replay of the session is initiated by it, and is never closed by its end.
+    nbt = ln.Transform(key="notebooks/n.ipynb", kind="notebook", source_code="{}").save()
+    replay = ln.Run(nbt, name="replay:n", initiated_by_run=session, status="started")
+    replay.extra_data = {"kind": "replay"}
+    replay = replay.save()
+    eng.end_run("completed")
+    session = ln.Run.get(session.id)
+    children = list(ln.Run.filter(initiated_by_run=session, transform__kind="function")
+                    .order_by("id"))
+    def run_name(ref):
+        return ln.Artifact.get(ref.uid).run.name
+    rows = {row["name"]: row for row in eng.list_runs()}
+    emit(
+        children=[dict(name=r.name, entrypoint=r.entrypoint, transform=r.transform.key,
+                       kind=r.transform.kind, version=r.transform.version,
+                       description=r.transform.description, params=r.params,
+                       status=r.status, finished=r.finished_at is not None,
+                       started=r.started_at.isoformat(), reference=r.reference,
+                       reference_type=r.reference_type, extra=r.extra_data)
+                  for r in children],
+        runs={k: run_name(v) for k, v in dict(a=a, b=b, c=c, d=d, e=e, g=g).items()},
+        a_inputs_of=sorted(r.name for r in ln.Artifact.get(a.uid).input_of_runs.all()),
+        left_open=left_open, after_end=sorted(eng._child_runs),
+        session_status=session.status,
+        session_finished_first=all(session.finished_at <= r.finished_at for r in children),
+        replay_status=ln.Run.get(replay.id).status,
+        listed=sorted(rows), session_outputs=rows["s1"]["outputs"],
+        session_inputs=rows["s1"]["inputs"], overview_runs=eng.overview()["runs"],
+        artifacts={x["key"]: [x["run"], x["tool"]] for x in eng.list_artifacts()},
+    )
+"""
+
+
+@pytest.fixture(scope="module")
+def child_runs(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("lamin_child_runs")
+    return _run(CHILD_RUNS, tmp, env_extra={"WS": str(tmp / "ws")})
+
+
+def test_each_data_tool_call_is_one_child_run_of_the_session(child_runs):
+    names = [c["name"] for c in child_runs["children"]]
+    assert names == ["save_x", "load_x", "slow_tool"]
+    save, load, slow = child_runs["children"]
+    assert save["entrypoint"] == "save_x"
+    assert (save["transform"], save["kind"], save["version"]) == (
+        "lobster-ai/save_x",
+        "function",
+        None,
+    )
+    assert save["description"] == "Save x."
+    assert save["params"] == {"name": "x"}
+    assert save["started"].startswith("2026-01-02T03:04:05")
+    assert (save["reference"], save["reference_type"]) == (
+        "r-save",
+        "lobster_tool_call",
+    )
+    assert save["extra"]["kind"] == "tool" and save["extra"]["agent"] == "data_expert"
+    assert save["extra"]["lobster_version"] == "9.9.9"
+    assert child_runs["net"] == []
+
+
+def test_a_child_run_holds_what_its_tool_saved_and_loaded(child_runs):
+    runs = child_runs["runs"]
+    assert runs["a"] == runs["b"] == "save_x"  # one Run for the whole call
+    assert runs["d"] == "slow_tool"
+    assert runs["c"] == "s1"  # saved outside any tool: the session's own
+    assert child_runs["a_inputs_of"] == ["load_x", "s1"]
+
+
+def test_a_child_run_ends_with_its_tool(child_runs):
+    save, load, slow = child_runs["children"]
+    assert (save["status"], save["finished"]) == ("completed", True)
+    assert (load["status"], load["extra"]["end_reason"]) == ("errored", "ValueError")
+    # Still running when the session ended: aborted after the session finished.
+    assert (slow["status"], slow["finished"]) == ("aborted", True)
+    assert "end_reason" not in slow["extra"]
+    assert child_runs["session_status"] == "completed"
+    assert child_runs["session_finished_first"]
+    assert child_runs["left_open"] == ["r-open"] and child_runs["after_end"] == []
+
+
+def test_no_child_run_for_a_step_of_another_session_or_one_that_cannot_be_made(
+    child_runs,
+):
+    assert child_runs["runs"]["e"] == "s1"
+    assert child_runs["runs"]["g"] == "s1"
+
+
+def test_the_session_end_leaves_a_replay_of_it_open(child_runs):
+    assert child_runs["replay_status"] == "started"
+
+
+def test_session_listings_count_children_as_part_of_their_session(child_runs):
+    assert child_runs["listed"] == ["replay:n", "s1"]
+    assert child_runs["overview_runs"] == 1
+    assert child_runs["session_outputs"] == 6
+    assert child_runs["session_inputs"] == 1
+    artifacts = child_runs["artifacts"]
+    assert artifacts["data/a.csv"] == ["s1", "save_x"]
+    assert artifacts["data/c.csv"] == ["s1", None]
+
+
+def test_a_session_switch_aborts_open_children_and_a_late_save_goes_to_the_new_session(
+    tmp_path,
+):
+    code = """
+        from datetime import datetime, timezone
+        from pathlib import Path
+        from lobster.core.catalog.lamin import LaminCatalog
+        from lobster.core.catalog.port import SessionInfo, StepInfo
+        ws = Path(os.environ["WS"]).resolve()
+        (ws / "data").mkdir(parents=True)
+        kw = dict(kind="dataset", otype=None, description="", meta={})
+        now = datetime.now(timezone.utc)
+        eng = LaminCatalog(ws)
+        ln = eng.ln
+        eng.begin_run(SessionInfo("s1", ws, "9.9.9"))
+        first = eng._run
+        old = StepInfo(step_id="r1", tool="long_tool", started_at=now, session_id="s1")
+        (ws / "data" / "a.csv").write_text("1")
+        eng.register_artifact(ws / "data" / "a.csv", key="data/a.csv", step=old, **kw)
+        eng.begin_run(SessionInfo("s2", ws, "9.9.9"))  # the old run left open
+        (ws / "data" / "b.csv").write_text("2")
+        late = eng.register_artifact(ws / "data" / "b.csv", key="data/b.csv", step=old, **kw)
+        eng.end_step("r1", "completed")
+        child = ln.Run.get(initiated_by_run=first)
+        emit(child_status=child.status, late_run=ln.Artifact.get(late.uid).run.name,
+             open=sorted(eng._child_runs))
+    """
+    r = _run(code, tmp_path, env_extra={"WS": str(tmp_path / "ws")})
+    assert r["child_status"] == "aborted"
+    assert r["late_run"] == "s2"
+    assert r["open"] == []
+
+
+def test_open_children_are_aborted_when_the_session_cannot_say_how_it_ended(tmp_path):
+    code = """
+        from datetime import datetime, timezone
+        from pathlib import Path
+        from lobster.core.catalog.lamin import LaminCatalog
+        from lobster.core.catalog.port import SessionInfo, StepInfo
+        ws = Path(os.environ["WS"]).resolve()
+        (ws / "data").mkdir(parents=True)
+        eng = LaminCatalog(ws)
+        eng.begin_run(SessionInfo("s1", ws, "9.9.9"))
+        s = StepInfo(step_id="r1", tool="t", started_at=datetime.now(timezone.utc),
+                     session_id="s1")
+        (ws / "data" / "a.csv").write_text("1")
+        eng.register_artifact(ws / "data" / "a.csv", key="data/a.csv", kind="dataset",
+                              otype=None, description="", meta={}, step=s)
+        session = eng._run
+        eng.abort_open_steps()
+        child = eng.ln.Run.get(initiated_by_run=session)
+        emit(child=child.status, session=eng.ln.Run.get(session.id).status)
+    """
+    r = _run(code, tmp_path, env_extra={"WS": str(tmp_path / "ws")})
+    assert r["child"] == "aborted" and r["session"] == "started"
+
+
+TOOL_SESSION = """
+    from pathlib import Path
+    import anndata as ad, numpy as np
+    from langchain_core.tools import tool
+    from lobster.core.catalog import factory
+    from lobster.core.catalog.steps import CatalogStepCallback
+    from lobster.core.runtime.data_manager import DataManagerV2
+    ws = Path(os.environ["WS"])
+    def adata(seed):
+        a = ad.AnnData(np.random.default_rng(seed).poisson(1.0, (20, 5)).astype(np.float32))
+        a.obs_names = [f"c{i}" for i in range(20)]
+        a.var_names = [f"g{i}" for i in range(5)]
+        return a
+    dm = DataManagerV2(workspace_path=ws)
+    catalog = factory.begin_session_run(dm, ws, "session_20261108_100000")
+    callbacks = {"callbacks": [CatalogStepCallback(lambda: dm.catalog)]}
+
+    @tool
+    def make_and_save(name: str) -> str:
+        \"\"\"Make a modality and save it.\"\"\"
+        dm.store_modality(name, adata(1))
+        dm.save_modality(name, f"{name}.h5ad")
+        return "saved"
+
+    @tool
+    def look(name: str) -> str:
+        \"\"\"Read nothing, save nothing.\"\"\"
+        return "fine"
+
+    @tool
+    def save_then_fail(name: str) -> str:
+        \"\"\"Save, then fail.\"\"\"
+        dm.store_modality(name, adata(2))
+        dm.save_modality(name, f"{name}.h5ad")
+        raise ValueError("boom")
+
+    make_and_save.invoke({"name": "x"}, config=callbacks)
+    look.invoke({"name": "x"}, config=callbacks)
+    try:
+        save_then_fail.invoke({"name": "y"}, config=callbacks)
+    except ValueError:
+        pass
+    factory.note_run_status(dm, "completed")
+    catalog.close("completed")
+    emit(degraded=catalog.status().degraded)
+"""
+
+TOOL_READBACK = """
+    from pathlib import Path
+    ws = Path(os.environ["WS"])
+    os.environ["LAMIN_SETTINGS_DIR"] = str(ws / ".lamindb" / "settings")
+    import lamindb_setup as lns
+    lns.connect(json.loads((ws / ".lamindb" / "lobster.json").read_text())["slug"],
+                _write_settings=False)
+    import lamindb as ln
+    session = ln.Run.get(name="session_20261108_100000")
+    emit(children={r.name: [r.status, sorted(a.key for a in r.output_artifacts.all()),
+                            r.params, r.initiated_by_run_id == session.id]
+                   for r in ln.Run.filter(initiated_by_run=session)},
+         session_outputs=sorted(a.key for a in session.output_artifacts.all()))
+"""
+
+
+def test_tool_calls_through_langchain_become_child_runs(tmp_path):
+    env = {"WS": str(tmp_path / "ws")}
+    first = _run(TOOL_SESSION, tmp_path, env_extra=env)
+    assert not first["degraded"] and first["net"] == []
+    back = _run(TOOL_READBACK, tmp_path, env_extra=env)
+    assert back["children"] == {
+        "make_and_save": ["completed", ["data/x.h5ad"], {"name": "x"}, True],
+        "save_then_fail": ["errored", ["data/y.h5ad"], {"name": "y"}, True],
+    }
+    assert back["session_outputs"] == []
