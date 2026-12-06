@@ -382,10 +382,6 @@ class TestBiomarkerPanelFigureContract(FigureContractTestMixin):
             ),
         ]
 
-    @pytest.mark.xfail(strict=True, reason="awaiting a separate fix")
-    def test_figure_tool_cases_hold(self):
-        super().test_figure_tool_cases_hold()
-
 
 @pytest.mark.contract
 class TestPeptideExpertFigureContract(FigureContractTestMixin):
