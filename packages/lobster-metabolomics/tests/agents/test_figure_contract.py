@@ -45,9 +45,16 @@ def _store_metabolomics(dm, monkeypatch):
     dm.store_modality(MODALITY, ad.AnnData(X=x, obs=obs, var=var))
 
 
-def _reply_contains(text):
+def _check(marker):
+    """A success marker is present and no failure text appears in the reply."""
+
     def check(reply, dm):
-        assert text in str(reply), f"expected {text!r} in the reply: {str(reply)[:400]}"
+        text = str(reply)
+        low = text.lower()
+        for bad in ("not found", "unavailable", "traceback", "failed to"):
+            assert bad not in low, f"reply carries {bad!r}: {text[:400]}"
+        assert not low.lstrip().startswith("error"), f"reply is an error: {text[:400]}"
+        assert marker.lower() in low, f"expected {marker!r}: {text[:400]}"
 
     return check
 
@@ -68,7 +75,7 @@ class TestMetabolomicsExpertFigureContract(FigureContractTestMixin):
     factory_name = "metabolomics_expert"
 
     figure_contract_skips = {
-        "run_pathway_enrichment": "no pathway enrichment service ships in this release; the tool replies that it is not available",
+        "run_pathway_enrichment": "needs a registered pathway_enrichment service",
     }
 
     def figure_tool_cases(self):
@@ -77,7 +84,7 @@ class TestMetabolomicsExpertFigureContract(FigureContractTestMixin):
                 "assess_metabolomics_quality",
                 {"modality_name": MODALITY},
                 _store_metabolomics,
-                _reply_contains("Quality assessment complete"),
+                _check("Quality assessment complete"),
             ),
             FigureToolCase(
                 "filter_metabolomics_features",
@@ -107,24 +114,24 @@ class TestMetabolomicsExpertFigureContract(FigureContractTestMixin):
                 "run_metabolomics_statistics",
                 {"modality_name": MODALITY, "group_column": "group"},
                 _store_metabolomics,
-                _reply_contains("statistic"),
+                _check("statistic"),
             ),
             FigureToolCase(
                 "run_multivariate_analysis",
                 {"modality_name": MODALITY},
                 _store_metabolomics,
-                _reply_contains("PCA Results"),
+                _check("PCA Results"),
             ),
             FigureToolCase(
                 "annotate_metabolites",
                 {"modality_name": MODALITY},
                 _store_metabolomics,
-                _reply_contains("annotat"),
+                _check("annotat"),
             ),
             FigureToolCase(
                 "analyze_lipid_classes",
                 {"modality_name": MODALITY},
                 _store_metabolomics,
-                _reply_contains("lipid"),
+                _check("lipid"),
             ),
         ]
