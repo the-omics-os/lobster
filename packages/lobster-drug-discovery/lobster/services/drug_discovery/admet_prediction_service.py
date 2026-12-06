@@ -9,8 +9,7 @@ All methods return 3-tuples (None, Dict, AnalysisStep) for provenance tracking a
 reproducible notebook export via /pipeline export.
 """
 
-import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.utils.logger import get_logger
