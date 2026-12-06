@@ -358,3 +358,24 @@ def test_programming_error_is_not_suppressed(tmp_path, monkeypatch):
     )
     with pytest.raises(RuntimeError):
         parser.parse_required_expression_file(path)
+
+
+@pytest.mark.parametrize(
+    ("compressed", "compression"),
+    [
+        pytest.param(False, "infer", id="plain-infer"),
+        pytest.param(True, "infer", id="gzip-infer"),
+        pytest.param(True, "gzip", id="gzip-explicit"),
+        pytest.param(False, None, id="plain-explicit"),
+    ],
+)
+def test_required_reader_resolves_the_opener(tmp_path, compressed, compression):
+    """Both strict readers share one opener resolution; the file still parses."""
+    text = f"gene\t{A}\t{B}\nsynthetic_a\t1\t3\nsynthetic_b\t2\t4\n"
+    parsed = GEOParser().parse_required_expression_file(
+        write_text(tmp_path, text, compressed), compression=compression
+    )
+
+    assert parsed.is_complete
+    assert parsed.data.shape == (2, 2)
+    assert list(parsed.data.columns) == [A, B]
