@@ -76,7 +76,7 @@ class SRADownloadService(IDownloadService):
         - Delegates URL fetching to existing SRAProvider
         - Uses internal SRADownloadManager for download execution
         - Creates metadata-based AnnData (FASTQ is pre-quantification)
-        - Full W3C-PROV compliance via AnalysisStep IR
+        - PROV-inspired provenance via AnalysisStep IR (not validated against W3C PROV)
 
     Attributes:
         data_manager: DataManagerV2 instance for storage and provenance

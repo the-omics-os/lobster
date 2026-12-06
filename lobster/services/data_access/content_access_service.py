@@ -15,7 +15,7 @@ Provides 11 core methods:
 - System: query_capabilities
 
 Features three-tier cascade logic (PMC → Webpage → PDF), session caching
-via DataManager, and W3C-PROV provenance tracking.
+via DataManager, and PROV-inspired provenance tracking.
 """
 
 import re
@@ -102,7 +102,7 @@ class ContentAccessService:
     **Features**:
     - Three-tier cascade logic (PMC → Webpage → PDF)
     - Session caching via DataManager
-    - W3C-PROV provenance tracking
+    - PROV-inspired provenance tracking
     - Automatic accession detection (GSM/GSE/GDS/GPL)
     - Performance tiers (Fast/Moderate/Slow)
 

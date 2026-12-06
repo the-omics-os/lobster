@@ -477,7 +477,7 @@ class SpectronautParser(ProteomicsParser):
         Create AnalysisStep IR for provenance tracking and notebook export.
 
         This method generates the intermediate representation (IR) that enables:
-        - W3C-PROV compliant provenance tracking
+        - PROV-inspired provenance tracking
         - Reproducible Jupyter notebook generation via /pipeline export
         - Parameter documentation for audit trails
 

@@ -4,7 +4,7 @@ Integration tests for complete single-cell analysis workflow.
 Tests the end-to-end workflow combining:
 - Marker gene detection with DEG filtering
 - Cell type annotation with confidence scoring
-- W3C-PROV provenance tracking throughout
+- PROV-inspired provenance tracking throughout
 """
 
 import anndata

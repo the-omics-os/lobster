@@ -321,7 +321,7 @@ class MetagenomicsSchema:
             #     'sra_study': 'SRP123456',
             #     'differential_abundance': {...},  # DESeq2/ANCOM results
             #     'pathway_analysis': {...},        # PICRUSt2 results
-            #     'provenance': {...}               # W3C-PROV tracking
+            #     'provenance': {...}               # PROV-inspired tracking
             # }
             "uns": {
                 "required": [],  # No global metadata is strictly required
@@ -367,7 +367,7 @@ class MetagenomicsSchema:
                     "alpha_diversity_stats",  # Kruskal-Wallis, etc.
                     "beta_diversity_stats",  # PERMANOVA, PERMDISP results
                     # Provenance
-                    "provenance",  # W3C-PROV tracking
+                    "provenance",  # PROV-inspired tracking
                     "processing_date",  # ISO 8601 timestamp
                     "lobster_version",  # Lobster version
                     # Ontology mappings (embedding service results)
