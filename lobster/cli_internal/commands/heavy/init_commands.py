@@ -20,6 +20,7 @@ from rich.prompt import Confirm, Prompt
 
 from lobster.cli_internal.agent_packages import AVAILABLE_AGENT_PACKAGES as _CATALOG
 from lobster.cli_internal.agent_packages import DEFAULT_AGENT_PACKAGES
+from lobster.cli_internal.windows_runtime import warn_if_vc_runtime_missing
 from lobster.config import provider_setup
 from lobster.i18n import h
 from lobster.ui import LobsterTheme
@@ -3001,6 +3002,7 @@ def init_impl(
                 ).format(flag=flag),
                 soft_wrap=True,
             )
+    warn_if_vc_runtime_missing(console)
     if ui_mode not in ("auto", "go", "classic"):
         console.print(
             h(

@@ -7,7 +7,9 @@ Used by `lobster validate-plugin <dir>` CLI command.
 Nine validation checks (ordered by severity):
 1. PEP 420 compliance — no __init__.py at lobster/ or lobster/agents/ level
 2. pyproject.toml entry points — lobster.agents group exists with correct format
-3. AGENT_CONFIG position — appears before heavy imports (AST check)
+3. AGENT_CONFIG position — before heavy imports in an agent module; a separate config
+   module an entry point names imports only the standard library, typing and
+   lobster.config.agent_registry (AST check)
 4. Factory signature — the factory each entry point's AGENT_CONFIG names has the
    standard parameters
 5. AQUADIF metadata — each @tool in any module under lobster/agents/ has valid metadata
@@ -31,8 +33,8 @@ has no checks of its own to keep aligned.
 import ast
 import contextvars
 import os
-import re
 import stat
+import sys
 import tokenize
 import traceback
 from dataclasses import dataclass, fields
@@ -313,10 +315,27 @@ def _check_entry_points(plugin_dir: Path) -> List[ValidationResult]:
 
 
 def _check_agent_config_position(plugin_dir: Path) -> List[ValidationResult]:
-    """Check 3: AGENT_CONFIG appears before heavy imports (AST check)."""
+    """Check 3: where AGENT_CONFIG lives (AST check).
+
+    A config module that a ``lobster.agents`` entry point names, apart from its
+    agent module, imports only the standard library, typing and
+    ``lobster.config.agent_registry`` when loaded: itself, the packages Python
+    imports before it, and the package's own modules it imports. In an agent
+    module, AGENT_CONFIG comes before any LangChain or LangGraph import.
+
+    Neither makes discovery light today: ``entry.load()`` imports the whole
+    module an entry point names, and a package's ``lobster.states`` entry
+    points load its state module, which imports LangGraph in the scaffold and
+    in the shipped packages that declare one.
+    """
     results = []
+    config_modules = _config_modules(plugin_dir)
+    for path, (name, module) in config_modules.items():
+        results.append(_light_config_result(plugin_dir, path, name, module))
 
     for module_path in _find_agent_modules(plugin_dir):
+        if module_path in config_modules:
+            continue
         if module_path.name in (
             "shared_tools.py",
             "state.py",
@@ -387,6 +406,148 @@ def _check_agent_config_position(plugin_dir: Path) -> List[ValidationResult]:
             )
 
     return results
+
+
+# What a config module may import (check 3), besides the standard library.
+_LIGHT_IMPORTS = frozenset({"lobster.config.agent_registry"})
+
+
+def _config_modules(plugin_dir: Path) -> dict:
+    """``path -> (entry point, module)`` for each module a ``lobster.agents``
+    entry point names that is not its agent module: the factory its config
+    names is elsewhere, and it defines no function taking ``data_manager``."""
+    found = {}
+    for name, value in _entry_points(plugin_dir):
+        module, _, attr = value.partition(":")
+        path = _package_module(plugin_dir, module.strip())
+        if path is None or path in found:
+            continue
+        try:
+            tree = _parse_module(path)
+        except SyntaxError:
+            continue  # the module checks and check 4 report it
+        if any(
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and any(
+                x.arg == "data_manager"
+                for x in node.args.posonlyargs + node.args.args + node.args.kwonlyargs
+            )
+            for node in tree.body
+        ):
+            continue
+        dotted, _ = _config_factory(plugin_dir, path, attr.strip() or "AGENT_CONFIG")
+        if dotted is not None and _factory_def(plugin_dir, dotted)[1] == path:
+            continue
+        found[path] = (name, module.strip())
+    return found
+
+
+def _load_time_imports(tree: ast.AST):
+    """The imports a module runs when it is loaded: not in a function or
+    lambda body, nor under ``if TYPE_CHECKING:``."""
+    stack = list(tree.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            yield node
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        elif isinstance(node, ast.If) and _callee(node.test) == "TYPE_CHECKING":
+            stack.extend(node.orelse)
+        else:
+            stack.extend(
+                child
+                for child in ast.iter_child_nodes(node)
+                if isinstance(child, (ast.stmt, ast.excepthandler, ast.match_case))
+            )
+
+
+def _imported_modules(plugin_dir: Path, path: Path, node: ast.AST) -> List[str]:
+    """The dotted modules one import statement in *path* loads: ``a.b`` for
+    ``import a.b``; ``a`` and, for each name, ``a.<name>`` when that is a
+    module of this package, for ``from a import <name>``."""
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    parts = (node.module or "").split(".") if node.module else []
+    if node.level:
+        here = list(Path(os.path.relpath(path, plugin_dir)).parent.parts)
+        if node.level - 1 > len(here):
+            return []
+        parts = here[: len(here) - (node.level - 1)] + parts
+    base = ".".join(parts)
+    found = [base] if base else []
+    for alias in node.names:
+        dotted = f"{base}.{alias.name}" if base else alias.name
+        if alias.name != "*" and _package_module(plugin_dir, dotted) is not None:
+            found.append(dotted)
+    return found
+
+
+def _heavy_imports(
+    plugin_dir: Path, module: str, seen: set
+) -> List[Tuple[Path, int, str]]:
+    """``(file, line, module)`` for each import loading *module* runs that is
+    not the standard library, typing or lobster.config.agent_registry: in the
+    package's own ``__init__.py`` files Python loads first, in the module, and
+    in the package's modules they import, followed the same way."""
+    parts = module.split(".")
+    files = [
+        _package_module(plugin_dir, ".".join(parts[:i]))
+        for i in range(3, len(parts) + 1)  # lobster and lobster.agents are namespaces
+    ]
+    heavy = []
+    for path in files:
+        if path is None or path in seen:
+            continue
+        seen.add(path)
+        try:
+            tree = _parse_module(path)
+        except SyntaxError:
+            continue  # the module checks report it
+        for node in _load_time_imports(tree):
+            for dotted in _imported_modules(plugin_dir, path, node):
+                top = dotted.split(".")[0]
+                if top in sys.stdlib_module_names or dotted in _LIGHT_IMPORTS:
+                    continue
+                if dotted == "lobster.config" and isinstance(node, ast.ImportFrom):
+                    if all(a.name == "agent_registry" for a in node.names):
+                        continue
+                if _package_module(plugin_dir, dotted) is not None or os.path.isdir(
+                    plugin_dir.joinpath(*dotted.split("."))
+                ):  # the package's own module, or a namespace folder of it
+                    heavy.extend(_heavy_imports(plugin_dir, dotted, seen))
+                else:
+                    heavy.append((path, node.lineno, dotted))
+    return heavy
+
+
+def _light_config_result(
+    plugin_dir: Path, path: Path, name: str, module: str
+) -> ValidationResult:
+    """Check 3's result for the config module *path* that entry point *name* names."""
+    agents = plugin_dir / "lobster" / "agents"
+
+    def shown(p):
+        return Path(os.path.relpath(p, agents)).as_posix()
+
+    heavy = _heavy_imports(plugin_dir, module, set())
+    if not heavy:
+        return ValidationResult(
+            "AGENT_CONFIG position",
+            True,
+            f"entry point {name!r}: {shown(path)} is a config module that imports "
+            "only the standard library, typing and lobster.config.agent_registry",
+        )
+    listed = ", ".join(f"{m} ({shown(p)}:{line})" for p, line, m in heavy[:3])
+    more = f" and {len(heavy) - 3} more" if len(heavy) > 3 else ""
+    return ValidationResult(
+        "AGENT_CONFIG position",
+        False,
+        f"entry point {name!r}: {shown(path)} is a config module apart from its "
+        f"agent module, but loading it imports {listed}{more}; a config module "
+        "may import only the standard library, typing and "
+        "lobster.config.agent_registry",
+    )
 
 
 # The parameters every agent factory takes (AgentContractTestMixin.STANDARD_PARAMS).
@@ -553,7 +714,10 @@ def _check_factory_signature(plugin_dir: Path) -> List[ValidationResult]:
     standard parameters, as AgentContractTestMixin checks it. The config and
     the factory are followed through plain aliases and imports within the
     package; a factory the static reader cannot find, or no entry point to
-    follow, is a named warning. Decorators on the factory are not followed."""
+    follow, is a named warning. So is a factory with all standard parameters
+    under a decorator other than one of its module that uses
+    ``functools.wraps``: ``inspect.signature``, which the contract tests use,
+    reads the wrapper's parameters then."""
     check = "Factory signature"
     results = []
     agents = plugin_dir / "lobster" / "agents"
@@ -607,6 +771,19 @@ def _check_factory_signature(plugin_dir: Path) -> List[ValidationResult]:
         params |= {x.arg for x in (a.vararg, a.kwarg) if x is not None}
         missing = _FACTORY_PARAMS - params
         shown = Path(os.path.relpath(where, agents)).as_posix()
+        hidden = [d for d in node.decorator_list if not _wraps_in(where, d)]
+        if hidden and not missing:
+            results.append(
+                ValidationResult(
+                    check,
+                    True,
+                    f"{shown}:{node.name}() has all standard params, but under "
+                    f"@{_shown(hidden[0])} its signature may be the wrapper's; it "
+                    "is checked only by the contract tests",
+                    "warning",
+                )
+            )
+            continue
         results.append(
             ValidationResult(
                 check,
@@ -619,6 +796,22 @@ def _check_factory_signature(plugin_dir: Path) -> List[ValidationResult]:
             )
         )
     return results
+
+
+def _wraps_in(path: Path, decorator: ast.AST) -> bool:
+    """*decorator* is a function defined at the top of *path* whose body uses
+    ``functools.wraps``, so the factory keeps its own signature."""
+    if not isinstance(decorator, ast.Name):
+        return False
+    try:
+        node = _top_level(_parse_module(path), decorator.id)
+    except SyntaxError:
+        return False
+    return isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+        _callee(n.func if isinstance(n, ast.Call) else n) == "wraps"
+        for n in ast.walk(node)
+        if isinstance(n, (ast.Call, ast.Name, ast.Attribute))
+    )
 
 
 @dataclass
@@ -2099,21 +2292,38 @@ def _check_provenance_calls(plugin_dir: Path) -> List[ValidationResult]:
     return results
 
 
+def _imported_names(plugin_dir: Path, path: Path, node: ast.AST) -> List[str]:
+    """The dotted names one import statement in *path* names: ``a.b`` for
+    ``import a.b``; ``a`` and ``a.<name>`` for each name of ``from a import``,
+    a relative module resolved from *path*'s folder."""
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    parts = (node.module or "").split(".") if node.module else []
+    if node.level:
+        here = list(Path(os.path.relpath(path, plugin_dir)).parent.parts)
+        if node.level - 1 > len(here):
+            return []
+        parts = here[: len(here) - (node.level - 1)] + parts
+    base = ".".join(parts)
+    return [base] + [f"{base}.{a.name}" for a in node.names if a.name != "*"]
+
+
+# lobster-ai's own modules under lobster/agents/ (state, graph...), which a plugin may import.
+# shortcut: in a site-packages install, plugins' flat modules share this folder and
+# count too; domains are folders, so an import of another package's domain still fails.
+_CORE_AGENT_MODULES = frozenset(
+    p.stem for p in (Path(__file__).resolve().parents[1] / "agents").glob("*.py")
+)
+
+
 def _check_import_boundaries(plugin_dir: Path) -> List[ValidationResult]:
     """Check 7: no module under lobster/agents/ (nested or flat) imports
-    ``lobster.agents.<domain>.<module>`` for a domain outside this package; the
-    package's own domains may import one another."""
+    ``lobster.agents.<domain>`` or anything under it for a domain outside this
+    package, in any form (``import``, ``from``, relative, inside a function),
+    read from the AST, so a string or a comment never counts. The package's
+    own domains may import one another, and any module may import lobster-ai's
+    own modules under ``lobster.agents`` (``lobster.agents.state``)."""
     results = []
-
-    # Core agent modules that plugins should NOT import from
-    core_agent_pattern = re.compile(
-        r"from\s+lobster\.agents\."
-        r"(?!__)"  # Not __init__
-        r"(\w+)"  # domain
-        r"\."
-        r"(\w+)"  # module
-        r"\s+import"
-    )
 
     # The package's own lobster.agents names: its domain folders and flat modules.
     agents = plugin_dir / "lobster" / "agents"
@@ -2126,7 +2336,17 @@ def _check_import_boundaries(plugin_dir: Path) -> List[ValidationResult]:
     for module_path in _agent_python_files(plugin_dir):
         shown = Path(os.path.relpath(module_path, agents)).as_posix()
         try:
-            source = _read_source(module_path)
+            tree = _parse_module(module_path)
+        except _TooDeep as e:
+            results.append(
+                ValidationResult(
+                    check="Import boundaries",
+                    passed=True,
+                    message=f"{shown}: {e}; its imports are not checked",
+                    severity="warning",
+                )
+            )
+            continue
         except SyntaxError as e:
             results.append(
                 ValidationResult(
@@ -2142,18 +2362,32 @@ def _check_import_boundaries(plugin_dir: Path) -> List[ValidationResult]:
             )
             continue
 
-        violations = []
-        for match in core_agent_pattern.finditer(source):
-            imported_domain = match.group(1)
-            if imported_domain not in own:
-                violations.append(f"lobster.agents.{imported_domain}.{match.group(2)}")
+        found = set()
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                continue
+            for dotted in _imported_names(plugin_dir, module_path, node):
+                parts = dotted.split(".")
+                if (
+                    parts[:2] == ["lobster", "agents"]
+                    and len(parts) > 2
+                    and not parts[2].startswith("__")
+                    and parts[2] not in own
+                    and parts[2] not in _CORE_AGENT_MODULES
+                ):
+                    found.add(dotted)
+        # the most specific name of each import: a.b.c, not also a.b
+        violations = sorted(
+            d for d in found if not any(o.startswith(d + ".") for o in found)
+        )
 
         if violations:
             results.append(
                 ValidationResult(
                     check="Import boundaries",
                     passed=False,
-                    message=f"{shown}: imports from core agents: {', '.join(violations)}",
+                    message=f"{shown}: imports another package's agent modules: "
+                    + ", ".join(violations),
                 )
             )
         else:

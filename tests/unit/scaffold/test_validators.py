@@ -2414,6 +2414,211 @@ class TestTheSkillScriptIsTheCommand:
         assert script.stdout == command.stdout
 
 
+class TestDecoratedFactoriesAndImportForms:
+    """Check 4 names a decorated factory whose decorator the reader cannot see
+    through; check 7 reads imports from the AST, in every form, and never from
+    a string or a comment."""
+
+    _pkg = staticmethod(TestFactoryAndImportsAsTheRegistryFindsThem._pkg)
+    _check = staticmethod(TestFactoryAndImportsAsTheRegistryFindsThem._check)
+    _agent = TestFactoryAndImportsAsTheRegistryFindsThem._agent
+    _put_above_factory = TestFactoryAndImportsAsTheRegistryFindsThem._put_above_factory
+    DOMAIN = TestFactoryAndImportsAsTheRegistryFindsThem.DOMAIN
+
+    def _decorate(self, pkg, decorator):
+        agent = self._agent(pkg)
+        source = agent.read_text()
+        at = source.index("def epigenomics_expert(")
+        agent.write_text(source[:at] + decorator + "\n" + source[at:])
+
+    def test_a_factory_under_an_unseen_decorator_is_named(self, tmp_path):
+        pkg = self._pkg(tmp_path)
+        self._put_above_factory(pkg, "from somewhere import register")
+        self._decorate(pkg, "@register")
+        results = self._check(pkg, "Factory signature")
+        assert results and all(r.passed for r in results), [r.message for r in results]
+        assert any(
+            r.severity == "warning" and "epigenomics_expert()" in r.message
+            for r in results
+        ), [r.message for r in results]
+
+    def test_a_factory_under_a_wraps_decorator_of_its_module_is_checked(self, tmp_path):
+        pkg = self._pkg(tmp_path)
+        self._put_above_factory(
+            pkg,
+            "import functools\n\n\ndef logged(f):\n"
+            "    @functools.wraps(f)\n"
+            "    def inner(*a, **k):\n        return f(*a, **k)\n\n"
+            "    return inner",
+        )
+        self._decorate(pkg, "@logged")
+        results = self._check(pkg, "Factory signature")
+        assert results and all(r.passed and r.severity == "error" for r in results), [
+            r.message for r in results
+        ]
+
+    def test_a_decorated_factory_missing_a_param_still_fails(self, tmp_path):
+        pkg = self._pkg(tmp_path)
+        self._put_above_factory(pkg, "from somewhere import register")
+        self._decorate(pkg, "@register")
+        TestFactoryAndImportsAsTheRegistryFindsThem._drop_param(
+            None, pkg, self._agent(pkg)
+        )
+        results = self._check(pkg, "Factory signature")
+        assert any(not r.passed and "workspace_path" in r.message for r in results)
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "import lobster.agents.transcriptomics.shared_tools",
+            "from lobster.agents.transcriptomics import shared_tools",
+            "from lobster.agents import transcriptomics",
+            "from ..transcriptomics.shared_tools import x",
+            "def _late():\n    from lobster.agents.transcriptomics.shared_tools import x",
+        ],
+        ids=["import", "from-domain", "from-agents", "relative", "in-a-function"],
+    )
+    def test_every_import_form_of_another_packages_domain_fails(self, tmp_path, line):
+        pkg = self._pkg(tmp_path)
+        self._put_above_factory(pkg, line)
+        results = self._check(pkg, "Import boundaries")
+        assert any(
+            not r.passed and "lobster.agents.transcriptomics" in r.message
+            for r in results
+        ), [r.message for r in results]
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            'NOTE = "from lobster.agents.transcriptomics.shared_tools import x"',
+            "# from lobster.agents.transcriptomics.shared_tools import x",
+            "from lobster.agents.state import SingleCellExpertState",
+            "from lobster.agents.epigenomics.state import EpigenomicsExpertState",
+        ],
+        ids=["string", "comment", "core-module", "own-domain"],
+    )
+    def test_text_core_modules_and_own_domains_pass(self, tmp_path, line):
+        pkg = self._pkg(tmp_path)
+        self._put_above_factory(pkg, line)
+        results = self._check(pkg, "Import boundaries")
+        assert results and all(r.passed for r in results), [r.message for r in results]
+
+
+class TestAConfigModuleIsLight:
+    """Check 3: a config module that a ``lobster.agents`` entry point names,
+    apart from the agent module, imports only the standard library, typing and
+    ``lobster.config.agent_registry``, also through the packages Python imports
+    first and the package's own modules it imports. An agent module keeps the
+    AGENT_CONFIG position rule."""
+
+    CONFIG = (
+        "from lobster.config.agent_registry import AgentRegistryConfig\n\n"
+        "AGENT_CONFIG = AgentRegistryConfig(\n"
+        '    name="probe",\n'
+        '    display_name="Probe",\n'
+        '    description="p",\n'
+        '    factory_function="lobster.agents.dom.agent.probe",\n'
+        ")\n"
+    )
+    AGENT = (
+        "from lobster.agents.dom.probe_config import AGENT_CONFIG\n\n"
+        "from langgraph.prebuilt import create_react_agent\n\n\n"
+        "def probe(data_manager, callback_handler=None, agent_name='probe',\n"
+        "          delegation_tools=None, workspace_path=None):\n"
+        "    return create_react_agent\n"
+    )
+
+    def _pkg(self, tmp_path, config, init="", extra=None, target="dom.probe_config"):
+        dom = tmp_path / "lobster" / "agents" / "dom"
+        dom.mkdir(parents=True)
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "p"\n'
+            '[project.entry-points."lobster.agents"]\n'
+            f'probe = "lobster.agents.{target}:AGENT_CONFIG"\n'
+        )
+        (dom / "probe_config.py").write_text(config)
+        (dom / "agent.py").write_text(self.AGENT)
+        if init:
+            (dom / "__init__.py").write_text(init)
+        for name, text in (extra or {}).items():
+            (dom / name).write_text(text)
+        return validators._check_agent_config_position(tmp_path)
+
+    @staticmethod
+    def _about(results, text):
+        return [r for r in results if text in r.message]
+
+    def test_a_config_module_that_imports_only_the_registry_passes(self, tmp_path):
+        results = self._pkg(
+            tmp_path, "import os\nfrom typing import Any\n" + self.CONFIG
+        )
+        found = self._about(results, "probe_config.py")
+        assert found and all(r.passed and r.severity == "error" for r in found), [
+            r.message for r in results
+        ]
+
+    @pytest.mark.parametrize(
+        "heavy",
+        [
+            "import numpy\n",
+            "from langgraph.prebuilt import create_react_agent\n",
+            "from lobster.core.runtime.data_manager import DataManagerV2\n",
+        ],
+        ids=["numpy", "langgraph", "lobster-core"],
+    )
+    def test_a_config_module_with_a_heavy_import_fails(self, tmp_path, heavy):
+        results = self._pkg(tmp_path, self.CONFIG + heavy)
+        assert any(not r.passed and "probe_config.py" in r.message for r in results), [
+            r.message for r in results
+        ]
+
+    def test_a_heavy_import_in_the_domain_package_fails(self, tmp_path):
+        results = self._pkg(
+            tmp_path,
+            self.CONFIG,
+            init="from langgraph.prebuilt.chat_agent_executor import AgentState\n",
+        )
+        assert any(not r.passed and "dom/__init__.py" in r.message for r in results), [
+            r.message for r in results
+        ]
+
+    def test_a_heavy_module_of_the_package_it_imports_fails(self, tmp_path):
+        results = self._pkg(
+            tmp_path,
+            "from lobster.agents.dom.base import NAME\n" + self.CONFIG,
+            extra={"base.py": "import pandas\nNAME = 'probe'\n"},
+        )
+        assert any(not r.passed and "dom/base.py" in r.message for r in results), [
+            r.message for r in results
+        ]
+
+    def test_a_light_module_of_the_package_it_imports_passes(self, tmp_path):
+        results = self._pkg(
+            tmp_path,
+            "from .base import NAME\n" + self.CONFIG,
+            extra={"base.py": "NAME = 'probe'\n"},
+        )
+        assert all(r.passed for r in results), [r.message for r in results]
+
+    def test_imports_that_do_not_run_on_load_pass(self, tmp_path):
+        results = self._pkg(
+            tmp_path,
+            "from typing import TYPE_CHECKING\n"
+            "if TYPE_CHECKING:\n    import pandas\n\n"
+            "def _later():\n    import numpy\n    return numpy\n\n" + self.CONFIG,
+        )
+        assert all(r.passed for r in results), [r.message for r in results]
+
+    def test_an_agent_module_named_by_its_entry_point_keeps_the_position_rule(
+        self, tmp_path
+    ):
+        results = self._pkg(tmp_path, self.CONFIG, target="dom.agent")
+        assert not self._about(results, "config module"), [r.message for r in results]
+        assert all(r.passed and r.severity == "error" for r in results), [
+            r.message for r in results
+        ]
+
+
 class TestNoDefectPassesTheReader:
     """Forms that let a broken tool pass checks 5 and 6: an invalid literal on
     what a builder returns, an empty placeholder beside an unrelated doubt, a

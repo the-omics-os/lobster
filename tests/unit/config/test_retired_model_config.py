@@ -29,6 +29,33 @@ CASES = [
 ]
 
 
+# AWS retires a model with all of its inference profiles (model-lifecycle page, read
+# 2026-12-06). The catalog offers Sonnet 5.5 only as us. and global.
+SONNET_4_PROFILES = [
+    ("anthropic.claude-sonnet-4-20250514-v1:0", "global.anthropic.claude-sonnet-5-5"),
+    ("us.anthropic.claude-sonnet-4-20250514-v1:0", "us.anthropic.claude-sonnet-5-5"),
+    (
+        "global.anthropic.claude-sonnet-4-20250514-v1:0",
+        "global.anthropic.claude-sonnet-5-5",
+    ),
+    (
+        "eu.anthropic.claude-sonnet-4-20250514-v1:0",
+        "global.anthropic.claude-sonnet-5-5",
+    ),
+    (
+        "apac.anthropic.claude-sonnet-4-20250514-v1:0",
+        "global.anthropic.claude-sonnet-5-5",
+    ),
+]
+
+
+@pytest.mark.parametrize("model,replacement", SONNET_4_PROFILES)
+def test_every_bedrock_profile_of_sonnet_4_is_refused(model, replacement):
+    with pytest.raises(RetiredModelError) as caught:
+        ProviderRegistry.get("bedrock").create_chat_model(model)
+    assert f"lobster chat --model {replacement}" in str(caught.value)
+
+
 @pytest.mark.parametrize("provider,model,replacement", CASES)
 def test_creating_a_retired_model_names_its_replacement(provider, model, replacement):
     with pytest.raises(RetiredModelError) as caught:
@@ -102,3 +129,35 @@ def test_an_agent_on_a_retired_model_stops_the_start_instead_of_vanishing(monkey
         graph._create_agents_single_pass(
             {"data_expert": config}, {}, None, None, None, "free", None, None, None
         )
+
+
+# The in-region ID (no prefix), eu. and apac. keep requests in one geography.
+@pytest.mark.parametrize("prefix", ["", "eu.", "apac."])
+def test_a_switch_to_global_warns_that_it_is_not_pinned_to_a_region(prefix):
+    with pytest.raises(RetiredModelError) as caught:
+        ProviderRegistry.get("bedrock").create_chat_model(
+            f"{prefix}anthropic.claude-sonnet-4-20250514-v1:0"
+        )
+    message = str(caught.value)
+    assert "global.anthropic.claude-sonnet-5-5" in message
+    assert "global. profile, which is not pinned to a region" in message
+
+
+@pytest.mark.parametrize("prefix", ["us.", "global."])
+def test_a_replacement_in_the_same_geography_has_no_warning(prefix):
+    with pytest.raises(RetiredModelError) as caught:
+        ProviderRegistry.get("bedrock").create_chat_model(
+            f"{prefix}anthropic.claude-sonnet-4-20250514-v1:0"
+        )
+    assert "pinned" not in str(caught.value)
+
+
+def test_the_region_warning_has_a_chinese_line(monkeypatch):
+    import lobster.i18n as i18n
+
+    monkeypatch.setattr(i18n, "_LANG", "zh")
+    with pytest.raises(RetiredModelError) as caught:
+        ProviderRegistry.get("bedrock").create_chat_model(
+            "eu.anthropic.claude-sonnet-4-20250514-v1:0"
+        )
+    assert "global." in str(caught.value) and "数据驻留" in str(caught.value)
