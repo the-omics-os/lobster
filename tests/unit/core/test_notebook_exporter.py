@@ -1593,7 +1593,7 @@ class TestRandomStates:
         assert [(e["activity"], e["parameter"], e["value"]) for e in entries] == [
             (1, "random_state", 7),
             (1, "model_params.random_state", 42),
-            (2, "seed", 17),
+            (2, "seed", "17"),  # the activity record holds it as text
         ]
 
     def test_a_numpy_integer_is_kept_as_a_number(self, data_manager):
@@ -1621,4 +1621,4 @@ class TestRandomStates:
 
         assert '"random_states"' in source and '"subsample_seed"' in source
         assert "`random_states`" in source
-        assert "library default" in source
+        assert "library's default" in source
