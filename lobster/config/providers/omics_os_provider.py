@@ -63,27 +63,29 @@ class OmicsOSProvider(ILLMProvider):
 
     _default_context_window = 200_000
 
+    # The default is the one GET /api/v1/gateway/models names (read 2026-12-06).
+    # Claude Sonnet 4.5 is Legacy on Bedrock (AWS model-lifecycle page, read 2026-12-06).
     KNOWN_MODELS = [
-        ModelInfo(
-            name="us.anthropic.claude-sonnet-4-5-20250929-v1:0",
-            display_name="Claude Sonnet 4.5 (Omics-OS Cloud)",
-            description="Default gateway model — best balance of speed and capability",
-            provider="omics-os",
-            context_window=200000,
-            is_default=True,
-            # The us. profile's regional rate, as Omics-OS Cloud charges it.
-            input_cost_per_million=3.30,
-            output_cost_per_million=16.50,
-        ),
         ModelInfo(
             name="global.anthropic.claude-sonnet-5-5",
             display_name="Claude Sonnet 5.5 (Omics-OS Cloud)",
-            description="Newest Sonnet; available once the gateway admits it",
+            description="Default gateway model — best balance of speed and capability",
             provider="omics-os",
             context_window=1000000,
-            is_default=False,
+            is_default=True,
             input_cost_per_million=2.00,
             output_cost_per_million=10.00,
+        ),
+        ModelInfo(
+            name="us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            display_name="Claude Sonnet 4.5 (Omics-OS Cloud)",
+            description="Previous default; Legacy on Bedrock, end of life 2027-04-08",
+            provider="omics-os",
+            context_window=200000,
+            is_default=False,
+            # The us. profile's regional rate, as Omics-OS Cloud charges it.
+            input_cost_per_million=3.30,
+            output_cost_per_million=16.50,
         ),
     ]
 
@@ -107,7 +109,7 @@ class OmicsOSProvider(ILLMProvider):
         return self.KNOWN_MODELS.copy()
 
     def get_default_model(self) -> str:
-        return "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+        return "global.anthropic.claude-sonnet-5-5"
 
     @staticmethod
     def _to_bedrock_model_id(model_id: str) -> str:
