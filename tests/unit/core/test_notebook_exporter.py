@@ -817,6 +817,85 @@ class TestNotebookExporter:
         assert "pandas" in deps  # Should capture pandas version
         assert isinstance(deps, dict)
 
+    def test_the_dependencies_name_the_core_packages_by_their_installed_version(
+        self, provenance_tracker, data_manager
+    ):
+        """A short list, read from the installed metadata (no import name guess)."""
+        from importlib import metadata
+
+        deps = NotebookExporter(
+            provenance_tracker, data_manager
+        )._snapshot_dependencies()
+
+        assert deps["scikit-learn"] == metadata.version("scikit-learn")
+        assert deps["pandas"] == metadata.version("pandas")
+        assert set(deps) <= {
+            "python",
+            "lobster-ai",
+            "scanpy",
+            "anndata",
+            "pandas",
+            "numpy",
+            "scipy",
+            "scikit-learn",
+        }
+
+    def test_the_metadata_lists_every_installed_distribution(
+        self, provenance_tracker, data_manager
+    ):
+        """By normalized name, sorted; the first of two spellings, as imported."""
+        import re
+        from importlib import metadata
+
+        exporter = NotebookExporter(provenance_tracker, data_manager)
+        listed = exporter._create_metadata(0, 0)["installed_distributions"]
+        names = {
+            re.sub(r"[-_.]+", "-", d.metadata["Name"]).lower()
+            for d in metadata.distributions()
+        }
+
+        assert listed["nbformat"] == metadata.version("nbformat")
+        assert listed["lobster-ai"] == metadata.version("lobster-ai")
+        assert list(listed) == sorted(names)
+
+    def test_an_unreadable_distribution_is_left_out_and_never_fails(
+        self, monkeypatch, provenance_tracker, data_manager
+    ):
+        from importlib import metadata
+
+        class Dist:
+            def __init__(self, name, version="1.0"):
+                self.metadata = {"Name": name}
+                self.version = version
+
+        class Broken:
+            @property
+            def metadata(self):
+                raise OSError("unreadable METADATA")
+
+        dists = [Broken(), Dist(None), Dist("Acme_Tool", "2.0"), Dist("acme-tool")]
+        monkeypatch.setattr(metadata, "distributions", lambda: iter(dists))
+        exporter = NotebookExporter(provenance_tracker, data_manager)
+        assert exporter._installed_distributions() == {"acme-tool": "2.0"}
+
+        def broken_path():
+            yield Dist("first")
+            raise OSError("unreadable site-packages")
+
+        monkeypatch.setattr(metadata, "distributions", broken_path)
+        assert exporter._installed_distributions() == {"first": "1.0"}
+
+    def test_the_record_cell_says_the_notebook_names_every_installed_package(
+        self, provenance_tracker, data_manager
+    ):
+        source = (
+            NotebookExporter(provenance_tracker, data_manager)
+            ._create_integrity_manifest_cell()
+            .source
+        )
+
+        assert "`lobster.installed_distributions`" in source
+
     def test_export_creates_directory(self, provenance_tracker, data_manager):
         """Test export creates .lobster/notebooks/ directory."""
         exporter = NotebookExporter(provenance_tracker, data_manager)
