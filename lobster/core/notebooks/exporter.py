@@ -75,6 +75,55 @@ def _installed_commit() -> str:
     return "unavailable"
 
 
+def _installed_release() -> Dict[str, Any]:
+    """Which lobster-ai is installed: version, kind of install, and for a wheel the
+    SHA-256 of its RECORD.
+
+    RECORD lists every installed file with its own hash, so its hash names the
+    installed files. Only a wheel's: the files of a git, folder or editable install
+    can change after it. ``kind``: "wheel" (no ``direct_url.json``, as from PyPI, or
+    an ``archive_info`` one), "git", "editable", "directory", else "unknown". Never
+    raises: an export must not fail on this.
+    """
+    release: Dict[str, Any] = {
+        "distribution": "lobster-ai",
+        "version": "unavailable",
+        "kind": "unavailable",
+        "record_sha256": None,
+    }
+    try:
+        dist = metadata.distribution("lobster-ai")
+        release["version"] = dist.version
+        text = dist.read_text("direct_url.json")
+        direct = None if text is None else json.loads(text)
+    except Exception:
+        return release
+    if direct is None or (
+        isinstance(direct, dict) and isinstance(direct.get("archive_info"), dict)
+    ):
+        release["kind"] = "wheel"
+    elif isinstance(direct, dict) and isinstance(direct.get("vcs_info"), dict):
+        release["kind"] = "git"
+    elif isinstance(direct, dict) and isinstance(direct.get("dir_info"), dict):
+        editable = direct["dir_info"].get("editable") is True
+        release["kind"] = "editable" if editable else "directory"
+    else:
+        release["kind"] = "unknown"
+    if release["kind"] == "wheel":
+        release["record_sha256"] = "unavailable"
+        try:
+            record = next(
+                f
+                for f in dist.files or []
+                if f.name == "RECORD" and f.parent.name.endswith(".dist-info")
+            )
+            data = Path(record.locate()).read_bytes()
+            release["record_sha256"] = hashlib.sha256(data).hexdigest()
+        except Exception:
+            pass
+    return release
+
+
 def _inside(path: Path, folder: Path) -> bool:
     """Whether ``path`` is in ``folder``, by its name and where it really is."""
     try:
@@ -1326,6 +1375,7 @@ Recorded when this notebook was exported, for your own checks.
 - `input_roles`: `loaded` lists the name, SHA-256 and size of each file a modality was loaded from, read when it was loaded (no path); `saved` repeats `input_files`.
 - `provenance.sha256`: SHA-256 of the session ID (`null` when the client session identity was unavailable or ambiguous at export time), the provenance namespace and the activity and entity counts only. It does not cover the content of the provenance record.
 {MIGRATED_RECORD_LINE if origin is not None else ""}- `system`: Lobster and Python versions, the platform, and the short Git commit of the directory the export ran in (if any), as plain text.
+- `system.lobster_install`: the installed `lobster-ai` release: its version, how it was installed (`wheel`, `git`, `editable`, `directory`), and for a wheel `record_sha256`, the SHA-256 of the wheel's `RECORD` file, which lists the hash of every installed file. `null` for other installs, whose files can change after installing.
 
 **Limits**
 - Nothing in this notebook checks these hashes when it runs, so changed input files are not detected automatically. Compare the hashes yourself if you need to.
@@ -1525,6 +1575,7 @@ Recorded when this notebook was exported, for your own checks.
             "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
             "platform": sys.platform,
             "git_commit": _installed_commit(),
+            "lobster_install": _installed_release(),
         }
         return system_info
 
