@@ -193,14 +193,16 @@ class BufferPool:
             memoryview(contiguous).cast("B"), digest_size=32
         ).hexdigest()
         self.hashed_bytes += array.nbytes
-        return (array.dtype.str, array.shape, digest), None
+        # The full dtype: dtype.str is "|V<n>" for every structured dtype.
+        return (array.dtype, array.shape, digest), None
 
     def _resolve(
         self, array: Any, name: str, resident: set, seen_now: set
     ) -> Optional[np.ndarray]:
         """Return the buffer ``array`` should become (itself or a shared one)."""
         if (
-            not isinstance(array, np.ndarray)
+            # Subclasses carry state the digest misses, such as a mask.
+            type(array) is not np.ndarray
             or array.dtype.hasobject
             or array.nbytes < MIN_SHARED_BYTES
         ):
@@ -250,7 +252,7 @@ class BufferPool:
         resident.discard(name)
         before = self.shared_bytes
         seen_now: set = set()
-        for _, matrix, container, key in list(_iter_matrices(adata)):
+        for location, matrix, container, key in list(_iter_matrices(adata)):
             if sparse.issparse(matrix) and matrix.format in ("csr", "csc"):
                 for part in _SPARSE_PARTS:
                     current = getattr(matrix, part)
@@ -265,11 +267,10 @@ class BufferPool:
             elif isinstance(matrix, np.ndarray):
                 target = self._resolve(matrix, name, resident, seen_now)
                 if target is not matrix:
-                    if container is adata and key == "X":
+                    if location == "X":
                         adata.X = target
-                    elif (
-                        key == "X"
-                    ):  # dense .raw.X: rebuild Raw around the shared array
+                    elif location == "raw.X":
+                        # Dense .raw.X: rebuild Raw around the shared array.
                         from anndata import AnnData
 
                         raw = adata.raw
