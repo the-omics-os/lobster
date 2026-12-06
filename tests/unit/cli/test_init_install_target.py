@@ -131,3 +131,46 @@ def test_uninstall_targets_the_running_interpreter(monkeypatch):
     agent_commands._uv_pip_uninstall("lobster-research")
 
     assert calls[0][:5] == ["/bin/uv", "pip", "uninstall", "--python", sys.executable]
+
+
+@pytest.mark.parametrize(
+    ("uv", "installer"),
+    [("/bin/uv", "uv pip install --python"), (None, "-m pip install")],
+)
+def test_a_failed_provider_install_gives_one_hint_for_the_installer_used(
+    monkeypatch, tmp_path, uv, installer
+):
+    """It said "uv pip install" at once and "python -m pip install" in the summary."""
+
+    def _run(cmd, **_kwargs):
+        raise subprocess.CalledProcessError(1, cmd, stderr="offline")
+
+    monkeypatch.setattr("shutil.which", lambda _name: uv)
+    monkeypatch.setattr(agent_commands.subprocess, "run", _run)
+    monkeypatch.setitem(init_commands._PROVIDER_IMPORT_NAMES, "ollama", "no_such_mod")
+    console = Console(width=300, record=True)
+    monkeypatch.setattr(init_commands, "console", console)
+
+    assert not init_commands._ensure_provider_installed("ollama")
+    init_commands._print_init_summary({"provider": "ollama"}, tmp_path)
+
+    text = console.export_text()
+    hints = [line for line in text.splitlines() if "pip install" in line]
+    assert len(hints) == 1, hints
+    assert installer in hints[0]
+
+
+def test_a_failed_provider_install_in_a_uv_tool_env_keeps_its_hint(monkeypatch):
+    # No uv pip install runs there, so the summary has no failed line to give.
+    monkeypatch.setattr("lobster.core.uv_tool_env.is_uv_tool_env", lambda: True)
+    monkeypatch.setattr(
+        "lobster.core.uv_tool_env.build_tool_install_command",
+        lambda **kw: ["uv", "tool", "install", "lobster-ai", "--with", "pkg"],
+    )
+    monkeypatch.setitem(init_commands._PROVIDER_IMPORT_NAMES, "ollama", "no_such_mod")
+    console = Console(width=300, record=True)
+    monkeypatch.setattr(init_commands, "console", console)
+
+    assert not init_commands._ensure_provider_installed("ollama")
+    assert "Run manually: uv tool install" in console.export_text()
+    assert init_commands._failed_install_lines() == []
