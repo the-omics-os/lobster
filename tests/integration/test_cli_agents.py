@@ -23,7 +23,6 @@ import os
 import subprocess  # nosec B404 # Local CLI integration harness; no shell.
 import sys
 from pathlib import Path
-from typing import Optional
 
 import pytest
 from rich.text import Text
@@ -358,7 +357,7 @@ class TestPhase8SuccessCriteria:
         """SC7: React Flow UI exports valid TOML config compatible with CLI."""
         toml_export_path = resolve_toml_export_path()
 
-        assert toml_export_path.exists(), f"SC7 FAIL: toml-export.tsx not found"
+        assert toml_export_path.exists(), "SC7 FAIL: toml-export.tsx not found"
 
         content = toml_export_path.read_text()
         assert "generateTomlConfig" in content, "SC7 FAIL: generateTomlConfig not found"

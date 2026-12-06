@@ -14,6 +14,7 @@ The agent is delegated to by the proteomics_expert parent agent for
 network analysis and survival-based biomarker discovery tasks.
 """
 
+# ruff: noqa: E402 - AGENT_CONFIG has to come before the heavy imports (entry-point discovery)
 # Agent configuration for entry point discovery (must be at top, before heavy imports)
 from lobster.config.agent_registry import AgentRegistryConfig
 
@@ -717,8 +718,6 @@ def biomarker_discovery_expert(
                 adata_copy.var["lasso_selected"] = lasso_selected
                 adata_copy.var["lasso_coef"] = coefs
 
-                # Top n by absolute coefficient
-                top_lasso_idx = np.argsort(np.abs(coefs))[-n_features:]
                 n_lasso = int(lasso_selected.sum())
                 method_results["lasso"] = {
                     "n_selected": n_lasso,
@@ -1063,9 +1062,7 @@ stability_selected = stability_freq > 0.6""",
             # Validate proteins exist in var
             valid_proteins = [p for p in proteins if p in adata_copy.var_names]
             if not valid_proteins:
-                return (
-                    f"None of the specified proteins found in the modality var_names."
-                )
+                return "None of the specified proteins found in the modality var_names."
             if len(valid_proteins) < len(proteins):
                 logger.warning(
                     f"{len(proteins) - len(valid_proteins)} proteins not found, "
@@ -1338,7 +1335,7 @@ print(f"AUC: {np.mean(aucs):.3f} +/- {np.std(aucs):.3f}")""",
             response += (
                 f"- Outer folds: {n_outer_folds}, Inner folds: {n_inner_folds}\n\n"
             )
-            response += f"**Overall Performance:**\n"
+            response += "**Overall Performance:**\n"
             response += f"- **AUC: {mean_auc:.3f} +/- {std_auc:.3f}**\n"
             response += f"- Sensitivity: {mean_sensitivity:.3f}\n"
             response += f"- Specificity: {mean_specificity:.3f}\n\n"
@@ -1399,7 +1396,6 @@ print(f"AUC: {np.mean(aucs):.3f} +/- {np.std(aucs):.3f}")""",
         Returns:
             str: Hub proteins per module with kME scores and suggested next steps
         """
-        import numpy as np
 
         try:
             adata = data_manager.get_modality(modality_name)
@@ -1563,7 +1559,7 @@ for module in target_modules:
             response = (
                 f"Successfully extracted hub proteins from '{modality_name}'!\n\n"
             )
-            response += f"**Hub Protein Extraction Results:**\n"
+            response += "**Hub Protein Extraction Results:**\n"
             response += f"- Modules analyzed: {len(target_modules)}\n"
             response += f"- kME threshold: {kme_threshold}\n"
             response += f"- Total hub proteins: {total_hubs}\n\n"

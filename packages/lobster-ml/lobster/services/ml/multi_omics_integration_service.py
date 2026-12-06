@@ -5,7 +5,6 @@ Provides MOFA (Multi-Omics Factor Analysis) for extracting shared
 latent factors across modalities (RNA, protein, metabolites, etc.).
 """
 
-from datetime import datetime
 from typing import Any, Dict, List, Tuple
 
 import numpy as np
@@ -207,7 +206,8 @@ class MultiOmicsIntegrationService:
             True if mofapy2 available, False otherwise
         """
         try:
-            from mofapy2.run.entry_point import entry_point
+            # availability probe: the import is the test
+            from mofapy2.run.entry_point import entry_point  # noqa: F401
 
             return True
         except ImportError:
