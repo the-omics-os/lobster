@@ -42,7 +42,9 @@ from lobster.core.catalog.factory import ctrl_c_ends_the_turn, note_run_status
 from lobster.i18n import h
 from lobster.ui import setup_logging
 from lobster.ui.console_manager import get_console_manager
-from lobster.utils.callbacks import TerminalCallbackHandler
+
+# Re-exported for the release-floor fixture, which lists this name on this module.
+from lobster.utils.callbacks import TerminalCallbackHandler  # noqa: F401
 from lobster.version import __version__
 
 try:
@@ -175,31 +177,6 @@ def get_user_input_with_editing(prompt_text: str, client=None) -> str:
             return user_input.strip()
         except (KeyboardInterrupt, EOFError):
             raise KeyboardInterrupt
-
-
-def get_current_agent_name() -> str:
-    """Get the current active agent name for display."""
-    global client
-    if client and hasattr(client, "callbacks") and client.callbacks:
-        for callback in client.callbacks:
-            if isinstance(callback, TerminalCallbackHandler):
-                if hasattr(callback, "current_agent") and callback.current_agent:
-                    # Format the agent name properly
-                    agent_name = callback.current_agent.replace("_", " ").title()
-                    return f"🦞 {agent_name}"
-                # Check if there are any recent events that might indicate the active agent
-                elif hasattr(callback, "events") and callback.events:
-                    # Get the most recent agent from events
-                    for event in reversed(callback.events):
-                        if (
-                            event.agent_name
-                            and event.agent_name != "system"
-                            and event.agent_name != "unknown"
-                        ):
-                            agent_name = event.agent_name.replace("_", " ").title()
-                            return f"🦞 {agent_name}"
-                break
-    return "🦞 Lobster"
 
 
 def _dna_helix_animation(width: int, duration: float = 0.7):
