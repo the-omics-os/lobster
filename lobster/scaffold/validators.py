@@ -33,7 +33,6 @@ has no checks of its own to keep aligned.
 import ast
 import contextvars
 import os
-import re
 import stat
 import sys
 import tokenize
@@ -715,7 +714,10 @@ def _check_factory_signature(plugin_dir: Path) -> List[ValidationResult]:
     standard parameters, as AgentContractTestMixin checks it. The config and
     the factory are followed through plain aliases and imports within the
     package; a factory the static reader cannot find, or no entry point to
-    follow, is a named warning. Decorators on the factory are not followed."""
+    follow, is a named warning. So is a factory with all standard parameters
+    under a decorator other than one of its module that uses
+    ``functools.wraps``: ``inspect.signature``, which the contract tests use,
+    reads the wrapper's parameters then."""
     check = "Factory signature"
     results = []
     agents = plugin_dir / "lobster" / "agents"
@@ -769,6 +771,19 @@ def _check_factory_signature(plugin_dir: Path) -> List[ValidationResult]:
         params |= {x.arg for x in (a.vararg, a.kwarg) if x is not None}
         missing = _FACTORY_PARAMS - params
         shown = Path(os.path.relpath(where, agents)).as_posix()
+        hidden = [d for d in node.decorator_list if not _wraps_in(where, d)]
+        if hidden and not missing:
+            results.append(
+                ValidationResult(
+                    check,
+                    True,
+                    f"{shown}:{node.name}() has all standard params, but under "
+                    f"@{_shown(hidden[0])} its signature may be the wrapper's; it "
+                    "is checked only by the contract tests",
+                    "warning",
+                )
+            )
+            continue
         results.append(
             ValidationResult(
                 check,
@@ -781,6 +796,22 @@ def _check_factory_signature(plugin_dir: Path) -> List[ValidationResult]:
             )
         )
     return results
+
+
+def _wraps_in(path: Path, decorator: ast.AST) -> bool:
+    """*decorator* is a function defined at the top of *path* whose body uses
+    ``functools.wraps``, so the factory keeps its own signature."""
+    if not isinstance(decorator, ast.Name):
+        return False
+    try:
+        node = _top_level(_parse_module(path), decorator.id)
+    except SyntaxError:
+        return False
+    return isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+        _callee(n.func if isinstance(n, ast.Call) else n) == "wraps"
+        for n in ast.walk(node)
+        if isinstance(n, (ast.Call, ast.Name, ast.Attribute))
+    )
 
 
 @dataclass
@@ -2261,21 +2292,38 @@ def _check_provenance_calls(plugin_dir: Path) -> List[ValidationResult]:
     return results
 
 
+def _imported_names(plugin_dir: Path, path: Path, node: ast.AST) -> List[str]:
+    """The dotted names one import statement in *path* names: ``a.b`` for
+    ``import a.b``; ``a`` and ``a.<name>`` for each name of ``from a import``,
+    a relative module resolved from *path*'s folder."""
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    parts = (node.module or "").split(".") if node.module else []
+    if node.level:
+        here = list(Path(os.path.relpath(path, plugin_dir)).parent.parts)
+        if node.level - 1 > len(here):
+            return []
+        parts = here[: len(here) - (node.level - 1)] + parts
+    base = ".".join(parts)
+    return [base] + [f"{base}.{a.name}" for a in node.names if a.name != "*"]
+
+
+# lobster-ai's own modules under lobster/agents/ (state, graph...), which a plugin may import.
+# shortcut: in a site-packages install, plugins' flat modules share this folder and
+# count too; domains are folders, so an import of another package's domain still fails.
+_CORE_AGENT_MODULES = frozenset(
+    p.stem for p in (Path(__file__).resolve().parents[1] / "agents").glob("*.py")
+)
+
+
 def _check_import_boundaries(plugin_dir: Path) -> List[ValidationResult]:
     """Check 7: no module under lobster/agents/ (nested or flat) imports
-    ``lobster.agents.<domain>.<module>`` for a domain outside this package; the
-    package's own domains may import one another."""
+    ``lobster.agents.<domain>`` or anything under it for a domain outside this
+    package, in any form (``import``, ``from``, relative, inside a function),
+    read from the AST, so a string or a comment never counts. The package's
+    own domains may import one another, and any module may import lobster-ai's
+    own modules under ``lobster.agents`` (``lobster.agents.state``)."""
     results = []
-
-    # Core agent modules that plugins should NOT import from
-    core_agent_pattern = re.compile(
-        r"from\s+lobster\.agents\."
-        r"(?!__)"  # Not __init__
-        r"(\w+)"  # domain
-        r"\."
-        r"(\w+)"  # module
-        r"\s+import"
-    )
 
     # The package's own lobster.agents names: its domain folders and flat modules.
     agents = plugin_dir / "lobster" / "agents"
@@ -2288,7 +2336,17 @@ def _check_import_boundaries(plugin_dir: Path) -> List[ValidationResult]:
     for module_path in _agent_python_files(plugin_dir):
         shown = Path(os.path.relpath(module_path, agents)).as_posix()
         try:
-            source = _read_source(module_path)
+            tree = _parse_module(module_path)
+        except _TooDeep as e:
+            results.append(
+                ValidationResult(
+                    check="Import boundaries",
+                    passed=True,
+                    message=f"{shown}: {e}; its imports are not checked",
+                    severity="warning",
+                )
+            )
+            continue
         except SyntaxError as e:
             results.append(
                 ValidationResult(
@@ -2304,18 +2362,32 @@ def _check_import_boundaries(plugin_dir: Path) -> List[ValidationResult]:
             )
             continue
 
-        violations = []
-        for match in core_agent_pattern.finditer(source):
-            imported_domain = match.group(1)
-            if imported_domain not in own:
-                violations.append(f"lobster.agents.{imported_domain}.{match.group(2)}")
+        found = set()
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                continue
+            for dotted in _imported_names(plugin_dir, module_path, node):
+                parts = dotted.split(".")
+                if (
+                    parts[:2] == ["lobster", "agents"]
+                    and len(parts) > 2
+                    and not parts[2].startswith("__")
+                    and parts[2] not in own
+                    and parts[2] not in _CORE_AGENT_MODULES
+                ):
+                    found.add(dotted)
+        # the most specific name of each import: a.b.c, not also a.b
+        violations = sorted(
+            d for d in found if not any(o.startswith(d + ".") for o in found)
+        )
 
         if violations:
             results.append(
                 ValidationResult(
                     check="Import boundaries",
                     passed=False,
-                    message=f"{shown}: imports from core agents: {', '.join(violations)}",
+                    message=f"{shown}: imports another package's agent modules: "
+                    + ", ".join(violations),
                 )
             )
         else:
