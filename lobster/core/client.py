@@ -284,6 +284,8 @@ class AgentClient(BaseClient):
         # This client owns the session identity that notebook exports show; a data
         # manager already bound to another session shows it as unknown.
         bind_client_session(self.data_manager, self.session_id)
+        # Set up callbacks (the catalog adds its own below)
+        self.callbacks = []
         # Optional workspace catalog: one run per session (off unless switched on).
         self._begin_catalog_run()
 
@@ -296,9 +298,6 @@ class AgentClient(BaseClient):
         # Store provider override for runtime switching
         self.provider_override = provider_override
         self.model_override = model_override
-
-        # Set up callbacks
-        self.callbacks = []
 
         # Initialize token tracking (always enabled)
         def _active_provider() -> Optional[str]:
@@ -3339,6 +3338,10 @@ class AgentClient(BaseClient):
                 self.session_id,
                 self.workspace_path / ".lobster" / "sessions" / self.session_id,
             )
+        except Exception:
+            logger.debug("Catalog: session run not started", exc_info=True)
+            return
+        try:
             from lobster.core.catalog.null import NullCatalog
 
             if not isinstance(catalog, NullCatalog):
@@ -3350,7 +3353,7 @@ class AgentClient(BaseClient):
                         CatalogStepCallback(lambda: self.data_manager.catalog)
                     )
         except Exception:
-            logger.debug("Catalog: session run not started", exc_info=True)
+            logger.debug("Catalog: tool calls will not be recorded", exc_info=True)
 
     def reset(self):
         """Reset the conversation state; the model no longer sees earlier turns."""

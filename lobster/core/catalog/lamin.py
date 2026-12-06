@@ -799,7 +799,7 @@ class LaminCatalog:
         try:
             self.ln.Run.filter(
                 initiated_by_run=run,
-                transform__kind=TOOL_TRANSFORM_KIND,
+                reference_type=TOOL_REFERENCE_TYPE,
                 finished_at__isnull=True,
             ).update(
                 finished_at=datetime.now(timezone.utc),
@@ -942,11 +942,11 @@ class LaminCatalog:
                     | Q(recreating_runs__in=sessions)
                     | Q(  # saved by a tool call of the session
                         run__initiated_by_run__in=sessions,
-                        run__transform__kind=TOOL_TRANSFORM_KIND,
+                        run__reference_type=TOOL_REFERENCE_TYPE,
                     )
                     | Q(
                         recreating_runs__initiated_by_run__in=sessions,
-                        recreating_runs__transform__kind=TOOL_TRANSFORM_KIND,
+                        recreating_runs__reference_type=TOOL_REFERENCE_TYPE,
                     )
                 )
                 .distinct()
@@ -1746,7 +1746,7 @@ def _iso(value: Any) -> Optional[str]:
 
 def _tool_name(run: Any) -> Optional[str]:
     """The tool a child Run stands for, else None."""
-    if run is None or run.transform.kind != TOOL_TRANSFORM_KIND:
+    if run is None or run.reference_type != TOOL_REFERENCE_TYPE:
         return None
     return run.name
 
@@ -1777,7 +1777,7 @@ def _run_row(run: Any, files: Any) -> Dict[str, Any]:
         # What the run made, itself or in one of its tool calls.
         "outputs": files.filter(
             Q(run=run)
-            | Q(run__initiated_by_run=run, run__transform__kind=TOOL_TRANSFORM_KIND)
+            | Q(run__initiated_by_run=run, run__reference_type=TOOL_REFERENCE_TYPE)
         ).count(),
         "inputs": run.input_artifacts.count(),
         "uid": run.uid,
