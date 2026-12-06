@@ -1,0 +1,129 @@
+"""D8 figure contract for lobster-ml (W8, step 5.5)."""
+
+import anndata as ad
+import numpy as np
+import pandas as pd
+import pytest
+
+from lobster.testing.contract_mixins import FigureContractTestMixin, FigureToolCase
+
+MOD = "ml_data"
+COX = "ml_data_cox"
+
+
+def _store(dm, monkeypatch):
+    rng = np.random.default_rng(0)
+    n, p = 80, 12
+    x = rng.normal(size=(n, p))
+    obs = pd.DataFrame(
+        {
+            "target": (rng.random(n) > 0.5).astype(int),
+            "event": (rng.random(n) > 0.5).astype(int),
+            "time": rng.integers(1, 24, n),
+            "batch": ["b1", "b2"] * (n // 2),
+        },
+        index=[f"s{i}" for i in range(n)],
+    )
+    var = pd.DataFrame(index=[f"g{i}" for i in range(p)])
+    dm.store_modality(MOD, ad.AnnData(X=x, obs=obs, var=var))
+
+
+def _store_with_cox(dm, monkeypatch):
+    """A copy that already has Cox risk scores (optimize_risk_threshold needs them)."""
+    _store(dm, monkeypatch)
+    from lobster.services.analysis.survival_analysis_service import (
+        SurvivalAnalysisService,
+    )
+
+    adata = dm.get_modality(MOD).copy()
+    cox_adata, _, _ = SurvivalAnalysisService().train_cox_model(
+        adata, time_column="time", event_column="event"
+    )
+    dm.store_modality(COX, cox_adata, parent_name=MOD)
+
+
+def _reply(text):
+    def check(reply, dm):
+        assert (
+            text.lower() in str(reply).lower()
+        ), f"expected {text!r}: {str(reply)[:500]}"
+
+    return check
+
+
+@pytest.mark.contract
+class TestFeatureSelectionExpertFigureContract(FigureContractTestMixin):
+    agent_module = "lobster.agents.machine_learning.feature_selection_expert"
+    factory_name = "feature_selection_expert"
+
+    figure_contract_skips = {
+        "enrich_pathways_for_selected_features": "needs pathway database access (gseapy libraries or network)",
+    }
+
+    def figure_tool_cases(self):
+        return [
+            FigureToolCase(
+                "run_variance_filter",
+                {"modality_name": MOD},
+                _store,
+                _reply("variance"),
+            ),
+            FigureToolCase(
+                "run_stability_selection",
+                {"modality_name": MOD, "target_column": "target"},
+                _store,
+                _reply("stability"),
+            ),
+            FigureToolCase(
+                "run_lasso_selection",
+                {"modality_name": MOD, "target_column": "target"},
+                _store,
+                _reply("lasso"),
+            ),
+        ]
+
+
+@pytest.mark.contract
+class TestMachineLearningExpertFigureContract(FigureContractTestMixin):
+    agent_module = "lobster.agents.machine_learning.machine_learning_expert"
+    factory_name = "machine_learning_expert"
+
+    figure_contract_skips = {
+        "train_scvi_embedding": "needs a model fit (scVI training)",
+    }
+
+    def figure_tool_cases(self):
+        return [
+            FigureToolCase(
+                "prepare_ml_features", {"modality_name": MOD}, _store, _reply("feature")
+            ),
+            FigureToolCase(
+                "create_ml_splits", {"modality_name": MOD}, _store, _reply("split")
+            ),
+        ]
+
+
+@pytest.mark.contract
+class TestSurvivalAnalysisExpertFigureContract(FigureContractTestMixin):
+    agent_module = "lobster.agents.machine_learning.survival_analysis_expert"
+    factory_name = "survival_analysis_expert"
+
+    def figure_tool_cases(self):
+        args = {"event_column": "event", "time_column": "time"}
+        return [
+            FigureToolCase(
+                "train_cox_model", dict(args, modality_name=MOD), _store, _reply("cox")
+            ),
+            FigureToolCase(
+                "optimize_risk_threshold",
+                dict(args, modality_name=COX),
+                _store_with_cox,
+                _reply("threshold"),
+            ),
+            FigureToolCase(
+                "run_kaplan_meier",
+                dict(args, modality_name=MOD),
+                _store,
+                _reply("kaplan"),
+            ),
+        ]
