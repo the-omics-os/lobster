@@ -262,33 +262,26 @@ class Settings:
         self, workspace_path: Path = None, lobster_names_only: bool = False
     ) -> None:
         """
-        Load credentials from the ``.env`` files, in this order (highest first):
+        Load credentials from the ``.env`` files, highest precedence first.
 
-        1. The workspace ``.env``, else ``./.env`` (also when no workspace is given).
-           For a project (a ``.lobster_workspace`` holding ``project.json``) the
-           candidates are only the workspace ``.env`` then the ``.env`` beside the
-           workspace folder, where ``lobster init`` writes the key, and step 3 below is
-           skipped: ``./.env`` and the upward file belong to the server's folder or
-           venv, not to a project, so what they gave this process at its start is
-           undone first. All override the environment.
-        2. Real environment variables (explicit exports).
-        3. A ``.env`` found upward from the installed package, read only when
-           step 1 found no workspace ``.env``. It never overrides anything.
-        4. Global credentials (~/.config/lobster/credentials.env). Never overrides.
+        1. The workspace ``.env``, else ``./.env``. A project (a ``.lobster_workspace``
+           holding ``project.json``) reads only its workspace ``.env`` and the ``.env``
+           beside the workspace folder, where ``lobster init`` writes the key; ``./.env``
+           and the upward file are undone for it, because they belong to the server's
+           folder or venv.
+        2. Real environment variables.
+        3. A ``.env`` found upward from the installed package, only when step 1 found no
+           workspace ``.env``. Never overrides.
+        4. Global credentials (``~/.config/lobster/credentials.env``). Never overrides.
+
+        ``LOBSTER_LAMIN`` and ``LOBSTER_LAMIN_INSTANCE`` keep their shell values: the
+        catalog reads the workspace ``.env`` itself, and the global setting is
+        ``lamin_enabled`` in providers.json.
 
         Args:
             workspace_path: Optional explicit workspace path. If None, uses CWD.
             lobster_names_only: Take from the workspace ``.env`` files only the names
                 ``lobster init`` writes (``_lobster_written``); an MCP run in a project.
-
-        Example:
-            >>> settings._load_credentials()  # Load from CWD
-            >>> settings._load_credentials(Path("/path/to/workspace"))  # Explicit workspace
-
-        LOBSTER_LAMIN and LOBSTER_LAMIN_INSTANCE keep their shell values (or stay
-        unset): the catalog reads the workspace .env itself, below the shell. Neither
-        file loaded here (global credentials.env, workspace .env) can set them; the
-        global setting is ``lamin_enabled`` in providers.json.
         """
         shell = {k: os.environ[k] for k in _SHELL_ONLY_KEYS if k in os.environ}
         try:
