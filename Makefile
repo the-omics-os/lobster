@@ -659,28 +659,33 @@ test-integration: $(VENV_PATH)
 	@echo "🧪 Running integration tests..."
 	$(VENV_PATH)/bin/pytest tests/integration/ -v
 
-# Contract tests: AQUADIF tool/provenance compliance (pytest -m contract).
-# Six pre-existing stale test files are ignored below because they raise
-# collection errors (import failures) that abort the run before any contract
-# test executes. None of the six is a contract test. Root causes:
-#   - geo_service refactor: GEODataSource was renamed to GEOService, and
-#     ARCHIVE_EXTENSIONS, _is_archive_url, _score_expression_file, RetryOutcome
-#     were removed/moved, so five tests import names that no longer exist.
-#   - vector package mismatch: lobster.vector.backends exposes no
-#     BaseVectorBackend, so test_annotation_expert_semantic fails to import.
-# Removing an --ignore line when its file is fixed is safe; a leftover
-# --ignore pointing at a missing path is harmless (pytest ignores it silently).
-CONTRACT_IGNORES = \
-	--ignore=tests/unit/services/data_access/test_geo_archive_classifier.py \
-	--ignore=tests/unit/services/data_access/test_geo_fallback_service.py \
-	--ignore=tests/unit/services/data_access/test_geo_file_scoring.py \
-	--ignore=tests/unit/services/data_access/test_geo_retry_types.py \
-	--ignore=tests/unit/tools/test_geo_quantification_integration.py \
-	--ignore=tests/unit/agents/transcriptomics/test_annotation_expert_semantic.py
-
+# Contract tests: AQUADIF tool/provenance compliance, run as the Testing
+# Infrastructure workflow runs them: the root tests that carry the `contract`
+# marker, then each package's contract files (test_aquadif_*.py, *contract*.py)
+# in one process per package. A package not installed in the venv is skipped
+# and named; install it with `uv pip install -e packages/<name>`.
 test-contract: $(VENV_PATH)
 	@echo "🧪 Running contract tests (AQUADIF compliance)..."
-	$(VENV_PATH)/bin/pytest -m contract $(CONTRACT_IGNORES) -v
+	@set -e; \
+	root=$$($(VENV_PATH)/bin/python scripts/discover_contract_tests.py tests); \
+	$(VENV_PATH)/bin/python -m pytest $$root \
+		-m "contract and not slow and not real_api" --import-mode=importlib --no-cov; \
+	skipped=""; \
+	for tests in packages/*/tests; do \
+		files=$$(find $$tests -type f \( -name 'test_aquadif_*.py' -o -name '*contract*.py' \) | sort); \
+		[ -n "$$files" ] || continue; \
+		name=$$(basename $$(dirname $$tests)); \
+		if ! $(VENV_PATH)/bin/python -c "import importlib.metadata, sys; importlib.metadata.distribution(sys.argv[1])" $$name 2>/dev/null; then \
+			skipped="$$skipped $$name"; \
+			continue; \
+		fi; \
+		echo "🧪 $$tests"; \
+		$(VENV_PATH)/bin/python -m pytest $$files \
+			-m "not slow and not real_api" --import-mode=importlib --no-cov; \
+	done; \
+	if [ -n "$$skipped" ]; then \
+		echo "$(YELLOW)⚠️  Not installed, so not run:$$skipped$(NC)"; \
+	fi
 
 # Code quality targets
 format: $(VENV_PATH)
