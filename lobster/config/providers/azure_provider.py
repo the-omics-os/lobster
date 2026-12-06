@@ -60,6 +60,7 @@ class AzureProvider(ILLMProvider):
     # API (prices.azure.com, eastus2). Retired IDs: learn.microsoft.com/en-us/azure/foundry/openai/
     # concepts/retired-models. gpt-35-turbo is version 0125 (Regional Standard meters only);
     # phi-4's context window is carried over from the January 2025 catalog.
+    # Retirement dates in descriptions: Azure retirement schedule, read 2026-12-06.
     KNOWN_MODELS = [
         ModelInfo(
             name="gpt-6.2-sol",
@@ -154,7 +155,7 @@ class AzureProvider(ILLMProvider):
         ModelInfo(
             name="gpt-4o",
             display_name="GPT-4o (Azure AI)",
-            description="Deprecated by the vendor; move to a newer model",
+            description="Deprecated by the vendor; retires 2027-01-14 (version 2024-05-13) or 2027-04-14",
             provider="azure",
             context_window=128000,
             is_default=False,
@@ -184,7 +185,7 @@ class AzureProvider(ILLMProvider):
         ModelInfo(
             name="phi-4",
             display_name="Phi-4 (Azure AI)",
-            description="Previous generation",
+            description="Previous generation; retires 2027-01-17",
             provider="azure",
             context_window=16384,
             is_default=False,
