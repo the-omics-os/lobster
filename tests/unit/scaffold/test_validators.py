@@ -2537,6 +2537,35 @@ class TestNoDefectPassesTheReader:
         self._named_not_failed(results, "ping")
         assert not any("metadata complete" in r.message for r in results)
 
+    def test_an_invalid_literal_from_another_function_fails(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            "from langchain_core.tools import tool\n"
+            + self.PING
+            + "\ndef factory(dm):\n"
+            '    ping.metadata = {"categories": ["ANALYSE"], "provenance": True}\n',
+        )
+        assert self._failed(results, "ping", "ANALYSE"), [r.message for r in results]
+
+    def test_provenance_declared_from_another_function_is_checked(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            "from langchain_core.tools import tool\n"
+            + self.PING
+            + "\ndef factory(dm):\n"
+            '    ping.metadata = {"categories": ["ANALYZE"], "provenance": True}\n',
+        )
+        self._named_not_failed(
+            [r for r in results if r.check == "AQUADIF metadata"], "ping"
+        )
+        assert any(
+            not r.passed
+            and r.check == "Provenance calls"
+            and ": ping" in r.message
+            and "does not call log_tool_usage" in r.message
+            for r in results
+        ), [r.message for r in results]
+
     def test_metadata_set_through_a_module_alias_in_another_function_is_named(
         self, tmp_path
     ):
