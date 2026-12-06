@@ -1336,7 +1336,7 @@ Recorded when this notebook was exported, for your own checks.
 {MIGRATED_RECORD_LINE if origin is not None else ""}- `system`: Lobster and Python versions, the platform, and the short Git commit of the directory the export ran in (if any), as plain text.
 
 **Limits**
-- When the session loaded a file, the cell after the parameters stops the notebook unless `input_data` has the SHA-256 of a file the session loaded (`input_roles.loaded`); `check_input = False` turns this off. Nothing checks `input_files` when the notebook runs: compare those hashes yourself if you need to.
+- When the notebook starts by loading `input_data` and the session loaded a file, the cell after the parameters stops the notebook unless `input_data` has the SHA-256 of a file the session loaded (`input_roles.loaded`), any of them. Set `lobster_check_input` to `False` to run on another file; Lobster's own runner does so unless told otherwise (`lobster replay` checks the input itself after the run). A notebook that starts with a download or a step that reads its own file has no such check. Nothing checks `input_files` when the notebook runs: compare those hashes yourself if you need to.
 - This record is not tamper evidence and not proof of regulatory compliance.
 - It does not show that running this notebook reproduces the original session.
 
@@ -1648,9 +1648,9 @@ Recorded when this notebook was exported, for your own checks.
                 if ok:
                     offered.setdefault(param_name, literal)
 
-        if "check_input" in read_names:
+        if "lobster_check_input" in read_names:
             code += (
-                "check_input = True  # Stop unless input_data is a file the session "
+                "lobster_check_input = True  # Stop unless input_data is a file the session "
                 "loaded (by SHA-256)\n"
             )
 
@@ -1671,8 +1671,9 @@ Recorded when this notebook was exported, for your own checks.
         session loaded, by SHA-256; None when the record names no loaded file
         (a download, an object handed over in memory, a migrated session).
 
-        ``check_input = False`` turns it off (``lobster replay`` does: it checks
-        the input itself and refuses a wrong one).
+        ``lobster_check_input = False`` turns it off, as Lobster's own runner does
+        unless told otherwise (``lobster replay`` checks the input itself after the
+        run and refuses a wrong one).
         """
         try:
             loaded = self._get_input_roles({})["loaded"]
@@ -1691,8 +1692,8 @@ Recorded when this notebook was exported, for your own checks.
         cell = new_code_cell(
             "# Input check: stop unless input_data is a file the session loaded.\n"
             "# Its SHA-256 must be one in the export record (input_roles.loaded).\n"
-            "# Set check_input = False to run on another file.\n"
-            "if check_input:\n"
+            "# Set lobster_check_input = False to run on another file.\n"
+            "if lobster_check_input:\n"
             "    import hashlib as _lobster_hashlib\n"
             "\n"
             f"    _lobster_loaded = {hashes!r}\n"
@@ -1704,7 +1705,7 @@ Recorded when this notebook was exported, for your own checks.
             "        raise RuntimeError(\n"
             f"            {INPUT_CHECK_ERROR!r} + ' (SHA-256 '\n"
             "            + _lobster_digest.hexdigest()\n"
-            "            + '). Pass the file the session loaded, or set check_input = False.'\n"
+            "            + '). Pass the file the session loaded, or set lobster_check_input = False.'\n"
             "        )\n"
             "    print('Input checked: input_data is a file the session loaded (SHA-256).')\n"
         )
