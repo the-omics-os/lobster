@@ -364,13 +364,23 @@ class TestDEAnalysisExpertFigureContract(FigureContractTestMixin):
     factory_name = "de_analysis_expert"
 
     figure_contract_skips = {
-        "create_pseudobulk_matrix": "tool returns an error in this release; tracked separately",
         "run_pathway_enrichment": "needs pathway database access (gseapy libraries or network)",
         "run_gsea_analysis": "needs pathway database access (gseapy libraries or network)",
     }
 
     def figure_tool_cases(self):
         return [
+            FigureToolCase(
+                "create_pseudobulk_matrix",
+                {
+                    "modality_name": SC,
+                    "sample_col": "sample",
+                    "celltype_col": "cell_type",
+                    "min_genes": 10,
+                },
+                _store_sc,
+                _check("pseudobulk"),
+            ),
             FigureToolCase(
                 "run_differential_expression",
                 {
