@@ -667,15 +667,15 @@ def biomarker_discovery_expert(
             # Encode target labels — handle pandas Categorical dtype
             import pandas as pd
 
+            # pandas 3 text columns have a string dtype numpy cannot interpret
             y_raw = adata_copy.obs[target_column]
-            if isinstance(y_raw.dtype, pd.CategoricalDtype):
-                y_raw = y_raw.astype(str)
-            y_raw = y_raw.values
-            if not np.issubdtype(y_raw.dtype, np.number):
-                le = LabelEncoder()
-                y = le.fit_transform(y_raw)
-            else:
+            if pd.api.types.is_numeric_dtype(y_raw) and not pd.api.types.is_bool_dtype(
+                y_raw
+            ):
                 y = np.asarray(y_raw, dtype=np.float64)
+            else:
+                le = LabelEncoder()
+                y = le.fit_transform(y_raw.astype(str).to_numpy(dtype=object))
 
             # Handle NaN in X (median imputation)
             nan_mask = np.isnan(X)
@@ -896,6 +896,7 @@ stability_selected = stability_freq > 0.6""",
                     "target_column": ParameterSpec(
                         param_type="str",
                         papermill_injectable=True,
+                        default_value=None,
                         required=True,
                         description="Column in obs with group labels",
                     ),
@@ -1069,15 +1070,15 @@ stability_selected = stability_freq > 0.6""",
             # Encode target — handle pandas Categorical dtype
             import pandas as pd
 
+            # pandas 3 text columns have a string dtype numpy cannot interpret
             y_raw = adata_copy.obs[target_column]
-            if isinstance(y_raw.dtype, pd.CategoricalDtype):
-                y_raw = y_raw.astype(str)
-            y_raw = y_raw.values
-            if not np.issubdtype(y_raw.dtype, np.number):
-                le = LabelEncoder()
-                y = le.fit_transform(y_raw)
-            else:
+            if pd.api.types.is_numeric_dtype(y_raw) and not pd.api.types.is_bool_dtype(
+                y_raw
+            ):
                 y = np.asarray(y_raw, dtype=np.float64)
+            else:
+                le = LabelEncoder()
+                y = le.fit_transform(y_raw.astype(str).to_numpy(dtype=object))
 
             # Handle NaN
             nan_mask = np.isnan(X)
@@ -1221,6 +1222,7 @@ stability_selected = stability_freq > 0.6""",
                 description=f"Nested CV biomarker panel evaluation ({classifier})",
                 library="sklearn",
                 code_template="""# Nested cross-validation for biomarker panel evaluation
+from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import StratifiedKFold, cross_val_score
 from sklearn.metrics import roc_auc_score
 from sklearn.preprocessing import StandardScaler, LabelEncoder
@@ -1247,6 +1249,7 @@ for train_idx, test_idx in outer_cv.split(X, y):
 
 print(f"AUC: {np.mean(aucs):.3f} +/- {np.std(aucs):.3f}")""",
                 imports=[
+                    "from sklearn.linear_model import LogisticRegression",
                     "from sklearn.model_selection import StratifiedKFold, cross_val_score",
                     "from sklearn.metrics import roc_auc_score",
                     "from sklearn.preprocessing import StandardScaler, LabelEncoder",
@@ -1264,6 +1267,7 @@ print(f"AUC: {np.mean(aucs):.3f} +/- {np.std(aucs):.3f}")""",
                     "target_column": ParameterSpec(
                         param_type="str",
                         papermill_injectable=True,
+                        default_value=None,
                         required=True,
                         description="Column in obs with group labels",
                     ),
