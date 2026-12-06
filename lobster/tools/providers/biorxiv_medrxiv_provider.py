@@ -556,7 +556,7 @@ class BioRxivMedRxivProvider(BasePublicationProvider):
         if attempt < self.config.max_retry:
             # Progressive backoff with jitter for rate limits
             base_delay = self.config.backoff_delay * (2**attempt)
-            jitter = random.uniform(0, base_delay * 0.1)
+            jitter = random.uniform(0, base_delay * 0.1)  # nosec B311
             delay = base_delay + jitter
 
             logger.debug(
@@ -579,7 +579,7 @@ class BioRxivMedRxivProvider(BasePublicationProvider):
     def _apply_backoff_delay(self, attempt: int) -> None:
         """Apply exponential backoff delay."""
         delay = self.config.backoff_delay * (2**attempt)
-        jitter = random.uniform(0, delay * 0.1)
+        jitter = random.uniform(0, delay * 0.1)  # nosec B311
         total_delay = delay + jitter
         logger.debug(f"Applying backoff delay: {total_delay:.2f}s")
         time.sleep(total_delay)
