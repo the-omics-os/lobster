@@ -339,8 +339,8 @@ class ProteinStructureAdapter(BaseAdapter):
         """
         result = self.validator.validate(adata)
 
-        if strict and not result.is_valid():
-            raise ValueError(f"Validation failed: {result.get_error_summary()}")
+        if strict and not result.is_valid:
+            raise ValueError(f"Validation failed: {'; '.join(result.errors)}")
 
         return result
 
