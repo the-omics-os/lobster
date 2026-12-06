@@ -94,3 +94,39 @@ def test_panel_evaluation_succeeds_and_logs_a_replayable_step(tmp_path, labels):
     assert ir.parameter_schema["target_column"].required is True
     namespace = replay_ir(ir, adata=adata.copy())
     assert np.mean(namespace["aucs"]) > 0.9
+
+
+TOOL_CALLS = pytest.mark.parametrize(
+    "tool_name, args",
+    [
+        ("select_biomarker_panel", {"n_features": 2, "n_iterations": 5}),
+        (
+            "evaluate_biomarker_panel",
+            {"proteins": ["P0", "P1"], "n_outer_folds": 3, "n_inner_folds": 2},
+        ),
+    ],
+    ids=["selection", "evaluation"],
+)
+
+
+@LABELS
+@TOOL_CALLS
+def test_samples_without_a_label_are_left_out_and_counted(
+    tmp_path, labels, tool_name, args
+):
+    """A missing label was its own "nan" group (or a NaN target the model refused)."""
+    adata = _two_groups(labels)
+    adata.obs.loc[["s0", "s1", "s29"], "condition"] = np.nan
+    dm = RecordingDataManager({"prot": adata}, workspace_path=tmp_path / "ws")
+    tool = factory_tools(biomarker_discovery_expert, BIOMARKER, dm)[tool_name]
+
+    reply = tool.invoke({"modality_name": "prot", "target_column": "condition", **args})
+
+    assert "Error" not in reply, reply
+    assert "3 samples without a 'condition' label were left out" in reply, reply
+    namespace = replay_ir(dm.last_ir(tool_name), adata=adata.copy())
+    assert len(namespace["y"]) == 27
+    if tool_name == "evaluate_biomarker_panel":
+        evaluation = dm.modalities["prot_panel_evaluated"].uns["biomarker_evaluation"]
+        assert evaluation["mean_auc"] > 0.9
+        assert np.mean(namespace["aucs"]) > 0.9
