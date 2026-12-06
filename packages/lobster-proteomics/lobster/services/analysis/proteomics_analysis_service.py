@@ -856,17 +856,7 @@ print(f"Identified {stats['n_clusters']} clusters using {clustering_method}")"""
                         }
                     )
 
-        # Apply multiple testing correction
-        if results:
-            from statsmodels.stats.multitest import fdrcorrection
-
-            p_values = [r["p_value"] for r in results]
-            _, p_adjusted = fdrcorrection(p_values)
-
-            for i, result in enumerate(results):
-                result["p_adjusted"] = float(p_adjusted[i])
-
-        return results
+        return self._add_fdr(results)
 
     def _perform_multigroup_testing(
         self,
@@ -923,6 +913,18 @@ print(f"Identified {stats['n_clusters']} clusters using {clustering_method}")"""
                 }
             )
 
+        return self._add_fdr(results)
+
+    @staticmethod
+    def _add_fdr(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Write a Benjamini-Hochberg ``p_adjusted`` onto each result.
+
+        Args:
+            results: Test results, each with a ``p_value``.
+
+        Returns:
+            List[Dict[str, Any]]: The same results, adjusted in place.
+        """
         # Apply multiple testing correction
         if results:
             from statsmodels.stats.multitest import fdrcorrection

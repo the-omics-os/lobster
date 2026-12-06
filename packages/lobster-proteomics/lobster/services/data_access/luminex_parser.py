@@ -400,40 +400,15 @@ class LuminexParser(ProteomicsParser):
 
         obs_df = pd.DataFrame(obs_data, index=sample_order)
 
-        # Build var (analyte metadata)
-        var_df = pd.DataFrame({"analyte": analyte_order}, index=analyte_order)
-        var_df.index.name = None
-
-        # Create AnnData
-        adata = anndata.AnnData(X=mfi_matrix, obs=obs_df, var=var_df)
-
-        # Calculate statistics
-        missing_count = np.isnan(mfi_matrix).sum()
-        total_values = mfi_matrix.size
-        missing_pct = (missing_count / total_values) * 100 if total_values > 0 else 0
-
-        valid_values = mfi_matrix[~np.isnan(mfi_matrix)]
-        mfi_range = (
-            (float(np.min(valid_values)), float(np.max(valid_values)))
-            if len(valid_values) > 0
-            else (0.0, 0.0)
-        )
-
-        stats = self._create_base_stats(
-            n_samples=n_samples,
-            n_proteins=n_analytes,
-            n_proteins_raw=n_analytes,
-            n_samples_raw=n_samples,
-            missing_percentage=missing_pct,
+        return self._finish(
+            mfi_matrix,
+            obs_df,
+            analyte_order,
+            n_samples,
+            n_analytes,
             format="long",
-            parser="Luminex",
             mfi_type=value_column,
-            n_missing=int(missing_count),
-            missing_rate=round(missing_pct / 100, 4),
-            mfi_range=mfi_range,
         )
-
-        return adata, stats
 
     # =========================================================================
     # WIDE FORMAT PARSING
@@ -485,7 +460,46 @@ class LuminexParser(ProteomicsParser):
 
         obs_df = pd.DataFrame(obs_data, index=sample_ids)
 
-        # Build var
+        return self._finish(
+            mfi_matrix,
+            obs_df,
+            analyte_names,
+            n_samples,
+            n_analytes,
+            format="wide",
+            mfi_type="auto_detected",
+        )
+
+    # =========================================================================
+    # HELPER METHODS
+    # =========================================================================
+
+    def _finish(
+        self,
+        mfi_matrix: np.ndarray,
+        obs_df: pd.DataFrame,
+        analyte_names: List[str],
+        n_samples: int,
+        n_analytes: int,
+        *,
+        format: str,
+        mfi_type: str,
+    ) -> Tuple[anndata.AnnData, Dict[str, Any]]:
+        """Wrap an MFI matrix with its annotations and describe it.
+
+        Args:
+            mfi_matrix: Samples x analytes matrix.
+            obs_df: Sample annotations, indexed in matrix row order.
+            analyte_names: Analyte names, in matrix column order.
+            n_samples: Number of samples.
+            n_analytes: Number of analytes.
+            format: Source layout, recorded in the statistics.
+            mfi_type: MFI column the values came from, recorded in the statistics.
+
+        Returns:
+            Tuple[AnnData, Dict]: The annotated object and its statistics.
+        """
+        # Build var (analyte metadata)
         var_df = pd.DataFrame({"analyte": analyte_names}, index=analyte_names)
         var_df.index.name = None
 
@@ -510,19 +524,15 @@ class LuminexParser(ProteomicsParser):
             n_proteins_raw=n_analytes,
             n_samples_raw=n_samples,
             missing_percentage=missing_pct,
-            format="wide",
+            format=format,
             parser="Luminex",
-            mfi_type="auto_detected",
+            mfi_type=mfi_type,
             n_missing=int(missing_count),
             missing_rate=round(missing_pct / 100, 4),
             mfi_range=mfi_range,
         )
 
         return adata, stats
-
-    # =========================================================================
-    # HELPER METHODS
-    # =========================================================================
 
     @staticmethod
     def _find_column(df: pd.DataFrame, target: str) -> Optional[str]:
