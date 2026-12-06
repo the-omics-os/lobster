@@ -41,7 +41,7 @@ def no_runtime(monkeypatch):
         raise OSError("[WinError 126] The specified module could not be found")
 
     monkeypatch.setattr(wr.sys, "platform", "win32")
-    monkeypatch.setattr(wr.platform, "machine", lambda: "AMD64")
+    monkeypatch.setattr(wr.sysconfig, "get_platform", lambda: "win-amd64")
     monkeypatch.setattr(wr.ctypes, "CDLL", load)
     monkeypatch.setattr(
         wr.importlib.metadata, "version", _installed("lobster-transcriptomics")
@@ -59,8 +59,16 @@ def test_a_missing_runtime_prints_one_line_with_the_link(no_runtime):
 
 
 def test_arm64_python_gets_the_arm64_package(no_runtime, monkeypatch):
-    monkeypatch.setattr(wr.platform, "machine", lambda: "ARM64")
+    monkeypatch.setattr(wr.sysconfig, "get_platform", lambda: "win-arm64")
     assert "https://aka.ms/vc14/vc_redist.arm64.exe" in wr.vc_runtime_message()
+
+
+def test_x64_python_on_an_arm_cpu_gets_the_x64_package(no_runtime, monkeypatch):
+    """Python 3.12 reports the CPU, not the interpreter, in platform.machine()."""
+    import platform
+
+    monkeypatch.setattr(platform, "machine", lambda: "ARM64")
+    assert "https://aka.ms/vc14/vc_redist.x64.exe" in wr.vc_runtime_message()
 
 
 def test_no_line_without_the_single_cell_agents(no_runtime, monkeypatch):
