@@ -136,6 +136,9 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers", "nexus_e2e: resource-heavy local end-to-end stress tests (opt-in)"
     )
+    config.addinivalue_line(
+        "markers", "validation: scientific validation against published benchmarks"
+    )
 
 
 def pytest_collection_modifyitems(config, items):
