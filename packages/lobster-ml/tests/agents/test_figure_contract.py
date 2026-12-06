@@ -57,7 +57,7 @@ class TestFeatureSelectionExpertFigureContract(FigureContractTestMixin):
     factory_name = "feature_selection_expert"
 
     figure_contract_skips = {
-        "enrich_pathways_for_selected_features": "needs pathway database access (gseapy libraries or network)",
+        "enrich_pathways_for_selected_features": "needs the INDRA Discovery REST API",
     }
 
     def figure_tool_cases(self):
@@ -89,7 +89,7 @@ class TestMachineLearningExpertFigureContract(FigureContractTestMixin):
     factory_name = "machine_learning_expert"
 
     figure_contract_skips = {
-        "train_scvi_embedding": "needs a model fit (scVI training)",
+        "train_scvi_embedding": "needs the optional scvi-tools package and a model fit",
     }
 
     def figure_tool_cases(self):
