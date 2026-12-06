@@ -36,7 +36,8 @@ Two modes:
   new bytes at once may each make a copy and a record; both hold those bytes.
 
 The mapping (one Transform per Lobster version, one Run per session or command,
-one Artifact version per explicit save, and per Run its environment, one hidden
+one child Run per tool call that saves or loads a recorded file, of one Transform
+per tool, one Artifact version per explicit save, and per Run its environment, one hidden
 ``__lamindb_run__`` Artifact shared by every run with the same environment, and,
 a snapshot of its step log as the run's report) is kept
 in the ``_*`` helpers below so it can change without touching the port. A file
@@ -86,6 +87,7 @@ from lobster.core.catalog.port import (
     CatalogStatus,
     RunStatus,
     SessionInfo,
+    StepInfo,
     TransformRef,
 )
 
@@ -156,6 +158,10 @@ OWN_HASH_TYPE = "sha256"
 # A named instance copies a file at most this often while it keeps changing.
 COPY_ATTEMPTS = 2
 RUN_REFERENCE_TYPES = {"session": "lobster_session", "command": "lobster_command"}
+# A tool call that saves or loads a recorded file is a child Run of the session's
+# Run, of the tool's own Transform (``lobster-ai/<tool>``, this kind).
+TOOL_REFERENCE_TYPE = "lobster_tool_call"
+TOOL_TRANSFORM_KIND = "function"
 _STATUS_CODES = {"completed": 0, "errored": 1, "aborted": 2}
 
 
@@ -218,6 +224,11 @@ class LaminCatalog:
         self._run: Any = None
         self._replay_session: Any = None
         self._transform: Any = None
+        # The open session's id, its tool calls' child Runs (by step id), and the
+        # tools' Transforms (by tool name).
+        self._session_id: Optional[str] = None
+        self._child_runs: Dict[str, Any] = {}
+        self._tool_transforms: Dict[str, Any] = {}
         # (Lobster version, environment text, its hash): read once per version, so
         # a switch followed by exit does not scan the installed packages twice.
         self._environment_cache: Optional[tuple] = None
@@ -336,16 +347,19 @@ class LaminCatalog:
     # -- Catalog -----------------------------------------------------------------
 
     def begin_run(self, session: SessionInfo) -> None:
-        # A run not ended first stays open: how it ended is not known here.
+        # A run not ended first stays open: how it ended is not known here. Its tool
+        # calls still running are aborted: they cannot end under the next run.
+        self._abort_children(self._run)
         self._run = self._new_run(session).save()
+        self._session_id = session.session_id
         self._unsent = self._cloud_db
 
     def _new_run(self, session: SessionInfo):
         """The Run a session or command is recorded as, not yet saved.
 
         Decision (Nov 2026): one Run per session or command, Lobster's step log as its
-        report. Per-tool child Runs (``initiated_by_run``) would replace this helper
-        and extend the port: a tool call has no event in it yet.
+        report. A tool call that saves or loads a recorded file is a child Run of it
+        (``_run_for``).
         """
         run = self.ln.Run(
             self._pipeline(session.lobster_version),
@@ -398,7 +412,9 @@ class LaminCatalog:
         otype: Optional[str],
         description: str,
         meta: Dict[str, Any],
+        step: Optional[StepInfo] = None,
     ) -> Optional[ArtifactRef]:
+        run = self._run_for(step)
         if self.mode == "instance":
             return self._register_copy(
                 Path(path),
@@ -407,6 +423,7 @@ class LaminCatalog:
                 otype=otype,
                 description=description,
                 meta=meta,
+                run=run,
             )
         ln = self.ln
         not_kept = self._adopt_kept(Path(path))
@@ -422,7 +439,7 @@ class LaminCatalog:
                 kind=kind,
                 otype=otype,
                 description=None,
-                run=self._run if self._run is not None else False,
+                run=run if run is not None else False,
                 skip_hash_lookup=skip_hash_lookup,
             )
 
@@ -500,6 +517,7 @@ class LaminCatalog:
         otype: Optional[str],
         description: str,
         meta: Dict[str, Any],
+        run: Any = None,
     ) -> Optional[ArtifactRef]:
         """Instance mode: copy the bytes into the instance's storage, register there."""
         ln = self.ln
@@ -535,7 +553,7 @@ class LaminCatalog:
                     kind=kind,
                     otype=otype,
                     description=description or None,
-                    run=self._run if self._run is not None else False,
+                    run=run if run is not None else False,
                     skip_hash_lookup=skip_hash_lookup,
                 )
 
@@ -554,7 +572,6 @@ class LaminCatalog:
             # The same bytes again: as LaminDB does for a hash match, this run
             # recreated the record (unless it read it as an input).
             artifact, existing = record, True
-            run = self._run
             if run is not None and artifact.run_id != run.id:
                 if not artifact.input_of_runs.filter(id=run.id).exists():
                     artifact.recreating_runs.add(run)
@@ -607,7 +624,9 @@ class LaminCatalog:
                 self._storage_key(path),
             )
 
-    def link_input(self, path: Path) -> Optional[ArtifactRef]:
+    def link_input(
+        self, path: Path, step: Optional[StepInfo] = None
+    ) -> Optional[ArtifactRef]:
         if self._run is None:
             return None
         ln = self.ln
@@ -616,7 +635,12 @@ class LaminCatalog:
         )
         if record is None:
             return None
+        # Input of the session's Run, so its own inputs stay complete, and of the
+        # tool call's child Run.
         artifact = ln.Artifact.get(record.uid, is_run_input=self._run)
+        child = self._run_for(step)
+        if child is not self._run:
+            artifact = ln.Artifact.get(record.uid, is_run_input=child)
         return ArtifactRef(
             uid=artifact.uid,
             key=artifact.key,
@@ -661,6 +685,7 @@ class LaminCatalog:
         # No public setter yet; the Run model documents this field for completion.
         run._status_code = _STATUS_CODES.get(status, 1)
         run.save()
+        self._abort_children(run)
         # The run is closed first: a capture that outlasts the exit budget costs the
         # run its environment and report, not its finish.
         environment = self._environment(
@@ -674,6 +699,114 @@ class LaminCatalog:
         if environment is not None or report is not None:
             run.save()
         self.release()
+
+    # -- tool calls: child Runs ----------------------------------------------------
+
+    def end_step(
+        self, step_id: str, status: RunStatus, reason: Optional[str] = None
+    ) -> None:
+        """End the child Run of a tool call, if it has one."""
+        child = self._child_runs.pop(step_id, None)
+        if child is None:
+            return
+        child.finished_at = datetime.now(timezone.utc)
+        child._status_code = _STATUS_CODES.get(status, 1)
+        if reason:
+            child.extra_data = {**(child.extra_data or {}), "end_reason": reason}
+        child.save()
+
+    def abort_open_steps(self) -> None:
+        """Abort the open run's tool calls that never ended; the run stays open.
+
+        For an exit that does not know how the session ended. Then sends the records
+        to a cloud SQLite instance, as ``end_run`` does.
+        """
+        self._abort_children(self._run)
+        self.release()
+
+    def _run_for(self, step: Optional[StepInfo]) -> Any:
+        """The Run a save or load is recorded under: the tool call's child Run, made
+        on first use, else the open run.
+
+        The open run when there is no step, when the step began in another session,
+        or when the child cannot be made: a child problem costs the child, never
+        the record.
+        """
+        run = self._run
+        if step is None or run is None:
+            return run
+        if step.session_id is not None and step.session_id != self._session_id:
+            return run
+        child = self._child_runs.get(step.step_id)
+        if child is not None:
+            return child
+        try:
+            child = self.ln.Run(
+                self._tool_transform(step),
+                name=step.tool[:150],
+                entrypoint=step.tool[:255],
+                params=step.params or None,
+                initiated_by_run=run,
+                reference=step.step_id[:255],
+                reference_type=TOOL_REFERENCE_TYPE,
+                status="started",
+            )
+            child.started_at = step.started_at  # the call's start, not this save's
+            child.extra_data = {
+                "kind": "tool",
+                "lobster_version": (run.extra_data or {}).get("lobster_version"),
+                "agent": step.agent,
+            }
+            child = child.save()
+        except Exception:
+            logger.debug("Catalog: child run of %s not made", step.tool, exc_info=True)
+            self._warn_once(
+                "A tool call could not be recorded as a run of its own; what it "
+                "saved or loaded is recorded on the session's run."
+            )
+            return run
+        self._child_runs[step.step_id] = child
+        return child
+
+    def _tool_transform(self, step: StepInfo):
+        """The tool's Transform (``lobster-ai/<tool>``), made once.
+
+        No version: LaminDB returns the record at a key without source code and
+        ignores a new version, so it would stay the first Lobster that used the
+        tool. The Lobster version is on the session's Transform and the child Run.
+        """
+        transform = self._tool_transforms.get(step.tool)
+        if transform is not None:
+            return transform
+        key = f"{PIPELINE_KEY}/{step.tool}"
+        transform = self.ln.Transform.filter(key=key, kind=TOOL_TRANSFORM_KIND).first()
+        if transform is None:
+            transform = self.ln.Transform(
+                key=key, kind=TOOL_TRANSFORM_KIND, description=step.description
+            ).save()
+        self._tool_transforms[step.tool] = transform
+        return transform
+
+    def _abort_children(self, run: Any) -> None:
+        """Abort ``run``'s tool calls that have not ended, in one statement.
+
+        Only tool calls: a replay is also initiated by its session and is never
+        ended by it. Fail-open: what is not aborted stays open.
+        """
+        self._child_runs.clear()
+        if run is None:
+            return
+        try:
+            self.ln.Run.filter(
+                initiated_by_run=run,
+                transform__kind=TOOL_TRANSFORM_KIND,
+                finished_at__isnull=True,
+            ).update(
+                finished_at=datetime.now(timezone.utc),
+                _status_code=_STATUS_CODES["aborted"],
+            )
+        except Exception:
+            logger.debug("Catalog: open tool runs not aborted", exc_info=True)
 
     def release(self) -> None:
         """Send the records written here to a cloud SQLite instance, and unlock it.
@@ -804,7 +937,18 @@ class LaminCatalog:
             found = (
                 self._files()
                 .filter(key=key)
-                .filter(Q(run__in=sessions) | Q(recreating_runs__in=sessions))
+                .filter(
+                    Q(run__in=sessions)
+                    | Q(recreating_runs__in=sessions)
+                    | Q(  # saved by a tool call of the session
+                        run__initiated_by_run__in=sessions,
+                        run__transform__kind=TOOL_TRANSFORM_KIND,
+                    )
+                    | Q(
+                        recreating_runs__initiated_by_run__in=sessions,
+                        recreating_runs__transform__kind=TOOL_TRANSFORM_KIND,
+                    )
+                )
                 .distinct()
                 .order_by("-created_at")
             )
@@ -915,11 +1059,15 @@ class LaminCatalog:
             "artifacts": self._files().count(),
             "runs": runs.count(),
             "notebooks": ln.Transform.filter(kind="notebook").count(),
-            "last_run": None if last is None else _run_row(last),
+            "last_run": None if last is None else _run_row(last, self._files()),
         }
 
     def list_artifacts(self, limit: int = 50) -> list:
-        records = self._files().select_related("run").order_by("-created_at")[:limit]
+        records = (
+            self._files()
+            .select_related("run", "run__transform", "run__initiated_by_run")
+            .order_by("-created_at")[:limit]
+        )
         return [
             {
                 "key": record.key,
@@ -929,7 +1077,8 @@ class LaminCatalog:
                 "size": record.size,
                 "created_at": _iso(record.created_at),
                 "file": self._storage_key(self._stored_path(record)),
-                "run": None if record.run is None else record.run.name,
+                "run": _session_name(record.run),
+                "tool": _tool_name(record.run),
                 "notes": sorted(
                     k
                     for k in ((record.extra_data or {}).get("lobster") or {})
@@ -1069,7 +1218,8 @@ class LaminCatalog:
             .select_related("transform")
             .order_by("-started_at")[:limit]
         )
-        return [_run_row(record) for record in records]
+        files = self._files()
+        return [_run_row(record, files) for record in records]
 
     # -- mapping helpers ---------------------------------------------------------
 
@@ -1594,7 +1744,25 @@ def _iso(value: Any) -> Optional[str]:
     return None if value is None else value.isoformat(timespec="seconds")
 
 
-def _run_row(run: Any) -> Dict[str, Any]:
+def _tool_name(run: Any) -> Optional[str]:
+    """The tool a child Run stands for, else None."""
+    if run is None or run.transform.kind != TOOL_TRANSFORM_KIND:
+        return None
+    return run.name
+
+
+def _session_name(run: Any) -> Optional[str]:
+    """The name of the session (or replay) a file was recorded in."""
+    if run is None:
+        return None
+    if _tool_name(run) is not None and run.initiated_by_run is not None:
+        return run.initiated_by_run.name
+    return run.name
+
+
+def _run_row(run: Any, files: Any) -> Dict[str, Any]:
+    from django.db.models import Q
+
     extra = run.extra_data if isinstance(run.extra_data, dict) else {}
     replay = extra.get("kind") == "replay"
     return {
@@ -1606,7 +1774,11 @@ def _run_row(run: Any) -> Dict[str, Any]:
         "started_at": _iso(run.started_at),
         "finished_at": _iso(run.finished_at),
         "lobster_version": run.transform.version,
-        "outputs": run.output_artifacts.count(),
+        # What the run made, itself or in one of its tool calls.
+        "outputs": files.filter(
+            Q(run=run)
+            | Q(run__initiated_by_run=run, run__transform__kind=TOOL_TRANSFORM_KIND)
+        ).count(),
         "inputs": run.input_artifacts.count(),
         "uid": run.uid,
         "report": run.report_id is not None,

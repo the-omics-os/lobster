@@ -3333,12 +3333,22 @@ class AgentClient(BaseClient):
         try:
             from lobster.core.catalog.factory import begin_session_run
 
-            begin_session_run(
+            catalog = begin_session_run(
                 self.data_manager,
                 self.workspace_path,
                 self.session_id,
                 self.workspace_path / ".lobster" / "sessions" / self.session_id,
             )
+            from lobster.core.catalog.null import NullCatalog
+
+            if not isinstance(catalog, NullCatalog):
+                # Each tool call that saves or loads a recorded file: a child run.
+                from lobster.core.catalog.steps import CatalogStepCallback
+
+                if not any(isinstance(c, CatalogStepCallback) for c in self.callbacks):
+                    self.callbacks.append(
+                        CatalogStepCallback(lambda: self.data_manager.catalog)
+                    )
         except Exception:
             logger.debug("Catalog: session run not started", exc_info=True)
 
