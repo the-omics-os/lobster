@@ -455,7 +455,10 @@ class BioRxivMedRxivProvider(BasePublicationProvider):
 
                 # Check for HTTP errors (requests exceptions)
                 if isinstance(e, requests.exceptions.HTTPError):
-                    status_code = e.response.status_code if e.response else None
+                    # A Response is falsy for 4xx/5xx, so test identity, not truth.
+                    status_code = (
+                        e.response.status_code if e.response is not None else None
+                    )
 
                     if status_code == 404:  # Not found (don't retry)
                         logger.error(f"bioRxiv/medRxiv 404: Preprint not found: {url}")
