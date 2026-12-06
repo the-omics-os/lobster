@@ -462,6 +462,7 @@
   "NVIDIA Nemotron-3 super model": "NVIDIA Nemotron-3 super 模型",
   "Google Gemma 3 27B instruct model": "Google Gemma 3 27B 指令模型",
   "Default gateway model — best balance of speed and capability": "默认网关模型 — 速度与能力的最佳平衡",
+  "Previous default; Legacy on Bedrock, end of life 2027-04-08": "上一个默认模型；Bedrock 上已列为旧版，2027-04-08 停止服务",
   "Newest Sonnet; available once the gateway admits it": "最新的 Sonnet；网关开放后即可使用",
   "Hosted GPT-OSS 20B": "托管的 GPT-OSS 20B",
   "If the browser didn't open, visit:": "如果浏览器没有打开，请访问：",
