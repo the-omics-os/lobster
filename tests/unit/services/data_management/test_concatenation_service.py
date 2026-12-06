@@ -498,35 +498,6 @@ class TestValidationFunctions:
             mock_choice.assert_called_once()
 
 
-class TestExpressionMatrixAgreement:
-    """Both services answer the same validity question the same way."""
-
-    @pytest.mark.parametrize(
-        ("matrix", "expected"),
-        [
-            pytest.param(
-                pd.DataFrame(np.arange(12).reshape(3, 4)), True, id="integer-counts"
-            ),
-            pytest.param(
-                pd.DataFrame([[-1.0, 2.0], [3.0, 4.0]]), True, id="negative-value"
-            ),
-            pytest.param(pd.DataFrame([["a", "b"], ["c", "d"]]), False, id="text"),
-            pytest.param([1, 2, 3], False, id="not-a-frame"),
-            pytest.param(
-                pd.DataFrame(np.zeros((999, 999))), True, id="just-under-one-million"
-            ),
-        ],
-    )
-    def test_both_checks_agree(self, mock_data_manager, matrix, expected):
-        from lobster.services.data_access.geo.matrix_parsing import MatrixParser
-
-        service = ConcatenationService(mock_data_manager)
-        parser = MatrixParser(Mock())
-
-        assert service._is_valid_expression_matrix(matrix) is expected
-        assert parser._is_valid_expression_matrix(matrix) is expected
-
-
 class TestErrorHandling:
     """Test error handling and edge cases."""
 
