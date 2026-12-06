@@ -7,6 +7,7 @@ the two by that file, with the catalog off and on, and never more than that.
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -16,7 +17,6 @@ from lobster.cli_internal.commands.light.replay_commands import (
     _ReplayRecord,
     _workspace_reference,
 )
-from tests.unit.cli.test_replay_catalog import FakeEngine
 from tests.unit.cli.test_replay_commands import (
     STEP,
     _adata,
@@ -60,9 +60,33 @@ def _session(tmp_path, monkeypatch):
     return workspace, notebook, raw
 
 
+class _Engine:
+    """A catalog that knows the session and holds its files by their own names.
+
+    test_replay_catalog has a fuller one, but importing it skips this module where
+    the LaminDB packages are not installed.
+    """
+
+    def __init__(self, files):
+        self.files = files
+        self.calls = []
+
+    def begin_replay(self, **fields):
+        self.calls.append(("begin", fields))
+        return SimpleNamespace(uid="ABCDEFGHIJKLMNOP", session_uid="SESSION")
+
+    def replay_reference_state(self, stem):
+        self.calls.append(("reference", stem))
+        found = self.files.get(stem)
+        return (found, "ok") if found else (None, "none")
+
+    def end_replay(self, status, **fields):
+        self.calls.append(("end", {"status": status, **fields}))
+
+
 def _catalog_on(monkeypatch, workspace):
     """The catalog knows the session and holds the saved file under its own path."""
-    engine = FakeEngine(files={SAVED_AS: workspace / "data" / f"{SAVED_AS}.h5ad"})
+    engine = _Engine({SAVED_AS: workspace / "data" / f"{SAVED_AS}.h5ad"})
     monkeypatch.setattr(lamin_commands, "_open", lambda *a, **k: engine)
     monkeypatch.setattr(
         replay_commands, "_catalog_record", lambda ws: _ReplayRecord(ws, None)
