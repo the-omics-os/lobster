@@ -57,6 +57,25 @@ MIGRATED_RECORD_LINE = (
 
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")
+# A step parameter that names a random state: random_state, seed, random_seed,
+# subsample_seed and the like.
+_RANDOM_STATE_PARAMETER = re.compile(r"(?:^|[_.])(?:random_state|seed)$")
+
+
+def _random_state_value(value: Any) -> Any:
+    """A seed as recorded: None, a bool or a number (a numpy scalar as a number),
+    text only if it is an integer; else ``"<type name>"``. A generator object's
+    text does not hold its state, and other text can be a private path."""
+    try:
+        if getattr(value, "ndim", None) == 0 and hasattr(value, "item"):
+            value = value.item()  # a numpy scalar
+        if value is None or isinstance(value, (bool, int, float)):
+            return value
+        if isinstance(value, str) and re.fullmatch(r"[+-]?\d+", value.strip()):
+            return value
+    except Exception as e:  # named by its type
+        logger.debug(f"Random state not read: {type(e).__name__}")
+    return f"<{type(value).__name__}>"
 
 
 def _installed_commit() -> str:
@@ -1441,6 +1460,7 @@ code recorded for it.
                 "generated_at": datetime.now().isoformat(),
                 "provenance": self._get_provenance_hash(session_identity),
                 "step_records": self._get_step_records_hash(),
+                "random_states": self._get_random_states(),
                 "input_files": input_files,
                 "input_file_paths": self._get_input_file_paths(),
                 "input_roles": self._get_input_roles(input_files),
@@ -1477,6 +1497,7 @@ Recorded when this notebook was exported, for your own checks.
 - `input_roles`: `loaded` lists the name, SHA-256 and size of each file a modality was loaded from, read when it was loaded (no path); `saved` repeats `input_files`.
 - `provenance.sha256`: SHA-256 of the session ID (`null` when the client session identity was unavailable or ambiguous at export time), the provenance namespace and the activity and entity counts only.
 - `step_records.sha256`: SHA-256 of every recorded step (activity) of the session, in order, each as the session's `provenance.jsonl` stores it, as JSON with sorted keys, so a changed step record gives a different hash and a reopened session the same one. Values stored as text (such as large arrays) count as their text. `activities` is how many it covers.
+- `random_states`: each random state (a `random_state` or seed parameter, also one level into a parameter that holds a dict) a step's record declares, by the step's position among the recorded activities. A value that is not a number is named by its type only, such as `<RandomState>`. A step that passes none and relies on its library's default (for example scanpy's UMAP and Leiden, default 0) has no entry.
 {MIGRATED_RECORD_LINE if origin is not None else ""}- `system`: Lobster and Python versions, the platform, and the short Git commit of the directory the export ran in (if any), as plain text.
 - `system.lobster_install`: the installed `lobster-ai` release: its version, how it was installed (`wheel`, `archive`, `git`, `editable`, `directory`, ...), and for a wheel `record_sha256`: the SHA-256 of the package files its `RECORD` lists, as sorted `path,hash` rows without the installer's own rows, so the same wheel gives the same value whichever installer or Python installed it. It does not detect a file edited after installing. `null` for other installs, whose files can change after installing.
 - In the notebook's metadata, `lobster.installed_distributions` names every installed distribution and its version, private plugins and local builds included: remove it before sharing if those names are private.
@@ -1546,6 +1567,39 @@ Recorded when this notebook was exported, for your own checks.
             logger.warning(f"Failed to hash the step records: {e}")
             digest = "unavailable"
         return {"sha256": digest, "activities": len(activities)}
+
+    def _get_random_states(self) -> List[Dict[str, Any]]:
+        """Each random state a step's record declares, in step order.
+
+        From the parameters of each activity's IR (else of the activity itself)
+        whose name is ``random_state`` or ``seed`` or ends in ``_random_state`` or
+        ``_seed``, at the top level and one level into a dict-valued parameter
+        (as ``outer.inner``). A library default the step never passes is not in
+        its record, so not here.
+        """
+        found: List[Dict[str, Any]] = []
+        for position, activity in enumerate(self.provenance.activities, start=1):
+            parameters = self._ir_field(activity, "parameters")
+            if not isinstance(parameters, dict):
+                parameters = activity.get("parameters")
+            if not isinstance(parameters, dict):
+                continue
+            named = list(parameters.items())
+            for outer, inner in list(named):
+                if isinstance(outer, str) and isinstance(inner, dict):
+                    named += [(f"{outer}.{k}", v) for k, v in inner.items()]
+            for name, value in named:
+                if not (isinstance(name, str) and _RANDOM_STATE_PARAMETER.search(name)):
+                    continue
+                found.append(
+                    {
+                        "activity": position,
+                        "type": self._step_label(activity),
+                        "parameter": name,
+                        "value": _random_state_value(value),
+                    }
+                )
+        return found
 
     def _get_input_roles(self, saved: Dict[str, str]) -> Dict[str, Any]:
         """Which files the session loaded and which it saved, for a later check.

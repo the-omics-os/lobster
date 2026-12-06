@@ -1872,3 +1872,120 @@ class TestReleaseIdentity:
 
         assert '"record_sha256"' in source
         assert "`system.lobster_install`" in source and "`RECORD`" in source
+
+
+# --- the random state each step's record declares -------------------------------
+
+
+class TestRandomStates:
+    """The export record lists each random state a step's record declares."""
+
+    @staticmethod
+    def _tracker(*steps):
+        tracker = ProvenanceTracker()
+        for activity_type, parameters in steps:
+            ir = None
+            if parameters is not None:
+                ir = create_sample_ir(f"test.{activity_type}", activity_type, "step")
+                ir.parameters = parameters
+            tracker.create_activity(activity_type=activity_type, agent="t", ir=ir)
+        return tracker
+
+    def test_each_declared_random_state_is_listed_by_step(self, data_manager):
+        tracker = self._tracker(
+            ("cluster", {"resolution": 1.0, "subsample_seed": 42}),
+            ("no_record", None),
+            ("umap", {"min_dist": 0.5}),
+            ("select_features", {"random_state": 7, "n": 5, "seed": None}),
+            ("split", {"random_seed": "13"}),
+        )
+        exporter = NotebookExporter(tracker, data_manager)
+
+        assert exporter._get_random_states() == [
+            {
+                "activity": 1,
+                "type": "cluster",
+                "parameter": "subsample_seed",
+                "value": 42,
+            },
+            {
+                "activity": 4,
+                "type": "select_features",
+                "parameter": "random_state",
+                "value": 7,
+            },
+            {
+                "activity": 4,
+                "type": "select_features",
+                "parameter": "seed",
+                "value": None,
+            },
+            {"activity": 5, "type": "split", "parameter": "random_seed", "value": "13"},
+        ]
+
+    def test_a_value_that_is_no_number_is_named_by_its_type_only(self, data_manager):
+        """A generator object or a path never reaches a shared notebook as text."""
+        import numpy as np
+
+        class Unprintable:
+            def __str__(self):
+                raise RuntimeError("no text")
+
+        tracker = self._tracker(
+            (
+                "fit",
+                {
+                    "random_state": np.random.RandomState(0),
+                    "run_seed": "/Users/someone/private/run_1",
+                    "odd_seed": Unprintable(),
+                },
+            )
+        )
+        values = [
+            e["value"]
+            for e in NotebookExporter(tracker, data_manager)._get_random_states()
+        ]
+
+        assert values == ["<RandomState>", "<str>", "<Unprintable>"]
+
+    def test_nested_parameters_and_steps_without_code_are_searched(self, data_manager):
+        tracker = self._tracker(
+            ("cv", {"random_state": 7, "model_params": {"random_state": 42}}),
+        )
+        tracker.create_activity(
+            activity_type="no_code", agent="t", parameters={"seed": 17}
+        )
+        entries = NotebookExporter(tracker, data_manager)._get_random_states()
+
+        assert [(e["activity"], e["parameter"], e["value"]) for e in entries] == [
+            (1, "random_state", 7),
+            (1, "model_params.random_state", 42),
+            (2, "seed", "17"),  # the activity record holds it as text
+        ]
+
+    def test_a_numpy_integer_is_kept_as_a_number(self, data_manager):
+        import numpy as np
+
+        tracker = self._tracker(("fit", {"random_state": np.int64(3)}))
+        (entry,) = NotebookExporter(tracker, data_manager)._get_random_states()
+
+        assert entry["value"] == 3 and type(entry["value"]) is int
+
+    def test_parameters_that_only_sound_alike_are_not_listed(self, data_manager):
+        tracker = self._tracker(
+            ("x", {"seeds_file": "a.txt", "random_states_used": 3, "n_seeds": 2})
+        )
+
+        assert NotebookExporter(tracker, data_manager)._get_random_states() == []
+
+    def test_the_record_cell_lists_them_and_names_the_limit(self, data_manager):
+        tracker = self._tracker(("cluster", {"subsample_seed": 42}))
+        source = (
+            NotebookExporter(tracker, data_manager)
+            ._create_integrity_manifest_cell()
+            .source
+        )
+
+        assert '"random_states"' in source and '"subsample_seed"' in source
+        assert "`random_states`" in source
+        assert "library's default" in source
