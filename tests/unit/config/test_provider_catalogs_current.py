@@ -69,7 +69,11 @@ RETIRED = {
 # Shut down by 2026-12-06, or before the end of December 2026 (vendor pages read 2026-12-06).
 # Each provider names a replacement for them in RETIRED_MODELS.
 REMOVED_DEC_2026 = {
-    "bedrock": {"us.anthropic.claude-sonnet-4-20250514-v1:0"},
+    # AWS retires a model with every inference profile.
+    "bedrock": {
+        f"{prefix}anthropic.claude-sonnet-4-20250514-v1:0"
+        for prefix in ("", "us.", "global.", "eu.", "apac.")
+    },
     "gemini": {"gemini-4-argon"},
     "nebius": {
         "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B",
@@ -164,7 +168,7 @@ def test_no_model_shut_down_by_december_2026_is_offered(name):
 def test_each_removed_model_names_an_offered_replacement(name):
     provider, models = _static(name)
     retired = getattr(provider, "RETIRED_MODELS", {})
-    assert REMOVED_DEC_2026[name] <= set(retired)
+    assert REMOVED_DEC_2026[name] == set(retired)
     offered = {m.name for m in models}
     for model, (_vendor, _date, replacement) in retired.items():
         assert replacement in offered, (model, replacement)

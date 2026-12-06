@@ -131,21 +131,23 @@ def test_an_agent_on_a_retired_model_stops_the_start_instead_of_vanishing(monkey
         )
 
 
-@pytest.mark.parametrize("region", ["eu.", "apac."])
-def test_a_regional_profile_warns_that_global_is_not_pinned_to_a_region(region):
+# The in-region ID (no prefix), eu. and apac. keep requests in one geography.
+@pytest.mark.parametrize("prefix", ["", "eu.", "apac."])
+def test_a_switch_to_global_warns_that_it_is_not_pinned_to_a_region(prefix):
     with pytest.raises(RetiredModelError) as caught:
         ProviderRegistry.get("bedrock").create_chat_model(
-            f"{region}anthropic.claude-sonnet-4-20250514-v1:0"
+            f"{prefix}anthropic.claude-sonnet-4-20250514-v1:0"
         )
     message = str(caught.value)
-    assert f"no {region} profile" in message
-    assert "global. is not pinned to a region" in message
+    assert "global.anthropic.claude-sonnet-5-5" in message
+    assert "global. profile, which is not pinned to a region" in message
 
 
-def test_a_us_profile_has_no_region_warning():
+@pytest.mark.parametrize("prefix", ["us.", "global."])
+def test_a_replacement_in_the_same_geography_has_no_warning(prefix):
     with pytest.raises(RetiredModelError) as caught:
         ProviderRegistry.get("bedrock").create_chat_model(
-            "us.anthropic.claude-sonnet-4-20250514-v1:0"
+            f"{prefix}anthropic.claude-sonnet-4-20250514-v1:0"
         )
     assert "pinned" not in str(caught.value)
 
