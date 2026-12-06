@@ -74,8 +74,8 @@ class TestGenomicsExpertFigureContract(FigureContractTestMixin):
     factory_name = "genomics_expert"
 
     figure_contract_skips = {
-        "load_plink": "needs a PLINK triple on disk",
-        "annotate_variants": "needs the local annotation database build",
+        "load_plink": "needs the optional bed-reader extra (lobster-ai[plink])",
+        "annotate_variants": "needs genebe / Ensembl VEP network access",
     }
 
     def figure_tool_cases(self):
@@ -129,7 +129,7 @@ class TestVariantAnalysisExpertFigureContract(FigureContractTestMixin):
     factory_name = "variant_analysis_expert"
 
     figure_contract_skips = {
-        "predict_consequences": "needs a sequence-effect model or network access",
+        "predict_consequences": "needs network access (sequence-effect service)",
         "query_population_frequencies": "needs the gnomAD network service",
         "query_clinical_databases": "needs the ClinVar network service",
     }
