@@ -100,9 +100,6 @@ and provider policy before analyzing sensitive material.
 
 ## Where the Detail Lives (read references/ for X)
 
-A decision can be asked as a typed question with fields and checks instead of
-prose: see [typed-questions.md](references/typed-questions.md).
-
 | Task | Reference |
 |---|---|
 | Ask for a decision with fields, views and checks (typed questions, the off switch) | [typed-questions.md](references/typed-questions.md) |
