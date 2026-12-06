@@ -161,6 +161,10 @@ def test_one_and_two_workers_report_the_same_run(tmp_path):
     assert counts["Entries Processed"] == 2
     assert counts["Successful"] == 1 and counts["Failed"] == 1
     assert flags, one  # the flagged samples of the kept entry are counted
+    for report in (one, two):
+        # the reason is shown; no route that cannot reach the failed samples
+        assert "- entry_2: Disease validation failed: Insufficient" in report
+        assert "enrich_samples_with_disease" not in report
     for queue in (one_queue, two_queue):
         assert (
             queue.get_entry("entry_1").handoff_status == HandoffStatus.METADATA_COMPLETE

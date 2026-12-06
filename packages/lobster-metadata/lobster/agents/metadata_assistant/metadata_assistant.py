@@ -1801,16 +1801,6 @@ Which approach would you prefer?"""
         )
         return "\n### Quality Flag Summary\n" + lines
 
-    def _disease_hint(errors):
-        """A pointer to disease enrichment when an entry failed for disease data."""
-        if not any("Insufficient disease data" in error for error in errors):
-            return ""
-        return (
-            "\nEntries with too little disease data failed. "
-            "`enrich_samples_with_disease` can add it from the publications; "
-            "then process them again.\n"
-        )
-
     def _process_single_entry_for_queue(
         entry, filter_criteria, min_disease_coverage, strict_disease_validation
     ):
@@ -2156,6 +2146,7 @@ Which approach would you prefer?"""
             (total_valid / total_extracted * 100) if total_extracted > 0 else 0
         )
         total_time = time.time() - start_time
+        entries_per_minute = len(results) / total_time * 60 if total_time > 0 else 0
 
         response = f"""## Queue Processing Complete (Parallel Mode)
 **Entries Processed**: {len(results)}
@@ -2165,11 +2156,15 @@ Which approach would you prefer?"""
 **Samples Valid**: {total_valid} ({validation_rate:.1f}%)
 **Samples After Filter**: {total_after_filter}
 **Retention Rate**: {retention:.1f}%
-**Processing Time**: {total_time:.1f}s ({len(results) / total_time * 60:.1f} entries/min)
+**Processing Time**: {total_time:.1f}s ({entries_per_minute:.1f} entries/min)
 **Output Key**: {output_key}
 """
+        failed_results = [r for r in results if r["error"]]
+        if failed_results:
+            response += "\n### Failed Entries\n"
+            for r in failed_results:
+                response += f"- {r['entry_id']}: {r['error']}\n"
         response += _flag_summary(flag_counts)
-        response += _disease_hint(r["error"] for r in results if r["error"])
         response += f'\nUse `write_to_workspace(identifier="{output_key}", workspace="metadata", output_format="csv")` to export as CSV.\n'
         return response
 
@@ -2718,7 +2713,6 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
                 response += "\n**Recommended action**: Check the original publication methods section or SRA metadata for sample type information (fecal, tissue, oral, etc.).\n"
 
             response += _flag_summary(stats.get("flag_counts", {}))
-            response += _disease_hint(error for _, error in failed_entries)
 
             response += f'\nUse `write_to_workspace(identifier="{output_key}", workspace="metadata", output_format="csv")` to export as CSV.\n'
 
