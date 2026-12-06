@@ -474,8 +474,13 @@ class ComponentRegistry:
                     f"Loaded {group.split('.')[-1]} '{entry.name}' from {entry.value}"
                 )
             except Exception as e:
+                from lobster.cli_internal.windows_runtime import runtime_failure_line
+
                 self._failed_entries[(group, entry.name)] = str(e)
-                logger.warning(f"Failed to load {group} '{entry.name}': {e}")
+                reason = runtime_failure_line(e)
+                if reason:  # the whole Numba block is for --debug only
+                    logger.debug(f"Failed to load {group} '{entry.name}': {e}")
+                logger.warning(f"Failed to load {group} '{entry.name}': {reason or e}")
 
     def _annotate_agent_package(
         self, entry_name: str, config: Any, dist_name: Optional[str]

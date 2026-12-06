@@ -58,6 +58,10 @@ from lobster.config.inference_runtime import capture_inference_binding
 from lobster.config.llm_factory import create_llm
 from lobster.config.settings import get_settings
 from lobster.core.exceptions import HdfReadRefusal, reraise_inference_refusal
+
+# A queue write refused in the managed figure folder (fixed reason and message)
+from lobster.core.figures.errors import ManagedPathError
+from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
 from lobster.core.runtime.data_manager import DataManagerV2, RecordedInputError
 from lobster.core.runtime.workspace import WORKSPACE_FOLDER_NAME
 from lobster.core.schemas.download_queue import DownloadStatus, ValidationStatus
@@ -81,10 +85,6 @@ from lobster.tools.download_orchestrator import DownloadOrchestrator
 from lobster.tools.filesystem_tools import create_filesystem_tools
 from lobster.tools.workspace_tool import create_list_modalities_tool
 from lobster.utils.logger import get_logger
-
-# A queue write refused in the managed figure folder (fixed reason and message)
-from lobster.core.figures.errors import ManagedPathError
-from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
 
 logger = get_logger(__name__)
 
@@ -1297,7 +1297,9 @@ To save, run again with save_to_file=True"""
     # Create filesystem tools for file-level operations (DeepAgent-inspired)
     fs_workspace = _resolve_filesystem_root(data_manager, workspace_path)
     filesystem_tools = (
-        create_filesystem_tools(workspace_path=fs_workspace) if fs_workspace else []
+        create_filesystem_tools(workspace_path=fs_workspace, data_manager=data_manager)
+        if fs_workspace
+        else []
     )
 
     base_tools = [

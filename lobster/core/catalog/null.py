@@ -10,6 +10,7 @@ from lobster.core.catalog.port import (
     CatalogStatus,
     RunStatus,
     SessionInfo,
+    StepInfo,
     TransformRef,
 )
 
@@ -30,6 +31,14 @@ class NullCatalog:
     def keep_path(self, path: Path) -> Optional[Path]:
         return None
 
+    def begin_step(self, step: StepInfo) -> None:
+        return None
+
+    def end_step(
+        self, step_id: str, status: RunStatus, reason: Optional[str] = None
+    ) -> None:
+        return None
+
     def note_unrecorded(self, path: Path) -> None:
         return None
 
@@ -42,10 +51,13 @@ class NullCatalog:
         otype: Optional[str],
         description: str,
         meta: Dict[str, Any],
+        step: Optional[StepInfo] = None,
     ) -> Optional[ArtifactRef]:
         return None
 
-    def link_input(self, path: Path) -> Optional[ArtifactRef]:
+    def link_input(
+        self, path: Path, step: Optional[StepInfo] = None
+    ) -> Optional[ArtifactRef]:
         return None
 
     def register_transform(

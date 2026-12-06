@@ -1507,6 +1507,98 @@ class TestNotebookExportCharacterization:
         assert "unrecorded_analysis" in summaries[0].source
 
 
+# --- a hash over the content of the step records -----------------------------------
+
+
+class TestStepRecordsHash:
+    """The export record holds a SHA-256 over every recorded step's content, so a
+    changed step record gives a different hash. It is not tamper evidence."""
+
+    @staticmethod
+    def _expected(tracker):
+        """What provenance.jsonl holds for each activity, as sorted compact JSON."""
+        import hashlib
+        import json
+
+        def as_stored(value):
+            return value.to_dict() if hasattr(value, "to_dict") else str(value)
+
+        stored = [
+            json.loads(json.dumps(a, default=as_stored)) for a in tracker.activities
+        ]
+        text = json.dumps(stored, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    def test_a_reopened_session_gives_the_same_hash(self, tmp_path, data_manager):
+        """The hash is of the records as stored, so it holds after a reload."""
+        live = ProvenanceTracker(session_dir=tmp_path / "s")
+        ir = create_sample_ir("test.filter", "filter", "step")
+        ir.parameters = {"genes": {"b", "a", "c"}}  # a set the IR keeps as is
+        live.create_activity(
+            activity_type="filter",
+            agent="test",
+            parameters={"cut": np.array([1.5, 2.0])},
+            ir=ir,
+        )
+        before = NotebookExporter(live, data_manager)._get_step_records_hash()
+        reopened = ProvenanceTracker(session_dir=tmp_path / "s")
+        after = NotebookExporter(reopened, data_manager)._get_step_records_hash()
+
+        assert after == before
+        assert before["sha256"] == self._expected(reopened)
+
+    def test_the_hash_covers_every_step_record(self, provenance_tracker, data_manager):
+        exporter = NotebookExporter(provenance_tracker, data_manager)
+
+        assert exporter._get_step_records_hash() == {
+            "sha256": self._expected(provenance_tracker),
+            "activities": 3,
+        }
+
+    def test_a_changed_step_parameter_changes_the_hash(
+        self, provenance_tracker, data_manager
+    ):
+        exporter = NotebookExporter(provenance_tracker, data_manager)
+        before = exporter._get_step_records_hash()["sha256"]
+        provenance_tracker.activities[1]["parameters"]["min_genes"] = 201
+        after = exporter._get_step_records_hash()["sha256"]
+        provenance_tracker.activities[1]["ir"]["parameters"]["x"] = 1
+
+        assert before != after != exporter._get_step_records_hash()["sha256"]
+
+    def test_the_same_records_give_the_same_hash(
+        self, provenance_tracker, data_manager
+    ):
+        exporter = NotebookExporter(provenance_tracker, data_manager)
+
+        assert exporter._get_step_records_hash() == exporter._get_step_records_hash()
+
+    def test_a_record_that_cannot_be_hashed_never_fails_the_export(
+        self, provenance_tracker, data_manager
+    ):
+        class Unprintable:
+            def __str__(self):
+                raise RuntimeError("no text")
+
+        provenance_tracker.activities[0]["parameters"] = {"x": Unprintable()}
+        exporter = NotebookExporter(provenance_tracker, data_manager)
+
+        assert exporter._get_step_records_hash() == {
+            "sha256": "unavailable",
+            "activities": 3,
+        }
+
+    def test_the_record_cell_holds_and_explains_the_hash(
+        self, provenance_tracker, data_manager
+    ):
+        exporter = NotebookExporter(provenance_tracker, data_manager)
+        source = exporter._create_integrity_manifest_cell().source
+
+        assert self._expected(provenance_tracker) in source
+        assert "`step_records.sha256`" in source
+        assert "It does not cover the content of the provenance record." not in source
+
+
 # --- which Lobster release exported the notebook --------------------------------
 
 

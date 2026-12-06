@@ -60,6 +60,7 @@ from lobster.core.catalog.port import (
     RecordedSave,
     RunStatus,
     SessionInfo,
+    StepInfo,
     TransformRef,
 )
 
@@ -285,6 +286,10 @@ class ThreadedCatalog:
         self._end_status: Optional[RunStatus] = None
         self._end_reason: Optional[str] = None
         self._turn_open = False  # a session's turn started and has not ended
+        # Tool calls under way, by step id; ``_sent_steps``: those the engine has
+        # seen (only they have a child run to end).
+        self._steps: Dict[str, StepInfo] = {}
+        self._sent_steps: set = set()
         self._engine: Optional[Catalog] = None
         # The lock held for a recorded save, from keep_path to its registration;
         # used on the worker only.
@@ -317,6 +322,9 @@ class ThreadedCatalog:
             self._turn_open = False
             self._session = session
             self._run_open = True
+            # Calls of the run being left: the engine aborts their child runs.
+            self._steps.clear()
+            self._sent_steps.clear()
             # Both calls are queued while the lock is held (``wait=False`` returns
             # at once), so two switches cannot interleave their end and begin.
             # Known, deferred: a save whose section is open during a switch is
@@ -349,6 +357,8 @@ class ThreadedCatalog:
         if self._degraded_reason is not None:
             yield RecordedSave(recorded=False)
             return
+        # Read here, on the saving thread: the worker does not know the tool call.
+        step = self._step_here()
         if not self._ready.is_set() and not self._ready.wait(self._startup_wait):
             self._note_starting("save")
             yield RecordedSave(
@@ -365,6 +375,8 @@ class ThreadedCatalog:
 
         def register(**fields: Any) -> Optional[ArtifactRef]:
             ended.append(True)
+            if step is not None:
+                fields["step"] = step
             return self._end_section(path, fields, _file_state(path))
 
         try:
@@ -534,7 +546,9 @@ class ThreadedCatalog:
         otype: Optional[str],
         description: str,
         meta: Dict[str, Any],
+        step: Optional[StepInfo] = None,
     ) -> Optional[ArtifactRef]:
+        step = step or self._step_here()
         return self._call(
             "register_artifact",
             Path(path),
@@ -546,6 +560,7 @@ class ThreadedCatalog:
             otype=otype,
             description=description,
             meta=meta,
+            **({} if step is None else {"step": step}),
         )
 
     def note_unrecorded(self, path: Path) -> None:
@@ -558,9 +573,63 @@ class ThreadedCatalog:
             "note_unrecorded", Path(path), write=True, wait=False, lock_wait=LOCK_WAIT_S
         )
 
-    def link_input(self, path: Path) -> Optional[ArtifactRef]:
+    def link_input(
+        self, path: Path, step: Optional[StepInfo] = None
+    ) -> Optional[ArtifactRef]:
         """Fire and forget: hashing a large input must not hold up the load."""
-        return self._call("link_input", Path(path), write=True, wait=False)
+        step = step or self._step_here()
+        return self._call(
+            "link_input",
+            Path(path),
+            write=True,
+            wait=False,
+            **({} if step is None else {"step": step}),
+        )
+
+    def begin_step(self, step: StepInfo) -> None:
+        """Note a tool call of the open run; the engine hears of it only if it saves
+        or loads a file (see ``_step_here``)."""
+        with self._state_lock:
+            if not self._run_open or self._session is None or self._degraded_reason:
+                return
+            self._steps[step.step_id] = dataclasses.replace(
+                step, session_id=self._session.session_id
+            )
+
+    def end_step(
+        self, step_id: str, status: RunStatus, reason: Optional[str] = None
+    ) -> None:
+        """Fire and forget, for a step the engine has seen. Waits at most
+        ``LOCK_WAIT_S`` for the lock: a stuck end must not hold up the worker."""
+        with self._state_lock:
+            self._steps.pop(step_id, None)
+            if step_id not in self._sent_steps:
+                return
+            self._sent_steps.discard(step_id)
+        self._call(
+            "end_step",
+            step_id,
+            status,
+            reason,
+            write=True,
+            wait=False,
+            lock_wait=LOCK_WAIT_S,
+        )
+
+    def _step_here(self) -> Optional[StepInfo]:
+        """The tool call the calling thread runs in, if it began in the open session."""
+        from lobster.core.catalog.steps import current_step_id
+
+        step_id = current_step_id()
+        if step_id is None:
+            return None
+        with self._state_lock:
+            step = self._steps.get(step_id)
+            session = None if self._session is None else self._session.session_id
+            if step is None or step.session_id != session:
+                return None
+            self._sent_steps.add(step_id)
+            return step
 
     def register_transform(
         self, *, key: str, kind: str, source: str, description: str
@@ -585,6 +654,8 @@ class ThreadedCatalog:
     ) -> None:
         with self._state_lock:
             self._run_open = False
+            self._steps.clear()  # the engine closes their child runs
+            self._sent_steps.clear()
         self._call(
             "end_run",
             status,
@@ -680,6 +751,7 @@ class ThreadedCatalog:
         self._state_lock = threading.RLock()
         self._forked = True
         self._run_open = False
+        self._steps, self._sent_steps = {}, set()
         self._degraded_reason = "the process was forked; the parent keeps the catalog"
 
     def _finish(
@@ -706,6 +778,11 @@ class ThreadedCatalog:
             self.end_run(status, report, None, reason, timeout=timeout)
             if starting and wait_for_build:
                 self._wait_for_worker(deadline)
+        else:
+            self._abort_open_steps(deadline)
+        with self._state_lock:
+            self._steps.clear()
+            self._sent_steps.clear()
         with self._state_lock:  # counted once: a later end finds none
             saving = sum(not future.done() for future in self._saving)
             self._saving.clear()
@@ -726,6 +803,19 @@ class ThreadedCatalog:
 
             engine._warn_once(UNSENT, engine.slug)
         self._worker.stop()
+
+    def _abort_open_steps(self, deadline: float) -> None:
+        """The run stays open (its end is not known); a tool call that never ended
+        is aborted all the same. Waited for, within the exit budget."""
+        with self._state_lock:
+            if not self._sent_steps or self._degraded_reason is not None:
+                return
+        self._call(
+            "abort_open_steps",
+            write=True,
+            timeout=max(0.1, deadline - time.monotonic()),
+            on_timeout="report",
+        )
 
     def _track_saving(self, future: Future) -> None:
         with self._state_lock:
