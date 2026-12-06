@@ -1326,7 +1326,7 @@ Recorded when this notebook was exported, for your own checks.
 - `input_files`: SHA-256 of each modality's saved `.h5ad` file at export time: the file Lobster last saved it to, else `data/<name>.h5ad`, else its auto-save `data/<name>_autosave.h5ad`, else `data/<name>_raw.h5ad`, else `<name>.h5ad` in the workspace folder. `input_file_paths` names the file that was hashed, relative to the workspace. `not_saved`: the session never saved that modality; `file_not_found`: it saved it and the file is gone.
 - `input_roles`: `loaded` lists the name, SHA-256 and size of each file a modality was loaded from, read when it was loaded (no path); `saved` repeats `input_files`.
 - `provenance.sha256`: SHA-256 of the session ID (`null` when the client session identity was unavailable or ambiguous at export time), the provenance namespace and the activity and entity counts only.
-- `step_records.sha256`: SHA-256 of every recorded step (activity) of the session, in order, as JSON with sorted keys, so a changed step record gives a different hash. `activities` is how many it covers.
+- `step_records.sha256`: SHA-256 of every recorded step (activity) of the session, in order, each as the session's `provenance.jsonl` stores it, as JSON with sorted keys, so a changed step record gives a different hash and a reopened session the same one. Values stored as text (such as large arrays) count as their text. `activities` is how many it covers.
 {MIGRATED_RECORD_LINE if origin is not None else ""}- `system`: Lobster and Python versions, the platform, and the short Git commit of the directory the export ran in (if any), as plain text.
 
 **Limits**
@@ -1373,24 +1373,17 @@ Recorded when this notebook was exported, for your own checks.
     def _get_step_records_hash(self) -> Dict[str, Any]:
         """SHA-256 over the content of every step record, in order.
 
-        The records as compact JSON with sorted keys; an IR by its ``to_dict()``,
-        a set sorted, any other value as text. Not tamper evidence: whoever can
-        change a record can recompute this. "unavailable" if a record cannot be
-        written out; never raises.
+        Each record as ``provenance.jsonl`` stores it (a value JSON cannot hold, as
+        its text), then all as compact JSON with sorted keys: the same session
+        gives the same hash live and after it is reopened. Values stored as text
+        are hashed as their text, so two values with the same text hash alike.
+        Not tamper evidence: whoever can change a record can recompute this.
+        "unavailable" if a record cannot be written out; never raises.
         """
         activities = list(self.provenance.activities)
-
-        def plain(value: Any) -> Any:
-            if hasattr(value, "to_dict"):
-                return value.to_dict()
-            if isinstance(value, (set, frozenset)):
-                return sorted(value, key=str)
-            return str(value)
-
         try:
-            text = json.dumps(
-                activities, sort_keys=True, separators=(",", ":"), default=plain
-            )
+            stored = [json.loads(json.dumps(a, default=str)) for a in activities]
+            text = json.dumps(stored, sort_keys=True, separators=(",", ":"))
             digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
         except Exception as e:
             logger.warning(f"Failed to hash the step records: {e}")
