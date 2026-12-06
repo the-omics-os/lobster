@@ -25,4 +25,8 @@ def refuse_retired(retired: Retirements, model_id: str) -> None:
         date=date,
         replacement=replacement,
     )
+    if replacement.startswith("global.") and not model_id.startswith("global."):
+        # Bedrock: the source kept requests in one geography (in-region, us., eu.,
+        # apac.); someone who chose it for data residency learns this before switching.
+        message += " " + t("config.model_retired_no_region")
     raise RetiredModelError(message, help_text=message)

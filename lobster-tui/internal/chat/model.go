@@ -27,7 +27,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/glamour"
-	"github.com/muesli/reflow/wordwrap"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/the-omics-os/lobster-tui/internal/biocomp"
 	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/bioselect"
 	_ "github.com/the-omics-os/lobster-tui/internal/biocomp/celltype"
@@ -758,7 +758,7 @@ func (m Model) viewInline() tea.View {
 	}
 
 	// Tool feed (inline renders between viewport and input).
-	tf := renderToolFeed(m.toolFeed, m.styles, m.width, true)
+	tf := renderToolFeed(m.toolFeed, m.styles, m.inlineRowWidth(), true)
 	if tf != "" {
 		b.WriteString(tf)
 		b.WriteByte('\n')
@@ -781,7 +781,7 @@ func (m Model) viewInline() tea.View {
 
 	// Progress bar.
 	if m.progressActive {
-		b.WriteString(renderProgressBar(m.progressLabel, m.progressCurrent, m.progressTotal, m.width, m.styles))
+		b.WriteString(renderProgressBar(m.progressLabel, m.progressCurrent, m.progressTotal, m.inlineRowWidth(), m.styles))
 		b.WriteByte('\n')
 	}
 
@@ -2033,6 +2033,11 @@ func lineCount(text string) int {
 	return strings.Count(text, "\n") + 1
 }
 
+// inlineStatusMaxCells caps the inline status line. Most terminals re-wrap long
+// rows when the window narrows; the inline renderer then miscounts the frame and
+// leaves a copy of its top row on every resize step (charmbracelet/bubbletea#1867).
+const inlineStatusMaxCells = 40
+
 func renderInlineStatusLine(text string, styles theme.Styles, width int) string {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
@@ -2042,7 +2047,16 @@ func renderInlineStatusLine(text string, styles theme.Styles, width int) string 
 	if width < 1 {
 		return rendered
 	}
-	return strings.TrimRight(wordwrap.String(rendered, width), "\n")
+	return ansi.Truncate(rendered, max(min(width-1, inlineStatusMaxCells), 1), "…")
+}
+
+// inlineRowWidth is the width inline blocks draw to: one cell short of the
+// window, so no row is exactly full width and none re-wraps first on a resize.
+func (m Model) inlineRowWidth() int {
+	if !m.inline {
+		return m.width
+	}
+	return max(m.width-1, 1)
 }
 
 func (m Model) shouldRenderStreamingTranscript() bool {
@@ -2073,20 +2087,8 @@ func (m Model) currentStatusLine() string {
 	}
 
 	if m.inlineFlowMode() {
-		modelLabel := m.modelLabel()
-		guidance := i18n.P("inline flow via terminal scrollback")
-		if m.isStreaming && m.activeTurn == activeTurnChat {
-			guidance = i18n.P("inline flow: live response + terminal scrollback")
-		}
-		if strings.TrimSpace(statusText) == "" {
-			return joinStatusParts(
-				workerStatus,
-				modelLabel,
-				i18n.P("inline flow: use terminal scrollback"),
-				i18n.P("Ctrl+G optional mouse capture"),
-			)
-		}
-		return joinStatusParts(statusText, workerStatus, modelLabel, guidance)
+		// Kept short (see inlineStatusMaxCells); the guidance is in the intro.
+		return joinStatusParts(statusText, workerStatus, m.modelLabel())
 	}
 
 	mouseLabel := m.mouseModeLabel()
@@ -2290,7 +2292,7 @@ func (m Model) layoutReservedRowsLegacy() int {
 		}
 	}
 
-	if tf := renderToolFeed(m.toolFeed, m.styles, m.width, m.inline); tf != "" {
+	if tf := renderToolFeed(m.toolFeed, m.styles, m.inlineRowWidth(), m.inline); tf != "" {
 		rows += lineCount(tf)
 	}
 	if m.activeComponent != nil {
@@ -2308,7 +2310,7 @@ func (m Model) layoutReservedRowsLegacy() int {
 		}
 	}
 	if m.progressActive {
-		rows += lineCount(renderProgressBar(m.progressLabel, m.progressCurrent, m.progressTotal, m.width, m.styles))
+		rows += lineCount(renderProgressBar(m.progressLabel, m.progressCurrent, m.progressTotal, m.inlineRowWidth(), m.styles))
 	}
 
 	if m.activeComponent != nil && m.activeComponent.Component.Mode() == "overlay" && !m.inline {
@@ -2673,12 +2675,12 @@ func safeHandleMsg(comp biocomp.BioComponent, msg tea.Msg) (result *biocomp.Comp
 // short instruction and the key legend, see biocomp.Guide), all within
 // height. The screen gets the rows the guide doesn't need.
 func (m Model) inlineQuestion(comp biocomp.BioComponent, height int) (string, bool) {
-	guide := biocomp.Guide(comp, m.width, height)
+	guide := biocomp.Guide(comp, m.inlineRowWidth(), height)
 	budget := height
 	if guide != "" {
 		budget = max(height-lineCount(guide), 3)
 	}
-	view, panicked := safeView(comp, m.width, budget)
+	view, panicked := safeView(comp, m.inlineRowWidth(), budget)
 	if panicked || view == "" || guide == "" {
 		return view, panicked
 	}

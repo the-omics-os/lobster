@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from lobster.cli_internal.process_group import (
+    forward_resizes,
     new_group_popen_kwargs,
     protocol_pipe_args,
     restore_console_modes,
@@ -2015,6 +2016,8 @@ def launch_go_tui_chat(
     client: Any = None
     should_emit_exit_footer = False
     startup_diagnostic: Optional[StartupDiagnostic] = None
+    # The UI runs in its own session: resizes reach it only through this forward.
+    stop_resize_forward = forward_resizes(proc)
 
     try:
         # -----------------------------------------------------------------
@@ -2151,6 +2154,7 @@ def launch_go_tui_chat(
             if terminal_quarantine is not None:
                 terminal_quarantine.restore()
         finally:
+            stop_resize_forward()
             restore_console_modes(console_modes)
 
         if should_emit_exit_footer and client is not None:
