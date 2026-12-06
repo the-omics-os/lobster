@@ -7,7 +7,9 @@ Used by `lobster validate-plugin <dir>` CLI command.
 Nine validation checks (ordered by severity):
 1. PEP 420 compliance — no __init__.py at lobster/ or lobster/agents/ level
 2. pyproject.toml entry points — lobster.agents group exists with correct format
-3. AGENT_CONFIG position — appears before heavy imports (AST check)
+3. AGENT_CONFIG position — before heavy imports in an agent module; a separate config
+   module an entry point names imports only the standard library, typing and
+   lobster.config.agent_registry (AST check)
 4. Factory signature — the factory each entry point's AGENT_CONFIG names has the
    standard parameters
 5. AQUADIF metadata — each @tool in any module under lobster/agents/ has valid metadata
@@ -33,6 +35,7 @@ import contextvars
 import os
 import re
 import stat
+import sys
 import tokenize
 import traceback
 from dataclasses import dataclass, fields
@@ -313,10 +316,26 @@ def _check_entry_points(plugin_dir: Path) -> List[ValidationResult]:
 
 
 def _check_agent_config_position(plugin_dir: Path) -> List[ValidationResult]:
-    """Check 3: AGENT_CONFIG appears before heavy imports (AST check)."""
+    """Check 3: where AGENT_CONFIG lives (AST check).
+
+    A config module that a ``lobster.agents`` entry point names, apart from its
+    agent module, imports only the standard library, typing and
+    ``lobster.config.agent_registry`` when loaded: itself, the packages Python
+    imports before it, and the package's own modules it imports. In an agent
+    module, AGENT_CONFIG comes before any LangChain or LangGraph import.
+
+    Neither makes discovery light today: ``entry.load()`` imports the whole
+    module an entry point names, and the ``lobster.states`` entry points load
+    each package's state module, which imports LangGraph.
+    """
     results = []
+    config_modules = _config_modules(plugin_dir)
+    for path, (name, module) in config_modules.items():
+        results.append(_light_config_result(plugin_dir, path, name, module))
 
     for module_path in _find_agent_modules(plugin_dir):
+        if module_path in config_modules:
+            continue
         if module_path.name in (
             "shared_tools.py",
             "state.py",
@@ -387,6 +406,148 @@ def _check_agent_config_position(plugin_dir: Path) -> List[ValidationResult]:
             )
 
     return results
+
+
+# What a config module may import (check 3), besides the standard library.
+_LIGHT_IMPORTS = frozenset({"lobster.config.agent_registry"})
+
+
+def _config_modules(plugin_dir: Path) -> dict:
+    """``path -> (entry point, module)`` for each module a ``lobster.agents``
+    entry point names that is not its agent module: the factory its config
+    names is elsewhere, and it defines no function taking ``data_manager``."""
+    found = {}
+    for name, value in _entry_points(plugin_dir):
+        module, _, attr = value.partition(":")
+        path = _package_module(plugin_dir, module.strip())
+        if path is None or path in found:
+            continue
+        try:
+            tree = _parse_module(path)
+        except SyntaxError:
+            continue  # the module checks and check 4 report it
+        if any(
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and any(
+                x.arg == "data_manager"
+                for x in node.args.posonlyargs + node.args.args + node.args.kwonlyargs
+            )
+            for node in tree.body
+        ):
+            continue
+        dotted, _ = _config_factory(plugin_dir, path, attr.strip() or "AGENT_CONFIG")
+        if dotted is not None and _factory_def(plugin_dir, dotted)[1] == path:
+            continue
+        found[path] = (name, module.strip())
+    return found
+
+
+def _load_time_imports(tree: ast.AST):
+    """The imports a module runs when it is loaded: not in a function or
+    lambda body, nor under ``if TYPE_CHECKING:``."""
+    stack = list(tree.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            yield node
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        elif isinstance(node, ast.If) and _callee(node.test) == "TYPE_CHECKING":
+            stack.extend(node.orelse)
+        else:
+            stack.extend(
+                child
+                for child in ast.iter_child_nodes(node)
+                if isinstance(child, (ast.stmt, ast.excepthandler, ast.match_case))
+            )
+
+
+def _imported_modules(plugin_dir: Path, path: Path, node: ast.AST) -> List[str]:
+    """The dotted modules one import statement in *path* loads: ``a.b`` for
+    ``import a.b``; ``a`` and, for each name, ``a.<name>`` when that is a
+    module of this package, for ``from a import <name>``."""
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    parts = (node.module or "").split(".") if node.module else []
+    if node.level:
+        here = list(Path(os.path.relpath(path, plugin_dir)).parent.parts)
+        if node.level - 1 > len(here):
+            return []
+        parts = here[: len(here) - (node.level - 1)] + parts
+    base = ".".join(parts)
+    found = [base] if base else []
+    for alias in node.names:
+        dotted = f"{base}.{alias.name}" if base else alias.name
+        if alias.name != "*" and _package_module(plugin_dir, dotted) is not None:
+            found.append(dotted)
+    return found
+
+
+def _heavy_imports(
+    plugin_dir: Path, module: str, seen: set
+) -> List[Tuple[Path, int, str]]:
+    """``(file, line, module)`` for each import loading *module* runs that is
+    not the standard library, typing or lobster.config.agent_registry: in the
+    package's own ``__init__.py`` files Python loads first, in the module, and
+    in the package's modules they import, followed the same way."""
+    parts = module.split(".")
+    files = [
+        _package_module(plugin_dir, ".".join(parts[:i]))
+        for i in range(3, len(parts) + 1)  # lobster and lobster.agents are namespaces
+    ]
+    heavy = []
+    for path in files:
+        if path is None or path in seen:
+            continue
+        seen.add(path)
+        try:
+            tree = _parse_module(path)
+        except SyntaxError:
+            continue  # the module checks report it
+        for node in _load_time_imports(tree):
+            for dotted in _imported_modules(plugin_dir, path, node):
+                top = dotted.split(".")[0]
+                if top in sys.stdlib_module_names or dotted in _LIGHT_IMPORTS:
+                    continue
+                if dotted == "lobster.config" and isinstance(node, ast.ImportFrom):
+                    if all(a.name == "agent_registry" for a in node.names):
+                        continue
+                if _package_module(plugin_dir, dotted) is not None or os.path.isdir(
+                    plugin_dir.joinpath(*dotted.split("."))
+                ):  # the package's own module, or a namespace folder of it
+                    heavy.extend(_heavy_imports(plugin_dir, dotted, seen))
+                else:
+                    heavy.append((path, node.lineno, dotted))
+    return heavy
+
+
+def _light_config_result(
+    plugin_dir: Path, path: Path, name: str, module: str
+) -> ValidationResult:
+    """Check 3's result for the config module *path* that entry point *name* names."""
+    agents = plugin_dir / "lobster" / "agents"
+
+    def shown(p):
+        return Path(os.path.relpath(p, agents)).as_posix()
+
+    heavy = _heavy_imports(plugin_dir, module, set())
+    if not heavy:
+        return ValidationResult(
+            "AGENT_CONFIG position",
+            True,
+            f"entry point {name!r}: {shown(path)} is a config module that imports "
+            "only the standard library, typing and lobster.config.agent_registry",
+        )
+    listed = ", ".join(f"{m} ({shown(p)}:{line})" for p, line, m in heavy[:3])
+    more = f" and {len(heavy) - 3} more" if len(heavy) > 3 else ""
+    return ValidationResult(
+        "AGENT_CONFIG position",
+        False,
+        f"entry point {name!r}: {shown(path)} is a config module apart from its "
+        f"agent module, but loading it imports {listed}{more}; a config module "
+        "may import only the standard library, typing and "
+        "lobster.config.agent_registry",
+    )
 
 
 # The parameters every agent factory takes (AgentContractTestMixin.STANDARD_PARAMS).
