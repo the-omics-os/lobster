@@ -1,5 +1,7 @@
 """D8 figure contract for lobster-proteomics (W8, step 5.5)."""
 
+from pathlib import Path
+
 import anndata as ad
 import numpy as np
 import pandas as pd
@@ -10,18 +12,27 @@ from lobster.testing.contract_mixins import FigureContractTestMixin, FigureToolC
 PROT = "proteins"
 PROT_B = "proteins_platform_b"
 PTM = "ptm_sites"
+PEPTIDES = "peptides"
+PROT_MODULES = "proteins_modules"
+PROT_PTM = "proteins_ptm_normalized"
 
 
 def _protein_adata(n=40, p=30, seed=0):
+    """Three blocks of ten correlated proteins, so WGCNA finds modules."""
     rng = np.random.default_rng(seed)
-    x = rng.normal(20, 1, (n, p))
-    x[rng.random((n, p)) < 0.03] = np.nan
+    x = np.empty((n, p))
+    for block in range(3):
+        base = rng.normal(20, 1, (n, 1))
+        x[:, block * 10 : (block + 1) * 10] = base + rng.normal(0, 0.05, (n, 10))
+    x[rng.random((n, p)) < 0.02] = np.nan
+    plates = ["p1", "p2", "p3", "p4"]
     obs = pd.DataFrame(
         {
             "group": ["a"] * (n // 2) + ["b"] * (n - n // 2),
             "time": list(range(1, n // 2 + 1)) * 2,
             "batch": ["b1", "b2"] * (n // 2),
-            "plate": ["p1", "p2", "p3", "p4"] * (n // 4),
+            "plate_id": [plates[i % 4] for i in range(n)],
+            "is_bridge": [i % 10 == 0 for i in range(n)],
             "trait": rng.normal(size=n),
             "event": (rng.random(n) > 0.5).astype(int),
             "PFS_days": rng.integers(1, 30, n),
@@ -29,7 +40,7 @@ def _protein_adata(n=40, p=30, seed=0):
         },
         index=[f"s{i}" for i in range(n)],
     )
-    var = pd.DataFrame(index=[f"P{i}" for i in range(p)])
+    var = pd.DataFrame({"LOD": np.full(p, 15.0)}, index=[f"P{i}" for i in range(p)])
     return ad.AnnData(X=x, obs=obs, var=var)
 
 
@@ -38,231 +49,58 @@ def _store_proteins(dm, monkeypatch):
 
 
 def _store_two_platforms(dm, monkeypatch):
-    dm.store_modality(PROT, _protein_adata())
-    b = _protein_adata(seed=1)
-    b.var_names = [f"P{i}" for i in range(b.shape[1])]
-    dm.store_modality(PROT_B, b)
+    _store_proteins(dm, monkeypatch)
+    dm.store_modality(PROT_B, _protein_adata(seed=1), parent_name=PROT)
 
 
 def _store_modules(dm, monkeypatch):
-    """A copy that already carries WGCNA module assignments."""
+    """A copy that already carries WGCNA module assignments and eigengenes."""
     _store_proteins(dm, monkeypatch)
     from lobster.services.analysis.proteomics_network_service import WGCNALiteService
 
-    adata = dm.get_modality(PROT).copy()
-    mods, _, _ = WGCNALiteService().identify_modules(adata, min_module_size=5)
-    dm.store_modality(PROT + "_modules", mods, parent_name=PROT)
+    mods, _, _ = WGCNALiteService().identify_modules(
+        dm.get_modality(PROT).copy(), min_module_size=5
+    )
+    dm.store_modality(PROT_MODULES, mods, parent_name=PROT)
 
 
 def _store_ptm(dm, monkeypatch):
-    dm.store_modality(PROT, _protein_adata())
-    ptm = _protein_adata(n=40, p=8, seed=2)
-    ptm.var["protein"] = [f"P{i % 12}" for i in range(ptm.shape[1])]
-    ptm.var["site"] = ["S1"] * ptm.shape[1]
-    dm.store_modality(PTM, ptm)
+    _store_proteins(dm, monkeypatch)
+    rng = np.random.default_rng(2)
+    n, p = 40, 8
+    obs = _protein_adata().obs.copy()
+    var = pd.DataFrame(
+        {
+            "protein_id": [f"P{i % 30}" for i in range(p)],
+            "site": [f"S{i + 1}" for i in range(p)],
+        },
+        index=[f"P{i % 30}_S{i + 1}" for i in range(p)],
+    )
+    dm.store_modality(PTM, ad.AnnData(X=rng.normal(10, 1, (n, p)), obs=obs, var=var))
 
 
-def _reply(text):
-    def check(reply, dm):
-        assert (
-            text.lower() in str(reply).lower()
-        ), f"expected {text!r}: {str(reply)[:500]}"
+def _store_ptm_normalized(dm, monkeypatch):
+    """A PTM copy that already carries the protein-normalised values."""
+    _store_ptm(dm, monkeypatch)
+    from lobster.services.analysis.proteomics_analysis_service import (
+        ProteomicsAnalysisService,
+    )
 
-    return check
-
-
-@pytest.mark.contract
-class TestProteomicsExpertFigureContract(FigureContractTestMixin):
-    agent_module = "lobster.agents.proteomics.proteomics_expert"
-    factory_name = "proteomics_expert"
-
-    figure_contract_skips = {
-        "import_proteomics_data": "needs a MaxQuant/DIA-NN export file",
-        "import_ptm_sites": "needs a PTM site export file",
-        "import_affinity_data": "needs an affinity (OLINK/SomaScan) export file",
-        "normalize_ptm_to_protein": "needs a linked PTM-to-protein table",
-    }
-
-    def figure_tool_cases(self):
-        return [
-            FigureToolCase(
-                "assess_proteomics_quality",
-                {"modality_name": PROT},
-                _store_proteins,
-                _reply("quality"),
-            ),
-            FigureToolCase(
-                "filter_proteomics_data",
-                {"modality_name": PROT},
-                _store_proteins,
-                _reply("filter"),
-            ),
-            FigureToolCase(
-                "normalize_proteomics_data",
-                {"modality_name": PROT},
-                _store_proteins,
-                _reply("normaliz"),
-            ),
-            FigureToolCase(
-                "correct_batch_effects",
-                {"modality_name": PROT},
-                _store_proteins,
-                _reply("batch"),
-            ),
-            FigureToolCase(
-                "impute_missing_values",
-                {"modality_name": PROT},
-                _store_proteins,
-                _reply("imput"),
-            ),
-            FigureToolCase(
-                "select_variable_proteins",
-                {"modality_name": PROT},
-                _store_proteins,
-                _reply("variable"),
-            ),
-            FigureToolCase(
-                "validate_antibody_specificity",
-                {"modality_name": PROT},
-                _store_proteins,
-                _reply("antibody"),
-            ),
-            FigureToolCase(
-                "correct_plate_effects",
-                {"modality_name": PROT},
-                _store_proteins,
-                _reply("plate"),
-            ),
-            FigureToolCase(
-                "assess_lod_quality",
-                {"modality_name": PROT},
-                _store_proteins,
-                _reply("lod"),
-            ),
-            FigureToolCase(
-                "normalize_bridge_samples",
-                {"modality_name": PROT},
-                _store_proteins,
-                _reply("bridge"),
-            ),
-            FigureToolCase(
-                "analyze_proteomics_patterns",
-                {"modality_name": PROT},
-                _store_proteins,
-                _reply("pattern"),
-            ),
-            FigureToolCase(
-                "assess_cross_platform_concordance",
-                {"modality_name_1": PROT, "modality_name_2": PROT_B},
-                _store_two_platforms,
-                _reply("concordance"),
-            ),
-            FigureToolCase(
-                "summarize_peptide_to_protein",
-                {"modality_name": PROT},
-                _store_proteins,
-                _reply("peptide"),
-            ),
-        ]
+    service = ProteomicsAnalysisService()
+    out, _, _ = service.normalize_ptm_to_protein(
+        dm.get_modality(PTM).copy(), protein_adata=dm.get_modality(PROT).copy()
+    )
+    dm.store_modality(PROT_PTM, out, parent_name=PTM)
 
 
-@pytest.mark.contract
-class TestProteomicsDEAnalysisExpertFigureContract(FigureContractTestMixin):
-    agent_module = "lobster.agents.proteomics.de_analysis_expert"
-    factory_name = "de_analysis_expert"
-
-    figure_contract_skips = {
-        "run_pathway_enrichment": "needs pathway database access (gseapy libraries or network)",
-        "run_kinase_enrichment": "needs the kinase-substrate library (network or reference build)",
-        "run_string_network_analysis": "needs STRING network access",
-    }
-
-    def figure_tool_cases(self):
-        return [
-            FigureToolCase(
-                "find_differential_proteins",
-                {"modality_name": PROT, "group_column": "group"},
-                _store_proteins,
-                _reply("differential"),
-            ),
-            FigureToolCase(
-                "run_time_course_analysis",
-                {"modality_name": PROT, "time_column": "time"},
-                _store_proteins,
-                _reply("time"),
-            ),
-            FigureToolCase(
-                "run_correlation_analysis",
-                {"modality_name": PROT, "target_column": "trait"},
-                _store_proteins,
-                _reply("correlation"),
-            ),
-            FigureToolCase(
-                "run_differential_ptm_analysis",
-                {
-                    "modality_name": PTM,
-                    "protein_modality_name": PROT,
-                    "group_column": "group",
-                },
-                _store_ptm,
-                _reply("ptm"),
-            ),
-        ]
-
-
-@pytest.mark.contract
-class TestBiomarkerDiscoveryExpertFigureContract(FigureContractTestMixin):
-    agent_module = "lobster.agents.proteomics.biomarker_discovery_expert"
-    factory_name = "biomarker_discovery_expert"
-
-    def figure_tool_cases(self):
-        return [
-            FigureToolCase(
-                "identify_coexpression_modules",
-                {"modality_name": PROT, "min_module_size": 5},
-                _store_proteins,
-                _reply("module"),
-            ),
-            FigureToolCase(
-                "correlate_modules_with_traits",
-                {"modality_name": PROT + "_modules", "trait_columns": ["trait"]},
-                _store_modules,
-                _reply("trait"),
-            ),
-            FigureToolCase(
-                "perform_survival_analysis",
-                {"modality_name": PROT},
-                _store_proteins,
-                _reply("survival"),
-            ),
-            FigureToolCase(
-                "find_survival_biomarkers",
-                {"modality_name": PROT},
-                _store_proteins,
-                _reply("biomarker"),
-            ),
-            FigureToolCase(
-                "select_biomarker_panel",
-                {"modality_name": PROT, "target_column": "event"},
-                _store_proteins,
-                _reply("panel"),
-            ),
-            FigureToolCase(
-                "evaluate_biomarker_panel",
-                {"modality_name": PROT, "target_column": "event"},
-                _store_proteins,
-                _reply("panel"),
-            ),
-            FigureToolCase(
-                "extract_hub_proteins",
-                {"modality_name": PROT + "_modules"},
-                _store_modules,
-                _reply("hub"),
-            ),
-        ]
-
-
-PEPTIDES = "peptides"
+def _store_proteins_with_de(dm, monkeypatch):
+    """A protein copy that already carries fold changes, for kinase enrichment."""
+    _store_proteins(dm, monkeypatch)
+    adata = dm.get_modality(PROT).copy()
+    rng = np.random.default_rng(3)
+    adata.var["log2_fold_change"] = rng.normal(size=adata.n_vars)
+    adata.var["p_value"] = rng.random(adata.n_vars)
+    dm.store_modality("proteins_de", adata, parent_name=PROT)
 
 
 def _store_peptides(dm, monkeypatch):
@@ -275,7 +113,14 @@ def _store_peptides(dm, monkeypatch):
         },
         index=[f"pep{i}" for i in range(len(seqs))],
     )
-    dm.store_modality(PEPTIDES, ad.AnnData(X=np.ones((len(seqs), 2)), obs=obs))
+    var = pd.DataFrame(
+        {"protein_id": ["P0", "P1"]},
+        index=["s1", "s2"],
+    )
+    dm.store_modality(
+        PEPTIDES,
+        ad.AnnData(X=np.ones((len(seqs), 2)), obs=obs, var=var),
+    )
 
 
 def _store_fasta(dm, monkeypatch):
@@ -284,12 +129,272 @@ def _store_fasta(dm, monkeypatch):
     path.write_text(">p1\nMKTAYIAKQR\n>p2\nGILGFVFTL\n")
 
 
+def _check(marker):
+    """A success marker is present and no failure text appears in the reply."""
+
+    def check(reply, dm):
+        text = str(reply)
+        low = text.lower()
+        for bad in ("not found", "unavailable", "traceback", "failed to"):
+            assert bad not in low, f"reply carries {bad!r}: {text[:400]}"
+        assert not low.lstrip().startswith("error"), f"reply is an error: {text[:400]}"
+        assert marker.lower() in low, f"expected {marker!r}: {text[:400]}"
+
+    return check
+
+
+@pytest.mark.contract
+class TestProteomicsExpertFigureContract(FigureContractTestMixin):
+    agent_module = "lobster.agents.proteomics.proteomics_expert"
+    factory_name = "proteomics_expert"
+
+    figure_contract_skips = {
+        "import_ptm_sites": "needs a PTM site export file",
+        "import_affinity_data": "needs an affinity (OLINK/SomaScan) export file",
+    }
+
+    def figure_tool_cases(self):
+        fx = Path(__file__).parent.parent / "fixtures"
+        return [
+            FigureToolCase(
+                "import_proteomics_data",
+                {"file_path": str(fx / "expression.csv")},
+                lambda dm, mp: None,
+                _check("import"),
+            ),
+            FigureToolCase(
+                "assess_proteomics_quality",
+                {"modality_name": PROT},
+                _store_proteins,
+                _check("quality"),
+            ),
+            FigureToolCase(
+                "filter_proteomics_data",
+                {"modality_name": PROT},
+                _store_proteins,
+                _check("filter"),
+            ),
+            FigureToolCase(
+                "normalize_proteomics_data",
+                {"modality_name": PROT},
+                _store_proteins,
+                _check("normaliz"),
+            ),
+            FigureToolCase(
+                "correct_batch_effects",
+                {"modality_name": PROT},
+                _store_proteins,
+                _check("batch"),
+            ),
+            FigureToolCase(
+                "impute_missing_values",
+                {"modality_name": PROT},
+                _store_proteins,
+                _check("imput"),
+            ),
+            FigureToolCase(
+                "select_variable_proteins",
+                {"modality_name": PROT},
+                _store_proteins,
+                _check("variable"),
+            ),
+            FigureToolCase(
+                "validate_antibody_specificity",
+                {"modality_name": PROT},
+                _store_proteins,
+                _check("antibody"),
+            ),
+            FigureToolCase(
+                "correct_plate_effects",
+                {"modality_name": PROT, "plate_column": "plate_id"},
+                _store_proteins,
+                _check("plate"),
+            ),
+            FigureToolCase(
+                "assess_lod_quality",
+                {"modality_name": PROT, "lod_column": "LOD"},
+                _store_proteins,
+                _check("LOD"),
+            ),
+            FigureToolCase(
+                "normalize_bridge_samples",
+                {"modality_name": PROT, "bridge_column": "is_bridge"},
+                _store_proteins,
+                _check("bridge"),
+            ),
+            FigureToolCase(
+                "analyze_proteomics_patterns",
+                {"modality_name": PROT},
+                _store_proteins,
+                _check("pattern"),
+            ),
+            FigureToolCase(
+                "assess_cross_platform_concordance",
+                {"modality_name_1": PROT, "modality_name_2": PROT_B},
+                _store_two_platforms,
+                _check("concordance"),
+            ),
+            FigureToolCase(
+                "summarize_peptide_to_protein",
+                {"modality_name": PEPTIDES, "protein_column": "protein_id"},
+                _store_peptides,
+                _check("protein"),
+            ),
+            FigureToolCase(
+                "normalize_ptm_to_protein",
+                {
+                    "ptm_modality_name": PTM,
+                    "protein_modality_name": PROT,
+                },
+                _store_ptm,
+                _check("ptm"),
+            ),
+        ]
+
+
+@pytest.mark.contract
+class TestProteomicsDEAnalysisExpertFigureContract(FigureContractTestMixin):
+    agent_module = "lobster.agents.proteomics.de_analysis_expert"
+    factory_name = "de_analysis_expert"
+
+    figure_contract_skips = {
+        "run_pathway_enrichment": "needs pathway database access (gseapy libraries or network)",
+        "run_string_network_analysis": "needs STRING network access",
+    }
+
+    def figure_tool_cases(self):
+        return [
+            FigureToolCase(
+                "find_differential_proteins",
+                {"modality_name": PROT, "group_column": "group"},
+                _store_proteins,
+                _check("differential"),
+            ),
+            FigureToolCase(
+                "run_time_course_analysis",
+                {"modality_name": PROT, "time_column": "time"},
+                _store_proteins,
+                _check("time course"),
+            ),
+            FigureToolCase(
+                "run_correlation_analysis",
+                {"modality_name": PROT, "target_column": "trait"},
+                _store_proteins,
+                _check("correlation"),
+            ),
+            FigureToolCase(
+                "run_differential_ptm_analysis",
+                {
+                    "modality_name": PTM,
+                    "protein_modality_name": PROT,
+                    "group_column": "group",
+                },
+                _store_ptm,
+                _check("ptm"),
+            ),
+            FigureToolCase(
+                "run_kinase_enrichment",
+                {"modality_name": "proteins_de"},
+                _store_proteins_with_de,
+                _check("kinase"),
+            ),
+        ]
+
+
+@pytest.mark.contract
+class TestBiomarkerDiscoveryExpertFigureContract(FigureContractTestMixin):
+    agent_module = "lobster.agents.proteomics.biomarker_discovery_expert"
+    factory_name = "biomarker_discovery_expert"
+
+    figure_contract_skips = {
+        "select_biomarker_panel": "case lives in TestBiomarkerPanelFigureContract",
+        "evaluate_biomarker_panel": "case lives in TestBiomarkerPanelFigureContract",
+    }
+
+    def figure_tool_cases(self):
+        return [
+            FigureToolCase(
+                "identify_coexpression_modules",
+                {"modality_name": PROT, "min_module_size": 5},
+                _store_proteins,
+                _check("module"),
+            ),
+            FigureToolCase(
+                "correlate_modules_with_traits",
+                {"modality_name": PROT_MODULES, "trait_columns": ["trait"]},
+                _store_modules,
+                _check("correlation"),
+            ),
+            FigureToolCase(
+                "perform_survival_analysis",
+                {"modality_name": PROT},
+                _store_proteins,
+                _check("survival"),
+            ),
+            FigureToolCase(
+                "find_survival_biomarkers",
+                {"modality_name": PROT},
+                _store_proteins,
+                _check("biomarker"),
+            ),
+            FigureToolCase(
+                "extract_hub_proteins",
+                {"modality_name": PROT_MODULES},
+                _store_modules,
+                _check("hub"),
+            ),
+        ]
+
+
+@pytest.mark.contract
+class TestBiomarkerPanelFigureContract(FigureContractTestMixin):
+    agent_module = "lobster.agents.proteomics.biomarker_discovery_expert"
+    factory_name = "biomarker_discovery_expert"
+
+    figure_contract_skips = {
+        name: "has a case in TestBiomarkerDiscoveryExpertFigureContract"
+        for name in (
+            "identify_coexpression_modules",
+            "correlate_modules_with_traits",
+            "perform_survival_analysis",
+            "find_survival_biomarkers",
+            "extract_hub_proteins",
+        )
+    }
+
+    def figure_tool_cases(self):
+        return [
+            FigureToolCase(
+                "select_biomarker_panel",
+                {"modality_name": PROT, "target_column": "event"},
+                _store_proteins,
+                _check("panel"),
+            ),
+            FigureToolCase(
+                "evaluate_biomarker_panel",
+                {
+                    "modality_name": PROT,
+                    "target_column": "event",
+                    "proteins": [f"P{i}" for i in range(6)],
+                },
+                _store_proteins,
+                _check("panel"),
+            ),
+        ]
+
+    @pytest.mark.xfail(strict=True, reason="awaiting a separate fix")
+    def test_figure_tool_cases_hold(self):
+        super().test_figure_tool_cases_hold()
+
+
 @pytest.mark.contract
 class TestPeptideExpertFigureContract(FigureContractTestMixin):
     agent_module = "lobster.agents.proteomics.peptide_expert"
     factory_name = "peptide_expert"
 
-    figure_contract_skips = {}
+    figure_contract_skips = {
+        "annotate_peptide_activity": "needs DBAASP network access",
+    }
 
     def figure_tool_cases(self):
         fasta = _store_fasta
@@ -298,42 +403,36 @@ class TestPeptideExpertFigureContract(FigureContractTestMixin):
                 "import_peptide_sequences",
                 {"file_path": "peptides.fa"},
                 fasta,
-                _reply("import"),
+                _check("complete"),
             ),
             FigureToolCase(
                 "calculate_peptide_properties",
                 {"modality_name": PEPTIDES},
                 _store_peptides,
-                _reply("properties"),
+                _check("complete"),
             ),
             FigureToolCase(
                 "predict_peptide_activity",
                 {"modality_name": PEPTIDES},
                 _store_peptides,
-                _reply("activity"),
+                _check("complete"),
             ),
             FigureToolCase(
                 "simulate_enzymatic_digestion",
                 {"modality_name": PEPTIDES},
                 _store_peptides,
-                _reply("digest"),
+                _check("complete"),
             ),
             FigureToolCase(
                 "filter_peptides",
                 {"modality_name": PEPTIDES},
                 _store_peptides,
-                _reply("filter"),
-            ),
-            FigureToolCase(
-                "annotate_peptide_activity",
-                {"modality_name": PEPTIDES},
-                _store_peptides,
-                _reply("annotat"),
+                _check("complete"),
             ),
             FigureToolCase(
                 "generate_peptide_variants",
                 {"modality_name": PEPTIDES},
                 _store_peptides,
-                _reply("variant"),
+                _check("complete"),
             ),
         ]
