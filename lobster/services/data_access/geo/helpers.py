@@ -10,7 +10,7 @@ and provides a clean import target for both geo_service.py (backward compat)
 and the new domain modules.
 """
 
-import ftplib
+import ftplib  # nosec B402 # GEO serves files from the NCBI FTP site
 import random
 import time
 from dataclasses import dataclass
@@ -211,6 +211,11 @@ def _is_data_valid(data: Optional[Any]) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _jitter() -> float:
+    """Backoff multiplier in [0.5, 1.5) that spreads out concurrent retries."""
+    return 0.5 + random.random()  # nosec B311 # retry timing, not cryptography
+
+
 def _retry_with_backoff(
     operation: Callable[[], Any],
     operation_name: str,
@@ -265,7 +270,8 @@ def _retry_with_backoff(
 
         except requests.exceptions.HTTPError as e:
             # Special handling for rate limiting
-            if e.response and e.response.status_code == 429:
+            # A Response is falsy for 4xx/5xx, so test identity, not truth.
+            if e.response is not None and e.response.status_code == 429:
                 delay = base_delay * 10  # Much longer backoff for rate limits
                 retry_count += 1
                 logger.warning(
@@ -291,7 +297,7 @@ def _retry_with_backoff(
                     )
                     return RetryResult(RetryOutcome.EXHAUSTED, retries_used=retry_count)
 
-                delay = base_delay * (2 ** (retry_count - 1)) * (0.5 + random.random())
+                delay = base_delay * (2 ** (retry_count - 1)) * _jitter()
                 total_delay += delay
 
                 # Progress reporting (if console available)
@@ -331,7 +337,7 @@ def _retry_with_backoff(
                 )
                 return RetryResult(RetryOutcome.EXHAUSTED, retries_used=retry_count)
             # Continue with exponential backoff
-            delay = base_delay * (2 ** (retry_count - 1)) * (0.5 + random.random())
+            delay = base_delay * (2 ** (retry_count - 1)) * _jitter()
             total_delay += delay
             logger.warning(
                 f"{operation_name} retrying after OSError (attempt {retry_count}/{max_retries}) in {delay:.1f}s"
@@ -358,7 +364,7 @@ def _retry_with_backoff(
                 )
                 return RetryResult(RetryOutcome.EXHAUSTED, retries_used=retry_count)
             # Continue with exponential backoff
-            delay = base_delay * (2 ** (retry_count - 1)) * (0.5 + random.random())
+            delay = base_delay * (2 ** (retry_count - 1)) * _jitter()
             total_delay += delay
             logger.warning(
                 f"{operation_name} retrying after FTP error (attempt {retry_count}/{max_retries}) in {delay:.1f}s"
@@ -376,7 +382,7 @@ def _retry_with_backoff(
 
             # Exponential backoff with jitter
             # Jitter range: 0.5-1.5x multiplier (standard practice)
-            delay = base_delay * (2 ** (retry_count - 1)) * (0.5 + random.random())
+            delay = base_delay * (2 ** (retry_count - 1)) * _jitter()
             total_delay += delay
 
             # Progress reporting (if console available)
