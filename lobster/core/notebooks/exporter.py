@@ -57,7 +57,7 @@ MIGRATED_RECORD_LINE = (
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 # A step parameter that names a random state: random_state, seed, random_seed,
 # subsample_seed and the like.
-_RANDOM_STATE_PARAMETER = re.compile(r"(?:^|_)(?:random_state|seed)$")
+_RANDOM_STATE_PARAMETER = re.compile(r"(?:^|[_.])(?:random_state|seed)$")
 
 
 def _random_state_value(value: Any) -> Any:
