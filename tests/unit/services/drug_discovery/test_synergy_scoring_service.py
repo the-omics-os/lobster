@@ -210,6 +210,13 @@ class TestBlissIndependence:
 class TestLoeweAdditivity:
     """Tests for SynergyScoringService.loewe_additivity()."""
 
+    def test_validates_dose_a_non_numeric(self, service):
+        """Loewe raises SynergyScoringError for a non-numeric dose_a."""
+        with pytest.raises(SynergyScoringError, match="dose_a"):
+            service.loewe_additivity(
+                dose_a="10mg", dose_b=20.0, ic50_a=10.0, ic50_b=20.0, effect_ab=0.5
+            )
+
     def test_additive_combination(self, service):
         """Loewe CI = 1.0 when dose equals IC50.
 
@@ -347,6 +354,11 @@ class TestLoeweAdditivity:
 
 class TestHSAModel:
     """Tests for SynergyScoringService.hsa_model()."""
+
+    def test_validates_effect_a_non_numeric(self, service):
+        """HSA raises SynergyScoringError for a non-numeric effect_a."""
+        with pytest.raises(SynergyScoringError, match="effect_a"):
+            service.hsa_model("high", 0.5, 0.8)
 
     def test_synergistic_above_best_monotherapy(self, service):
         """HSA with combination > max(single agents) is synergistic.
