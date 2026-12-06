@@ -3909,6 +3909,8 @@ def init_impl(
                     console.print(
                         h("  • Backup: {backup_path}").format(backup_path=backup_path)
                     )
+                for line in _failed_install_lines():
+                    console.print("  " + line, markup=False, soft_wrap=True)
             except Exception as e:
                 if config_dict.get("provider") == "omics-os":
                     from lobster.config.cloud_setup import fail_cloud_setup_write
