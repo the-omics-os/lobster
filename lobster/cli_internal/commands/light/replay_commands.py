@@ -1622,6 +1622,21 @@ def _recorded_path(
     return path if path.is_file() else None
 
 
+def _record_key(file_name: str, paths: Dict[str, str]) -> Optional[str]:
+    """The one export-record entry whose saved file is named ``file_name``, or None.
+
+    The record lists a save under its modality's name with the file it hashed next
+    to it; the notebook names its output after that file. Two entries with files
+    of the same name are no answer.
+    """
+    keys = [
+        key
+        for key, relative in paths.items()
+        if isinstance(relative, str) and Path(relative).name == file_name
+    ]
+    return keys[0] if len(keys) == 1 else None
+
+
 def _workspace_reference(
     workspace: Path,
     stem: str,
@@ -1636,14 +1651,17 @@ def _workspace_reference(
     # A file with no recorded hash is "unrecorded" (not compared), never an
     # unchecked MATCH. Flip it here to trust an unrecorded file.
     """
-    named = _recorded_path(paths or {}, workspace, f"{stem}.h5ad")
+    key = f"{stem}.h5ad"
+    if key not in recorded:  # saved under another name than its modality's
+        key = _record_key(key, paths or {}) or key
+    named = _recorded_path(paths or {}, workspace, key)
     for candidate in (
         named,
         workspace / "data" / f"{stem}.h5ad",
         workspace / f"{stem}.h5ad",
     ):
         if candidate is not None and candidate.is_file():
-            want = recorded.get(f"{stem}.h5ad")  # the record is keyed by file name
+            want = recorded.get(key)  # the record is keyed by modality name
             if want is None:
                 return None, "unrecorded"
             return (
@@ -2287,6 +2305,15 @@ def verify_notebook(
             expected[name], actual[name] = pair
             own_names.append(name)
             continue
+        alias = (
+            _record_key(name, _recorded_file_paths(notebook))
+            if name not in recorded
+            else None
+        )
+        if alias in recorded:
+            # the save this output writes, listed under its modality's name: the
+            # comparison below (by file name) answers for it
+            covered.append(alias)
         try:
             split_path(f"files/{name}")  # a policy path names it literally
             saved, state = find(stem)
