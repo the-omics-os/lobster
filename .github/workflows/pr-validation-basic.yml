@@ -79,6 +79,8 @@ jobs:
     - name: Checkout PR
       uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       with:
+        # The lint step diffs against origin/<base>, which a shallow clone lacks.
+        fetch-depth: 0
         ref: ${{ github.event.pull_request.head.sha }}
     
     - name: Set up Python 3.12
@@ -100,7 +102,7 @@ jobs:
     - name: Run basic linting
       run: |
         # Get list of changed Python files
-        changed_files=$(git diff --name-only --diff-filter=d origin/${{ github.event.pull_request.base.ref }}..HEAD -- '*.py' | head -20)
+        changed_files=$(git diff --name-only --diff-filter=d origin/${{ github.event.pull_request.base.ref }}...HEAD -- '*.py' | head -20)
         
         if [ -n "$changed_files" ]; then
           echo "Linting changed Python files: $changed_files"
