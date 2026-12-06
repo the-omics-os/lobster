@@ -1945,6 +1945,24 @@ def _say_typed_questions_override(
         console.print(note, markup=False)
 
 
+def _save_typed_questions_flag(
+    flag: Optional[bool], global_config: bool, workspace: Optional[Path]
+) -> None:
+    """An init that keeps the existing setup still saves a typed-questions flag."""
+    if flag is None:
+        return
+    from lobster.config.typed_questions import save_typed_questions
+
+    path = save_typed_questions(flag, workspace, global_config=global_config)
+    console.print(
+        h("Typed questions: {state} (saved in {path}).").format(
+            state=h("on") if flag else h("off"), path=path
+        ),
+        markup=False,
+    )
+    _say_typed_questions_override(global_config=global_config, workspace=workspace)
+
+
 def _ask_typed_questions(global_config: bool, workspace: Optional[Path]) -> bool:
     """The classic flow's typed-questions question."""
     from lobster.config.typed_questions import init_prompt, init_question
@@ -3322,6 +3340,9 @@ def init_impl(
                     )
                 )
                 _save_lamin_flag(lamin, global_config, config_path.parent)
+                _save_typed_questions_flag(
+                    typed_questions, global_config, typed_workspace
+                )
                 raise typer.Exit(0)
             console.print(
                 h(
@@ -3384,6 +3405,7 @@ def init_impl(
             )
         )
         _save_lamin_flag(lamin, global_config, config_path.parent)
+        _save_typed_questions_flag(typed_questions, global_config, typed_workspace)
         raise typer.Exit(0)
 
     # If force flag and config exists, create backup and continue.
