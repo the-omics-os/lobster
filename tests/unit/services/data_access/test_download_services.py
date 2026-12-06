@@ -689,7 +689,7 @@ class _FakeFTP:
 @pytest.fixture
 def fake_ftp(monkeypatch):
     """Patch ftplib.FTP and time.sleep in every module that uses them."""
-    import ftplib
+    import ftplib  # nosec B402 # tests replace the FTP client
     import time
 
     _FakeFTP.size_error = None
@@ -736,7 +736,7 @@ def test_ftp_download_writes_the_file(database, mock_data_manager, fake_ftp, tmp
 def test_ftp_download_retries_a_temporary_error(
     database, mock_data_manager, fake_ftp, tmp_path
 ):
-    import ftplib
+    import ftplib  # nosec B402 # tests replace the FTP client
 
     service = _ftp_service(database, mock_data_manager)
     fake_ftp.retr_errors = [ftplib.error_temp("421 busy")]
@@ -751,7 +751,7 @@ def test_ftp_download_retries_a_temporary_error(
 def test_ftp_download_gives_up_on_a_permission_error(
     database, mock_data_manager, fake_ftp, tmp_path
 ):
-    import ftplib
+    import ftplib  # nosec B402 # tests replace the FTP client
 
     service = _ftp_service(database, mock_data_manager)
     fake_ftp.retr_errors = [ftplib.error_perm("550 denied")]
@@ -763,7 +763,7 @@ def test_ftp_download_gives_up_on_a_permission_error(
 
 def test_pride_download_survives_a_refused_size(mock_data_manager, fake_ftp, tmp_path):
     """A server that refuses SIZE no longer fails a PRIDE download."""
-    import ftplib
+    import ftplib  # nosec B402 # tests replace the FTP client
 
     from lobster.services.data_access.pride_download_service import (
         PRIDEDownloadService,
