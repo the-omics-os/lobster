@@ -23,6 +23,7 @@ import anndata
 import numpy as np
 import pandas as pd
 
+from lobster.services.data_access.proteomics_names import make_unique
 from lobster.services.data_access.proteomics_parsers.base_parser import (
     FileValidationError,
     ParsingError,
@@ -462,13 +463,4 @@ class SomaScanParser(ProteomicsParser):
     @staticmethod
     def _make_unique_index(names: List[str]) -> List[str]:
         """Make index names unique by appending suffixes for duplicates."""
-        seen: Dict[str, int] = {}
-        unique_names = []
-        for name in names:
-            if name in seen:
-                seen[name] += 1
-                unique_names.append(f"{name}_{seen[name]}")
-            else:
-                seen[name] = 0
-                unique_names.append(name)
-        return unique_names
+        return make_unique(names)

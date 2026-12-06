@@ -35,6 +35,7 @@ import anndata
 import numpy as np
 import pandas as pd
 
+from lobster.services.data_access.proteomics_names import make_unique
 from lobster.services.data_access.proteomics_parsers.base_parser import (
     FileValidationError,
     ParsingError,
@@ -561,16 +562,7 @@ class DIANNParser(ProteomicsParser):
 
         # Handle duplicates by appending suffix
         if genes.duplicated().any():
-            counts = {}
-            new_index = []
-            for gene in genes:
-                if gene in counts:
-                    counts[gene] += 1
-                    new_index.append(f"{gene}_{counts[gene]}")
-                else:
-                    counts[gene] = 0
-                    new_index.append(gene)
-            genes = pd.Series(new_index)
+            genes = pd.Series(make_unique([str(gene) for gene in genes]))
 
         return genes.values
 
