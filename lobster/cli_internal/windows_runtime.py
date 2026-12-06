@@ -50,6 +50,16 @@ def _single_cell_installed() -> bool:
     return True
 
 
+def runtime_failure_line(error: BaseException) -> Optional[str]:
+    """The runtime line when an import failed because the runtime is missing.
+
+    None for any other failure, so its own text is shown.
+    """
+    if "DLL load failed" not in str(error):
+        return None
+    return vc_runtime_message()
+
+
 def warn_if_vc_runtime_missing(console: Any) -> None:
     """Print it if the runtime is missing and the single-cell agents are installed."""
     message = vc_runtime_message()
