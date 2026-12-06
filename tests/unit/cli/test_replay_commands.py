@@ -1835,3 +1835,39 @@ def test_only_a_native_record_is_granted_a_match():
         replay_commands.MatchFacts(**mismatch, native_record=False)
     )
     assert word == "NOT_COMPARED"  # a migrated record has no verdict either way
+
+
+# --- the notebook's own input check -------------------------------------------------
+
+
+def _injected(ws, monkeypatch, parameters):
+    """The parameters replay hands the executor for a notebook with this cell."""
+    from lobster.core.notebooks import executor
+
+    seen = {}
+
+    def execute(self, notebook, input_data, parameters=None, *a, **k):
+        seen.update(parameters or {})
+        return {"status": "validation_failed", "errors": ["stub"]}
+
+    monkeypatch.setattr(executor.NotebookExecutor, "execute", execute)
+    nb = _notebook(ws / "notebooks" / "nb.ipynb", COPY, parameters=parameters)
+    _verify(ws, COPY, notebook=nb)
+    return seen
+
+
+def test_replay_turns_off_the_notebooks_own_input_check(ws, monkeypatch):
+    """Replay checks the input itself after the run and refuses a wrong one."""
+    seen = _injected(
+        ws,
+        monkeypatch,
+        "input_data = 'dataset.h5ad'\noutput_prefix = 'results'\ncheck_input = True",
+    )
+    assert seen["check_input"] is False
+
+
+def test_an_older_notebook_without_the_check_replays_as_before(ws, monkeypatch):
+    seen = _injected(
+        ws, monkeypatch, "input_data = 'dataset.h5ad'\noutput_prefix = 'results'"
+    )
+    assert "check_input" not in seen

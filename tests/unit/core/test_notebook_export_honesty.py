@@ -323,3 +323,85 @@ def test_cli_export_calls_data_manager_with_mode(tmp_path):
     client.data_manager.export_notebook.assert_called_once_with(
         "nb", "", filter_strategy="replay"
     )
+
+
+# --- the notebook checks its input before the first step ----------------------------
+
+
+def _loaded_session(data_manager, loaded_bytes=b"session input bytes"):
+    """A session that loaded one file, as the data manager records it."""
+    import hashlib
+
+    tracker = ProvenanceTracker()
+    tracker.create_activity(
+        activity_type="step_0", agent="test", ir=_step("adata.uns['x'] = 1")
+    )
+    data_manager.provenance = tracker
+    tracker.entities["loaded"] = {
+        "metadata": {
+            "modality_name": "m",
+            "loaded_file": {
+                "name": "input.h5ad",
+                "sha256": hashlib.sha256(loaded_bytes).hexdigest(),
+                "size": len(loaded_bytes),
+            },
+        }
+    }
+    return tracker
+
+
+def _check_cell(notebook):
+    return next(
+        (c for c in notebook.cells if c.metadata.get("lobster", {}).get("input_check")),
+        None,
+    )
+
+
+def _run_check(notebook, input_path, check_input=True):
+    """Run the parameters cell, the injected values, then the check cell."""
+    params = _parameters_cell(notebook).source
+    scope = {}
+    exec(params, scope)
+    scope.update(input_data=str(input_path), check_input=check_input)
+    exec(_check_cell(notebook).source, scope)
+
+
+def test_the_first_cell_after_the_parameters_checks_the_input(data_manager, tmp_path):
+    tracker = _loaded_session(data_manager)
+    path = NotebookExporter(tracker, data_manager).export("nb")
+    notebook = nbformat.read(path, as_version=4)
+    cells = notebook.cells
+    index = cells.index(_parameters_cell(notebook))
+
+    assert cells[index + 1] is _check_cell(notebook)
+    assert "check_input = True" in _parameters_cell(notebook).source
+
+    good = tmp_path / "input.h5ad"
+    good.write_bytes(b"session input bytes")
+    _run_check(notebook, good)  # the file the session loaded: runs on
+
+    bad = tmp_path / "other.h5ad"
+    bad.write_bytes(b"other bytes")
+    with pytest.raises(RuntimeError, match="not a file the session loaded"):
+        _run_check(notebook, bad)
+    _run_check(notebook, bad, check_input=False)  # turned off: runs on
+
+
+def test_no_check_cell_when_the_session_recorded_no_loaded_file(data_manager):
+    _, notebook = _export(data_manager, _step("adata.uns['x'] = 1"))
+
+    assert _check_cell(notebook) is None
+    assert "check_input" not in _parameters_cell(notebook).source
+
+
+def test_the_record_cell_says_when_the_notebook_checks_its_input(data_manager):
+    tracker = _loaded_session(data_manager)
+    path = NotebookExporter(tracker, data_manager).export("nb")
+    record = next(
+        c.source
+        for c in nbformat.read(path, as_version=4).cells
+        if "data_integrity_manifest" in c.source
+    )
+
+    assert "Nothing in this notebook checks these hashes" not in record
+    assert "`check_input`" in record
