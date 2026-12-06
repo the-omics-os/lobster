@@ -323,3 +323,141 @@ def test_cli_export_calls_data_manager_with_mode(tmp_path):
     client.data_manager.export_notebook.assert_called_once_with(
         "nb", "", filter_strategy="replay"
     )
+
+
+# --- a step that is not replayed is marked where it ran -------------------------
+
+
+def _replay_export(data_manager, *activities):
+    """Export in replay mode; each activity is (type, ir or None)."""
+    tracker = ProvenanceTracker()
+    for activity_type, ir in activities:
+        tracker.create_activity(activity_type=activity_type, agent="test", ir=ir)
+    path = NotebookExporter(tracker, data_manager).export(
+        "nb", filter_strategy="replay"
+    )
+    with open(path) as handle:
+        return nbformat.read(handle, as_version=4)
+
+
+def _not_replayed(step, reason=None):
+    step.replayable = False
+    if reason is not None:
+        step.execution_context = {"replay_excluded": reason}
+    return step
+
+
+def test_replay_marks_each_step_it_does_not_replay_in_place(data_manager):
+    notebook = _replay_export(
+        data_manager,
+        ("first_step", _step("adata.uns['a'] = 1")),
+        ("plot_step", _not_replayed(_step("adata.uns['p'] = 1"))),
+        ("orchestration", None),
+        ("second_step", _step("adata.uns['b'] = 1")),
+        ("last_unreplayed", _not_replayed(_step("adata.uns['q'] = 1"))),
+    )
+    sources = [cell.source for cell in notebook.cells]
+
+    def at(text):
+        return next(i for i, s in enumerate(sources) if text in s)
+
+    marked = [
+        (i, cell.metadata["lobster"]["skipped_step"])
+        for i, cell in enumerate(notebook.cells)
+        if "skipped_step" in cell.metadata.get("lobster", {})
+    ]
+    assert [m for _, m in marked] == [
+        {"activity": 2, "type": "plot_step", "reason": "marked_not_replayable"},
+        {"activity": 3, "type": "orchestration", "reason": "no_code_recorded"},
+        {"activity": 5, "type": "last_unreplayed", "reason": "marked_not_replayable"},
+    ]
+    first, second = at("adata.uns['a'] = 1"), at("adata.uns['b'] = 1")
+    assert first < marked[0][0] < marked[1][0] < second < marked[2][0]
+    assert all(notebook.cells[i].cell_type == "markdown" for i, _ in marked)
+    assert (
+        "Not replayed, for manual review: `plot_step`"
+        in notebook.cells[marked[0][0]].source
+    )
+    # Marked, never run: the code of a step that is not replayed is not in it.
+    assert not any("adata.uns['p']" in s or "adata.uns['q']" in s for s in sources)
+
+
+def test_replay_names_the_known_exclusion_reason_and_no_raw_metadata(data_manager):
+    notebook = _replay_export(
+        data_manager,
+        ("first_step", _step("adata.uns['a'] = 1")),
+        (
+            "execute_custom_code",
+            _not_replayed(_step("x = 1"), reason="uses_attempt_figure_helpers"),
+        ),
+        ("odd", _not_replayed(_step("y = 1"), reason="<script>raw</script>")),
+    )
+    marks = [
+        cell.metadata["lobster"]["skipped_step"]
+        for cell in notebook.cells
+        if "skipped_step" in cell.metadata.get("lobster", {})
+    ]
+    assert [(m["type"], m["reason"]) for m in marks] == [
+        ("execute_custom_code", "uses_attempt_figure_helpers"),
+        ("custom step", "excluded"),
+    ]
+    assert not any("<script>" in cell.source for cell in notebook.cells)
+
+
+def _marks(notebook):
+    return [
+        (i, cell.metadata["lobster"]["skipped_step"])
+        for i, cell in enumerate(notebook.cells)
+        if "skipped_step" in cell.metadata.get("lobster", {})
+    ]
+
+
+def test_an_exclusion_reason_that_is_not_text_is_excluded(data_manager):
+    notebook = _replay_export(
+        data_manager,
+        ("first_step", _step("adata.uns['a'] = 1")),
+        ("odd", _not_replayed(_step("y = 1"), reason=["a", "list"])),
+    )
+    assert [m["reason"] for _, m in _marks(notebook)] == ["excluded"]
+
+
+def test_the_load_the_loading_cell_renders_is_not_marked(data_manager):
+    """A step that ran before the load is marked before the loading cell."""
+    notebook = _replay_export(
+        data_manager,
+        ("fetch", None),
+        ("load_dataset", _not_replayed(_step("adata.uns['L'] = 1"))),
+        ("first_step", _step("adata.uns['a'] = 1")),
+    )
+    sources = [cell.source for cell in notebook.cells]
+    load = next(i for i, s in enumerate(sources) if "adata.uns['L'] = 1" in s)
+    marks = _marks(notebook)
+
+    assert [m for _, m in marks] == [
+        {"activity": 1, "type": "fetch", "reason": "no_code_recorded"}
+    ]
+    assert marks[0][0] < load
+
+
+def test_a_record_that_cannot_be_read_is_named_so(data_manager):
+    tracker = ProvenanceTracker()
+    tracker.create_activity(
+        activity_type="first_step", agent="test", ir=_step("adata.uns['a'] = 1")
+    )
+    tracker.create_activity(activity_type="broken", agent="test", ir=None)
+    tracker.activities[-1]["ir"] = {"replayable": True, "not": "an analysis step"}
+    path = NotebookExporter(tracker, data_manager).export(
+        "nb", filter_strategy="replay"
+    )
+    notebook = nbformat.read(path, as_version=4)
+    ((index, mark),) = _marks(notebook)
+
+    assert mark["reason"] == "unreadable_record"
+    assert "its record could not be read" in notebook.cells[index].source
+
+
+def test_curated_export_adds_no_not_replayed_cells(data_manager):
+    _, notebook = _export(data_manager, _step("adata.uns['a'] = 1"))
+    assert not any(
+        "skipped_step" in cell.metadata.get("lobster", {}) for cell in notebook.cells
+    )
