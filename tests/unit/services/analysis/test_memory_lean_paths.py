@@ -273,7 +273,10 @@ def test_marker_x_is_shared_only_when_frozen(dm):
     frozen, _, _ = EnhancedSingleCellService().find_marker_genes(
         stored, groupby="leiden"
     )
-    assert frozen.X is stored.X
+    # The frozen buffers are reused under a new object, so each version owns its X.
+    assert frozen.X is not stored.X
+    for part in ("data", "indices", "indptr"):
+        assert np.shares_memory(getattr(frozen.X, part), getattr(stored.X, part))
     # .raw.X is wrapped around the stored buffers, not copied.
     assert np.shares_memory(frozen.raw.X.data, stored.raw.X.data)
     _same_anndata(frozen, loose, skip_uns=("lineage",))
@@ -299,6 +302,34 @@ def test_clustering_shares_its_input_structure_and_raw_is_frozen_once_stored(dm)
         assert not getattr(clustered.X, part).flags.writeable
     with pytest.raises(ValueError):
         clustered.raw.X.data[0] = 0  # .X and .raw.X must not diverge silently
+
+
+def test_raw_is_a_separate_copy_when_sharing_is_off(monkeypatch):
+    monkeypatch.setenv("LOBSTER_SHARE_MODALITY_BUFFERS", "0")
+    adata = _normalized(_counts())
+
+    clustered, _, _ = ClusteringService().cluster_and_visualize(adata, resolution=0.5)
+
+    assert clustered.raw.X is not clustered.X
+    assert not np.shares_memory(clustered.raw.X.data, clustered.X.data)
+    assert clustered.X.data.flags.writeable and clustered.raw.X.data.flags.writeable
+    _same(clustered.raw.X, clustered.X, "raw.X")
+
+
+@pytest.mark.parametrize("layout", [sparse.csr_matrix, sparse.csr_array])
+def test_a_shared_raw_is_frozen_and_markers_still_run(monkeypatch, layout):
+    monkeypatch.delenv("LOBSTER_SHARE_MODALITY_BUFFERS", raising=False)
+    adata = _normalized(_counts())  # below the registry's sharing threshold
+    adata.X = layout(adata.X)
+
+    clustered, stats, _ = ClusteringService().cluster_and_visualize(
+        adata, resolution=0.5
+    )
+
+    assert clustered.raw.X is clustered.X
+    for part in ("data", "indices", "indptr"):
+        assert not getattr(clustered.X, part).flags.writeable
+    assert stats["has_marker_genes"]
 
 
 def test_noop_eliminate_zeros_guard_is_scoped():

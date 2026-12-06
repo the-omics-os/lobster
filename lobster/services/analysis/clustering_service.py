@@ -185,16 +185,21 @@ def _pca_for_clustering(
 def _raw_snapshot(adata: anndata.AnnData) -> None:
     """``adata.raw = adata.copy()``, sharing ``X`` when it has no stored zeros.
 
-    ``rank_genes_groups`` compacts stored zeros of ``.raw.X`` in place.
+    ``rank_genes_groups`` compacts stored zeros of ``.raw.X`` in place. A shared
+    ``X`` is made read-only, so a write cannot change ``.raw`` with it.
     """
     x = adata.X
     shareable = (
-        sparse.issparse(x)
+        sharing_enabled()
+        and sparse.issparse(x)
         and x.format == "csr"
         and x.has_canonical_format
         and x.indptr[-1] == x.data.size
         and np.count_nonzero(x.data) == x.data.size
     )
+    if shareable:
+        for part in (x.data, x.indices, x.indptr):
+            part.flags.writeable = False
     adata.raw = anndata.AnnData(
         X=x if shareable else x.copy(), var=adata.var.copy(), varm=adata.varm.copy()
     )
@@ -209,10 +214,7 @@ def _clustering_working_copy(
     The shared ``indices``/``indptr`` are made read-only.
     """
     if not (
-        drops_raw
-        and not adata.is_view
-        and not adata.isbacked
-        and adata.X is not None
+        drops_raw and not adata.is_view and not adata.isbacked and adata.X is not None
     ):
         return adata.copy()
     x = adata.X
@@ -2361,7 +2363,9 @@ print(f"Neighborhood graph computed (n_neighbors={{ {{{{ n_neighbors | repr }}}}
                     update_interval=15,
                     show_elapsed=True,
                 ):
-                    sc.tl.rank_genes_groups(adata, cluster_col, method=method)
+                    raw_x = adata.raw.X if adata.raw is not None else None
+                    with skip_noop_eliminate_zeros(raw_x):
+                        sc.tl.rank_genes_groups(adata, cluster_col, method=method)
 
                 self._update_progress("Marker genes identified")
             except ValueError as e:

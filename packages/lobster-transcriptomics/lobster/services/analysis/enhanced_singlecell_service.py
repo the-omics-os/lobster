@@ -128,6 +128,19 @@ def _ranking_raw_matrix(raw_x: Any) -> Any:
     return raw_x.copy()
 
 
+def _frozen_alias(matrix: Any) -> Any:
+    """A new object over the same frozen buffers, so no two versions share one."""
+    if sparse.issparse(matrix) and matrix.format in ("csr", "csc"):
+        return type(matrix)(
+            (matrix.data, matrix.indices, matrix.indptr),
+            shape=matrix.shape,
+            copy=False,
+        )
+    if isinstance(matrix, np.ndarray):
+        return matrix.view()
+    return matrix
+
+
 def _marker_matrix_view(matrix):
     if isinstance(matrix, sparse.csr_array):
         return sparse.csr_matrix(matrix, copy=False)
@@ -1765,8 +1778,10 @@ print(f"Annotated {adata.obs['cell_type'].nunique()} cell types "
             )
 
             if defer_x_copy:
-                # A frozen (shared, read-only) .X can be referenced, not copied.
-                adata_markers.X = adata.X if is_read_only(adata.X) else adata.X.copy()
+                # A frozen (shared, read-only) .X is reused, not copied.
+                adata_markers.X = (
+                    _frozen_alias(adata.X) if is_read_only(adata.X) else adata.X.copy()
+                )
 
             return adata_markers, marker_stats, ir
 
