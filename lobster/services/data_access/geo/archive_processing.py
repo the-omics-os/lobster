@@ -25,7 +25,11 @@ from lobster.services.data_access.geo.helpers import (
     _is_unsupported_modality_file,
     _score_expression_file,
 )
-from lobster.services.data_access.geo.parser import ParseResult
+from lobster.services.data_access.geo.parser import (
+    ParseResult,
+    _read_10x_barcodes,
+    _read_10x_features,
+)
 from lobster.utils.logger import get_logger
 from lobster.utils.safe_paths import safe_download_path
 
@@ -935,14 +939,7 @@ class ArchiveProcessor:
             cell_ids = []
 
             try:
-                import gzip
-
-                if barcodes_file.name.endswith(".gz"):
-                    with gzip.open(barcodes_file, "rt") as f:
-                        cell_ids = [line.strip() for line in f]
-                else:
-                    with open(barcodes_file, "r") as f:
-                        cell_ids = [line.strip() for line in f]
+                cell_ids = _read_10x_barcodes(barcodes_file)
                 logger.info(f"Read {len(cell_ids)} cell barcodes")
             except Exception as e:
                 logger.warning(f"Error reading barcodes file: {e}")
@@ -955,24 +952,7 @@ class ArchiveProcessor:
             gene_names = []
 
             try:
-                import gzip
-
-                if features_file.name.endswith(".gz"):
-                    with gzip.open(features_file, "rt") as f:
-                        lines = f.readlines()
-                else:
-                    with open(features_file, "r") as f:
-                        lines = f.readlines()
-
-                for line in lines:
-                    parts = line.strip().split("\t")
-                    if len(parts) >= 2:
-                        gene_ids.append(parts[0])
-                        gene_names.append(parts[1])
-                    elif len(parts) == 1:
-                        gene_ids.append(parts[0])
-                        gene_names.append(parts[0])
-
+                gene_ids, gene_names = _read_10x_features(features_file)
                 logger.info(f"Read {len(gene_ids)} gene features")
             except Exception as e:
                 logger.warning(f"Error reading features file: {e}")

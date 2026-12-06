@@ -8,7 +8,7 @@ Maps database shorthand names to Enrichr database identifiers.
 All methods return 3-tuples (AnnData, Dict, AnalysisStep) for provenance tracking.
 """
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 import anndata
 import pandas as pd
