@@ -19,7 +19,7 @@ import os
 import signal
 import subprocess  # nosec B404 # only types and constants are used here
 import sys
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 # GetStdHandle ids: STD_INPUT_HANDLE, STD_OUTPUT_HANDLE.
 _CONSOLE_STD_HANDLES = (-10, -11)
@@ -49,6 +49,32 @@ def signal_group(proc: subprocess.Popen, *, force: bool = False) -> None:
             proc.send_signal(signal.CTRL_BREAK_EVENT)
         return
     os.killpg(os.getpgid(proc.pid), signal.SIGKILL if force else signal.SIGTERM)
+
+
+def forward_resizes(proc: subprocess.Popen) -> Callable[[], None]:
+    """POSIX: pass terminal resizes (SIGWINCH) on to the child's process group.
+
+    The child runs in its own session without a controlling terminal, so the
+    kernel sends SIGWINCH only to this process; without the forward the Go UI
+    never learns the new window size. Returns a function that puts the previous
+    handler back. Windows reports resizes as console input events: no-op there.
+    """
+    if _is_windows():
+        return lambda: None
+
+    def _forward(_signum: int, _frame: Any) -> None:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGWINCH)
+        except OSError:
+            pass  # nosec B110 # the child has exited; nothing to tell
+
+    try:
+        previous = signal.signal(signal.SIGWINCH, _forward)
+    except ValueError:  # not the main thread: handlers cannot be set here
+        return lambda: None
+    if previous is None:  # set outside Python; the default is the safe fallback
+        previous = signal.SIG_DFL
+    return lambda: signal.signal(signal.SIGWINCH, previous)
 
 
 def protocol_pipe_args(child_fds: Sequence[int]) -> Tuple[List[str], Dict[str, Any]]:

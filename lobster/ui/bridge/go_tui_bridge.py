@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Callable, Optional, Sequence
 
 from lobster.cli_internal.process_group import (
+    forward_resizes,
     new_group_popen_kwargs,
     protocol_pipe_args,
     restore_console_modes,
@@ -60,6 +61,7 @@ class GoTUIBridge:
         self._pending_lock = threading.Lock()
         self._write_lock = threading.Lock()
         self._running = False
+        self._stop_resize_forward: Callable[[], None] = lambda: None
 
     def start(self) -> None:
         """Start the Go TUI process and protocol loops."""
@@ -97,6 +99,8 @@ class GoTUIBridge:
             # Child owns these now.
             os.close(p2g_r)
             os.close(g2p_w)
+        # The UI runs in its own session: resizes reach it only through this forward.
+        self._stop_resize_forward = forward_resizes(self._process)
 
         self._writer = os.fdopen(p2g_w, "w", encoding="utf-8", buffering=1)
         self._reader = os.fdopen(g2p_r, "r", encoding="utf-8", buffering=1)
@@ -157,6 +161,8 @@ class GoTUIBridge:
                 except Exception:
                     proc.kill()
 
+        self._stop_resize_forward()
+        self._stop_resize_forward = lambda: None
         self._process = None
 
     def send(
