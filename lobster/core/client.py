@@ -389,14 +389,7 @@ class AgentClient(BaseClient):
         # Initialize graph - pass all callbacks and workspace_path
 
         # Load workspace agent config for filtering enabled agents (Phase 5)
-        agent_config = None
-        if self.workspace_path:
-            try:
-                agent_config = WorkspaceAgentConfig.load(self.workspace_path)
-            except (
-                Exception
-            ):  # nosec B110 # Missing optional workspace preferences use the documented defaults.
-                pass  # No config file or invalid - will use all agents
+        agent_config = self._load_agent_config()
 
         self._graph_options = dict(
             data_manager=self.data_manager,
@@ -1295,6 +1288,18 @@ class AgentClient(BaseClient):
 
         return "No response generated."
 
+    def _load_agent_config(self) -> Optional[WorkspaceAgentConfig]:
+        """Load the workspace agent preferences, or None when absent or unreadable.
+
+        A missing or malformed file means the documented default agent set.
+        """
+        if not self.workspace_path:
+            return None
+        try:
+            return WorkspaceAgentConfig.load(self.workspace_path)
+        except Exception:
+            return None
+
     def _extract_content_from_message(self, message: AIMessage) -> str | Dict[str, str]:
         """
         Extract text content from AIMessage using LangChain's normalized content_blocks.
@@ -1499,73 +1504,6 @@ class AgentClient(BaseClient):
 
         # Ultimate fallback
         return str(content).strip() if content else ""
-
-    def _extract_event_content(self, node_output: Dict) -> Optional[str]:
-        """Extract displayable content from a node output."""
-        if not isinstance(node_output, dict):
-            return None
-
-        # Check for messages - only return content from AI messages
-        if "messages" in node_output and node_output["messages"]:
-            # Look for the last AI message in this event
-            for msg in reversed(node_output["messages"]):
-                if (
-                    isinstance(msg, AIMessage)
-                    and hasattr(msg, "content")
-                    and msg.content
-                ):
-                    extracted = self._extract_content_from_message(msg)
-                    # Handle structured response (dict) when reasoning is enabled
-                    if isinstance(extracted, dict):
-                        return extracted.get("combined", "")
-                    return extracted
-
-        # Check for other relevant fields
-        for key in ["analysis_results", "next", "data_context"]:
-            if key in node_output and node_output[key]:
-                return f"{key}: {node_output[key]}"
-
-        return None
-
-    def _extract_streaming_content_with_reasoning(
-        self, node_output: Dict, node_name: str
-    ) -> Optional[Dict[str, str]]:
-        """
-        Extract content from streaming event, separating reasoning from text.
-
-        This method is specifically designed for streaming mode, where we want to
-        emit reasoning and text as separate events for the frontend to render
-        distinctly (e.g., reasoning in a collapsible panel).
-
-        Args:
-            node_output: The node output dictionary from graph streaming
-            node_name: Name of the current agent/node for context
-
-        Returns:
-            Dict with optional keys:
-                - "reasoning": Extracted thinking/reasoning text (without [Thinking: ] prefix)
-                - "text": Main response text
-            Returns None if no extractable content found.
-
-        Note:
-            Unlike _extract_content_from_message which returns combined text with
-            [Thinking: ] markers, this method returns raw reasoning content to let
-            the frontend handle presentation.
-        """
-        if not isinstance(node_output, dict):
-            return None
-
-        # Check for messages - extract from AI messages
-        if "messages" in node_output and node_output["messages"]:
-            for msg in reversed(node_output["messages"]):
-                if (
-                    isinstance(msg, AIMessage)
-                    and hasattr(msg, "content")
-                    and msg.content
-                ):
-                    return self._extract_reasoning_and_text_from_message(msg)
-
-        return None
 
     def _extract_reasoning_and_text_from_message(
         self, message: AIMessage
@@ -3285,14 +3223,7 @@ class AgentClient(BaseClient):
             self.provider_override = provider_name
 
             # Load config for agent filtering
-            agent_config = None
-            if self.workspace_path:
-                try:
-                    agent_config = WorkspaceAgentConfig.load(self.workspace_path)
-                except (
-                    Exception
-                ):  # nosec B110 # Missing optional workspace preferences use the documented defaults.
-                    pass
+            agent_config = self._load_agent_config()
 
             # Recreate graph with new provider. The previous model and manual
             # parameters belong to the previous provider.

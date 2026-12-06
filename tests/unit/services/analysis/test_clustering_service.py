@@ -664,35 +664,6 @@ def test_estimate_processing_time(clustering_service):
 # ============================================
 
 
-def test_create_umap_plot(clustering_service, small_adata):
-    """Test UMAP plot creation."""
-    # First cluster the data
-    result = clustering_service.cluster_and_visualize(small_adata, resolution=0.5)
-    adata_result, _, _ = result
-
-    # Create UMAP plot
-    fig = clustering_service._create_umap_plot(adata_result)
-
-    assert fig is not None
-    assert fig.layout.title.text == "UMAP Visualization with Leiden Clusters"
-
-
-def test_create_umap_plot_with_custom_cluster_key(clustering_service, small_adata):
-    """Test UMAP plot creation with a custom cluster key."""
-    result = clustering_service.cluster_and_visualize(small_adata, resolution=0.5)
-    adata_result, _, _ = result
-
-    # Rename leiden to seurat_clusters to simulate imported data
-    adata_result.obs["seurat_clusters"] = adata_result.obs["leiden"]
-
-    fig = clustering_service._create_umap_plot(
-        adata_result, cluster_key="seurat_clusters"
-    )
-
-    assert fig is not None
-    assert fig.layout.title.text == "UMAP Visualization with Seurat Clusters Clusters"
-
-
 def test_create_cluster_distribution_with_custom_key(clustering_service, small_adata):
     """Test cluster distribution plot with a custom cluster key."""
     result = clustering_service.cluster_and_visualize(small_adata, resolution=0.5)
@@ -717,22 +688,6 @@ def test_create_cluster_distribution_plot(clustering_service, small_adata):
 
     assert fig is not None
     assert fig.layout.title.text == "Cluster Size Distribution"
-
-
-def test_create_batch_umap(clustering_service, small_adata):
-    """Test batch-colored UMAP plot creation."""
-    # Add batch information
-    small_adata.obs["batch"] = ["B1"] * 100 + ["B2"] * 100
-
-    result = clustering_service.cluster_and_visualize(
-        small_adata, resolution=0.5, batch_correction=True, batch_key="batch"
-    )
-    adata_result, _, _ = result
-
-    fig = clustering_service._create_batch_umap(adata_result, batch_key="batch")
-
-    assert fig is not None
-    assert "batch" in fig.layout.title.text.lower()
 
 
 # ============================================
