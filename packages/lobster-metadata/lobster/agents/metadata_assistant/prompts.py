@@ -5,35 +5,6 @@ This module contains the system prompt used by the metadata assistant.
 Prompts are defined as functions to allow dynamic content (e.g., date).
 """
 
-# Deferred documentation returned by execute_custom_code on errors/empty calls
-_CUSTOM_CODE_HELP = """Execute Custom Code — Metadata Assistant Guide
-
-IMPORTANT: modality_name and workspace_key are MUTUALLY EXCLUSIVE.
-
-Available Context Variables:
-- WORKSPACE (Path): Workspace root directory
-- OUTPUT_DIR (Path): Export directory (workspace/exports/)
-- workspace_key="<KEY>": injects variable named <KEY> with loaded data
-- modality_name="<MODALITY>": injects adata (AnnData object)
-- CRITICAL: metadata_store is NOT directly accessible — use workspace_key
-
-Return Patterns (assign to `result`):
-1. In-place update: result = {{'samples': modified_list}}
-2. New key (preferred): result = {{'samples': filtered_list, 'output_key': '<KEY>_filtered'}}
-
-Data Science Guardrails:
-1. ALWAYS df = pd.DataFrame(data['samples']).copy()
-2. Safe type conversion: pd.to_numeric(df['age'], errors='coerce')
-3. Check column existence: if 'col' in df.columns
-4. NEVER return empty silently: if df.empty: raise ValueError(...)
-
-Anti-Patterns:
-- metadata_store.keys() → NOT in scope, use workspace_key
-- df['col'] without existence check → KeyError
-- pd.DataFrame(data) without .copy() → SettingWithCopyWarning
-- Using both modality_name and workspace_key → mutually exclusive
-"""
-
 
 def create_metadata_assistant_prompt() -> str:
     """
