@@ -1520,17 +1520,25 @@ class TestStepRecordsHash:
         import hashlib
         import json
 
-        stored = [json.loads(json.dumps(a, default=str)) for a in tracker.activities]
+        def as_stored(value):
+            return value.to_dict() if hasattr(value, "to_dict") else str(value)
+
+        stored = [
+            json.loads(json.dumps(a, default=as_stored)) for a in tracker.activities
+        ]
         text = json.dumps(stored, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
     def test_a_reopened_session_gives_the_same_hash(self, tmp_path, data_manager):
         """The hash is of the records as stored, so it holds after a reload."""
         live = ProvenanceTracker(session_dir=tmp_path / "s")
+        ir = create_sample_ir("test.filter", "filter", "step")
+        ir.parameters = {"genes": {"b", "a", "c"}}  # a set the IR keeps as is
         live.create_activity(
             activity_type="filter",
             agent="test",
-            parameters={"genes": {"b", "a", "c"}, "cut": np.array([1.5, 2.0])},
+            parameters={"cut": np.array([1.5, 2.0])},
+            ir=ir,
         )
         before = NotebookExporter(live, data_manager)._get_step_records_hash()
         reopened = ProvenanceTracker(session_dir=tmp_path / "s")
