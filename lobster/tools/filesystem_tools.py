@@ -10,7 +10,8 @@ writing, searching, and shell execution within the workspace boundary.
 Architecture:
     Factory Pattern: create_filesystem_tools(workspace_path) returns list of @tool functions
     Path Safety: All paths resolved relative to workspace_path, traversal blocked
-    AQUADIF: All tools are UTILITY category, no provenance IR
+    AQUADIF: All tools are UTILITY category; only shell_execute records a step
+        (one a replay does not run), when given a data manager
 
 Usage:
     tools = create_filesystem_tools(workspace_path=data_manager.workspace_path)
@@ -28,7 +29,7 @@ import asyncio
 import os
 import subprocess  # nosec B404 # Implements the explicitly requested shell tool contract.
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from langchain_core.tools import tool
 
@@ -43,6 +44,12 @@ MAX_READ_LINES = 2000  # Default max lines for read_file
 DEFAULT_EXECUTE_TIMEOUT = 120  # seconds
 MAX_EXECUTE_TIMEOUT = 600  # seconds
 MAX_GLOB_RESULTS = 500  # Max files returned by glob
+# A shell call's step record: the command cut at this length, and the files it
+# wrote found by comparing the workspace before and after, up to this many files.
+MAX_RECORDED_COMMAND_CHARS = 4000
+MAX_WATCHED_FILES = 20000
+# Lobster's own folders, never listed as written by a command.
+_UNWATCHED_DIRS = frozenset({".lobster", ".lamindb"})
 BINARY_EXTENSIONS = frozenset(
     {
         ".h5",
@@ -180,7 +187,60 @@ def _format_file_size(size_bytes: int) -> str:
         return f"{size_bytes / (1024 * 1024 * 1024):.1f}GB"
 
 
-def create_filesystem_tools(workspace_path: Path) -> List:
+def _workspace_files(workspace_path: Path) -> Optional[Dict[str, Tuple[int, int]]]:
+    """Each file in the workspace by relative path: (mtime in ns, size).
+
+    Leaves out Lobster's own folders and does not follow links to folders. None
+    when there are more than ``MAX_WATCHED_FILES``: too many to compare.
+    """
+    files: Dict[str, Tuple[int, int]] = {}
+    for root, dirs, names in os.walk(workspace_path):
+        if Path(root) == workspace_path:
+            dirs[:] = [d for d in dirs if d not in _UNWATCHED_DIRS]
+        for name in names:
+            path = Path(root) / name
+            try:
+                stat = path.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            files[path.relative_to(workspace_path).as_posix()] = (
+                stat.st_mtime_ns,
+                stat.st_size,
+            )
+            if len(files) > MAX_WATCHED_FILES:
+                return None
+    return files
+
+
+def _shell_step(
+    command: str,
+    exit_code: Union[int, str],
+    files_written: Union[List[str], str],
+):
+    """The step record of a shell call: kept in provenance, never replayed or
+    exported (nothing records what the command read or how to run it again)."""
+    from lobster.core.provenance.analysis_ir import AnalysisStep
+
+    parameters = {
+        "command": command,
+        "exit_code": exit_code,
+        "files_written": files_written,
+    }
+    return parameters, AnalysisStep(
+        operation="filesystem.shell_execute",
+        tool_name="shell_execute",
+        description="Shell command in the workspace (not replayed)",
+        library="shell",
+        code_template="# shell command, not replayed: {{ command }}",
+        imports=[],
+        parameters=dict(parameters),
+        parameter_schema={},
+        exportable=False,
+        replayable=False,
+    )
+
+
+def create_filesystem_tools(workspace_path: Path, data_manager: Any = None) -> List:
     """
     Factory that creates workspace-scoped filesystem tools.
 
@@ -189,6 +249,8 @@ def create_filesystem_tools(workspace_path: Path) -> List:
 
     Args:
         workspace_path: Root directory for all file operations
+        data_manager: If given, each shell_execute call is recorded in its
+            provenance as a step a replay does not run
 
     Returns:
         List of 6 LangChain tools with AQUADIF UTILITY metadata
@@ -538,8 +600,12 @@ def create_filesystem_tools(workspace_path: Path) -> List:
     # =========================================================================
     # shell_execute
     # =========================================================================
-    def _shell_execute_sync(command: str, timeout: int) -> str:
-        """Sync helper — runs subprocess.run in a thread via asyncio.to_thread."""
+    def _shell_execute_sync(command: str, timeout: int) -> Tuple[str, Union[int, str]]:
+        """Sync helper — runs subprocess.run in a thread via asyncio.to_thread.
+
+        Returns the output for the agent and the exit code ("timeout" or "error"
+        when there is none).
+        """
         timeout = min(timeout, MAX_EXECUTE_TIMEOUT)
 
         try:
@@ -566,15 +632,15 @@ def create_filesystem_tools(workspace_path: Path) -> List:
             if result.returncode != 0:
                 output = f"[exit_code: {result.returncode}]\n{output}"
 
-            return _truncate_output(output)
+            return _truncate_output(output), result.returncode
 
         except subprocess.TimeoutExpired:
             return (
                 f"Error: Command timed out after {timeout}s. "
                 f"Consider increasing timeout or breaking into smaller operations."
-            )
+            ), "timeout"
         except Exception as e:
-            return f"Error executing command: {e}"
+            return f"Error executing command: {e}", "error"
 
     @tool
     async def shell_execute(
@@ -587,7 +653,8 @@ def create_filesystem_tools(workspace_path: Path) -> List:
         file operations not covered by other tools: tar, gunzip, head, wc,
         file type detection, h5ls, samtools, etc. A file a command writes is
         not recorded in the workspace's LaminDB catalog: save a modality under
-        a name with save_modality.
+        a name with save_modality. Each call is kept in the session's provenance
+        (command, exit code, files written) as a step a replay does not run.
 
         Args:
             command: Shell command to execute
@@ -596,9 +663,39 @@ def create_filesystem_tools(workspace_path: Path) -> List:
         Returns:
             Command output (stdout + stderr) with exit code
         """
-        return await asyncio.to_thread(_shell_execute_sync, command, timeout)
+        if data_manager is None:
+            return (await asyncio.to_thread(_shell_execute_sync, command, timeout))[0]
+        before = await asyncio.to_thread(_workspace_files, workspace_path)
+        output, exit_code = await asyncio.to_thread(
+            _shell_execute_sync, command, timeout
+        )
+        after = (
+            None
+            if before is None
+            else await asyncio.to_thread(_workspace_files, workspace_path)
+        )
+        if before is None or after is None:
+            written: Union[List[str], str] = "not recorded"
+        else:
+            written = sorted(p for p, state in after.items() if before.get(p) != state)
+        recorded = command
+        if len(command) > MAX_RECORDED_COMMAND_CHARS:
+            recorded = command[:MAX_RECORDED_COMMAND_CHARS] + (
+                f" ... [{len(command)} chars]"
+            )
+        try:
+            parameters, ir = _shell_step(recorded, exit_code, written)
+            data_manager.log_tool_usage(
+                tool_name="shell_execute",
+                parameters=parameters,
+                description="Shell command in the workspace (not replayed)",
+                ir=ir,
+            )
+        except Exception as e:  # the command ran; a lost record must not hide that
+            logger.warning(f"shell_execute: step not recorded: {e}")
+        return output
 
-    shell_execute.metadata = {"categories": ["UTILITY"], "provenance": False}
+    shell_execute.metadata = {"categories": ["UTILITY"], "provenance": True}
     shell_execute.tags = ["UTILITY"]
 
     # =========================================================================
