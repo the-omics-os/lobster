@@ -15,7 +15,7 @@ Example:
     >>>
     >>> provider = BedrockProvider()
     >>> if provider.is_configured():
-    ...     llm = provider.create_chat_model("anthropic.claude-sonnet-4-20250514-v1:0")
+    ...     llm = provider.create_chat_model("us.anthropic.claude-sonnet-5-5")
 """
 
 import logging
@@ -23,6 +23,7 @@ import os
 from typing import Any, List, Optional
 
 from lobster.config.providers.base_provider import ILLMProvider, ModelInfo
+from lobster.config.providers.retired import refuse_retired
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,16 @@ class BedrockProvider(ILLMProvider):
     # In-region IDs (no prefix) use the Geo and In-region rows. Claude Fable 5.2 and the
     # global GPT-6.x rows were read 2026-11-27 (AWS price page and AWS Price List);
     # the us.openai rows are global x 1.1 and were not re-read.
+    # Retired (AWS model-lifecycle pages, read 2026-12-06): a config naming one stops with
+    # the replacement. Legacy models stay, with their end-of-life date in the description.
+    RETIRED_MODELS = {
+        "us.anthropic.claude-sonnet-4-20250514-v1:0": (
+            "AWS Bedrock",
+            "2026-10-14",
+            "us.anthropic.claude-sonnet-5-5",
+        ),
+    }
+
     # All cross-region IDs for maximum availability
     KNOWN_MODELS = [
         ModelInfo(
@@ -275,19 +286,9 @@ class BedrockProvider(ILLMProvider):
             output_cost_per_million=55.0,
         ),
         ModelInfo(
-            name="us.anthropic.claude-sonnet-4-20250514-v1:0",
-            display_name="Claude Sonnet 4 (Bedrock)",
-            description="Claude 4 Sonnet - balanced quality and speed",
-            provider="bedrock",
-            context_window=200000,
-            is_default=False,
-            input_cost_per_million=3.0,
-            output_cost_per_million=15.0,
-        ),
-        ModelInfo(
             name="us.anthropic.claude-sonnet-4-5-20250929-v1:0",
             display_name="Claude Sonnet 4.5 (Bedrock)",
-            description="Claude 4.5 Sonnet - highest quality Sonnet",
+            description="Legacy on Bedrock; end of life 2027-04-08",
             provider="bedrock",
             context_window=200000,
             is_default=False,
@@ -297,7 +298,7 @@ class BedrockProvider(ILLMProvider):
         ModelInfo(
             name="global.anthropic.claude-opus-4-5-20251101-v1:0",
             display_name="Claude Opus 4.5 (Bedrock)",
-            description="Claude 4.5 Opus - most capable model",
+            description="Legacy on Bedrock; end of life 2027-05-23",
             provider="bedrock",
             context_window=200000,
             is_default=False,
@@ -365,7 +366,7 @@ class BedrockProvider(ILLMProvider):
         ModelInfo(
             name="global.anthropic.claude-sonnet-4-5-20250929-v1:0",
             display_name="Claude Sonnet 4.5 (Bedrock, global)",
-            description="Claude 4.5 Sonnet - highest quality Sonnet",
+            description="Legacy on Bedrock; end of life 2027-04-08",
             provider="bedrock",
             context_window=200000,
             is_default=False,
@@ -459,7 +460,7 @@ class BedrockProvider(ILLMProvider):
         ModelInfo(
             name="us.anthropic.claude-opus-4-5-20251101-v1:0",
             display_name="Claude Opus 4.5 (Bedrock, us)",
-            description="Claude 4.5 Opus - most capable model",
+            description="Legacy on Bedrock; end of life 2027-05-23",
             provider="bedrock",
             context_window=200000,
             is_default=False,
@@ -584,7 +585,7 @@ class BedrockProvider(ILLMProvider):
         Create a ChatBedrockConverse instance.
 
         Args:
-            model_id: Bedrock model ID (e.g., "anthropic.claude-sonnet-4-20250514-v1:0")
+            model_id: Bedrock model ID (e.g., "us.anthropic.claude-sonnet-5-5")
             temperature: Sampling temperature (None = model default)
             max_tokens: Maximum tokens in response. Default None sends the model's
                 documented output bound (see ``lobster.config.output_bound``).
@@ -602,6 +603,7 @@ class BedrockProvider(ILLMProvider):
             ImportError: If langchain-aws not installed
             ValueError: If model_id is invalid or credentials missing
         """
+        refuse_retired(self.RETIRED_MODELS, model_id)
         # Import check
         try:
             from langchain_aws import ChatBedrockConverse  # noqa: F401

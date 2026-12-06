@@ -45,6 +45,7 @@ from lobster.config.inference_context import (
 )
 from lobster.config.inference_runtime import capture_inference_binding
 from lobster.config.llm_factory import create_llm
+from lobster.config.providers.retired import RetiredModelError
 from lobster.config.settings import get_settings
 from lobster.config.supervisor_config import SupervisorConfig
 from lobster.core.data_manager_v2 import DataManagerV2
@@ -882,7 +883,9 @@ def _create_agents_single_pass(
                 {"recursion_limit": 200}
             )
             _one_tool_at_a_time(created_agents[agent_name])
-        except InferenceRefused:
+        except (InferenceRefused, RetiredModelError):
+            # A retired model stops the start with its replacement; skipping
+            # the agent would make it vanish with only a log line.
             raise
         except Exception as e:
             reraise_inference_refusal(e)
