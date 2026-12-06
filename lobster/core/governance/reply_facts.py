@@ -6,7 +6,9 @@ user's folder. ``ReplyFacts`` collects what this session's tools reported: tool
 outputs (a handoff's reply is an expert's own words, so it does not count) and every
 save, as the save reports it. After the reply, ``correction`` gives a fixed-text note
 that names what no tool reported and quotes the catalog's own lines for this turn's
-saves. A streamed reply has already been shown, so the note follows it.
+saves. A file written since the session began counts as a save: not every tool
+reports one as "saved ... to <path>". A streamed reply has already been shown, so
+the note follows it.
 
 The facts go into the saved session (``to_dict``) and come back when a later
 process continues it (``restore``), so a reply there can restate them.
@@ -14,6 +16,7 @@ process continues it (``restore``), so a reply there can restate them.
 
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Set, Union
 
@@ -52,6 +55,7 @@ class ReplyFacts:
         self._uids: Set[str] = set()
         self._paths: Dict[Path, str] = {}  # where, as a tool reported it
         self._catalog: List[str] = []  # this turn's catalog lines
+        self._since = time.time()
 
     def start_turn(self, user_text: Any) -> None:
         """A new turn: its catalog lines start empty; uids the user names count."""
@@ -84,7 +88,8 @@ class ReplyFacts:
             if uid not in self._uids
         ]
         for path in dict.fromkeys(_SAVED.findall(reply)):
-            if self._where(path) in self._paths:
+            where = self._where(path)
+            if where in self._paths or self._written_since_start(where):
                 continue
             same = [
                 shown
@@ -130,6 +135,13 @@ class ReplyFacts:
     def _add_path(self, shown: str) -> None:
         if len(self._paths) < _LIMIT:
             self._paths[self._where(shown)] = shown
+
+    def _written_since_start(self, where: Path) -> bool:
+        try:
+            # 2 s: the coarsest file-time resolution (FAT, some network mounts)
+            return where.is_file() and where.stat().st_mtime >= self._since - 2
+        except OSError:
+            return False
 
     def _where(self, path: str) -> Path:
         where = Path(path).expanduser()
