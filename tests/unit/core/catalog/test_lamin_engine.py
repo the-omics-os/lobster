@@ -3699,7 +3699,7 @@ CHILD_RUNS = """
     # A tracked function of the user's own, run inside the session: not a tool call.
     fnt = ln.Transform(key="user_fn", kind="function").save()
     own = ln.Run(fnt, name="user_fn", initiated_by_run=session, status="started").save()
-    ln.Artifact(f("h.csv", "x\n8\n"), key="data/h.csv", run=own).save()
+    ln.Artifact(f("h.csv", "x\\n8\\n"), key="data/h.csv", run=own).save()
     eng.end_run("completed")
     session = ln.Run.get(session.id)
     children = list(ln.Run.filter(initiated_by_run=session,
