@@ -1936,7 +1936,7 @@ class TestRandomStates:
                 "fit",
                 {
                     "random_state": np.random.RandomState(0),
-                    "run_seed": "/Users/someone/private/run_1",
+                    "run_seed": "/home/someone/private/run_1",
                     "odd_seed": Unprintable(),
                 },
             )

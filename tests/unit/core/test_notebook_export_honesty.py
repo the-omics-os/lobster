@@ -439,6 +439,51 @@ def test_the_load_the_loading_cell_renders_is_not_marked(data_manager):
     assert marks[0][0] < load
 
 
+def test_a_load_the_loading_cell_does_not_render_is_marked(data_manager):
+    """The notebook renders one load; a later replayable load is marked where it ran."""
+    notebook = _replay_export(
+        data_manager,
+        ("load_dataset", _step("adata.uns['L1'] = 1")),
+        ("first_step", _step("adata.uns['a'] = 1")),
+        ("load_dataset", _step("adata.uns['L2'] = 1")),
+        ("second_step", _step("adata.uns['b'] = 1")),
+    )
+    sources = [cell.source for cell in notebook.cells]
+
+    def at(text):
+        return next(i for i, s in enumerate(sources) if text in s)
+
+    marks = _marks(notebook)
+
+    assert [m for _, m in marks] == [
+        {"activity": 3, "type": "load_dataset", "reason": "not_the_rendered_load"}
+    ]
+    assert at("adata.uns['L1'] = 1") < at("adata.uns['a'] = 1") < marks[0][0]
+    assert marks[0][0] < at("adata.uns['b'] = 1")
+    assert "the notebook renders only the load it starts from" in sources[marks[0][0]]
+    assert not any("adata.uns['L2']" in s for s in sources)
+
+
+def test_a_notebook_that_starts_from_a_download_marks_every_load(data_manager):
+    download = _step("adata = download()")
+    download.operation = "geo_service.download_dataset"
+    notebook = _replay_export(
+        data_manager,
+        ("download_dataset", download),
+        ("load_dataset", _step("adata.uns['L1'] = 1")),
+        ("first_step", _step("adata.uns['a'] = 1")),
+    )
+    sources = [cell.source for cell in notebook.cells]
+    marks = _marks(notebook)
+
+    assert [m for _, m in marks] == [
+        {"activity": 2, "type": "load_dataset", "reason": "not_the_rendered_load"}
+    ]
+    step = next(i for i, s in enumerate(sources) if "adata.uns['a'] = 1" in s)
+    assert marks[0][0] < step
+    assert not any("adata.uns['L1']" in s for s in sources)
+
+
 def test_a_record_that_cannot_be_read_is_named_so(data_manager):
     tracker = ProvenanceTracker()
     tracker.create_activity(

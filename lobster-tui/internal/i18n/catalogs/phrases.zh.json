@@ -2258,6 +2258,7 @@
   "its record could not be read": "其记录无法读取",
   "it uses figure helpers that exist only in a session": "它使用了只存在于会话中的绘图辅助函数",
   "its record excludes it from replay": "其记录将它排除在重放之外",
+  "the notebook renders only the load it starts from": "此 notebook 只呈现它开始时的那次加载",
   "None of this project's experts ({names}) are installed; run lobster agents install <package> or lobster init --force.": "此项目的专家（{names}）均未安装；请运行 lobster agents install <package> 或 lobster init --force。",
   "[yellow]Interrupted while saving the setup; run lobster init --force to finish it.[/yellow]": "[yellow]保存设置时被中断；请运行 lobster init --force 完成设置。[/yellow]",
   "[yellow]--agents is ignored because --preset is given.[/yellow]": "[yellow]已指定 --preset，因此忽略 --agents。[/yellow]",

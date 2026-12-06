@@ -503,6 +503,7 @@ SKIPPED_STEP_REASONS = {
     "unreadable_record": "its record could not be read",
     "uses_attempt_figure_helpers": "it uses figure helpers that exist only in a session",
     "excluded": "its record excludes it from replay",
+    "not_the_rendered_load": "the notebook renders only the load it starts from",
 }
 # Cell metadata (under "lobster") on the cell that checks the notebook's input
 # against the files the session loaded; the error it raises starts with this.
@@ -612,24 +613,13 @@ class NotebookExporter:
         return new_markdown_cell(f"**{label}**\n\n{fence}python\n{code}\n{fence}\n")
 
     @classmethod
-    def _skipped_cell(cls, activity: Dict[str, Any], position: int) -> NotebookNode:
+    def _skipped_cell(
+        cls, activity: Dict[str, Any], position: int, reason: Optional[str] = None
+    ) -> NotebookNode:
         """Where a recorded step a replay leaves out ran: what it was and why it is
         not replayed; for manual review. The step's label (``_step_label``) and a
         fixed reason, never other metadata."""
-        ir = activity.get("ir")
-        if ir is None:
-            reason = "no_code_recorded"
-        elif not cls._ir_readable(ir):
-            reason = "unreadable_record"
-        elif "replay_excluded" in cls._ir_context(activity):
-            known = cls._ir_context(activity).get("replay_excluded")
-            reason = (
-                known
-                if isinstance(known, str) and known in cls._EXCLUSION_REASONS
-                else "excluded"
-            )
-        else:
-            reason = "marked_not_replayable"
+        reason = reason or cls._skip_reason(activity)
         label = cls._step_label(activity)
         text = h(
             "Not replayed, for manual review: `{tool}` (recorded activity "
@@ -641,6 +631,21 @@ class NotebookExporter:
             SKIPPED_STEP_KEY: {"activity": position, "type": label, "reason": reason}
         }
         return cell
+
+    @classmethod
+    def _skip_reason(cls, activity: Dict[str, Any]) -> str:
+        """Why a step its record keeps out of a replay is left out."""
+        ir = activity.get("ir")
+        if ir is None:
+            return "no_code_recorded"
+        if not cls._ir_readable(ir):
+            return "unreadable_record"
+        if "replay_excluded" in cls._ir_context(activity):
+            known = cls._ir_context(activity).get("replay_excluded")
+            if isinstance(known, str) and known in cls._EXCLUSION_REASONS:
+                return known
+            return "excluded"
+        return "marked_not_replayable"
 
     @staticmethod
     def _ir_readable(ir: Any) -> bool:
@@ -897,6 +902,12 @@ class NotebookExporter:
                     skipped_after = []
                 elif id(activity) not in exportable_activity_ids:
                     skipped_after.append(self._skipped_cell(activity, position))
+                elif activity.get("type", "") == "load_dataset":
+                    # the notebook loads one input: a later load, or any load in
+                    # a notebook that starts from a download, is not in it
+                    skipped_after.append(
+                        self._skipped_cell(activity, position, "not_the_rendered_load")
+                    )
         keep, rebind, save_at, read_plans, keep_vars = self._lineage(
             step_activities,
             list(saves),
