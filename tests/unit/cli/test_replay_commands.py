@@ -11,7 +11,7 @@ import json
 import os
 import re
 import shutil
-import subprocess
+import subprocess  # nosec B404 # tests run git and python
 import sys
 from pathlib import Path
 
@@ -618,7 +618,8 @@ def test_without_a_checkout_the_revision_is_a_fingerprint_reported_dirty(
         revision, dirty = replay_commands._source_revision()
     finally:
         replay_commands._source_revision.cache_clear()
-    assert revision == hashlib.sha1(f"lobster-ai=={__version__}".encode()).hexdigest()
+    version = f"lobster-ai=={__version__}".encode()
+    assert revision == hashlib.sha1(version, usedforsecurity=False).hexdigest()
     assert dirty is True
 
 
@@ -626,7 +627,7 @@ def test_in_a_checkout_the_revision_is_its_commit_and_dirt_is_tracked_changes(
     tmp_path, monkeypatch
 ):
     def git(*args):
-        return subprocess.run(
+        return subprocess.run(  # nosec B603 B607 # a test's own git repository
             ["git", "-c", "user.name=t", "-c", "user.email=t@example.org", *args],
             cwd=tmp_path,
             capture_output=True,
@@ -673,7 +674,7 @@ def test_replay_never_loads_the_catalog_engine_or_the_notebook_stack():
         "if m in sys.modules]\n"
         "print(bad)\n"
     )
-    out = subprocess.run(
+    out = subprocess.run(  # nosec B603 # this interpreter, fixed code
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     )
     assert out.stdout.strip() == "[]"

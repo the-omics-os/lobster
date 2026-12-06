@@ -361,9 +361,9 @@ def _run_check(notebook, input_path, check_input=True):
     """Run the parameters cell, the injected values, then the check cell."""
     params = _parameters_cell(notebook).source
     scope = {}
-    exec(params, scope)
+    exec(params, scope)  # nosec B102
     scope.update(input_data=str(input_path), check_input=check_input)
-    exec(_check_cell(notebook).source, scope)
+    exec(_check_cell(notebook).source, scope)  # nosec B102
 
 
 def test_the_first_cell_after_the_parameters_checks_the_input(data_manager, tmp_path):
