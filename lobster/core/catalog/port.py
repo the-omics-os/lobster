@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import (
     Any,
@@ -37,10 +38,29 @@ class SessionInfo:
 
 
 @dataclass(frozen=True)
+class StepInfo:
+    """One tool call of a session: a child run of the session's run, if it touches data.
+
+    ``step_id`` is the tool call's LangChain run id. ``params`` are its arguments as
+    the catalog may keep them (see ``steps.step_params``). ``session_id`` is the
+    session the call began in; ``ThreadedCatalog`` sets it.
+    """
+
+    step_id: str
+    tool: str
+    started_at: datetime
+    description: Optional[str] = None
+    params: Dict[str, Any] = field(default_factory=dict)
+    agent: Optional[str] = None
+    session_id: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class ArtifactRef:
     """A file recorded in the catalog.
 
-    ``path`` is the file the record points at. ``existing`` is True when identical
+    ``path`` is the file the record points at (for an instance whose storage is on
+    S3 or GCS, LaminDB's UPath of the object). ``existing`` is True when identical
     content was already recorded under the key: no new version was created and
     ``path`` is that earlier version's file.
     """
@@ -137,6 +157,14 @@ class Catalog(Protocol):
         harmless: the caller has not moved anything.
         """
 
+    def begin_step(self, step: StepInfo) -> None:
+        """A tool call began. Nothing is recorded until it saves or loads a file."""
+
+    def end_step(
+        self, step_id: str, status: RunStatus, reason: Optional[str] = None
+    ) -> None:
+        """A tool call ended; its child run, if it has one, ends with ``status``."""
+
     def register_artifact(
         self,
         path: Path,
@@ -146,8 +174,11 @@ class Catalog(Protocol):
         otype: Optional[str],
         description: str,
         meta: Dict[str, Any],
+        step: Optional[StepInfo] = None,
     ) -> Optional[ArtifactRef]:
         """Record the file at ``path`` as a new version of ``key``, output of the run.
+
+        With ``step``, the output of that tool call's child run, made on first use.
 
         ``existing=True``: this content was already recorded; ``ArtifactRef.path``
         is the record's file. A save that was not prepared (the catalog was still
@@ -163,8 +194,13 @@ class Catalog(Protocol):
         so no record silently points at changed bytes. Records nothing new.
         """
 
-    def link_input(self, path: Path) -> Optional[ArtifactRef]:
-        """Mark a recorded file with the same content as ``path`` as input of the run."""
+    def link_input(
+        self, path: Path, step: Optional[StepInfo] = None
+    ) -> Optional[ArtifactRef]:
+        """Mark a recorded file with the same content as ``path`` as input of the run.
+
+        With ``step``, also input of that tool call's child run.
+        """
 
     def register_transform(
         self, *, key: str, kind: str, source: str, description: str

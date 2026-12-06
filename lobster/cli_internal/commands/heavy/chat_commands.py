@@ -42,6 +42,7 @@ from lobster.cli_internal.startup_diagnostics import (
     StartupDiagnosticError,
     render_startup_diagnostic_rich,
 )
+from lobster.cli_internal.windows_runtime import warn_if_vc_runtime_missing
 from lobster.core.catalog.factory import ctrl_c_ends_the_turn, note_run_status
 from lobster.i18n import h
 from lobster.ui import setup_logging
@@ -956,7 +957,7 @@ def chat_impl(
         "--model",
         "-m",
         help=h(
-            "Model to use (e.g., claude-4-sonnet, llama3:70b-instruct, mixtral:8x7b). Overrides configuration."
+            "Model to use (e.g., claude-sonnet-5-5, gpt-6.2-sol, glm-5.3). Overrides configuration."
         ),
     ),
     stream: bool = typer.Option(
@@ -999,6 +1000,7 @@ def chat_impl(
     else:
         setup_logging(logging.WARNING)  # Suppress INFO logs
 
+    warn_if_vc_runtime_missing(console)
     try:
         validate_startup_or_raise_startup_diagnostic(
             workspace=workspace,

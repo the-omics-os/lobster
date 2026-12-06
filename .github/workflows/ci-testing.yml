@@ -458,6 +458,9 @@ jobs:
             test -f "$PACKAGE_DIR/pyproject.toml" || continue
             INSTALL_ARGS+=(-e "$PACKAGE_DIR")
           done
+          # Test-only: the S3 storage tests run against a local moto server. Same resolve as
+          # the extras, so boto3 follows the botocore pin of s3fs. Never in a lobster-ai extra.
+          INSTALL_ARGS+=("s3fs==2026.9.0" "moto[server]==5.2.6")
           uv pip install "${INSTALL_ARGS[@]}"
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
@@ -471,6 +474,8 @@ jobs:
             tests/unit/core/catalog/test_lamin_project_runs.py \
             tests/unit/core/catalog/test_replay_reference_project.py \
             tests/unit/mcp/test_lamin_runs.py \
+            tests/unit/core/catalog/test_lamin_remote_storage.py \
+            tests/unit/core/catalog/test_lamin_cloud_sqlite.py \
             --import-mode=importlib --no-cov -v --tb=short \
             --junit-xml=results-lamin.xml
           python scripts/check_test_results.py --require-no-skips results-lamin.xml
@@ -484,12 +489,66 @@ jobs:
           retention-days: 7
 
   # ==========================================================================
+  # Protocol and equivalence tests: `lobster agent --stdio` driven as a host
+  # would, the protocol schemas and fixtures, and the launcher seam baselines.
+  # Offline; no Go binary (the schema drift test reads the Go source).
+  # ==========================================================================
+  protocol-tests:
+    name: Protocol and equivalence tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    if: ${{ !cancelled() }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
+
+      - name: Install
+        id: install
+        run: |
+          uv venv --python 3.12 .venv
+          # openai: the stdio scenarios start the engine on the ollama-cloud provider
+          # (answered by the replay model), which needs langchain-openai.
+          uv pip install -e ".[dev,openai]"
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: Run protocol and equivalence tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          # scripts/ is a namespace package; test_fixtures_validate imports scripts.validate_ndjson.
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pytest tests/protocol tests/equivalence \
+            -m "not slow and not real_api" \
+            --timeout=120 --no-cov -v --tb=short \
+            --junit-xml=results-protocol.xml
+          python scripts/check_test_results.py --require-no-skips results-protocol.xml
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-results-protocol
+          path: results-protocol.xml
+          retention-days: 7
+
+  # ==========================================================================
   # Summary Job: Aggregate Results for Branch Protection
   # ==========================================================================
   test-summary:
     name: Test Summary
     runs-on: ubuntu-latest
-    needs: [package-tests, preset-tests, integration-tests, notebook-replay, lamin-tests]
+    needs: [package-tests, preset-tests, integration-tests, notebook-replay, lamin-tests, protocol-tests]
     if: always()
 
     steps:
@@ -552,14 +611,16 @@ jobs:
           INTEGRATION_RESULT="${{ needs.integration-tests.result }}"
           REPLAY_RESULT="${{ needs.notebook-replay.result }}"
           LAMIN_RESULT="${{ needs.lamin-tests.result }}"
+          PROTOCOL_RESULT="${{ needs.protocol-tests.result }}"
 
           echo "Package tests: $PACKAGE_RESULT"
           echo "Preset tests: $PRESET_RESULT"
           echo "Integration tests: $INTEGRATION_RESULT"
           echo "Notebook replay: $REPLAY_RESULT"
           echo "Lamin catalog tests: $LAMIN_RESULT"
+          echo "Protocol and equivalence tests: $PROTOCOL_RESULT"
 
-          if [ "$PACKAGE_RESULT" != "success" ] || [ "$PRESET_RESULT" != "success" ] || [ "$INTEGRATION_RESULT" != "success" ] || [ "$REPLAY_RESULT" != "success" ] || [ "$LAMIN_RESULT" != "success" ]; then
+          if [ "$PACKAGE_RESULT" != "success" ] || [ "$PRESET_RESULT" != "success" ] || [ "$INTEGRATION_RESULT" != "success" ] || [ "$REPLAY_RESULT" != "success" ] || [ "$LAMIN_RESULT" != "success" ] || [ "$PROTOCOL_RESULT" != "success" ]; then
             echo ""
             echo "One or more test jobs did not succeed. See individual job logs for details."
             exit 1

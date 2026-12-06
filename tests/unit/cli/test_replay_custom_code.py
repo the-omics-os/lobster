@@ -77,7 +77,7 @@ def _custom(dm, code, modality_name=STEP_A):
     assert reply["success"], reply
 
 
-def _session(tmp_path, monkeypatch, code, extra=None):
+def _session(tmp_path, monkeypatch, code, prepare=None):
     """The native session; returns (data manager, input file, notebook)."""
     monkeypatch.chdir(tmp_path)
     source = tmp_path / "in" / "x.h5ad"
@@ -85,8 +85,8 @@ def _session(tmp_path, monkeypatch, code, extra=None):
     _x().write_h5ad(source)
     dm = DataManagerV2(workspace_path=tmp_path / "ws")
     dm.load_modality("x", str(source), adapter="transcriptomics_single_cell")
-    if extra:
-        extra(dm)
+    if prepare:
+        prepare(dm)
     tools = factory_tools(te.transcriptomics_expert, te.__name__, dm)
     tools["filter_and_normalize"].invoke({"modality_name": "x", **PERMISSIVE})
     _custom(dm, code)
@@ -109,12 +109,20 @@ def _diffs(out):
 
 
 def _tamper_step_a(notebook, tmp_path):
-    """A copy of the notebook whose first normalization uses another target sum."""
+    """A copy of the notebook whose first filter keeps half the cells.
+
+    The second filter works from the first one's raw counts, so the change that
+    reaches it is which cells the first one kept.
+    """
     cells = json.loads(notebook.read_text())
     for cell in cells["cells"]:
         source = "".join(cell["source"])
         if cell["cell_type"] == "code" and "normalize_total" in source:
-            cell["source"] = re.sub(r"target_sum=[0-9.e+]+", "target_sum=7", source)
+            cell["source"] = re.sub(
+                r"\['n_genes_by_counts'\] <= [0-9]+",
+                "['n_genes_by_counts'] <= 113",
+                source,
+            )
             break
     tampered = tmp_path / "tampered.ipynb"
     tampered.write_text(json.dumps(cells))
@@ -281,7 +289,7 @@ def test_no_module_of_the_sessions_workspace_is_imported(tmp_path, monkeypatch):
         tmp_path,
         monkeypatch,
         "import lobster_probe_mod\n",
-        extra=module,
+        prepare=module,
     )
     out = _replay(dm, notebook, source)
     assert out["verdict"] == "NOTEBOOK_FAILED", out
@@ -320,7 +328,7 @@ def test_a_name_the_notebook_does_not_compute_is_named(tmp_path, monkeypatch):
     def load_ref(dm):
         dm.load_modality("ref", str(ref), adapter="transcriptomics_single_cell")
 
-    dm, source, notebook = _session(tmp_path, monkeypatch, code, extra=load_ref)
+    dm, source, notebook = _session(tmp_path, monkeypatch, code, prepare=load_ref)
     out = _replay(dm, notebook, source)
     assert out["verdict"] in ("NOT_COMPARED", "NOTEBOOK_FAILED"), out
     notes = " ".join(out["notes"])

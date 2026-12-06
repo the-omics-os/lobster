@@ -492,7 +492,7 @@ Use this section only for a managed Cloud session. It does not install Python
 These examples use the npm CLI `omics-os`:
 
 ```bash
-npm install -g omics-os  # permission required
+npm install -g @omics-os/cli  # permission required
 omics-os login --device  # human browser authorization, not a Python login
 omics-os status
 omics-os lobster chat

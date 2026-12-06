@@ -173,7 +173,9 @@ def create_execute_custom_code_tool(
 
         Namespace: WORKSPACE, OUTPUT_DIR, adata (if modality_name), auto-loaded files.
         Assign results to `result` variable. Large output (>8K chars) is truncated
-        — save to OUTPUT_DIR instead.
+        — save to OUTPUT_DIR instead. A file this code writes is
+        not recorded in the workspace's LaminDB catalog: a named save of a
+        modality goes through data_expert's save_modality.
 
         Figures: call submit_figure(fig, source=df, intent="what it shows", label="...")
         for every Plotly figure to keep; it is saved only if the code succeeds.

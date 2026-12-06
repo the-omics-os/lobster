@@ -153,6 +153,17 @@ def test_a_cancel_stops_a_run_whose_tool_waits_for_another():
         [hold, queued, after],
     )
     _one_tool_at_a_time(expert)
+    # The tool node runs a message's calls on parallel threads, and the lock
+    # lets them take turns in no set order. "queued" starts only once "hold"
+    # has the lock, so it is the one that waits.
+    waiting = expert.nodes["tools"].bound.tools_by_name["queued"]
+    locked = waiting.func
+
+    def after_hold(*args, **kwargs):
+        assert holding.wait(10)
+        return locked(*args, **kwargs)
+
+    waiting.func = after_hold
     handoff = _create_agent_tool("expert", expert, "handoff_to_expert", "Delegate.")
     supervisor = create_react_agent(
         Fake(

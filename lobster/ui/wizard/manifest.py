@@ -262,18 +262,23 @@ def build_init_manifest(detect_ollama: bool = True) -> WizardManifest:
         model_sel = _MODEL_SELECTION.get(name, "explicit")
         creds = _PROVIDER_CREDENTIALS.get(name, [])
 
-        # Get models from provider's KNOWN_MODELS
+        # Get models from provider's KNOWN_MODELS, or its curated offline list
+        # (OpenRouter's live catalog is too long to pick from)
         models: list[ModelDef] = []
         if model_sel == "explicit":
             provider = ProviderRegistry.get(name)
+            curated = getattr(provider, "static_models", None)
             if provider and (
-                name == "ollama-cloud" or hasattr(provider, "KNOWN_MODELS")
+                name == "ollama-cloud"
+                or hasattr(provider, "KNOWN_MODELS")
+                or callable(curated)
             ):
-                catalog = (
-                    provider.list_models()
-                    if name == "ollama-cloud"
-                    else provider.KNOWN_MODELS
-                )
+                if name == "ollama-cloud":
+                    catalog = provider.list_models()
+                elif hasattr(provider, "KNOWN_MODELS"):
+                    catalog = provider.KNOWN_MODELS
+                else:
+                    catalog = curated()
                 for mi in catalog:
                     models.append(
                         ModelDef(
@@ -337,3 +342,22 @@ def build_init_manifest(detect_ollama: bool = True) -> WizardManifest:
         agent_packages=agent_packages,
         ollama_status=ollama,
     )
+
+
+def model_catalog() -> dict[str, list[dict]]:
+    """Each provider's models for the Go init wizard, as `lobster config` lists them.
+
+    Ollama Cloud's list is the live one, so this can take seconds.
+    """
+    return {
+        provider.name: [
+            {
+                "name": model.name,
+                "description": model.description,
+                "is_default": model.is_default,
+            }
+            for model in provider.models
+        ]
+        for provider in build_init_manifest(detect_ollama=False).providers
+        if provider.models
+    }

@@ -23,12 +23,11 @@ unbounded parallelism or the full suite when a small focused check is sufficient
 
 `lobster validate-plugin` inspects package structure, entry points, config position,
 factory signatures, metadata/provenance declarations, imports and figure-contract
-declarations. It is not an execution test. It may still warn rather than fail for
-an old hollow `ir=None` declaration; that does **not** make the IR acceptable.
-`AgentContractTestMixin` rejects hollow provenance and unreadable tool source.
+declarations. It is not an execution test. Both it and `AgentContractTestMixin`
+fail hollow provenance (`ir=None`); the mixin also rejects unreadable tool source.
 
-The bundled skill `scripts/validate_plugin.py` is superseded by the installed
-engine's `lobster validate-plugin`; do not use its older checks as a release gate.
+The bundled skill `scripts/validate_plugin.py` runs the installed engine's
+`lobster validate-plugin`, so both give the same checks and exit code.
 Neither command produces an assurance about scientific correctness.
 
 ## Agent/AQUADIF Contract

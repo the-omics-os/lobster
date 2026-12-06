@@ -21,6 +21,7 @@ import stat
 import struct
 import tarfile
 import tomllib
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -37,6 +38,9 @@ INDEXES = {
     "pypi": ("pypi.org", "files.pythonhosted.org"),
     "testpypi": ("test.pypi.org", "test-files.pythonhosted.org"),
 }
+MCP_REGISTRY = "https://registry.modelcontextprotocol.io/v0/servers"
+MCP_OFFICIAL = "io.modelcontextprotocol.registry/official"
+PI_LOBSTER = "https://registry.npmjs.org/@omics-os%2fpi-lobster/latest"
 
 
 class VerificationError(ValueError):
@@ -167,10 +171,35 @@ def expanded_tags(tag):
     return set(itertools.product(*(part.split(".") for part in tag.split("-"))))
 
 
+def binary_member(platform):
+    """The binary's path inside the TUI wheel; Windows needs the .exe suffix."""
+    exe = ".exe" if platforms()[platform]["goos"] == "windows" else ""
+    return f"lobster_ai_tui/bin/lobster-tui{exe}"
+
+
 def check_binary(data, mode, platform):
     require(mode & 0o111, "TUI binary is not executable")
     config = platforms()[platform]
-    if config["goos"] == "linux":
+    if config["goos"] == "windows":
+        require(
+            len(data) >= 0x40 and data[:2] == b"MZ",
+            "Expected PE32+ TUI",
+        )
+        header = struct.unpack_from("<I", data, 0x3C)[0]
+        require(
+            len(data) >= header + 26 and data[header : header + 4] == b"PE\0\0",
+            "Expected PE32+ TUI",
+        )
+        machine = struct.unpack_from("<H", data, header + 4)[0]
+        flags = struct.unpack_from("<H", data, header + 22)[0]
+        magic = struct.unpack_from("<H", data, header + 24)[0]
+        # An executable image (0x0002) that is not a DLL (0x2000), PE32+ (0x20B).
+        require(
+            flags & 0x0002 and not flags & 0x2000 and magic == 0x20B,
+            "Expected PE32+ TUI",
+        )
+        require(machine == {"amd64": 0x8664}[config["goarch"]], "PE target mismatch")
+    elif config["goos"] == "linux":
         require(
             len(data) >= 64 and data[:7] == b"\x7fELF\x02\x01\x01",
             "Expected little-endian ELF64 TUI",
@@ -284,7 +313,7 @@ def check_wheel(path, name, version, platform):
         require(recorded == files.keys(), "RECORD membership mismatch")
         check_test_support_files(files)
         if platform is not None:
-            binary = "lobster_ai_tui/bin/lobster-tui"
+            binary = binary_member(platform)
             require(binary in files, "Missing TUI binary")
             check_binary(
                 archive.read(binary), files[binary].external_attr >> 16, platform
@@ -375,16 +404,25 @@ def safe_file_url(url, filename, index):
     return url
 
 
+def read_json(url, allow_missing=False):
+    """A JSON document, fetched without redirects; None for a 404 when allowed."""
+    opener = urllib.request.build_opener(NoRedirects())
+    try:
+        with opener.open(url, timeout=TIMEOUT) as response:
+            require(response.geturl() == url, "Unexpected registry response URL")
+            raw = response.read(MAX_JSON + 1)
+    except urllib.error.HTTPError as error:
+        if allow_missing and error.code == 404:
+            return None
+        raise
+    require(len(raw) <= MAX_JSON, "Registry JSON is too large")
+    return json.loads(raw)
+
+
 def registry_files(version, name, index):
     expected = expected_files(version, name)
     name = normalized_name(name)
-    url = f"https://{INDEXES[index][0]}/pypi/{name}/{version}/json"
-    opener = urllib.request.build_opener(NoRedirects())
-    with opener.open(url, timeout=TIMEOUT) as response:
-        require(response.geturl() == url, "Unexpected registry response URL")
-        raw = response.read(MAX_JSON + 1)
-    require(len(raw) <= MAX_JSON, "Registry JSON is too large")
-    data = json.loads(raw)
+    data = read_json(f"https://{INDEXES[index][0]}/pypi/{name}/{version}/json")
     require(normalized_name(data["info"]["name"]) == name, "Registry name mismatch")
     require(data["info"]["version"] == version, "Registry version mismatch")
     require(data["info"].get("yanked", False) is False, "Registry release is yanked")
@@ -437,6 +475,101 @@ def requirements(version, index, output):
     Path(output).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def released_versions(name, index):
+    """Final X.Y.Z releases of a distribution that still have a file; none if never published."""
+    url = f"https://{INDEXES[index][0]}/pypi/{normalized_name(name)}/json"
+    data = read_json(url, allow_missing=True)
+    if data is None:
+        return []
+    releases = data["releases"]
+    return [
+        found
+        for found, files in releases.items()
+        if re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", found)
+        and any(entry["yanked"] is False for entry in files)
+    ]
+
+
+def ordering(version, index):
+    # The registry accepts a version below its newest, and pip then keeps users on the newest.
+    version_string(version)
+    key = tuple(map(int, version.split(".")))
+    for name in manifests():
+        for found in released_versions(name, index):
+            require(
+                tuple(map(int, found.split("."))) <= key,
+                f"{name} {found} on {index} sorts above {version}",
+            )
+
+
+def mcp_server(version):
+    """The repository's server.json, which must name this version for itself and its package."""
+    server = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
+    (package,) = server["packages"]
+    require(
+        server["version"] == package["version"] == version,
+        f"server.json does not name {version}",
+    )
+    return server, package
+
+
+def mcp_versions_url(server):
+    return f"{MCP_REGISTRY}/{urllib.parse.quote(server['name'], safe='')}/versions"
+
+
+def mcp_entry(version, index):
+    """Whether the MCP Registry holds this version; refuses an entry it would reject."""
+    server, package = mcp_server(version)
+    name = normalized_name(package["identifier"])
+    page = read_json(f"https://{INDEXES[index][0]}/pypi/{name}/{version}/json")
+    require(page["info"]["version"] == version, "Registry version mismatch")
+    require(
+        f"mcp-name: {server['name']}" in (page["info"].get("description") or ""),
+        f"The {index} page of {name} {version} does not carry mcp-name: {server['name']}",
+    )
+    found = read_json(f"{mcp_versions_url(server)}/{version}", allow_missing=True)
+    return found is not None
+
+
+def mcp_latest_versions(server):
+    # shortcut: reads the first page of versions; paginate once an entry has 100 or more.
+    entries = read_json(mcp_versions_url(server))["servers"]
+    return [
+        entry["server"]["version"]
+        for entry in entries
+        if entry.get("_meta", {}).get(MCP_OFFICIAL, {}).get("isLatest")
+    ]
+
+
+def mcp_latest(version):
+    server, _ = mcp_server(version)
+    latest = mcp_latest_versions(server)
+    require(
+        latest == [version], f"The MCP Registry's latest is {latest}, not {version}"
+    )
+
+
+def drift(index):
+    """One line for each published entry that does not name the newest lobster-ai."""
+    found = released_versions("lobster-ai", index)
+    require(found, f"lobster-ai has no release on {index}")
+    newest = max(found, key=lambda release: tuple(map(int, release.split("."))))
+    server = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
+    plugin = ROOT / ".claude-plugin" / "plugin.json"
+    latest = mcp_latest_versions(server)
+    entries = {
+        "server.json": server["version"],
+        "server.json package": server["packages"][0]["version"],
+        "plugin.json": json.loads(plugin.read_text(encoding="utf-8"))["version"],
+        "MCP Registry latest": latest[0] if len(latest) == 1 else latest,
+    }
+    return [
+        f"{where} names {named}; the newest lobster-ai on {index} is {newest}"
+        for where, named in entries.items()
+        if named != newest
+    ]
+
+
 def installed(version, tester_label=False):
     version_string(version, tester_label)
     actual = {name: importlib.metadata.version(name) for name in manifests()}
@@ -459,6 +592,9 @@ def main(argv=None):
         "tui-available",
         "requirements",
         "installed",
+        "ordering",
+        "mcp-entry",
+        "mcp-latest",
     ):
         sub = commands.add_parser(command)
         sub.add_argument("version")
@@ -469,11 +605,27 @@ def main(argv=None):
             sub.add_argument("directory", type=Path)
         if command == "artifacts":
             sub.add_argument("--platform", choices=list(platforms()))
-        if command in ("registry", "tui-available", "requirements"):
+        if command in (
+            "registry",
+            "tui-available",
+            "requirements",
+            "ordering",
+            "mcp-entry",
+        ):
             sub.add_argument("--index", required=True, choices=list(INDEXES))
         if command == "requirements":
             sub.add_argument("--output", type=Path, required=True)
+    commands.add_parser("drift").add_argument(
+        "--index", required=True, choices=list(INDEXES)
+    )
     args = parser.parse_args(argv)
+    if args.command == "drift":
+        problems = drift(args.index)
+        print(*problems, sep="\n", end="\n" if problems else "")
+        print(f"note: npm @omics-os/pi-lobster is {read_json(PI_LOBSTER)['version']}")
+        if problems:
+            raise SystemExit("Published versions drift from the newest release")
+        return
     tester = getattr(args, "tester_build", False)
     try:
         version_string(args.version, tester)
@@ -490,6 +642,12 @@ def main(argv=None):
         registry_files(args.version, TUI, args.index)
     elif args.command == "requirements":
         requirements(args.version, args.index, args.output)
+    elif args.command == "ordering":
+        ordering(args.version, args.index)
+    elif args.command == "mcp-entry":
+        print("published" if mcp_entry(args.version, args.index) else "absent")
+    elif args.command == "mcp-latest":
+        mcp_latest(args.version)
     else:
         installed(args.version, tester)
 

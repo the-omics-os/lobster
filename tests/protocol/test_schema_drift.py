@@ -23,6 +23,7 @@ ENGINE_ONLY = {"run_state", "decision_answer"}
 # Sent or handled as string literals in go_tui_launcher.py but absent from the
 # Python MessageType enum (component_set_data: declared in Go, sent by nobody).
 PYTHON_ENUM_GAP = {
+    "component_close",
     "component_render",
     "component_response",
     "completion_request",

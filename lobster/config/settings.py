@@ -425,6 +425,21 @@ class Settings:
                 os.environ[key] = previous
         self.__dict__[store] = {}
 
+    def environment_for_project(self) -> Dict[str, str]:
+        """``os.environ`` as a project's load sees it before reading the project's files:
+        what this process's own ``.env`` loads set (at its start, or for the last project)
+        put back, as ``_undo_credentials`` does, without changing anything."""
+        env = dict(os.environ)
+        for store in (_PROJECT_KEYS, _START_KEYS):
+            for key, (applied, previous) in self.__dict__.get(store, {}).items():
+                if env.get(key) != applied:
+                    continue
+                if previous is None:
+                    env.pop(key, None)
+                else:
+                    env[key] = previous
+        return env
+
     def set_by_env_file(self, key: str) -> bool:
         """Whether a ``.env`` this process loaded (not the global file) set ``key``."""
         return any(
@@ -596,7 +611,7 @@ def get_model_pricing() -> Dict[str, Any]:
 
     Example:
         >>> pricing = get_model_pricing()
-        >>> gemini_cost = pricing.get("gemini-3-pro-preview")
+        >>> gemini_cost = pricing.get("gemini-4-neon")
         >>> if gemini_cost:
         ...     print(f"Input: ${gemini_cost['input_per_million']}/M tokens")
     """

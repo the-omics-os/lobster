@@ -156,8 +156,8 @@ def reset_redis_pool() -> None:
         if _REDIS_POOL is not None:
             try:
                 _REDIS_POOL.disconnect()
-            except Exception:
-                pass  # Best effort cleanup
+            except Exception:  # best-effort cleanup
+                logger.debug("Redis pool disconnect failed", exc_info=True)
         _REDIS_POOL = None
         _POOL_INITIALIZED = False
         _REDIS_WARNING_SHOWN = False

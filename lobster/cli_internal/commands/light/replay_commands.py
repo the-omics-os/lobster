@@ -34,10 +34,11 @@ import contextlib
 import gc
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
-import subprocess
+import subprocess  # nosec B404 # runs only git, with fixed arguments
 import sys
 from dataclasses import dataclass, field, fields, replace
 from functools import lru_cache
@@ -67,6 +68,8 @@ from lobster.testing.replay_contract import (
     canonical_sha256,
     split_path,
 )
+
+logger = logging.getLogger(__name__)
 
 BACKEND = "lobster-notebook"
 REPLAYS_DIR = "replays"
@@ -263,14 +266,14 @@ def _source_revision() -> Tuple[str, bool]:
     root = _checkout_root()
     if (root / ".git").exists():
         try:
-            head = subprocess.run(
+            head = subprocess.run(  # nosec B603 B607 # git, fixed arguments
                 ["git", "-C", str(root), "rev-parse", "HEAD"],
                 capture_output=True,
                 text=True,
                 check=True,
                 timeout=10,
             ).stdout.strip()
-            changed = subprocess.run(
+            changed = subprocess.run(  # nosec B603 B607 # git, fixed arguments
                 ["git", "-C", str(root), "status", "--porcelain", "-uno"],
                 capture_output=True,
                 text=True,
@@ -283,7 +286,11 @@ def _source_revision() -> Tuple[str, bool]:
             pass
     from lobster.version import __version__
 
-    return hashlib.sha1(f"lobster-ai=={__version__}".encode()).hexdigest(), True
+    # an identity for the installed release, not a security digest
+    digest = hashlib.sha1(
+        f"lobster-ai=={__version__}".encode(), usedforsecurity=False
+    ).hexdigest()
+    return digest, True
 
 
 def _bindings(
@@ -832,7 +839,7 @@ def _served_paths(tree: Any) -> set:
         ):
             continue
         session, sources, missing = node.args[1], node.args[2], node.args[3]
-        roots = {"/tmp/workspace"}
+        roots = {"/tmp/workspace"}  # nosec B108 # a name to match, no file made
         if isinstance(session, ast.Constant) and isinstance(session.value, str):
             roots.add(os.path.normpath(session.value))
         names = [
@@ -1622,6 +1629,24 @@ def _recorded_path(
     return path if path.is_file() else None
 
 
+def _record_key(file_name: str, paths: Dict[str, str]) -> Optional[str]:
+    """The one export-record entry whose saved file is named ``file_name``, or None.
+
+    The record lists a save under its modality's name with the file it hashed next
+    to it; the notebook names its output after that file. Two entries with files
+    of the same name are no answer. An auto-save keeps the old rule (no entry of
+    its own, not compared): it may hold another state than the notebook's cell.
+    """
+    if file_name.endswith("_autosave.h5ad"):
+        return None
+    keys = [
+        key
+        for key, relative in paths.items()
+        if isinstance(relative, str) and Path(relative).name == file_name
+    ]
+    return keys[0] if len(keys) == 1 else None
+
+
 def _workspace_reference(
     workspace: Path,
     stem: str,
@@ -1636,14 +1661,17 @@ def _workspace_reference(
     # A file with no recorded hash is "unrecorded" (not compared), never an
     # unchecked MATCH. Flip it here to trust an unrecorded file.
     """
-    named = _recorded_path(paths or {}, workspace, f"{stem}.h5ad")
+    key = f"{stem}.h5ad"
+    if key not in recorded:  # saved under another name than its modality's
+        key = _record_key(key, paths or {}) or key
+    named = _recorded_path(paths or {}, workspace, key)
     for candidate in (
         named,
         workspace / "data" / f"{stem}.h5ad",
         workspace / f"{stem}.h5ad",
     ):
         if candidate is not None and candidate.is_file():
-            want = recorded.get(f"{stem}.h5ad")  # the record is keyed by file name
+            want = recorded.get(key)  # the record is keyed by modality name
             if want is None:
                 return None, "unrecorded"
             return (
@@ -2128,8 +2156,8 @@ def verify_notebook(
         if "workspace_path" in NotebookExecutor.notebook_parameters(notebook):
             # custom-code cells: WORKSPACE (and OUTPUT_DIR) is the replay's folder
             injected["workspace_path"] = str(replay_dir.resolve())
-    except Exception:  # an unreadable parameters cell fails in execute() below
-        pass
+    except Exception as exc:  # an unreadable parameters cell fails in execute() below
+        logger.debug("Could not read the notebook's parameters cell: %s", exc)
     try:
         # The executor logs to stdout; stdout is the result of this command.
         with _working_in(replay_dir, workspace), contextlib.redirect_stdout(sys.stderr):
@@ -2287,6 +2315,15 @@ def verify_notebook(
             expected[name], actual[name] = pair
             own_names.append(name)
             continue
+        alias = (
+            _record_key(name, _recorded_file_paths(notebook))
+            if name not in recorded
+            else None
+        )
+        if alias in recorded:
+            # the save this output writes, listed under its modality's name: the
+            # comparison below (by file name) answers for it
+            covered.append(alias)
         try:
             split_path(f"files/{name}")  # a policy path names it literally
             saved, state = find(stem)
@@ -2694,7 +2731,7 @@ class _ReplayRecord:
             return found
         except Exception as exc:
             self._failed(exc)
-            return _workspace_reference(self.workspace, stem, recorded)
+            return _workspace_reference(self.workspace, stem, recorded, paths)
 
     def end(self, outcome: Outcome) -> None:
         report = outcome.report

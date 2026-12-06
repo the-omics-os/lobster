@@ -226,7 +226,7 @@ def test_a_startup_failure_without_the_key_gives_the_two_fixes(
     assert message.startswith("Startup failed: Set GOOGLE_API_KEY to use Gemini. ")
     names = mcp_overview.key_names("gemini")
     assert f"No {' and '.join(names)} " in message
-    assert mcp_overview.key_fix(names) in message
+    assert mcp_overview.key_fix(names, project.root) in message
 
 
 # start lines, expert names, start text, links, waits
@@ -410,6 +410,61 @@ def test_a_project_provider_file_that_cannot_be_read_stops_the_run(
     assert error["code"] == "project_settings_not_copied"
     assert str(project.workspace / "provider_config.json") in error["message"]
     assert not (Path(run["output_dir"]) / ".lobster_workspace").exists()
+
+
+def test_a_run_outside_the_project_uses_the_settings_the_overview_shows(
+    engine, project, data, monkeypatch, tmp_path
+):
+    """An output_dir in no project still runs on the provider and model of
+    the server's project, never on the global file's without a word."""
+    global_config.GlobalProviderConfig(
+        default_provider="ollama", ollama_default_model="global-model"
+    ).save()
+    monkeypatch.chdir(project.root)
+    _opened, script = engine
+    script["events"] = [COMPLETE]
+    server = McpServer(ThreadRunner(), start=project.root)
+    seen = call(server, "lobster_overview", {})
+    assert (seen["provider"], seen["model"]) == ("gemini", "gemini-x")
+    out = tmp_path / "outside" / "q1"
+    run = call(
+        server,
+        "lobster_run",
+        {
+            "question": "q",
+            "input_path": str(data),
+            "plan": False,
+            "output_dir": str(out),
+        },
+    )
+    done = wait_terminal(server, run["run_id"])
+    assert done["status"] == "completed"
+    assert (done["provider"], done["model"]) == ("gemini", "gemini-x")
+    copied = WorkspaceProviderConfig.load(out / ".lobster_workspace")
+    assert (copied.global_provider, copied.gemini_model) == ("gemini", "gemini-x")
+    assert not (project.root / "runs" / "q1").exists()
+
+
+def test_a_run_outside_the_project_stops_when_its_provider_file_cannot_be_read(
+    engine, project, data, tmp_path
+):
+    global_config.GlobalProviderConfig(default_provider="ollama").save()
+    (project.workspace / "provider_config.json").write_text('{"global_provider": 7}')
+    server = McpServer(ThreadRunner(), start=project.root)
+    out = tmp_path / "outside" / "q1"
+    run = call(
+        server,
+        "lobster_run",
+        {
+            "question": "q",
+            "input_path": str(data),
+            "plan": False,
+            "output_dir": str(out),
+        },
+    )
+    error = wait_terminal(server, run["run_id"])["error"]
+    assert error["code"] == "project_settings_not_copied"
+    assert not (out / ".lobster_workspace").exists()
 
 
 def test_the_overview_lists_settings_files_a_run_would_refuse(monkeypatch, project):

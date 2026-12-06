@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional, Tuple
 
 from lobster.core.catalog.layout import Layout, catalog_layout
+from lobster.core.catalog.notices import warn
 from lobster.core.catalog.null import NullCatalog
 from lobster.core.catalog.port import Catalog
 from lobster.core.catalog.thread import ThreadedCatalog, workspace_lock
@@ -183,6 +184,8 @@ def _load_engine() -> Optional[EngineClass]:
 
 _process_lock = threading.Lock()
 _process_catalog: Optional[Tuple[Path, Catalog]] = None
+# Releases of engines opened outside a run (``lobster lamin``), due as the CLI ends.
+_releases: list = []
 _hinted = False
 # Settings already resolved to "off" in this process, keyed by workspace and the
 # environment values that could change the answer: no file is read twice.
@@ -248,7 +251,8 @@ def _build(workspace: Path, config: CatalogConfig) -> Catalog:
     if engine_class is None:
         if not _hinted:
             _hinted = True
-            logger.warning(
+            warn(
+                logger,
                 "The LaminDB catalog is switched on (setting from %s) but not "
                 "installed; this session is not recorded. Install the 'lamin' extra "
                 "of lobster-ai.",
@@ -264,15 +268,15 @@ def _build(workspace: Path, config: CatalogConfig) -> Catalog:
 
         conflict = layout.runs_refusal or workspace_settings_conflict(workspace)
         if conflict:
-            logger.warning("The LaminDB catalog is off for this session: %s.", conflict)
+            warn(logger, "The LaminDB catalog is off for this session: %s.", conflict)
             return NullCatalog(reason=conflict)
     else:
-        logger.warning(
+        warn(
+            logger,
             "The LaminDB catalog records this session in the instance '%s' (setting "
-            "from %s). Saved files are copied into that instance's storage (local "
-            "storage only). LaminDB contacts Lamin's servers (lamin.ai) only if the "
-            "instance is registered there, or to look up an instance that is not set "
-            "up on this machine.",
+            "from %s). Saved files are copied into that instance's storage. LaminDB "
+            "contacts Lamin's servers (lamin.ai) only if the instance is registered "
+            "there, as every instance with S3 storage is.",
             instance,
             config.instance_source or config.source,
         )
@@ -427,6 +431,38 @@ def end_run_when_exit_begins() -> None:
         logger.debug("Catalog: run not ended early", exc_info=True)
         return
     _ending_early = True
+
+
+def end_run_before_shutdown() -> None:
+    """End the bound run while the interpreter is still whole.
+
+    The CLI calls this as its root context closes. From ``atexit`` it is too
+    late for an S3 instance: Python's exit has already stopped
+    ``concurrent.futures``, which aiobotocore's uploads need, so the run's
+    environment, its step log and the cloud SQLite push would fail. ``atexit``
+    stays the fallback for a run this never reaches; an ended run ends nothing.
+    The releases passed to ``release_before_shutdown`` run next, for the same reason.
+    """
+    try:
+        _end_run_now()
+    except Exception:  # an exit must not fail because its run could not end
+        logger.debug("Catalog: run not ended before shutdown", exc_info=True)
+    while _releases:
+        release = _releases.pop()
+        try:
+            release()
+        except Exception:
+            logger.debug("Catalog: release before shutdown failed", exc_info=True)
+
+
+def release_before_shutdown(release: Callable[[], None]) -> None:
+    """Call ``release`` as the CLI ends (see ``end_run_before_shutdown``).
+
+    For an engine opened outside a run: a cloud SQLite instance's unlock is an S3
+    request, which fails from ``atexit``. ``release`` must do nothing when called
+    again, since atexit remains its fallback.
+    """
+    _releases.append(release)
 
 
 def _end_run_now() -> None:

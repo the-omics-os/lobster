@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import os
 import shutil
-import sys
 from pathlib import Path
 from typing import Optional
 
@@ -34,13 +33,6 @@ def find_tui_binary() -> Optional[str]:
 
     Returns None when nothing is found — callers must fall back gracefully.
     """
-    # Both launch paths pass pass_fds, which Windows Popen rejects.
-    if os.name == "nt":
-        print(
-            "The Go TUI does not run on Windows; using the classic interface.",
-            file=sys.stderr,
-        )
-        return None
     override = os.environ.get("LOBSTER_TUI_BINARY", "").strip()
     if override:
         candidate = Path(override).expanduser()

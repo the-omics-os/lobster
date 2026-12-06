@@ -392,8 +392,8 @@ def test_the_reply_names_the_file_saved_and_the_modality_stored(tmp_path, tool):
     reply = tools[tool].invoke(args)
 
     saved = [line for line in reply.splitlines() if "Saved to" in line]
-    assert saved == [f"**Saved to:** {result}_2.h5ad"], reply
-    assert (folder / f"{result}_2.h5ad").is_file()
+    assert saved == [f"**Saved to:** data/{result}_2.h5ad"], reply
+    assert (tmp_path / "ws" / "data" / f"{result}_2.h5ad").is_file()
     assert f"{result}_2" in dm.list_modalities()
     assert _sha(folder / f"{result}.h5ad") == before
 

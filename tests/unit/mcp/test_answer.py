@@ -10,7 +10,7 @@ from __future__ import annotations
 import io
 import json
 import os
-import subprocess
+import subprocess  # nosec B404 # the real-engine tests start the MCP server as a child process
 import sys
 import time
 from pathlib import Path
@@ -19,6 +19,7 @@ from typing import Union
 import pytest
 
 from lobster.cli_internal import mcp_decision, mcp_stdio
+from lobster.cli_internal.decision_screens import fallback_prompt
 from lobster.cli_internal.mcp_stdio import McpServer, ThreadRunner
 from lobster.core.runs import runs_for
 from tests.unit.mcp.replay_input import loading
@@ -483,6 +484,76 @@ def test_a_question_that_comes_back_has_the_next_version(
     assert list(opened[0]["client"].resumes[1]) == ["lg_2"]
 
 
+def ask1(version=1, problems=(), interrupt_id="lg_1"):
+    """A typed ``lobster.ask/1`` request as ask_user's interrupt carries it."""
+    return {
+        "type": "interrupt",
+        "interrupt_id": interrupt_id,
+        "data": {
+            "schema": "lobster.ask/1",
+            "decision_id": "dec-call_1-0a1b2c3d",
+            "request_version": version,
+            "actions": ["submit", "defer", "cancel"],
+            "question": "How should QC run?",
+            "view": "default",
+            "fields": [
+                {
+                    "key": "method",
+                    "type": "choice",
+                    "question": "Which normalization?",
+                    "options": [
+                        {"id": "cpm", "label": "CPM"},
+                        {"id": "tmm", "label": "TMM"},
+                    ],
+                },
+                {"key": "max_mito", "type": "number", "min": 0, "max": 100},
+            ],
+            "problems": [{"path": "answer", "message": m} for m in problems],
+            "ask_id": "call_1",
+        },
+    }
+
+
+def test_a_typed_request_is_answered_in_words_and_asked_again_by_version(
+    engine, server, tmp_path, data
+):
+    opened, script = engine
+    again = ask1(version=2, problems=["max_mito is missing"], interrupt_id="lg_2")
+    script.update(events=[ask1()], resume_events=[[again], [COMPLETE]])
+    run_id = start(server, tmp_path, data)
+    first = wait_waiting(server, run_id, version=1)
+    decision = first["decision"]
+    assert decision["decision_id"] == "dec-call_1-0a1b2c3d"
+    assert decision["kind"] == "ask/1"
+    assert decision["fallback_prompt"] == fallback_prompt(ask1()["data"])
+    assert "- tmm — TMM" in decision["fallback_prompt"]
+    assert decision["answer_shapes"] == [
+        "the answer in words, covering every field in fallback_prompt"
+    ]
+    assert not {"options", "min", "max", "default"} & set(decision)
+    refused = call(server, "lobster_answer", answer_args(run_id, first, {"m": 1}))
+    assert refused["error_text"].startswith("bad_answer")
+    reply = call(server, "lobster_answer", answer_args(run_id, first, " TMM "))
+    assert reply["outcome"] == "answered" and reply["answer"] == "TMM"
+
+    second = wait_waiting(server, run_id, version=2)
+    assert second["decision"]["decision_id"] == decision["decision_id"]
+    assert "⚠ max_mito is missing" in second["decision"]["fallback_prompt"]
+    stale = call(server, "lobster_answer", answer_args(run_id, first, "TMM, 10"))
+    assert stale["error_text"].startswith("rejected_stale")
+    reply = call(server, "lobster_answer", answer_args(run_id, second, "TMM, 10"))
+    assert reply["outcome"] == "answered"
+    assert wait_terminal(server, run_id)["status"] == "completed"
+    resumes = opened[0]["client"].resumes
+    assert [list(r) for r in resumes] == [["lg_1"], ["lg_2"]]
+    record = resumes[1]["lg_2"]["__lobster_decision__"]
+    assert (record["decision_id"], record["request_version"]) == (
+        "dec-call_1-0a1b2c3d",
+        2,
+    )
+    assert record["answer"] == "TMM, 10"
+
+
 # 5. cancel while waiting ---------------------------------------------------
 
 
@@ -822,8 +893,9 @@ def test_real_engine_answers_a_question_and_notes_the_host_in_the_notebook(
         waiting = proc.wait(run["run_id"])
         assert waiting["status"] == "needs_decision", waiting
         decision = waiting["decision"]
-        assert decision["kind"] == "threshold_slider"
-        assert (decision["min"], decision["max"], decision["default"]) == (0, 1, 0.05)
+        # ask_user sends a typed request; the host answers it in words.
+        assert decision["kind"] == "ask/1"
+        assert "Enter a number, min 0, max 1." in decision["fallback_prompt"]
         assert "mitochondrial" in decision["question"]
 
         stale = proc.tool(
@@ -832,7 +904,7 @@ def test_real_engine_answers_a_question_and_notes_the_host_in_the_notebook(
                 "run_id": run["run_id"],
                 "decision_id": decision["decision_id"],
                 "request_version": 2,
-                "answer": 0.1,
+                "answer": "0.1",
                 "source": "model",
             },
         )
@@ -843,7 +915,7 @@ def test_real_engine_answers_a_question_and_notes_the_host_in_the_notebook(
                 "run_id": run["run_id"],
                 "decision_id": decision["decision_id"],
                 "request_version": 1,
-                "answer": 0.1,
+                "answer": "0.1",
                 "source": "model",
             },
         )
@@ -853,7 +925,7 @@ def test_real_engine_answers_a_question_and_notes_the_host_in_the_notebook(
         assert "threshold of 0.1" in done["summary"]
         assert Path(done["result_path"]).exists()
         (given,) = done["decisions"]
-        assert (given["source"], given["answer"]) == ("model", {"value": 0.1})
+        assert (given["source"], given["answer"]) == ("model", "0.1")
         assert given["channel"] == "mcp:claude-code"
         assert "mitochondrial" in given["question"]
         assert done["decisions_note"] == mcp_decision.RECORDED_NOTE
@@ -871,7 +943,7 @@ def test_real_engine_answers_a_question_and_notes_the_host_in_the_notebook(
             "reported by the MCP host 'claude-code')\n"
             "# Lobster cannot verify who answered through an MCP host.\n"
             "# Question: 'Which mitochondrial fraction threshold should QC use?'\n"
-            "# Answer: {'value': 0.1}\n"
+            "# Answer: '0.1'\n"
             "# Comment: None"
         ) in source
     finally:

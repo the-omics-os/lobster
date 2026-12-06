@@ -15,7 +15,7 @@ Example:
     >>>
     >>> provider = BedrockProvider()
     >>> if provider.is_configured():
-    ...     llm = provider.create_chat_model("anthropic.claude-sonnet-4-20250514-v1:0")
+    ...     llm = provider.create_chat_model("us.anthropic.claude-sonnet-5-5")
 """
 
 import logging
@@ -23,6 +23,7 @@ import os
 from typing import Any, List, Optional
 
 from lobster.config.providers.base_provider import ILLMProvider, ModelInfo
+from lobster.config.providers.retired import refuse_retired
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +60,28 @@ class BedrockProvider(ILLMProvider):
     # In-region rows, 2026-11-09 feed): Opus 4.5/4.7/4.8/5, Sonnet 4.5, Opus 4.6 input.
     # INFERRED (Anthropic: premium applies to Opus 4.7, Haiku 4.5 and later; every
     # published geo row is exactly 1.1x): Haiku 4.5, Sonnet 4.6, Opus 4.6 output.
+    # In-region IDs (no prefix) use the Geo and In-region rows. Claude Fable 5.2 and the
+    # global GPT-6.x rows were read 2026-11-27 (AWS price page and AWS Price List);
+    # the us.openai rows are global x 1.1 and were not re-read.
+    # Retired (AWS model-lifecycle pages, read 2026-12-06): a config naming one stops with
+    # the replacement. Legacy models stay, with their end-of-life date in the description.
+    # AWS retires a model with every inference profile. Sonnet 5.5 is offered only as us.
+    # and global., so the in-region, eu. and apac. IDs point to global.
+    RETIRED_MODELS = {
+        f"{prefix}anthropic.claude-sonnet-4-20250514-v1:0": (
+            "AWS Bedrock",
+            "2026-10-14",
+            replacement,
+        )
+        for prefix, replacement in (
+            ("", "global.anthropic.claude-sonnet-5-5"),
+            ("us.", "us.anthropic.claude-sonnet-5-5"),
+            ("global.", "global.anthropic.claude-sonnet-5-5"),
+            ("eu.", "global.anthropic.claude-sonnet-5-5"),
+            ("apac.", "global.anthropic.claude-sonnet-5-5"),
+        )
+    }
+
     # All cross-region IDs for maximum availability
     KNOWN_MODELS = [
         ModelInfo(
@@ -102,6 +125,16 @@ class BedrockProvider(ILLMProvider):
             output_cost_per_million=50.0,
         ),
         ModelInfo(
+            name="global.anthropic.claude-fable-5-2",
+            display_name="Claude Fable 5.2 (Bedrock global)",
+            description="Most capable model for demanding reasoning and long agentic work",
+            provider="bedrock",
+            context_window=1000000,
+            is_default=False,
+            input_cost_per_million=8.0,
+            output_cost_per_million=40.0,
+        ),
+        ModelInfo(
             name="global.openai.gpt-6.1-sol",
             display_name="GPT-6.1 Sol (Bedrock global)",
             description="OpenAI GPT-6.1 Sol; price shown for prompts up to 272K tokens",
@@ -140,6 +173,36 @@ class BedrockProvider(ILLMProvider):
             is_default=False,
             input_cost_per_million=10.0,
             output_cost_per_million=50.0,
+        ),
+        ModelInfo(
+            name="global.openai.gpt-6.2-sol",
+            display_name="GPT-6.2 Sol (Bedrock global)",
+            description="Best balance of capability, speed and cost",
+            provider="bedrock",
+            context_window=1050000,
+            is_default=False,
+            input_cost_per_million=2.0,
+            output_cost_per_million=10.0,
+        ),
+        ModelInfo(
+            name="global.openai.gpt-6.2-astra",
+            display_name="GPT-6.2 Astra (Bedrock global)",
+            description="Strong model for complex reasoning and coding",
+            provider="bedrock",
+            context_window=1050000,
+            is_default=False,
+            input_cost_per_million=8.0,
+            output_cost_per_million=40.0,
+        ),
+        ModelInfo(
+            name="global.openai.gpt-6.1-terra",
+            display_name="GPT-6.1 Terra (Bedrock global)",
+            description="Lower-cost option for everyday work",
+            provider="bedrock",
+            context_window=1050000,
+            is_default=False,
+            input_cost_per_million=1.0,
+            output_cost_per_million=5.0,
         ),
         ModelInfo(
             name="us.anthropic.claude-sonnet-5-5",
@@ -182,6 +245,16 @@ class BedrockProvider(ILLMProvider):
             output_cost_per_million=55.0,
         ),
         ModelInfo(
+            name="us.anthropic.claude-fable-5-2",
+            display_name="Claude Fable 5.2 (Bedrock US)",
+            description="Most capable model for demanding reasoning and long agentic work",
+            provider="bedrock",
+            context_window=1000000,
+            is_default=False,
+            input_cost_per_million=8.8,
+            output_cost_per_million=44.0,
+        ),
+        ModelInfo(
             name="us.openai.gpt-6.1-sol",
             display_name="GPT-6.1 Sol (Bedrock US)",
             description="OpenAI GPT-6.1 Sol; price shown for prompts up to 272K tokens",
@@ -222,19 +295,9 @@ class BedrockProvider(ILLMProvider):
             output_cost_per_million=55.0,
         ),
         ModelInfo(
-            name="us.anthropic.claude-sonnet-4-20250514-v1:0",
-            display_name="Claude Sonnet 4 (Bedrock)",
-            description="Claude 4 Sonnet - balanced quality and speed",
-            provider="bedrock",
-            context_window=200000,
-            is_default=False,
-            input_cost_per_million=3.0,
-            output_cost_per_million=15.0,
-        ),
-        ModelInfo(
             name="us.anthropic.claude-sonnet-4-5-20250929-v1:0",
             display_name="Claude Sonnet 4.5 (Bedrock)",
-            description="Claude 4.5 Sonnet - highest quality Sonnet",
+            description="Legacy on Bedrock; end of life 2027-04-08",
             provider="bedrock",
             context_window=200000,
             is_default=False,
@@ -244,7 +307,7 @@ class BedrockProvider(ILLMProvider):
         ModelInfo(
             name="global.anthropic.claude-opus-4-5-20251101-v1:0",
             display_name="Claude Opus 4.5 (Bedrock)",
-            description="Claude 4.5 Opus - most capable model",
+            description="Legacy on Bedrock; end of life 2027-05-23",
             provider="bedrock",
             context_window=200000,
             is_default=False,
@@ -268,8 +331,8 @@ class BedrockProvider(ILLMProvider):
             provider="bedrock",
             context_window=1000000,
             is_default=False,
-            input_cost_per_million=5.0,
-            output_cost_per_million=25.0,
+            input_cost_per_million=5.5,
+            output_cost_per_million=27.5,
         ),
         # Cross-region inference profiles.
         #
@@ -312,7 +375,7 @@ class BedrockProvider(ILLMProvider):
         ModelInfo(
             name="global.anthropic.claude-sonnet-4-5-20250929-v1:0",
             display_name="Claude Sonnet 4.5 (Bedrock, global)",
-            description="Claude 4.5 Sonnet - highest quality Sonnet",
+            description="Legacy on Bedrock; end of life 2027-04-08",
             provider="bedrock",
             context_window=200000,
             is_default=False,
@@ -406,7 +469,7 @@ class BedrockProvider(ILLMProvider):
         ModelInfo(
             name="us.anthropic.claude-opus-4-5-20251101-v1:0",
             display_name="Claude Opus 4.5 (Bedrock, us)",
-            description="Claude 4.5 Opus - most capable model",
+            description="Legacy on Bedrock; end of life 2027-05-23",
             provider="bedrock",
             context_window=200000,
             is_default=False,
@@ -531,7 +594,7 @@ class BedrockProvider(ILLMProvider):
         Create a ChatBedrockConverse instance.
 
         Args:
-            model_id: Bedrock model ID (e.g., "anthropic.claude-sonnet-4-20250514-v1:0")
+            model_id: Bedrock model ID (e.g., "us.anthropic.claude-sonnet-5-5")
             temperature: Sampling temperature (None = model default)
             max_tokens: Maximum tokens in response. Default None sends the model's
                 documented output bound (see ``lobster.config.output_bound``).
@@ -549,6 +612,7 @@ class BedrockProvider(ILLMProvider):
             ImportError: If langchain-aws not installed
             ValueError: If model_id is invalid or credentials missing
         """
+        refuse_retired(self.RETIRED_MODELS, model_id)
         # Import check
         try:
             from langchain_aws import ChatBedrockConverse  # noqa: F401

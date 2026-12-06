@@ -25,6 +25,7 @@ that); the two commands share no framing.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sys
@@ -69,6 +70,10 @@ INTERNAL_ERROR = -32603
 # a decision the host answers with ``lobster_answer``. Without the tool every
 # question would stop the run again, so the two ship together.
 INTERACTIVE = True
+# The typed-questions setting is about forms in a terminal. An MCP host answers
+# through lobster_answer, and the plan-first turn asks with ask_user, so MCP runs
+# keep the tools whatever the setting says.
+TYPED_QUESTIONS = True
 # How long EOF waits for the active run to stop at its next graph event.
 SHUTDOWN_WAIT_S = 5.0
 # How often lobster_wait re-reads a run's status.
@@ -166,7 +171,8 @@ class RunProgress:
         try:
             fields = probe()
         except Exception:  # unknown stays absent, never invented
-            pass
+            # stdout is claimed for JSON-RPC (_claim_stdout), so this reaches stderr only.
+            logging.getLogger(__name__).debug("status probe failed", exc_info=True)
         from lobster.utils import download_activity  # heavy package: not at start
 
         download = download_activity.snapshot()
@@ -698,8 +704,8 @@ def _startup_error(
         # The engine reports some providers' missing key as a plain failure.
         message += _missing_key_fix(workspace, project_ws)
     if diagnostic.code in fixes:
-        message = f"{message}. {fixes[diagnostic.code]()}"
         root = project_ws.parent if project_ws is not None else None
+        message = f"{message}. {fixes[diagnostic.code](root=root)}"
         if (
             diagnostic.code == "missing_credentials"
             and root is not None
@@ -727,7 +733,7 @@ def _missing_key_fix(workspace: Path, project_ws: Optional[Path]) -> str:
     found = "was" if len(names) == 1 else "were"
     return (
         f". No {' and '.join(names)} {found} found for {provider}. "
-        f"{mcp_overview.key_fix(names)}"
+        f"{mcp_overview.key_fix(names, project_ws.parent if project_ws else None)}"
     )
 
 
@@ -1907,12 +1913,13 @@ class McpServer:
         project = _project_of(resolved)
         if project is not None:
             _check_in_runs(output_dir, resolved, project)
-        experts = _check_experts(args.get("experts"), project)
-        if experts is None and project is not None:
+        settings = self._settings_project(project)
+        experts = _check_experts(args.get("experts"), settings)
+        if experts is None and settings is not None:
             from lobster.core.projects import project_settings
 
-            _refuse_not_installed(project_settings(project).experts, project)
-        _refuse_without_loader(input_path, experts, project)
+            _refuse_not_installed(project_settings(settings).experts, settings)
+        _refuse_without_loader(input_path, experts, settings)
         self._refuse_if_busy()
         from lobster.core.runs import new_run_id
 
@@ -1937,7 +1944,7 @@ class McpServer:
                 channel=self._channel,
                 claim=claim,
                 experts=experts,
-                project_ws=project.workspace if project is not None else None,
+                project_ws=settings.workspace if settings is not None else None,
                 plan=plan,
             )
         )
@@ -1952,11 +1959,19 @@ class McpServer:
         }
         if experts is not None:
             started["experts"] = list(experts)
-        if project is not None:
-            note = mcp_overview.settings_note(project)
+        if settings is not None:
+            note = mcp_overview.settings_note(settings)
             if note:
                 started["project_settings_not_applied"] = note
         return started
+
+    def _settings_project(self, project: Any) -> Any:
+        """The project whose experts, provider, model and key a run uses: the
+        one its output_dir is in, else the one the server works in, which the
+        overview shows; never the global settings while that project exists."""
+        if project is not None:
+            return project
+        return mcp_overview.find_project_or_reason(self._start_folder)[0]
 
     def _new_run_folder(self) -> Path:
         """A folder that does not exist yet in the runs folder of the project
@@ -2070,6 +2085,7 @@ class McpServer:
         from lobster.core.runs import new_run_id
 
         new_id = new_run_id()
+        settings = self._settings_project(_project_of(output_dir))
         self._start(
             RunRequest(
                 new_id,
@@ -2083,7 +2099,7 @@ class McpServer:
                 restore=restore,
                 claim=claim,
                 experts=experts,
-                project_ws=_project_ws(output_dir),
+                project_ws=settings.workspace if settings is not None else None,
             )
         )
         self._active = new_id
@@ -2406,6 +2422,7 @@ def _build_client(
     return init_client_or_raise_startup_diagnostic(
         workspace=workspace,
         interactive=INTERACTIVE,
+        typed_questions=TYPED_QUESTIONS,
         credentials_from=project_ws,
         **kwargs,
     )
@@ -2682,11 +2699,6 @@ def _check_in_runs(output_dir: str, resolved: Path, project: Any) -> None:
             f"{project.name}; a run there goes one level into its runs folder: "
             f"{runs / '<name>'}."
         )
-
-
-def _project_ws(output_dir: Path) -> Optional[Path]:
-    project = _project_of(output_dir)
-    return project.workspace if project is not None else None
 
 
 def _check_project_experts(experts: Optional[Tuple[str, ...]], project: Any) -> None:

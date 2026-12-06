@@ -1,6 +1,8 @@
 import io
 import json
+import re
 import subprocess  # nosec B404 # test inspects subprocess call arguments
+import time
 from pathlib import Path
 
 import pytest
@@ -111,9 +113,12 @@ def test_init_go_cancel_exits_without_classic_fallback(monkeypatch, tmp_path):
         "sys.stdin", type("FakeTTY", (), {"isatty": lambda self: True})()
     )
 
+    seen = {}
+
     def _fake_run_init_wizard(
-        binary_path, *, theme="lobster-dark", timeout=300, lamin_default=None, **_
+        binary_path, *, theme="lobster-dark", timeout=300, lamin_default=None, **rest
     ):
+        seen.update(rest)
         return {"cancelled": True}
 
     def _unexpected_classic_fallback(*args, **kwargs):
@@ -162,7 +167,11 @@ def test_init_go_cancel_exits_without_classic_fallback(monkeypatch, tmp_path):
             ui_mode="go",
         )
 
-    assert exc_info.value.exit_code == 0
+    assert exc_info.value.exit_code == 1  # esc: a cancel, not an interrupt
+    from lobster.ui.wizard.manifest import model_catalog
+
+    # The wizard offers the models `lobster config` offers.
+    assert seen["model_catalog"] is model_catalog
 
 
 def test_run_init_wizard_reads_result_file_without_capture(monkeypatch, tmp_path):
@@ -249,7 +258,10 @@ def test_run_init_wizard_maps_sigint_exit_to_cancelled(monkeypatch, signal_code)
         lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, signal_code),
     )
 
-    assert run_init_wizard("/fake/lobster-tui") == {"cancelled": True}
+    assert run_init_wizard("/fake/lobster-tui") == {
+        "cancelled": True,
+        "interrupted": True,
+    }
 
 
 def test_init_ctrl_c_in_go_wizard_cancels_without_fallback(monkeypatch, tmp_path):
@@ -283,7 +295,7 @@ def test_init_ctrl_c_in_go_wizard_cancels_without_fallback(monkeypatch, tmp_path
     try:
         _run_auto_init()
     except typer.Exit as exit_:
-        assert exit_.exit_code == 0
+        assert exit_.exit_code == 130  # interrupted
     except KeyboardInterrupt:
         pytest.fail("KeyboardInterrupt escaped lobster init")
     else:
@@ -327,10 +339,185 @@ def test_init_ctrl_c_after_go_wizard_is_not_reported_as_cancelled(
             _run_auto_init()
     except KeyboardInterrupt:  # would also stop pytest itself
         pytest.fail("the Ctrl-C escaped init")
-    assert exc.value.exit_code == 1
+    assert exc.value.exit_code == 130  # interrupted
     said = " ".join(out.getvalue().split())
     assert "cancelled" not in said.lower()
     assert (
         "Interrupted while saving the setup; run lobster init --force to finish it."
         in said
     )
+
+
+def _result_written(cmd, provider="ollama-cloud"):
+    Path(cmd[cmd.index("--result-file") + 1]).write_text(
+        json.dumps({"provider": provider}), encoding="utf-8"
+    )
+    return subprocess.CompletedProcess(cmd, 0)
+
+
+def test_run_init_wizard_hands_the_model_catalog_to_the_wizard(monkeypatch):
+    catalog = {
+        "ollama-cloud": [
+            {"name": "glm-5.3", "description": "Hosted model", "is_default": True}
+        ]
+    }
+    seen = {}
+
+    def _fake_run(cmd, **kwargs):
+        path = Path(kwargs["env"]["LOBSTER_INIT_MODELS_FILE"])
+        deadline = time.monotonic() + 5  # written in the background
+        while not path.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        seen["catalog"] = json.loads(path.read_text(encoding="utf-8"))
+        seen["path"] = path
+        return _result_written(cmd)
+
+    monkeypatch.setattr("lobster.ui.bridge.go_tui_bridge.subprocess.run", _fake_run)
+
+    assert run_init_wizard("/fake/lobster-tui", model_catalog=lambda: catalog) == {
+        "provider": "ollama-cloud"
+    }
+    assert seen["catalog"] == catalog
+    assert not seen["path"].parent.exists()
+
+
+def test_run_init_wizard_without_a_catalog_names_no_file(monkeypatch):
+    monkeypatch.setenv("LOBSTER_INIT_MODELS_FILE", "/from/the/shell.json")
+    seen = {}
+
+    def _fake_run(cmd, **kwargs):
+        seen["env"] = kwargs["env"]
+        return _result_written(cmd, "anthropic")
+
+    monkeypatch.setattr("lobster.ui.bridge.go_tui_bridge.subprocess.run", _fake_run)
+
+    run_init_wizard("/fake/lobster-tui")
+    assert "LOBSTER_INIT_MODELS_FILE" not in seen["env"]
+
+
+def test_run_init_wizard_keeps_going_when_the_catalog_fails(monkeypatch):
+    seen = {}
+
+    def _broken():
+        raise RuntimeError("no network")
+
+    def _fake_run(cmd, **kwargs):
+        path = Path(kwargs["env"]["LOBSTER_INIT_MODELS_FILE"])
+        time.sleep(0.2)
+        seen["written"] = path.exists()
+        return _result_written(cmd)
+
+    monkeypatch.setattr("lobster.ui.bridge.go_tui_bridge.subprocess.run", _fake_run)
+
+    assert run_init_wizard("/fake/lobster-tui", model_catalog=_broken) == {
+        "provider": "ollama-cloud"
+    }
+    assert seen["written"] is False
+
+
+def test_model_catalog_lists_what_lobster_config_lists(monkeypatch):
+    from lobster.config.providers import ollama_cloud_provider
+    from lobster.config.providers.anthropic_provider import AnthropicProvider
+    from lobster.config.providers.ollama_cloud_provider import OllamaCloudProvider
+    from lobster.ui.wizard.manifest import model_catalog
+
+    default = ollama_cloud_provider._DEFAULT_MODEL
+    live = [
+        OllamaCloudProvider._model_info(default),
+        OllamaCloudProvider._model_info("kimi-k3"),
+    ]
+    monkeypatch.setattr(OllamaCloudProvider, "list_models", lambda self: live)
+
+    catalog = model_catalog()
+
+    assert [m["name"] for m in catalog["ollama-cloud"]] == [default, "kimi-k3"]
+    assert [m["is_default"] for m in catalog["ollama-cloud"]] == [True, False]
+    assert [m["name"] for m in catalog["anthropic"]] == [
+        m.name for m in AnthropicProvider.KNOWN_MODELS
+    ]
+    assert "ollama" not in catalog  # local models come from detection
+    json.dumps(catalog)
+
+
+def test_model_catalog_offers_openrouters_curated_models(monkeypatch):
+    """OpenRouter has no KNOWN_MODELS; its curated, offline list is offered."""
+    from lobster.config.providers.ollama_cloud_provider import OllamaCloudProvider
+    from lobster.config.providers.openrouter_provider import OpenRouterProvider
+    from lobster.ui.wizard.manifest import model_catalog
+
+    monkeypatch.setattr(OllamaCloudProvider, "list_models", lambda self: [])
+    monkeypatch.setattr(
+        OpenRouterProvider, "list_models", lambda self: pytest.fail("network")
+    )
+
+    catalog = model_catalog()
+
+    curated = OpenRouterProvider().static_models()
+    assert [m["name"] for m in catalog["openrouter"]] == [m.name for m in curated]
+    assert [m["name"] for m in catalog["openrouter"] if m["is_default"]] == [
+        OpenRouterProvider().get_default_model()
+    ]
+
+
+def test_go_fallback_offers_each_providers_python_default():
+    """Without the Python list, the Go wizard offers one model per provider: the
+    provider's own default, as Python names it."""
+    from lobster.config.providers.registry import get_provider
+
+    wizard = (
+        Path(__file__).resolve().parents[3]
+        / "lobster-tui/internal/initwizard/wizard.go"
+    ).read_text()
+    names = dict(re.findall(r'(provider\w+)\s*=\s*"([^"]+)"', wizard))
+    body = wizard[wizard.index("func providerModels()") :]
+    body = body[: body.index("\n}\n")]
+    blocks = re.findall(r"(provider\w+): \{(.*?)\n\t\t\},", body, re.S)
+    assert {names[const] for const, _ in blocks} == {
+        "anthropic",
+        "bedrock",
+        "openai",
+        "gemini",
+        "azure",
+        "openrouter",
+        "ollama-cloud",
+        "nebius",
+    }
+    for const, block in blocks:
+        provider = names[const]
+        offered = re.findall(r'Name: "([^"]+)"', block)
+        assert offered == [get_provider(provider).get_default_model()], provider
+        assert "IsDefault: true" in block, provider
+
+
+def test_the_model_catalog_prints_nothing_over_the_wizard(monkeypatch):
+    """Offline, the Ollama Cloud fallback warned from the catalog thread while the
+    wizard owned the terminal, and the warning stood above the wizard."""
+    import logging
+
+    seen = []
+
+    class _Keep(logging.Handler):
+        def emit(self, record):
+            seen.append(record.getMessage())
+
+    def _warns():
+        logging.getLogger("lobster.config.providers.x").warning("catalog fallback")
+        return {"ollama-cloud": []}
+
+    def _fake_run(cmd, **kwargs):
+        path = Path(kwargs["env"]["LOBSTER_INIT_MODELS_FILE"])
+        deadline = time.monotonic() + 5  # written in the background
+        while not path.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        seen.append("written" if path.exists() else "not written")
+        logging.getLogger("lobster.x").warning("from the main thread")
+        return _result_written(cmd)
+
+    monkeypatch.setattr("lobster.ui.bridge.go_tui_bridge.subprocess.run", _fake_run)
+    keep = _Keep(level=logging.DEBUG)
+    logging.getLogger().addHandler(keep)
+    try:
+        run_init_wizard("/fake/lobster-tui", model_catalog=_warns)
+    finally:
+        logging.getLogger().removeHandler(keep)
+    assert seen == ["written", "from the main thread"]

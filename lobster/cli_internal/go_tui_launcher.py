@@ -41,9 +41,16 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from lobster.cli_internal.process_group import new_group_popen_kwargs, signal_group
+from lobster.cli_internal.process_group import (
+    forward_resizes,
+    new_group_popen_kwargs,
+    protocol_pipe_args,
+    restore_console_modes,
+    save_console_modes,
+    signal_group,
+)
 from lobster.cli_internal.startup_diagnostics import (
     StartupDiagnostic,
     StartupDiagnosticError,
@@ -85,6 +92,10 @@ class _PythonTerminalQuarantine:
     stdout_dup_fd: int
     stderr_dup_fd: int
     logging_disable_level: int
+    # Windows: (stdout, stderr, devnull file). A console stream writes with
+    # WriteConsoleW, which fails once its fd points at NUL, so print() would
+    # raise; Python's stdio objects are swapped as well.
+    python_stdio: Optional[Tuple[Any, Any, Any]] = None
 
     @classmethod
     def activate(cls) -> "_PythonTerminalQuarantine":
@@ -107,11 +118,19 @@ class _PythonTerminalQuarantine:
         stdout_dup_fd = os.dup(stdout_fd)
         stderr_dup_fd = os.dup(stderr_fd)
 
+        python_stdio = None
+        if os.name == "nt":
+            sink = open(os.devnull, "w", encoding="utf-8")
+            python_stdio = (sys.stdout, sys.stderr, sink)
         try:
             os.dup2(devnull_fd, stdout_fd)
             os.dup2(devnull_fd, stderr_fd)
             logging.disable(logging.CRITICAL)
+            if python_stdio is not None:
+                sys.stdout = sys.stderr = python_stdio[2]
         except Exception:
+            if python_stdio is not None:
+                python_stdio[2].close()
             for fd in (stdout_dup_fd, stderr_dup_fd, devnull_fd):
                 try:
                     os.close(fd)
@@ -125,6 +144,7 @@ class _PythonTerminalQuarantine:
             stdout_dup_fd=stdout_dup_fd,
             stderr_dup_fd=stderr_dup_fd,
             logging_disable_level=previous_disable,
+            python_stdio=python_stdio,
         )
 
     def restore(self) -> None:
@@ -142,6 +162,9 @@ class _PythonTerminalQuarantine:
                 except Exception:  # nosec B110
                     pass
             logging.disable(self.logging_disable_level)
+            if self.python_stdio is not None:
+                # The sink stays open: handlers made during the session hold it.
+                sys.stdout, sys.stderr, _sink = self.python_stdio
 
 
 # ---------------------------------------------------------------------------
@@ -176,13 +199,8 @@ def find_tui_binary_fast() -> Optional[str]:
 
     Returns the absolute path to the binary, or ``None`` if not found.
     """
-    # Both launch paths pass pass_fds, which Windows Popen rejects.
-    if os.name == "nt":
-        print(
-            "The Go TUI does not run on Windows; using the classic interface.",
-            file=sys.stderr,
-        )
-        return None
+    # The Windows wheel ships lobster-tui.exe; PATH lookup also accepts the suffix.
+    name = "lobster-tui.exe" if os.name == "nt" else "lobster-tui"
     # 1. Explicit override (useful for local dev/debugging).
     override = os.environ.get("LOBSTER_TUI_BINARY", "").strip()
     if override:
@@ -203,7 +221,7 @@ def find_tui_binary_fast() -> Optional[str]:
     # 3. Development build -- walk up from this file.
     current = Path(__file__).resolve().parent
     for _ in range(8):
-        candidate = current / "lobster-tui" / "lobster-tui"
+        candidate = current / "lobster-tui" / name
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
         if current.parent == current:
@@ -211,7 +229,7 @@ def find_tui_binary_fast() -> Optional[str]:
         current = current.parent
 
     # 4. User cache
-    cache_bin = Path.home() / ".cache" / "lobster" / "bin" / "lobster-tui"
+    cache_bin = Path.home() / ".cache" / "lobster" / "bin" / name
     if (
         cache_bin.is_file()
         and os.access(cache_bin, os.X_OK)
@@ -259,6 +277,10 @@ def _make_message(
     return json.dumps(msg)
 
 
+# Queued by the bridge's reader when it stops: nothing more will arrive.
+_CLOSED: Any = object()
+
+
 class _LightBridge:
     """Minimal IPC bridge to the Go TUI -- stdlib only, no lobster imports.
 
@@ -278,6 +300,8 @@ class _LightBridge:
         self._reader = os.fdopen(reader_fd, "r", encoding="utf-8", buffering=1)
         self._events: queue.Queue[dict] = queue.Queue()
         self._running = True
+        # Set when the reader stops (the TUI exited or the pipe broke).
+        self.closed = threading.Event()
         self._write_lock = threading.Lock()
         self.cancel_event: Optional[threading.Event] = None
         self._read_thread = threading.Thread(
@@ -306,12 +330,18 @@ class _LightBridge:
     def recv_event(self, *, timeout: Optional[float] = None) -> Optional[dict]:
         """Block until a message arrives or *timeout* expires.
 
-        Returns ``None`` on timeout or if the bridge is closed.
+        Returns ``None`` on timeout or if the bridge is closed. Once the
+        reader has stopped, every wait returns ``None`` at once instead of
+        running to its timeout (``closed`` tells the two apart).
         """
         try:
-            return self._events.get(timeout=timeout)
+            event = self._events.get(timeout=timeout)
         except queue.Empty:
             return None
+        if event is _CLOSED:
+            self._events.put(_CLOSED)  # every later wait ends at once too
+            return None
+        return event
 
     def _read_loop(self) -> None:
         """Background thread: read JSON-lines from the Go TUI."""
@@ -333,6 +363,8 @@ class _LightBridge:
             except json.JSONDecodeError:
                 logger.debug("Ignoring malformed message from Go TUI: %s", line[:200])
                 continue
+        self.closed.set()
+        self._events.put(_CLOSED)
 
     def close(self) -> None:
         """Shut down the bridge and terminate the Go process."""
@@ -1332,6 +1364,21 @@ def _handle_interrupt(
     """
     data = interrupt_event.get("data", {})
     decision_id = interrupt_event.get("decision_id")
+    if _is_decision_request(data):
+        if not getattr(bridge, "forward_run_events", False):
+            # The Go TUI draws ask_user's question on its own screens, again
+            # after a refused answer (its screen closed on submit).
+            return _ask_on_screens(bridge, interrupt_event)
+        from lobster.cli_internal.decision_screens import fallback_prompt
+
+        # A stdio host gets it under one component name, as the protocol
+        # requires, with the whole question as text for a host that can't draw
+        # it, and answers below with decision_answer, like any other question.
+        data = {
+            "component": "ask/1",
+            "data": data,
+            "fallback_prompt": fallback_prompt(data),
+        }
     # The render's message id is the decision id, so a host answers by it.
     msg_id = decision_id or str(uuid.uuid4())
 
@@ -1494,6 +1541,161 @@ def _refuse_answer_outside_a_wait(
             "rejected_cancelled", f"decision {decision_id} was cancelled"
         )
     _send_refusal(bridge, exc, decision)
+
+
+# An ask_user DecisionRequest screen waits for its answer with no deadline:
+# a run without an answer stays paused for as long as the process lives. Only
+# the user (quit, cancel) or the TUI going away ends the wait. (Other
+# components keep _handle_interrupt's wait.)
+
+
+class _QuitTurn(Exception):
+    """The user quit or cancelled the turn, or the TUI is gone."""
+
+
+class _ScreenFailed(Exception):
+    """The TUI couldn't show a component (its Init or drawing failed)."""
+
+    def __init__(self, detail: str):
+        self.detail = detail
+        super().__init__(detail)
+
+
+def _is_decision_request(data: Any) -> bool:
+    """True for an ask_user DecisionRequest payload (schema lobster.ask/1)."""
+    from lobster.services.interaction.component_schemas import SCHEMA_VERSION
+
+    return isinstance(data, dict) and data.get("schema") == SCHEMA_VERSION
+
+
+def _ask_on_screens(
+    bridge: _LightBridge, interrupt_event: dict
+) -> Tuple[str, Optional[Dict[str, Any]]]:
+    """Ask a DecisionRequest on the Go screens; the reply for ``runs.answer``.
+
+    Every outcome of the screens (submit, defer, cancel, free text) is an
+    answer, so the supervisor learns about it; only quitting the turn or the
+    TUI going away abandons the run.
+    """
+    bridge.send("spinner", {"active": False})
+    try:
+        answer = _answer_interrupt(bridge, interrupt_event.get("data", {}))
+    except _QuitTurn:
+        return "abandoned", None
+    # The Go TUI is the scientist's own screen: its answers are human.
+    return "answer", {
+        "decision_id": interrupt_event.get("decision_id"),
+        "request_version": interrupt_event.get("request_version"),
+        "answer": answer,
+        "source": "human",
+        "comment": answer.get("comment"),
+    }
+
+
+def _answer_interrupt(bridge: _LightBridge, data: dict) -> Dict[str, Any]:
+    """Show one ask_user DecisionRequest; return its DecisionAnswer as a dict."""
+    from lobster.cli_internal.decision_screens import (
+        build_answer,
+        cannot_show,
+        collect,
+        fallback_prompt,
+        unsupported,
+    )
+
+    problems = unsupported(data)
+    if problems:
+        # Tell the user and the supervisor; never show a broken screen.
+        message = "This terminal can't show: " + "; ".join(problems)
+        bridge.send("alert", {"level": "warning", "message": message})
+        return build_answer(data, "cancel", comment=cannot_show(problems))
+    # Every render carries the whole question in words, for an older TUI that
+    # can only show it in a text box.
+    prompt = fallback_prompt(data)
+
+    def render(component: str, component_data: dict) -> Tuple[str, dict]:
+        return _render_component(bridge, component, component_data, prompt)
+
+    try:
+        action, answer = collect(data, render)
+    except _ScreenFailed as failed:
+        # Not the user's cancel: the screen failed, so tell the supervisor why.
+        problem = f"this question ({failed.detail})"
+        return build_answer(data, "cancel", comment=cannot_show([problem]))
+    except _QuitTurn:
+        raise
+    except Exception as error:
+        # A fault while the question was open must not end the turn with
+        # the screen still drawn. Only the type is named (the message could
+        # carry paths or user data).
+        _note_suppressed("decision screen", error)
+        reason = f"an error ({type(error).__name__})"
+        return _close_unanswered(bridge, data, reason, "")
+    return build_answer(data, action, answer)
+
+
+def _close_unanswered(
+    bridge: _LightBridge, data: dict, reason: str, msg_id: str
+) -> Dict[str, Any]:
+    """Close a screen whose answer will never be read, tell the user, and
+    return a cancel for the supervisor saying why (the turn goes on)."""
+    from lobster.cli_internal.decision_screens import build_answer
+
+    bridge.send(
+        "component_close",
+        {"message": f"This question was closed ({reason}); nothing was sent."},
+        msg_id=msg_id,
+    )
+    comment = (
+        f"Not answered: the question was closed ({reason}); nothing was "
+        "decided. Ask again if it is still needed."
+    )
+    return build_answer(data, "cancel", comment=comment)
+
+
+def _render_component(
+    bridge: _LightBridge,
+    component: str,
+    data: dict,
+    fallback: Optional[str] = None,
+) -> Tuple[str, dict]:
+    """Render one Go component and wait for its reply: (action, reply data).
+
+    ``fallback`` is the text an older TUI shows when it can't draw the
+    component. Only a reply carrying this render's id is accepted: a late
+    answer to an earlier question is ignored instead of being taken as this
+    one's answer. Raises _QuitTurn when the user quits or cancels the turn
+    or the TUI is gone, and _ScreenFailed when the TUI replies that it
+    couldn't show the component. There is no deadline: until then it waits.
+    """
+    msg_id = str(uuid.uuid4())
+    if not fallback:
+        fallback = data.get("question") or data.get("label") or "Please respond:"
+    bridge.send(
+        "component_render",
+        {"component": component, "data": data, "fallback_prompt": fallback},
+        msg_id=msg_id,
+    )
+    while True:
+        event = bridge.recv_event(timeout=None)
+        if event is None:
+            raise _QuitTurn()  # the TUI is gone: nobody to tell
+        if event.get("type") in ("quit", "cancel"):
+            raise _QuitTurn()
+        if event.get("type") != "component_response":
+            continue  # heartbeats, resizes, ...
+        payload = event.get("payload") or {}
+        if (payload.get("id") or event.get("id")) != msg_id:
+            continue  # a stray reply to an earlier render
+        reply = dict(payload.get("data") or {})
+        action = reply.pop("action", "submit")
+        if action == "error":
+            detail = reply.get("detail") or reply.get("error") or "unknown error"
+            bridge.send(
+                "alert",
+                {"level": "error", "message": f"Couldn't show the question: {detail}"},
+            )
+            raise _ScreenFailed(detail)
+        return action, reply
 
 
 def _forward_stream_event(
@@ -1752,28 +1954,12 @@ def launch_go_tui_chat(
     # -----------------------------------------------------------------
     # 1. Create pipes and spawn the Go binary (stdlib only)
     # -----------------------------------------------------------------
-    p2g_r, p2g_w = os.pipe()  # Python-to-Go
-    g2p_r, g2p_w = os.pipe()  # Go-to-Python
-
     theme_name = os.environ.get("LOBSTER_TUI_THEME", "").strip()
     inline_env = os.environ.get("LOBSTER_TUI_INLINE", "1").strip().lower()
     fullscreen_env = os.environ.get("LOBSTER_TUI_FULLSCREEN", "").strip().lower()
     inline_mode = inline_env not in {"0", "false", "no"}
     if fullscreen_env in {"1", "true", "yes"}:
         inline_mode = False
-
-    cmd = [
-        binary,
-        "chat",
-        "--proto-fd-in",
-        str(p2g_r),
-        "--proto-fd-out",
-        str(g2p_w),
-    ]
-    if theme_name:
-        cmd.extend(["--theme", theme_name])
-    if inline_mode:
-        cmd.append("--inline")
 
     child_env = _prepare_go_tui_chat_env(
         os.environ,
@@ -1782,40 +1968,76 @@ def launch_go_tui_chat(
         model=model,
         no_intro=no_intro,
     )
+    # Windows: put the console back even if the TUI is killed before it can.
+    console_modes = save_console_modes()
 
-    # argv list without a shell; the binary comes from find_tui_binary_fast().
-    proc = subprocess.Popen(  # nosec B603
-        cmd,
-        pass_fds=(p2g_r, g2p_w),
-        # stdout inherited — BubbleTea needs the real terminal to render.
-        # Protocol communication uses separate FDs (the pipes), not stdout.
-        stderr=subprocess.PIPE if debug else subprocess.DEVNULL,
-        text=False,
-        **new_group_popen_kwargs(),
-        env=child_env,
-    )
-
-    # Close the child-side FDs in the parent process.
-    os.close(p2g_r)
-    os.close(g2p_w)
+    # Nothing that can fail runs between the pipes and the spawn: Windows
+    # makes the child ends inheritable.
+    p2g_r, p2g_w = os.pipe()  # Python-to-Go
+    g2p_r, g2p_w = os.pipe()  # Go-to-Python
+    try:
+        (proto_in, proto_out), pipe_kwargs = protocol_pipe_args((p2g_r, g2p_w))
+        cmd = [
+            binary,
+            "chat",
+            "--proto-fd-in",
+            proto_in,
+            "--proto-fd-out",
+            proto_out,
+        ]
+        if theme_name:
+            cmd.extend(["--theme", theme_name])
+        if inline_mode:
+            cmd.append("--inline")
+        # argv list without a shell; the binary comes from find_tui_binary_fast().
+        proc = subprocess.Popen(  # nosec B603
+            cmd,
+            # stdout inherited — BubbleTea needs the real terminal to render.
+            # Protocol communication uses separate FDs (the pipes), not stdout.
+            stderr=subprocess.PIPE if debug else subprocess.DEVNULL,
+            text=False,
+            **pipe_kwargs,
+            **new_group_popen_kwargs(),
+            env=child_env,
+        )
+    except BaseException:
+        os.close(p2g_w)
+        os.close(g2p_r)
+        raise
+    finally:
+        # The child owns its ends now; also close them when the spawn fails.
+        os.close(p2g_r)
+        os.close(g2p_w)
 
     bridge = _LightBridge(proc, p2g_w, g2p_r)
     terminal_quarantine: Optional[_PythonTerminalQuarantine] = None
     rich_output_muted = False
+    stop_catalog_alerts: Optional[Callable[[], None]] = None
     client: Any = None
     should_emit_exit_footer = False
     startup_diagnostic: Optional[StartupDiagnostic] = None
+    # The UI runs in its own session: resizes reach it only through this forward.
+    stop_resize_forward = forward_resizes(proc)
 
     try:
         # -----------------------------------------------------------------
-        # 2. Wait for handshake from Go (5-second timeout)
+        # 2. Wait for handshake from Go (Windows scans a new .exe on its
+        #    first start, so it gets longer)
         # -----------------------------------------------------------------
-        handshake = bridge.recv_event(timeout=5.0)
+        handshake_s = 15.0 if os.name == "nt" else 5.0
+        handshake = bridge.recv_event(timeout=handshake_s)
         if handshake is None or handshake.get("type") != "handshake":
-            raise RuntimeError(
-                "Go TUI handshake failed -- "
-                "did not receive handshake within 5 seconds"
+            try:
+                # poll() can miss a child that is still exiting.
+                code = proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                code = None
+            reason = (
+                f"lobster-tui exited with code {code}"
+                if code is not None
+                else f"did not receive handshake within {handshake_s:.0f} seconds"
             )
+            raise RuntimeError(f"Go TUI handshake failed -- {reason}")
 
         # Validate protocol compatibility
         hs_payload = handshake.get("payload", {})
@@ -1859,6 +2081,13 @@ def launch_go_tui_chat(
 
         rich_output_muted = get_console_manager().mute_terminal_output()
 
+        # The quarantine holds the catalog's warnings back too; the TUI shows them.
+        from lobster.core.catalog.notices import listen
+
+        stop_catalog_alerts = listen(
+            lambda text: bridge.send("alert", {"level": "warning", "message": text})
+        )
+
         client = _open_session_client(
             bridge,
             workspace=workspace,
@@ -1898,6 +2127,8 @@ def launch_go_tui_chat(
         _await_startup_diagnostic_ack(bridge)
 
     finally:
+        if stop_catalog_alerts is not None:
+            stop_catalog_alerts()  # later warnings reach the terminal again
         bridge.close()
         try:
             from lobster.cli_internal.commands.heavy.session_infra import (
@@ -1919,8 +2150,12 @@ def launch_go_tui_chat(
             except Exception as swallowed:
                 _note_suppressed("console restore", swallowed)
 
-        if terminal_quarantine is not None:
-            terminal_quarantine.restore()
+        try:
+            if terminal_quarantine is not None:
+                terminal_quarantine.restore()
+        finally:
+            stop_resize_forward()
+            restore_console_modes(console_modes)
 
         if should_emit_exit_footer and client is not None:
             _emit_go_tui_exit_footer(client)

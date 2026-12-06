@@ -31,6 +31,15 @@ WORKSPACE_ENV_VAR = "LOBSTER_WORKSPACE"
 PROJECT_FILE_NAME = "project.json"
 
 
+def file_root(workspace: Union[str, Path]) -> Path:
+    """The folder a user names files from: for a ``.lobster_workspace`` the
+    folder it is in (a project's folder), else the workspace itself."""
+    resolved = Path(workspace).resolve()
+    if resolved.name == WORKSPACE_FOLDER_NAME and resolved.parent != resolved:
+        return resolved.parent
+    return resolved
+
+
 def _device(path: Path) -> int:
     return os.stat(path).st_dev
 

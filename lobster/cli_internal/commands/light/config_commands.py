@@ -512,6 +512,7 @@ def config_show(
         "rows": [
             [h("Provider"), f"[bold]{provider}[/bold]", _source_label(p_source)],
             [h("Profile"), f"[bold]{profile}[/bold]", _source_label(pf_source)],
+            _typed_questions_row(Path(client.workspace_path)),
         ],
     }
 
@@ -2212,6 +2213,64 @@ def create_custom_impl():
         )
     )
     console.print(h("[dim]Run: lobster config models[/dim]"))
+
+
+def _typed_questions_row(workspace: Path) -> list:
+    from lobster.config.typed_questions import (
+        FROM_ENV,
+        ENV_VAR,
+        typed_questions_setting,
+    )
+
+    on, source = typed_questions_setting(workspace)
+    where = h(source) + (f" {ENV_VAR}" if source == FROM_ENV else "")
+    where += "; " + h("lobster mcp: always on")
+    return [h("Typed questions"), f"[bold]{h('on') if on else h('off')}[/bold]", where]
+
+
+def config_typed_questions_impl(
+    value: Optional[str], *, global_config: bool, workspace: Optional[str]
+) -> None:
+    """``lobster config typed-questions [on|off]``: show the setting, or save it."""
+    import typer
+
+    from lobster.config.typed_questions import (
+        ENV_VAR,
+        FROM_ENV,
+        override_note,
+        save_typed_questions,
+        typed_questions_setting,
+    )
+    from lobster.core.catalog.factory import parse_flag
+    from lobster.core.projects import run_workspace
+    from lobster.core.runtime.workspace import resolve_workspace
+
+    ws = resolve_workspace(
+        run_workspace(Path(workspace)) if workspace else None, create=False
+    )
+    if value is not None:
+        flag = parse_flag(value)
+        if flag is None:
+            typer.echo(h("Give on or off."), err=True)
+            raise typer.Exit(2)
+        path = save_typed_questions(
+            flag, None if global_config else ws, global_config=global_config
+        )
+        typer.echo(
+            h("Typed questions: {state} (saved in {path}).").format(
+                state=h("on") if flag else h("off"), path=path
+            )
+        )
+    if value is None:
+        on, source = typed_questions_setting(ws)
+        where = h(source) + (f" {ENV_VAR}" if source == FROM_ENV else "")
+        typer.echo(
+            h("Typed questions: {state} ({where}).").format(
+                state=h("on") if on else h("off"), where=where
+            )
+        )
+    elif note := override_note(ws, global_config=global_config):
+        typer.echo(note, err=True)
 
 
 def generate_env_impl():

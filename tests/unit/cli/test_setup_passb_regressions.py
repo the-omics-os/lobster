@@ -65,7 +65,7 @@ def receipt(monkeypatch, tmp_path):
     prefix.mkdir()
     (prefix / "uv-receipt.toml").write_text(
         '[tool]\nname = "lobster-ai"\nrequirements = [\n'
-        '  { name = "lobster-ai", extras = ["anthropic", "full"] },\n'
+        '  { name = "lobster-ai", extras = ["anthropic"] },\n'
         '  { name = "lobster-proteomics" },\n'
         '  { name = "custom-helper" },\n]\n'
     )
@@ -147,12 +147,12 @@ def test_nonskip_tool_handoff_displays_receipt_preserving_command(
         "anthropic", ["research_agent"], skip_extras=False
     )
     output = printed(capsys)
-    assert "lobster-ai[anthropic,full]>=1.3.0" in output
+    assert "lobster-ai[anthropic]>=1.3.0" in output
     assert "--with custom-helper" in output
     assert "--with lobster-proteomics" in output
     assert "--with 'lobster-research>=1.3.0'" in output
     command = init_commands._build_uv_tool_init_command("anthropic", ["research_agent"])
-    base = "lobster-ai[anthropic,full]>=1.3.0"
+    base = "lobster-ai[anthropic]>=1.3.0"
     assert base in command
     assert set(command[command.index(base) + 1 :]) >= {
         "custom-helper",
@@ -269,7 +269,7 @@ def test_go_parent_prints_the_handoff_under_skip_without_offering_it(
     assert "Package installation needed" not in output
     assert output.count("Install later:") == 1
     assert "--reinstall" in output
-    assert "lobster-ai[anthropic,full]" in output
+    assert "lobster-ai[anthropic]" in output
     assert KEY not in output
 
 
@@ -278,7 +278,7 @@ def test_receipt_command_builder_retains_argv_extras_and_supplements(
 ):
     receipt(monkeypatch, tmp_path)
     command = init_commands._build_uv_tool_init_command("anthropic", ["research_agent"])
-    assert "lobster-ai[anthropic,full]>=1.3.0" in command
+    assert "lobster-ai[anthropic]>=1.3.0" in command
     assert {"custom-helper", "lobster-proteomics", "lobster-research>=1.3.0"} <= set(
         command
     )

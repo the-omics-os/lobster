@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import tempfile
@@ -39,7 +40,10 @@ class InterProcessFileLock:
 
     def acquire(self):
         self.lock_path.parent.mkdir(parents=True, exist_ok=True)
-        self._handle = open(self.lock_path, "a+")
+        # Never opened through a symlink: a lock swapped for an alias raises ELOOP
+        # instead of creating the alias's target.
+        flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+        self._handle = os.fdopen(os.open(self.lock_path, flags, 0o666), "a+")
 
         if os.name == "nt":  # pragma: no cover - Windows specific
             import msvcrt
@@ -68,12 +72,32 @@ class InterProcessFileLock:
 
 
 @contextmanager
-def queue_file_lock(thread_lock: threading.Lock, lock_path: Path):
-    """Acquire both thread and process safe locks for queue operations."""
+def queue_file_lock(
+    thread_lock: threading.Lock,
+    lock_path: Path,
+    check: Callable[[], None] | None = None,
+):
+    """Acquire both thread and process safe locks for queue operations.
+
+    ``check`` runs once the thread lock is held, before the lock file is opened.
+    When the lock file turns out to be a symlink, ``check`` runs again so that its
+    refusal, not the bare OSError, reports why.
+    """
 
     with thread_lock:
-        with InterProcessFileLock(lock_path):
+        if check is not None:
+            check()
+        file_lock = InterProcessFileLock(lock_path)
+        try:
+            file_lock.acquire()
+        except OSError as error:
+            if check is not None and error.errno == errno.ELOOP:
+                check()
+            raise
+        try:
             yield
+        finally:
+            file_lock.release()
 
 
 def atomic_write_jsonl(

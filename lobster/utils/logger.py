@@ -84,7 +84,8 @@ def _configure_namespace() -> logging.Logger:
         namespace.setLevel(_resolve_level())
 
         if not any(isinstance(h, _FallbackHandler) for h in namespace.handlers):
-            handler = _FallbackHandler(sys.stdout)
+            # stderr: stdout is the program's own output (a result, JSON-RPC, a pipe)
+            handler = _FallbackHandler(sys.stderr)
             handler.setFormatter(
                 logging.Formatter(
                     "[%(asctime)s] %(levelname)s - [%(name)s] - %(message)s"

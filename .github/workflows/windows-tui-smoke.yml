@@ -10,6 +10,8 @@ permissions:
 
 env:
   PYTHONPATH: ${{ github.workspace }}
+  # The runner's cp1252 console cannot encode the TUI's symbols.
+  PYTHONUTF8: "1"
   PIP_CONSTRAINT: ${{ github.workspace }}/.github/ci-constraints.txt
   UV_CONSTRAINT: ${{ github.workspace }}/.github/ci-constraints.txt
 
@@ -51,7 +53,8 @@ jobs:
       run: |
         python -m pip install --no-cache-dir --upgrade pip
         pip install --no-cache-dir packages/lobster-ai-tui/dist/*-win_amd64.whl
-        pip install --no-cache-dir -e ".[dev]"
+        # openai: the replay scenarios run on the ollama-cloud provider.
+        pip install --no-cache-dir -e ".[dev,openai]"
 
     - name: lobster-tui --smoke
       run: |
@@ -60,11 +63,44 @@ jobs:
         "$bin" --smoke | tee smoke.out
         grep -q '^smoke ok ' smoke.out
 
-    - name: lobster agent --stdio (query fixture)
+    - name: lobster agent --stdio (replay scenarios)
+      if: ${{ !cancelled() }}
       env:
         LOBSTER_TEST_REPLAY_FIXTURE: tests/fixtures/protocol-v1/replay/query.json
         LOBSTER_LLM_PROVIDER: ollama-cloud
         OLLAMA_API_KEY: replay-dummy
       run: |
-        python -m pytest "tests/protocol/test_agent_stdio.py::test_agent_stdio_scenario[query]" \
+        python -m pytest tests/protocol/test_agent_stdio.py \
           -v -p no:cacheprovider -o addopts=""
+
+    # The unit tests fake Windows on POSIX; this one runs the real spawn.
+    # The steps below run even when an earlier one fails: each paid run
+    # reports every check.
+    - name: Protocol pipes reach the real binary (handshake)
+      if: ${{ !cancelled() }}
+      run: |
+        python -m pytest tests/integration/test_tui_protocol_pipes.py \
+          tests/unit/cli/test_process_group.py::test_console_modes_on_real_windows \
+          -v -p no:cacheprovider -o addopts=""
+
+    # Real exits of query, command and classic chat; the signal and Go TUI
+    # stand-in scenarios are POSIX-only and skip here.
+    - name: Catalog runs end before Python's exit
+      if: ${{ !cancelled() }}
+      run: |
+        python -m pytest tests/unit/core/catalog/test_run_ends_before_shutdown.py \
+          -v -rs -p no:cacheprovider -o addopts=""
+
+    # The real DLL search, which skips off Windows: a skip here fails the step.
+    - name: Visual C++ runtime is found
+      if: ${{ !cancelled() }}
+      run: |
+        python -m pytest \
+          tests/unit/cli_internal/test_windows_vc_runtime.py::test_the_ci_windows_runner_has_the_runtime \
+          -v -rs -p no:cacheprovider -o addopts="" --junitxml=vc-runtime.xml
+        python scripts/check_test_results.py --require-no-skips vc-runtime.xml
+
+    - name: Go tests on Windows
+      if: ${{ !cancelled() }}
+      working-directory: lobster-tui
+      run: go test ./...

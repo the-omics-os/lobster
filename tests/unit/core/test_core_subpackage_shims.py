@@ -71,6 +71,11 @@ SHIM_PAIRS = [
         "lobster.core.runtime.data_manager",
         "DataManagerV2",
     ),
+    (
+        "lobster.utils.gene_annotation",
+        "lobster.core.utils.gene_annotation",
+        "ANNOTATE_QC_GENES_HELPER",
+    ),
 ]
 
 
@@ -221,9 +226,9 @@ def test_subpackages_exist(subpackage):
 
 def test_no_deprecated_data_manager_imports_in_packages():
     """packages/ must not import from deprecated lobster.core.data_manager_v2."""
-    import subprocess
+    import subprocess  # nosec B404 # runs grep over the source tree
 
-    result = subprocess.run(
+    result = subprocess.run(  # nosec B603, B607 # fixed argv, no shell
         [
             "grep",
             "-rn",
@@ -242,9 +247,9 @@ def test_no_deprecated_data_manager_imports_in_packages():
 
 def test_no_deprecated_analysis_ir_imports_in_packages():
     """packages/ must not import from deprecated lobster.core.analysis_ir."""
-    import subprocess
+    import subprocess  # nosec B404 # runs grep over the source tree
 
-    result = subprocess.run(
+    result = subprocess.run(  # nosec B603, B607 # fixed argv, no shell
         [
             "grep",
             "-rn",

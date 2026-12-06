@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import stat
 import struct
@@ -134,7 +135,17 @@ def metadata(name, version):
 
 def binary(platform):
     config = POLICY[platform]
-    if config["goos"] == "linux":
+    if config["goos"] == "windows":
+        # MZ stub, then at 0x80: "PE\0\0", the COFF header (machine at +4,
+        # characteristics at +22: executable image) and the PE32+ magic at +24.
+        data = bytearray(0x80 + 26)
+        data[:2] = b"MZ"
+        struct.pack_into("<I", data, 0x3C, 0x80)
+        data[0x80:0x84] = b"PE\0\0"
+        struct.pack_into("<H", data, 0x84, {"amd64": 0x8664}[config["goarch"]])
+        struct.pack_into("<H", data, 0x96, 0x0022)
+        struct.pack_into("<H", data, 0x98, 0x020B)
+    elif config["goos"] == "linux":
         data = bytearray(64)
         data[:7] = b"\x7fELF\x02\x01\x01"
         struct.pack_into(
@@ -184,7 +195,7 @@ def make_wheel(
         ).encode(),
         "module/__init__.py": b"# package\n",
     }
-    bin_path = "lobster_ai_tui/bin/lobster-tui"
+    bin_path = v.binary_member(platform) if platform else None
     if platform and not omit_binary:
         files[bin_path] = binary(platform) if binary_data is None else binary_data
     files.update(extra or {})
@@ -366,7 +377,8 @@ def test_publisher_side_effects_do_not_mutate_verification_reference(
 def test_source_and_suite(suite):
     assert set(v.source(VERSION)) == set(NAMES)
     assert len(NAMES) == 13
-    assert len(POLICY) == 4
+    assert len(POLICY) == 5
+    assert POLICY["windows-amd64"]["wheel_plat"] == "win_amd64"
 
 
 @pytest.mark.parametrize(
@@ -455,7 +467,7 @@ def test_missing_manifest(suite):
 
 def test_valid_artifacts(suite, tmp_path):
     assert len(make_artifacts(tmp_path / "core")) == 2
-    assert len(make_artifacts(tmp_path / "tui", v.TUI)) == 4
+    assert len(make_artifacts(tmp_path / "tui", v.TUI)) == 5
 
 
 @pytest.mark.parametrize("platform", POLICY)
@@ -565,7 +577,11 @@ def test_zip_duplicate_and_symlink(suite, tmp_path):
 )
 def test_bad_tui(suite, tmp_path, platform, fault):
     options = {}
-    if fault == "architecture":
+    if fault == "architecture" and platform.startswith("windows"):
+        data = bytearray(binary(platform))
+        struct.pack_into("<H", data, 0x84, 0xAA64)  # arm64 PE
+        options["binary_data"] = bytes(data)
+    elif fault == "architecture":
         other = (
             platform.replace("amd64", "arm64")
             if "amd64" in platform
@@ -823,3 +839,317 @@ def test_installed_missing(suite, monkeypatch):
     )
     with pytest.raises(v.importlib.metadata.PackageNotFoundError):
         v.installed(VERSION)
+
+
+def test_windows_wheel_carries_the_exe():
+    assert v.binary_member("windows-amd64") == "lobster_ai_tui/bin/lobster-tui.exe"
+    assert v.binary_member("linux-amd64") == "lobster_ai_tui/bin/lobster-tui"
+
+
+def test_windows_wheel_rejects_a_non_pe_binary(suite, tmp_path):
+    path = make_wheel(
+        tmp_path, v.TUI, "windows-amd64", binary_data=binary("linux-amd64")
+    )
+    with pytest.raises(v.VerificationError, match="Expected PE32\\+ TUI"):
+        v.check_wheel(path, v.TUI, VERSION, "windows-amd64")
+
+
+@pytest.mark.parametrize(
+    ("offset", "value"),
+    [(0x96, 0x2022), (0x96, 0x0020), (0x98, 0x010B)],
+    ids=["dll", "not-executable", "pe32"],
+)
+def test_windows_wheel_needs_a_pe32_plus_program(suite, tmp_path, offset, value):
+    data = bytearray(binary("windows-amd64"))
+    struct.pack_into("<H", data, offset, value)
+    path = make_wheel(tmp_path, v.TUI, "windows-amd64", binary_data=bytes(data))
+    with pytest.raises(v.VerificationError):
+        v.check_wheel(path, v.TUI, VERSION, "windows-amd64")
+
+
+def history_json(name, releases):
+    """A project's registry JSON: each release with the yanked flag of each file."""
+    return {
+        "info": {"name": name},
+        "releases": {
+            version: [{"yanked": yanked} for yanked in flags]
+            for version, flags in releases.items()
+        },
+    }
+
+
+def mock_history(monkeypatch, payloads, index="pypi"):
+    def open_url(url, timeout):
+        assert timeout == v.TIMEOUT
+        prefix = f"https://{v.INDEXES[index][0]}/pypi/"
+        assert url.startswith(prefix) and url.endswith("/json"), url
+        name = url[len(prefix) : -len("/json")]
+        if name not in payloads:
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        response = io.BytesIO(json.dumps(payloads[name]).encode())
+        response.geturl = lambda: url
+        return response
+
+    opener = Mock()
+    opener.open.side_effect = open_url
+    build = Mock(return_value=opener)
+    monkeypatch.setattr(v.urllib.request, "build_opener", build)
+    return build, opener
+
+
+def test_ordering_accepts_a_version_at_or_above_every_release(suite, monkeypatch):
+    # Equal is a re-run of the same version; the registry refuses its files twice.
+    releases = {"0.9.0": [False], "1.2.2": [False], VERSION: [False]}
+    build, opener = mock_history(
+        monkeypatch, {name: history_json(name, releases) for name in NAMES}
+    )
+    v.ordering(VERSION, "pypi")
+    assert opener.open.call_count == len(NAMES)
+    assert isinstance(build.call_args.args[0], v.NoRedirects)
+
+
+@pytest.mark.parametrize("newer", ["1.2.4", "1.2.10", "1.3.0", "2.0.0"])
+def test_ordering_refuses_a_version_below_a_release(suite, monkeypatch, newer):
+    # 1.2.10 sorts above 1.2.3 although it is the smaller string.
+    payloads = {name: history_json(name, {"1.2.2": [False]}) for name in NAMES}
+    payloads[v.TUI] = history_json(v.TUI, {newer: [False]})
+    mock_history(monkeypatch, payloads)
+    with pytest.raises(v.VerificationError, match=f"{v.TUI} {re.escape(newer)}"):
+        v.ordering(VERSION, "pypi")
+
+
+def test_ordering_ignores_pre_releases_and_withdrawn_releases(suite, monkeypatch):
+    releases = {"1.2.4rc1": [False], "1.3.0": [True, True], "1.4.0": []}
+    mock_history(monkeypatch, {name: history_json(name, releases) for name in NAMES})
+    v.ordering(VERSION, "pypi")
+
+
+def test_ordering_counts_a_release_with_one_file_left(suite, monkeypatch):
+    payloads = {name: history_json(name, {"1.3.0": [True, False]}) for name in NAMES}
+    mock_history(monkeypatch, payloads)
+    with pytest.raises(v.VerificationError, match="1.3.0"):
+        v.ordering(VERSION, "pypi")
+
+
+def test_ordering_treats_a_never_published_distribution_as_empty(suite, monkeypatch):
+    payloads = {name: history_json(name, {"1.2.2": [False]}) for name in NAMES[1:]}
+    _, opener = mock_history(monkeypatch, payloads)
+    v.ordering(VERSION, "pypi")
+    assert opener.open.call_count == len(NAMES)
+
+
+def test_ordering_propagates_other_http_failures(suite, monkeypatch):
+    opener = Mock()
+    opener.open.side_effect = urllib.error.HTTPError(
+        "https://pypi.org/", 503, "unavailable", {}, None
+    )
+    monkeypatch.setattr(v.urllib.request, "build_opener", Mock(return_value=opener))
+    with pytest.raises(urllib.error.HTTPError):
+        v.ordering(VERSION, "pypi")
+
+
+def test_ordering_checks_the_version_before_any_request(suite):
+    with pytest.raises(v.VerificationError, match="strict X.Y.Z"):
+        v.ordering("1.2.3.4", "pypi")
+
+
+def test_ordering_command(suite, monkeypatch):
+    payloads = {name: history_json(name, {"1.2.10": [False]}) for name in NAMES}
+    mock_history(monkeypatch, payloads, "testpypi")
+    with pytest.raises(v.VerificationError, match="sorts above"):
+        v.main(["ordering", VERSION, "--index", "testpypi"])
+
+
+SERVER_NAME = "io.github.the-omics-os/lobster"
+MCP_VERSIONS = "https://registry.modelcontextprotocol.io/v0/servers/io.github.the-omics-os%2Flobster/versions"
+PYPI_PAGE = f"https://pypi.org/pypi/{CORE}/{VERSION}/json"
+README = f"# Lobster AI\n<!-- mcp-name: {SERVER_NAME} -->\n"
+
+
+def write_mcp_files(root, version=VERSION, package_version=None):
+    """server.json and the Claude Code plugin, as a release commit carries them."""
+    server = {
+        "name": SERVER_NAME,
+        "version": version,
+        "packages": [
+            {
+                "registryType": "pypi",
+                "identifier": CORE,
+                "version": package_version or version,
+            }
+        ],
+    }
+    (root / "server.json").write_text(json.dumps(server))
+    (root / ".claude-plugin").mkdir(exist_ok=True)
+    (root / ".claude-plugin/plugin.json").write_text(
+        json.dumps({"name": "lobster", "version": version})
+    )
+
+
+def mock_urls(monkeypatch, responses):
+    """Each URL answers its JSON payload, or that HTTP error for an int; others fail."""
+
+    def open_url(url, timeout):
+        assert timeout == v.TIMEOUT
+        assert url in responses, url
+        answer = responses[url]
+        if isinstance(answer, int):
+            raise urllib.error.HTTPError(url, answer, "error", {}, None)
+        response = io.BytesIO(json.dumps(answer).encode())
+        response.geturl = lambda: url
+        return response
+
+    opener = Mock()
+    opener.open.side_effect = open_url
+    build = Mock(return_value=opener)
+    monkeypatch.setattr(v.urllib.request, "build_opener", build)
+    return build, opener
+
+
+def pypi_page(description, version=VERSION):
+    return {"info": {"name": CORE, "version": version, "description": description}}
+
+
+def mcp_entry_json(version, latest):
+    official = {"status": "active", "isLatest": latest}
+    return {
+        "server": {"name": SERVER_NAME, "version": version},
+        "_meta": {"io.modelcontextprotocol.registry/official": official},
+    }
+
+
+def test_mcp_entry_is_absent_until_published(suite, monkeypatch):
+    write_mcp_files(suite)
+    build, opener = mock_urls(
+        monkeypatch, {PYPI_PAGE: pypi_page(README), f"{MCP_VERSIONS}/{VERSION}": 404}
+    )
+    assert v.mcp_entry(VERSION, "pypi") is False
+    assert opener.open.call_count == 2
+    assert all(isinstance(call.args[0], v.NoRedirects) for call in build.call_args_list)
+
+
+def test_mcp_entry_reports_a_published_version(suite, monkeypatch):
+    # Registry versions are immutable: publishing one twice is refused.
+    write_mcp_files(suite)
+    mock_urls(
+        monkeypatch,
+        {
+            PYPI_PAGE: pypi_page(README),
+            f"{MCP_VERSIONS}/{VERSION}": mcp_entry_json(VERSION, True),
+        },
+    )
+    assert v.mcp_entry(VERSION, "pypi") is True
+
+
+def test_mcp_entry_needs_mcp_name_on_the_pypi_page_of_that_version(suite, monkeypatch):
+    # The registry refuses an entry whose package page does not name the server.
+    write_mcp_files(suite)
+    _, opener = mock_urls(monkeypatch, {PYPI_PAGE: pypi_page("# Lobster AI\n")})
+    with pytest.raises(v.VerificationError, match="mcp-name"):
+        v.mcp_entry(VERSION, "pypi")
+    assert opener.open.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "server_version,package_version", [("1.2.2", None), (VERSION, "1.2.2")]
+)
+def test_mcp_entry_refuses_a_server_json_of_another_version(
+    suite, server_version, package_version
+):
+    # Checked before any request: the autouse fixture fails every network call.
+    write_mcp_files(suite, server_version, package_version)
+    with pytest.raises(v.VerificationError, match="server.json"):
+        v.mcp_entry(VERSION, "pypi")
+
+
+def test_mcp_entry_propagates_other_registry_failures(suite, monkeypatch):
+    write_mcp_files(suite)
+    mock_urls(
+        monkeypatch, {PYPI_PAGE: pypi_page(README), f"{MCP_VERSIONS}/{VERSION}": 503}
+    )
+    with pytest.raises(urllib.error.HTTPError):
+        v.mcp_entry(VERSION, "pypi")
+
+
+@pytest.mark.parametrize(
+    "entries,passes",
+    [
+        ([("1.2.2", False), (VERSION, True)], True),
+        ([("1.2.2", True), (VERSION, False)], False),
+        ([("1.2.2", True)], False),
+        ([("1.2.2", False)], False),
+    ],
+)
+def test_mcp_latest_requires_this_version(suite, monkeypatch, entries, passes):
+    write_mcp_files(suite)
+    servers = [mcp_entry_json(found, latest) for found, latest in entries]
+    mock_urls(monkeypatch, {MCP_VERSIONS: {"servers": servers}})
+    if passes:
+        v.mcp_latest(VERSION)
+    else:
+        with pytest.raises(v.VerificationError, match="latest"):
+            v.mcp_latest(VERSION)
+
+
+def test_mcp_commands(suite, monkeypatch, capsys):
+    write_mcp_files(suite)
+    mock_urls(
+        monkeypatch,
+        {
+            PYPI_PAGE: pypi_page(README),
+            f"{MCP_VERSIONS}/{VERSION}": 404,
+            MCP_VERSIONS: {"servers": [mcp_entry_json(VERSION, True)]},
+        },
+    )
+    v.main(["mcp-entry", VERSION, "--index", "pypi"])
+    assert capsys.readouterr().out == "absent\n"
+    v.main(["mcp-latest", VERSION])
+
+
+PYPI_HISTORY = f"https://pypi.org/pypi/{CORE}/json"
+PI_LOBSTER = "https://registry.npmjs.org/@omics-os%2fpi-lobster/latest"
+
+
+def published(monkeypatch, newest, latest, pi_lobster=VERSION):
+    """PyPI's releases up to ``newest``, the registry's latest entry and pi-lobster's."""
+    history = history_json(CORE, {"1.2.2": [False], newest: [False]})
+    servers = [mcp_entry_json("1.2.2", latest == "1.2.2")]
+    if latest != "1.2.2":
+        servers.append(mcp_entry_json(latest, True))
+    return mock_urls(
+        monkeypatch,
+        {
+            PYPI_HISTORY: history,
+            MCP_VERSIONS: {"servers": servers},
+            PI_LOBSTER: {"name": "@omics-os/pi-lobster", "version": pi_lobster},
+        },
+    )
+
+
+def test_drift_is_empty_when_every_entry_names_the_newest_release(suite, monkeypatch):
+    write_mcp_files(suite)
+    published(monkeypatch, VERSION, VERSION)
+    assert v.drift("pypi") == []
+
+
+def test_drift_names_each_entry_behind_the_newest_release(suite, monkeypatch):
+    # 1.2.10 is the newest although it is the smaller string.
+    write_mcp_files(suite)
+    published(monkeypatch, "1.2.10", "1.2.2")
+    problems = v.drift("pypi")
+    assert len(problems) == 4
+    for where in ("server.json", "server.json package", "plugin.json", "MCP Registry"):
+        assert any(line.startswith(where) for line in problems), where
+    assert all("1.2.10" in line for line in problems)
+
+
+def test_drift_command(suite, monkeypatch, capsys):
+    # pi-lobster is another repository's release: noted, never a failure here.
+    write_mcp_files(suite)
+    published(monkeypatch, VERSION, VERSION, pi_lobster="1.2.2")
+    v.main(["drift", "--index", "pypi"])
+    assert capsys.readouterr().out == "note: npm @omics-os/pi-lobster is 1.2.2\n"
+    published(monkeypatch, "1.2.10", "1.2.2")
+    with pytest.raises(SystemExit, match="drift"):
+        v.main(["drift", "--index", "pypi"])
+    assert "MCP Registry" in capsys.readouterr().out

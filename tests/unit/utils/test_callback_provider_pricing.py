@@ -1,12 +1,14 @@
 """The token tracker prices a model by the ACTIVE provider's catalog row.
 
 MODEL_PRICING is keyed by model id alone and the last registered provider wins, so two
-providers that list the same id at different prices shadow each other: Azure lists
-``gpt-4o`` at 5/15, OpenAI at 2.5/10.
+providers that list the same id at different prices shadow each other. Azure and OpenAI
+both list ``gpt-4o`` at 2.5/10 now; the ``azure_gpt4o_5_15`` fixture restores Azure's
+earlier 5/15 row (gpt-4o version 2024-05-13) so the two rows still disagree here.
 A tracker given ``provider_for_pricing`` prefers the active provider's row and falls back
 to the merged table; without it nothing changes (Cloud builds its tracker that way).
 """
 
+import contextlib
 import logging
 from types import SimpleNamespace
 
@@ -20,6 +22,23 @@ pytestmark = pytest.mark.no_auto_config
 
 S45 = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
 USAGE = {"input_tokens": 1_000_000, "output_tokens": 1_000_000}
+
+
+@pytest.fixture
+def azure_gpt4o_5_15(monkeypatch):
+    from dataclasses import replace
+
+    from lobster.config.providers.azure_provider import AzureProvider
+
+    rows = [
+        (
+            replace(m, input_cost_per_million=5.0, output_cost_per_million=15.0)
+            if m.name == "gpt-4o"
+            else m
+        )
+        for m in AzureProvider.KNOWN_MODELS
+    ]
+    monkeypatch.setattr(AzureProvider, "KNOWN_MODELS", rows)
 
 
 def end(tracker, model):
@@ -63,8 +82,10 @@ def test_without_a_resolver_the_merged_table_decides_as_today():
         ("omics-os", S45, 19.8),
         ("azure", "gpt-4o", 20.0),  # 5 + 15
         ("openai", "gpt-4o", 12.5),
+        ("ollama-cloud", "deepseek-v4.1-flash", 1.5),  # 0.3 + 1.2
     ],
 )
+@pytest.mark.usefixtures("azure_gpt4o_5_15")
 def test_the_active_providers_row_prices_the_call(provider, model, expected):
     assert cost(model, lambda: provider) == pytest.approx(expected)
 
@@ -84,6 +105,7 @@ def test_a_failing_or_unknown_resolver_never_breaks_the_run(resolver, caplog):
         assert cost("gpt-4o", provider) == pytest.approx(12.5)  # today's row
 
 
+@pytest.mark.usefixtures("azure_gpt4o_5_15")
 def test_the_resolver_is_read_at_call_time():
     active = ["azure"]
     tracker = TokenTrackingCallback(
@@ -113,10 +135,8 @@ def test_the_client_builds_its_tracker_with_the_active_provider(tmp_path, monkey
             super().__init__(*args, **kwargs)
 
     monkeypatch.setattr(client_module, "TokenTrackingCallback", Spy)
-    try:
+    with contextlib.suppress(Exception):  # only the tracker construction matters here
         client_module.AgentClient(workspace_path=tmp_path, provider_override="bedrock")
-    except Exception:
-        pass  # only the tracker construction matters here
     resolver = seen["provider_for_pricing"]
     assert resolver() == "bedrock"
 
@@ -163,8 +183,6 @@ def test_the_client_falls_back_to_the_configured_provider(tmp_path, monkeypatch)
     monkeypatch.setattr(
         LLMFactory, "get_current_provider", classmethod(lambda cls, path=None: "azure")
     )
-    try:
+    with contextlib.suppress(Exception):  # only the tracker construction matters here
         client_module.AgentClient(workspace_path=tmp_path)
-    except Exception:
-        pass  # only the tracker construction matters here
     assert seen["provider_for_pricing"]() == "azure"

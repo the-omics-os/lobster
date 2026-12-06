@@ -18,7 +18,7 @@ import io
 import json
 import os
 import re
-import subprocess
+import subprocess  # nosec B404 # the test runs a child process
 import sys
 import threading
 import time

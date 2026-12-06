@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 import shutil
-import subprocess
+import subprocess  # nosec B404 # the test runs a child process
 import sys
 from pathlib import Path
 
