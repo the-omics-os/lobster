@@ -15,7 +15,10 @@ Phase: Week 3 Days 1-2 of multi-omics schema refactoring (4-week project)
 
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional
+
+if TYPE_CHECKING:
+    from lobster.core.interfaces.validator import ValidationResult
 
 
 @dataclass
@@ -679,6 +682,53 @@ def get_accession_url(field_name: str, value: str) -> Optional[str]:
 
     accession = DATABASE_ACCESSION_REGISTRY[field_name]
     return accession.database_url_template.format(accession=value)
+
+
+def validate_cross_database_accessions(adata, modality: str) -> "ValidationResult":
+    """
+    Validate cross-database accession format and structure for one modality.
+
+    Checks database accession fields in adata.uns against expected formats
+    using the database_mappings registry.
+
+    Args:
+        adata: AnnData object to validate
+        modality: Data modality (transcriptomics, proteomics, metabolomics, metagenomics)
+
+    Returns:
+        ValidationResult: Validation results with accession format errors/warnings
+    """
+    from lobster.core.interfaces.validator import ValidationResult
+
+    result = ValidationResult()
+
+    # Get expected accessions for this modality
+    expected_accessions = get_accessions_for_modality(modality)
+
+    # Check each accession field in uns
+    for field_name, accession_spec in expected_accessions.items():
+        if field_name in adata.uns:
+            value = adata.uns[field_name]
+
+            # Skip empty/None values
+            if value is None or (isinstance(value, str) and not value.strip()):
+                continue
+
+            # Validate accession format
+            if not validate_accession(field_name, value):
+                result.add_warning(
+                    f"Invalid {accession_spec.database_name} accession format: '{value}' "
+                    f"(expected pattern: {accession_spec.example})"
+                )
+            else:
+                # Successful validation - add info with URL
+                url = get_accession_url(field_name, value)
+                if url:
+                    result.add_info(
+                        f"Valid {accession_spec.database_name} accession: {value} ({url})"
+                    )
+
+    return result
 
 
 def list_required_accessions(modality: str) -> List[str]:
