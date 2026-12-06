@@ -112,11 +112,8 @@ def _recorded_loads(data_manager: Any) -> Iterator[Tuple[int, str]]:
 
 
 def _sha256(path: str) -> str:
-    digest = hashlib.sha256()
     with open(path, "rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
+        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def is_input(root: Union[str, Path], target: Union[str, Path]) -> bool:

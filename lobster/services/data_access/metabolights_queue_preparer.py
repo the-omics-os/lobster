@@ -39,6 +39,52 @@ MZML_EXTENSIONS = (".mzml", ".mzml.gz")
 RAW_EXTENSIONS = (".raw", ".wiff", ".wiff2", ".d", ".mzxml")
 
 
+def _classify_file(filename: str) -> str:
+    """
+    Classify a file by its name and extension into a category.
+
+    MetaboLights files follow the ISA-Tab naming convention:
+    - i_*.txt: Investigation files
+    - s_*.txt: Study/sample description files
+    - a_*.txt: Assay description files
+    - m_*.tsv: Metabolite Assignment Files (MAF)
+
+    Args:
+        filename: Name of the file
+
+    Returns:
+        File category: "maf", "mzml", "raw", "investigation",
+                      "assay", "sample_metadata", or "other"
+    """
+    lower = filename.lower()
+
+    # MAF files (Metabolite Assignment Files)
+    if lower.startswith("m_") and lower.endswith(MAF_EXTENSIONS):
+        return "maf"
+
+    # Sample metadata files
+    if lower.startswith("s_") and lower.endswith(MAF_EXTENSIONS):
+        return "sample_metadata"
+
+    # Investigation files (ISA-Tab)
+    if lower.startswith("i_") and lower.endswith(MAF_EXTENSIONS):
+        return "investigation"
+
+    # Assay files
+    if lower.startswith("a_") and lower.endswith(MAF_EXTENSIONS):
+        return "assay"
+
+    # mzML files
+    if lower.endswith(MZML_EXTENSIONS):
+        return "mzml"
+
+    # Vendor raw files
+    if lower.endswith(RAW_EXTENSIONS):
+        return "raw"
+
+    return "other"
+
+
 class MetaboLightsQueuePreparer(IQueuePreparer):
     """
     Prepares download queue entries for MetaboLights metabolomics datasets.
@@ -447,46 +493,5 @@ class MetaboLightsQueuePreparer(IQueuePreparer):
 
     @staticmethod
     def _classify_file(filename: str) -> str:
-        """
-        Classify a file by its name and extension into a category.
-
-        MetaboLights files follow the ISA-Tab naming convention:
-        - i_*.txt: Investigation files
-        - s_*.txt: Study/sample description files
-        - a_*.txt: Assay description files
-        - m_*.tsv: Metabolite Assignment Files (MAF)
-
-        Args:
-            filename: Name of the file
-
-        Returns:
-            File category: "maf", "mzml", "raw", "investigation",
-                          "assay", "sample_metadata", or "other"
-        """
-        lower = filename.lower()
-
-        # MAF files (Metabolite Assignment Files)
-        if lower.startswith("m_") and lower.endswith(MAF_EXTENSIONS):
-            return "maf"
-
-        # Sample metadata files
-        if lower.startswith("s_") and lower.endswith(MAF_EXTENSIONS):
-            return "sample_metadata"
-
-        # Investigation files (ISA-Tab)
-        if lower.startswith("i_") and lower.endswith(MAF_EXTENSIONS):
-            return "investigation"
-
-        # Assay files
-        if lower.startswith("a_") and lower.endswith(MAF_EXTENSIONS):
-            return "assay"
-
-        # mzML files
-        if lower.endswith(MZML_EXTENSIONS):
-            return "mzml"
-
-        # Vendor raw files
-        if lower.endswith(RAW_EXTENSIONS):
-            return "raw"
-
-        return "other"
+        """Classify a MetaboLights file name; see the module function."""
+        return _classify_file(filename)

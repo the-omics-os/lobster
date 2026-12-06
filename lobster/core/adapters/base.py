@@ -618,14 +618,6 @@ class BaseAdapter(IModalityAdapter):
         self.logger.debug(f"{self.name} {operation}: {details}")
 
     # Backward compatibility aliases for old method names
-    def _load_csv_file(
-        self, path: Union[str, Path], index_col: int = 0, **kwargs
-    ) -> pd.DataFrame:
-        """Legacy alias for _load_csv_data (for backward compatibility)."""
-        safe_kwargs = {
-            k: v for k, v in kwargs.items() if k not in self._LOBSTER_INTERNAL_KWARGS
-        }
-        return pd.read_csv(path, index_col=index_col, **safe_kwargs)
 
     def _load_excel_file(
         self, path: Union[str, Path], index_col: int = 0, **kwargs
@@ -639,35 +631,6 @@ class BaseAdapter(IModalityAdapter):
     def _load_h5ad_file(self, path: Union[str, Path]) -> anndata.AnnData:
         """Legacy alias for _load_h5ad_data (for backward compatibility)."""
         return self._load_h5ad_data(path)
-
-    def _load_file(
-        self, path: Union[str, Path], **kwargs
-    ) -> Union[pd.DataFrame, anndata.AnnData]:
-        """
-        Load file with automatic format detection (legacy method).
-
-        Args:
-            path: Path to file
-
-        Returns:
-            Union[pd.DataFrame, anndata.AnnData]: Loaded data
-
-        Raises:
-            ValueError: If format is not supported
-        """
-        path = Path(path)
-        format_type = self.detect_format(path)
-
-        if format_type == "h5ad":
-            return self._load_h5ad_data(path)
-        elif format_type in ["csv", "tsv", "txt"]:
-            return self._load_csv_data(path, **kwargs)
-        elif format_type in ["xlsx", "xls", "excel"]:
-            return self._load_excel_data(path, **kwargs)
-        elif format_type == "parquet":
-            return self._load_parquet_data(path, **kwargs)
-        else:
-            raise ValueError(f"Unsupported file format: {format_type}")
 
     def _convert_dataframe_to_anndata(
         self, df: pd.DataFrame, **kwargs
