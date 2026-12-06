@@ -6,9 +6,9 @@ user's folder. ``ReplyFacts`` collects what this session's tools reported: tool
 outputs (a handoff's reply is an expert's own words, so it does not count) and every
 save, as the save reports it. After the reply, ``correction`` gives a fixed-text note
 that names what no tool reported and quotes the catalog's own lines for this turn's
-saves. A file written since the session began counts as a save: not every tool
-reports one as "saved ... to <path>". A streamed reply has already been shown, so
-the note follows it.
+saves. A file written since this client started counts as a save, whoever wrote
+it: not every tool reports one as "saved ... to <path>". A streamed reply has
+already been shown, so the note follows it.
 
 The facts go into the saved session (``to_dict``) and come back when a later
 process continues it (``restore``), so a reply there can restate them.
