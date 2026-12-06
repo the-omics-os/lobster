@@ -67,11 +67,6 @@ KNOWN = {
         "embed_code",
     ): "fixed lines chosen in the function",
     (
-        "lobster/services/data_access/geo_download_service.py",
-        "_anchored_load_ir",
-        "raw_name",
-    ): "the name Lobster gave the raw file it saved",
-    (
         "lobster/services/execution/custom_code_execution_service.py",
         "_create_ir",
         "code",
