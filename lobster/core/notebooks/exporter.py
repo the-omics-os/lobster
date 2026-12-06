@@ -1326,6 +1326,7 @@ Recorded when this notebook was exported, for your own checks.
 - `input_roles`: `loaded` lists the name, SHA-256 and size of each file a modality was loaded from, read when it was loaded (no path); `saved` repeats `input_files`.
 - `provenance.sha256`: SHA-256 of the session ID (`null` when the client session identity was unavailable or ambiguous at export time), the provenance namespace and the activity and entity counts only. It does not cover the content of the provenance record.
 {MIGRATED_RECORD_LINE if origin is not None else ""}- `system`: Lobster and Python versions, the platform, and the short Git commit of the directory the export ran in (if any), as plain text.
+- In the notebook's metadata, `lobster.installed_distributions` names every installed distribution and its version, private plugins and local builds included: remove it before sharing if those names are private.
 
 **Limits**
 - Nothing in this notebook checks these hashes when it runs, so changed input files are not detected automatically. Compare the hashes yourself if you need to.
@@ -2403,6 +2404,7 @@ IR coverage alone does not show that running it gives the same results.
             "created_at": datetime.now().isoformat(),
             "lobster_version": self._get_lobster_version(),
             "dependencies": self._snapshot_dependencies(),
+            "installed_distributions": self._installed_distributions(),
             "source_provenance_summary": {
                 "n_activities": len(self.provenance.activities),
                 "n_entities": len(self.provenance.entities),
@@ -2418,29 +2420,47 @@ IR coverage alone does not show that running it gives the same results.
         }
 
     def _snapshot_dependencies(self) -> Dict[str, str]:
-        """The Python version, then every installed distribution by name and version.
-
-        Names as the distributions give them, sorted case-insensitively; where a
-        name is installed twice, the first on the path (the one imported). A
-        distribution whose metadata cannot be read is left out. A record of what
-        was installed, not a lock file: nothing installs from it.
-        """
-        versions = {
-            "python": f"{sys.version_info.major}.{sys.version_info.minor}."
-            f"{sys.version_info.micro}"
-        }
-        found: Dict[str, str] = {}
-        for dist in metadata.distributions():
+        """The versions of the core analysis packages installed, then Python."""
+        versions = {}
+        for package in [
+            "scanpy",
+            "anndata",
+            "pandas",
+            "numpy",
+            "scipy",
+            "scikit-learn",
+        ]:
             try:
-                name, version = dist.metadata["Name"], dist.version
-            except Exception as e:  # left out of the list
-                logger.debug(f"Installed distribution not read: {e}")
-                continue
-            if isinstance(name, str) and name and name not in found:
-                found[name] = str(version)
-        for name in sorted(found, key=lambda n: (n.lower(), n)):
-            versions[name] = found[name]
+                versions[package] = metadata.version(package)
+            except Exception as e:  # not installed
+                logger.debug(f"{package} version not read: {e}")
+        versions["python"] = (
+            f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+        )
         return versions
+
+    @staticmethod
+    def _installed_distributions() -> Dict[str, str]:
+        """Every installed distribution by normalized name and version, sorted.
+
+        Where a name is installed twice, the first on the path (the one imported).
+        A distribution whose metadata cannot be read is left out, and a failure
+        while listing them keeps those listed so far. A record of what was
+        installed, not a lock file: nothing installs from it.
+        """
+        found: Dict[str, str] = {}
+        try:
+            for dist in metadata.distributions():
+                try:
+                    name, version = dist.metadata["Name"], dist.version
+                except Exception as e:  # left out of the list
+                    logger.debug(f"Installed distribution not read: {e}")
+                    continue
+                if isinstance(name, str) and name:
+                    found.setdefault(re.sub(r"[-_.]+", "-", name).lower(), str(version))
+        except Exception as e:
+            logger.debug(f"Installed distributions not all listed: {e}")
+        return dict(sorted(found.items()))
 
     def _get_lobster_version(self) -> str:
         """Get Lobster version."""
