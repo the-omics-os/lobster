@@ -111,6 +111,43 @@ def save_console_modes() -> Optional[Dict[int, int]]:
     return saved
 
 
+# GetStdHandle ids: STD_OUTPUT_HANDLE, STD_ERROR_HANDLE.
+_CONSOLE_OUT_HANDLES = (-11, -12)
+ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
+
+
+def enable_vt_output() -> bool:
+    """Windows: let the console interpret ANSI colour codes on stdout and stderr.
+
+    Classic conhost (PowerShell 5.1, cmd.exe) leaves VT processing off unless the
+    program turns it on, and Rich does not; the codes then show as text. True on
+    POSIX, and when every console handle has the mode (a redirected handle is not
+    a console and needs nothing). False when the console refuses it.
+    """
+    if not _is_windows():
+        return True
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        kernel32 = _kernel32()
+        enabled = True
+        for std in _CONSOLE_OUT_HANDLES:
+            handle = kernel32.GetStdHandle(std)
+            mode = wintypes.DWORD()
+            if not handle or not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+                continue
+            if mode.value & ENABLE_VIRTUAL_TERMINAL_PROCESSING:
+                continue
+            if not kernel32.SetConsoleMode(
+                handle, mode.value | ENABLE_VIRTUAL_TERMINAL_PROCESSING
+            ):
+                enabled = False
+        return enabled
+    except (OSError, AttributeError):
+        return False
+
+
 def restore_console_modes(saved: Optional[Dict[int, int]]) -> None:
     """Put back what ``save_console_modes`` saved; best effort, never raises."""
     if not saved:

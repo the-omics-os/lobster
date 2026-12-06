@@ -383,9 +383,11 @@ jobs:
         import re
         import subprocess
 
+        # Three dots: diff from the merge base, so files main changed since the
+        # branch was cut are not scanned in their old form.
         output = subprocess.check_output([
             'git', 'diff', '--name-only', '--diff-filter=ACMR', '-z',
-            'origin/${{ github.event.pull_request.base.ref }}..HEAD', '--', '*.py'
+            'origin/${{ github.event.pull_request.base.ref }}...HEAD', '--', '*.py'
         ])
         files = [name for name in output.decode().split('\0') if name]
         tests = []
