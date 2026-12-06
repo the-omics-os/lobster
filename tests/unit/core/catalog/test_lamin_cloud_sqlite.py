@@ -321,6 +321,12 @@ def test_a_session_whose_upload_outlasts_the_exit_says_its_records_stay_here(ins
 
 
 def test_the_lamindb_calls_used_exist_in_the_installed_lamindb_setup():
+    """Guards the private upload call ``_update_cloud_sqlite_file(unlock_cloud_sqlite=...)``.
+
+    ``lamindb_setup`` has no public API for this upload, so Lobster calls the private
+    ``_update_cloud_sqlite_file(..., unlock_cloud_sqlite=...)``. This test fails if
+    the installed ``lamindb_setup`` changes or removes it.
+    """
     from lamindb_setup.core._settings_instance import InstanceSettings
 
     push = getattr(InstanceSettings, "_update_cloud_sqlite_file")
@@ -329,3 +335,22 @@ def test_the_lamindb_calls_used_exist_in_the_installed_lamindb_setup():
         assert isinstance(
             inspect.getattr_static(InstanceSettings, name), property
         ), name
+
+
+def test_the_lamin_extra_allows_only_the_checked_lamindb_versions():
+    """The ``lamin`` extra admits only LaminDB versions whose private calls were checked.
+
+    Widening the range admits a ``lamindb_setup`` nobody has checked for the private
+    upload call above. Before changing the pin here, run this file against the newly
+    allowed versions.
+    """
+    from importlib.metadata import requires
+
+    from packaging.requirements import Requirement
+
+    pins = {
+        r.name: str(r.specifier)
+        for r in map(Requirement, requires("lobster-ai") or [])
+        if r.marker is not None and r.marker.evaluate({"extra": "lamin"})
+    }
+    assert pins.get("lamindb-core") == "<2.13,>=2.12.2", pins

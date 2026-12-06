@@ -2412,3 +2412,198 @@ class TestTheSkillScriptIsTheCommand:
         assert command.returncode == 1, command.stdout + command.stderr
         assert script.returncode == command.returncode, script.stdout + script.stderr
         assert script.stdout == command.stdout
+
+
+class TestNoDefectPassesTheReader:
+    """Forms that let a broken tool pass checks 5 and 6: an invalid literal on
+    what a builder returns, an empty placeholder beside an unrelated doubt, a
+    LangChain tool above a later import of another library's ``tool``, a tool
+    module named like a test, and metadata assigned again in another function."""
+
+    UTIL = TestNoFalseFailure.UTIL
+    PING = TestNeverFailedOnAGuess.PING
+    _write = staticmethod(TestWhatTheReaderCannotFollowIsNamed._write)
+    _results = TestWhatTheReaderCannotFollowIsNamed._results
+    _named_not_failed = staticmethod(
+        TestWhatTheReaderCannotFollowIsNamed._named_not_failed
+    )
+    BUILDER = (
+        "from langchain_core.tools import tool\n\n"
+        "def _make():\n"
+        "    @tool\n"
+        "    def ping() -> str:\n"
+        '        """p"""\n'
+        '        return "x"\n\n'
+        "    return ping\n\n"
+        "def factory(data_manager):\n"
+        "    ls = _make()\n"
+        "    ls.metadata = {META}\n"
+        "    return [ls]\n"
+    )
+
+    @staticmethod
+    def _failed(results, name, text=""):
+        return [
+            r
+            for r in results
+            if not r.passed and f": {name}" in r.message and text in r.message
+        ]
+
+    def test_an_invalid_literal_on_a_builders_result_fails(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            self.BUILDER.replace(
+                "{META}", '{"categories": ["ANALYSE"], "provenance": True}'
+            ),
+        )
+        assert self._failed(results, "ls", "ANALYSE"), [r.message for r in results]
+
+    def test_an_incomplete_literal_on_a_builders_result_fails(self, tmp_path):
+        results = self._results(
+            tmp_path, self.BUILDER.replace("{META}", '{"categories": ["UTILITY"]}')
+        )
+        assert self._failed(results, "ls", "'provenance' is missing"), [
+            r.message for r in results
+        ]
+
+    def test_a_methods_result_of_the_builders_name_is_not_failed(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            self.BUILDER.replace("{META}", self.UTIL)
+            + "\nclass Spec:\n    def _make(self):\n        return object()\n\n"
+            "def describe():\n    spec = Spec()._make()\n"
+            '    spec.metadata = {"categories": ["ANALYSE"], "provenance": True}\n',
+        )
+        assert not self._failed(results, "spec"), [r.message for r in results]
+
+    def test_a_valid_literal_on_a_builders_result_passes(self, tmp_path):
+        results = self._results(tmp_path, self.BUILDER.replace("{META}", self.UTIL))
+        assert all(r.passed for r in results), [r.message for r in results]
+        assert any("metadata complete for 1 tool" in r.message for r in results)
+
+    @pytest.mark.parametrize("placeholder", ["{}", "None"])
+    def test_an_empty_placeholder_fails_beside_an_unrelated_doubt(
+        self, tmp_path, placeholder
+    ):
+        results = self._results(
+            tmp_path,
+            "from langchain_core.tools import tool\n"
+            + self.PING
+            + self.PING.replace("ping", "pong")
+            + f"\nping.metadata = {placeholder}\n"
+            + f"for t in (pong,):\n    t.metadata = {self.UTIL}\n",
+        )
+        assert self._failed(results, "ping"), [r.message for r in results]
+
+    def test_a_langchain_tool_above_a_later_foreign_import_is_read(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            "from langchain_core.tools import tool\n"
+            + self.PING
+            + "\nfrom smolagents import tool\n",
+        )
+        assert self._failed(results, "ping", "no ping.metadata"), [
+            r.message for r in results
+        ]
+
+    def test_a_foreign_tool_above_a_later_langchain_import_is_named(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            "from smolagents import tool\n"
+            + self.PING
+            + "\nfrom langchain_core.tools import tool\n",
+        )
+        self._named_not_failed(results, "ping")
+
+    def test_a_tool_module_named_like_a_test_is_read(self, tmp_path):
+        self._write(
+            tmp_path,
+            "from langchain_core.tools import tool\n\n@tool\n"
+            'def test_normality(values: list) -> str:\n    """t"""\n    return "x"\n',
+            name="test_normality.py",
+        )
+        results = _check_aquadif_metadata(tmp_path)
+        assert self._failed(results, "test_normality", "no test_normality.metadata")
+
+    @pytest.mark.parametrize(
+        "later",
+        [
+            "def _later():\n    ping.metadata = build()\n",
+            "def _later():\n    ping.metadata = {UTIL}\n",
+            "def _later():\n    t = ping\n    t.metadata = build()\n",
+        ],
+        ids=["non-literal", "literal", "through-a-local-alias"],
+    )
+    def test_metadata_assigned_again_in_another_function_is_named(
+        self, tmp_path, later
+    ):
+        results = self._results(
+            tmp_path,
+            "from langchain_core.tools import tool\n"
+            + self.PING
+            + f"\nping.metadata = {self.UTIL}\n\n"
+            + later.replace("{UTIL}", self.UTIL),
+        )
+        self._named_not_failed(results, "ping")
+        assert not any("metadata complete" in r.message for r in results)
+
+    def test_an_invalid_literal_from_another_function_fails(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            "from langchain_core.tools import tool\n"
+            + self.PING
+            + "\ndef factory(dm):\n"
+            '    ping.metadata = {"categories": ["ANALYSE"], "provenance": True}\n',
+        )
+        assert self._failed(results, "ping", "ANALYSE"), [r.message for r in results]
+
+    def test_provenance_declared_from_another_function_is_checked(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            "from langchain_core.tools import tool\n"
+            + self.PING
+            + "\ndef factory(dm):\n"
+            '    ping.metadata = {"categories": ["ANALYZE"], "provenance": True}\n',
+        )
+        self._named_not_failed(
+            [r for r in results if r.check == "AQUADIF metadata"], "ping"
+        )
+        assert any(
+            not r.passed
+            and r.check == "Provenance calls"
+            and ": ping" in r.message
+            and "does not call log_tool_usage" in r.message
+            for r in results
+        ), [r.message for r in results]
+
+    def test_metadata_set_through_a_module_alias_in_another_function_is_named(
+        self, tmp_path
+    ):
+        results = self._results(
+            tmp_path,
+            "from langchain_core.tools import tool\n"
+            + self.PING
+            + "\nt = ping\n\n"
+            + f"def _setup():\n    t.metadata = {self.UTIL}\n",
+        )
+        self._named_not_failed(results, "ping")
+
+    def test_a_copy_of_a_builders_result_bound_twice_is_named(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            "from langchain_core.tools import tool\n\n"
+            "def _make(dm):\n"
+            "    @tool\n"
+            "    def ping() -> str:\n"
+            '        """p"""\n'
+            '        return "x"\n\n'
+            "    return ping\n\n"
+            "def factory(dm):\n"
+            "    ls = _make(dm)\n"
+            "    ls = None\n"
+            "    t = ls\n"
+            f"    t.metadata = {self.UTIL}\n"
+            "    return [t]\n",
+        )
+        self._named_not_failed(results, "ping")
+        assert not any("metadata complete" in r.message for r in results)
