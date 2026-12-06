@@ -2466,6 +2466,16 @@ class TestNoDefectPassesTheReader:
             r.message for r in results
         ]
 
+    def test_a_methods_result_of_the_builders_name_is_not_failed(self, tmp_path):
+        results = self._results(
+            tmp_path,
+            self.BUILDER.replace("{META}", self.UTIL)
+            + "\nclass Spec:\n    def _make(self):\n        return object()\n\n"
+            "def describe():\n    spec = Spec()._make()\n"
+            '    spec.metadata = {"categories": ["ANALYSE"], "provenance": True}\n',
+        )
+        assert not self._failed(results, "spec"), [r.message for r in results]
+
     def test_a_valid_literal_on_a_builders_result_passes(self, tmp_path):
         results = self._results(tmp_path, self.BUILDER.replace("{META}", self.UTIL))
         assert all(r.passed for r in results), [r.message for r in results]
