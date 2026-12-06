@@ -531,7 +531,8 @@ class MuDataBackend(BaseBackend):
 
         Args:
             mudata_list: List of MuData objects to merge
-            merge_strategy: How to merge ('outer', 'inner')
+            merge_strategy: 'outer' keeps every observation; 'inner' keeps only
+                observations present in every modality
 
         Returns:
             mudata.MuData: Merged MuData object
@@ -570,6 +571,17 @@ class MuDataBackend(BaseBackend):
                     self.logger.warning(
                         f"Renamed modality '{mod_name}' to '{unique_mod_name}' to avoid conflicts"
                     )
+
+        if merge_strategy == "inner":
+            # Keep only observations present in every modality.
+            shared = set.intersection(
+                *(set(mod_data.obs_names) for mod_data in merged.mod.values())
+            )
+            for mod_name, mod_data in list(merged.mod.items()):
+                merged.mod[mod_name] = mod_data[mod_data.obs_names.isin(shared)].copy()
+
+        # Rebuild global obs/var from the modalities added above.
+        merged.update()
 
         self.logger.info(
             f"Merged {len(mudata_list)} MuData objects into one with {len(merged.mod)} modalities"

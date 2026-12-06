@@ -32,6 +32,7 @@ from lobster.config.providers.request_bounds import (
     chat_openai_kwargs,
     with_request_bounds,
 )
+from lobster.config.providers.retired import refuse_retired
 from lobster.config.providers.stream_usage_hint import with_stream_usage_hint
 
 # Nebius AI Studio (Token Factory) API constants
@@ -76,6 +77,22 @@ class NebiusProvider(ILLMProvider):
     # Models Nebius removed on 2026-08-31 and 2026-11-09 are dropped, per its deprecation
     # notices (read 2026-11-27): https://docs.tokenfactory.nebius.com/august-2026-deprecation-notice
     # and https://docs.tokenfactory.nebius.com/november-2026-deprecation-notice
+    # Retired (Nebius December 2026 notice, read 2026-12-06): removed from Token Factory
+    # Serverless on 2026-12-24 with no reroute. The replacement is the nearest model in this
+    # catalog; Nebius recommends Nemotron 3.5 models that are not listed here.
+    RETIRED_MODELS: ClassVar[dict] = {
+        "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B": (
+            "Nebius",
+            "2026-12-24",
+            "Qwen/Qwen3-30B-A3B-Instruct-2507",
+        ),
+        "nvidia/nemotron-3-super-120b-a12b": (
+            "Nebius",
+            "2026-12-24",
+            "nvidia/Nemotron-3-Ultra-550b-a55b",
+        ),
+    }
+
     KNOWN_MODELS: ClassVar[List[ModelInfo]] = [
         ModelInfo(
             name="Qwen/Qwen3-30B-A3B-Instruct-2507",
@@ -118,16 +135,6 @@ class NebiusProvider(ILLMProvider):
             output_cost_per_million=3.00,
         ),
         ModelInfo(
-            name="nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B",
-            display_name="Nemotron 3 Nano 30B A3B",
-            description="NVIDIA Nemotron-3 nano, low cost",
-            provider="nebius",
-            context_window=262144,
-            is_default=False,
-            input_cost_per_million=0.06,
-            output_cost_per_million=0.24,
-        ),
-        ModelInfo(
             name="nvidia/Nemotron-3-Ultra-550b-a55b",
             display_name="Nemotron 3 Ultra 550B A55B",
             description="NVIDIA Nemotron-3 ultra, 1M context",
@@ -136,16 +143,6 @@ class NebiusProvider(ILLMProvider):
             is_default=False,
             input_cost_per_million=1.00,
             output_cost_per_million=3.00,
-        ),
-        ModelInfo(
-            name="nvidia/nemotron-3-super-120b-a12b",
-            display_name="Nemotron 3 Super 120B A12B",
-            description="NVIDIA Nemotron-3 super model",
-            provider="nebius",
-            context_window=262144,
-            is_default=False,
-            input_cost_per_million=0.30,
-            output_cost_per_million=0.90,
         ),
         ModelInfo(
             name="google/gemma-3-27b-it",
@@ -208,6 +205,7 @@ class NebiusProvider(ILLMProvider):
         Uses the OpenAI-compatible API with Nebius's base URL. No branding
         headers are attached.
         """
+        refuse_retired(self.RETIRED_MODELS, model_id)
         try:
             from langchain_openai import ChatOpenAI
         except ImportError:
