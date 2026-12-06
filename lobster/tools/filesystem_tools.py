@@ -231,7 +231,7 @@ def _shell_step(
         tool_name="shell_execute",
         description="Shell command in the workspace (not replayed)",
         library="shell",
-        code_template="# shell command, not replayed: {{ command }}",
+        code_template="# shell command, not replayed: {{ command | tojson }}",
         imports=[],
         parameters=dict(parameters),
         parameter_schema={},
