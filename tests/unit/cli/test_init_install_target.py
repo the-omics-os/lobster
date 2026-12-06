@@ -4,7 +4,7 @@ Without an activated venv, a bare `uv pip install` stops with "No virtual
 environment found", yet the wizard still ended with "Next: run lobster chat".
 """
 
-import subprocess
+import subprocess  # nosec B404 # only CalledProcessError and CompletedProcess, for fakes
 import sys
 
 import pytest
