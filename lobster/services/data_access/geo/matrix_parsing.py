@@ -30,6 +30,57 @@ from lobster.utils.safe_paths import safe_download_path
 logger = get_logger(__name__)
 
 
+def is_valid_expression_matrix(matrix: pd.DataFrame) -> bool:
+    """Optimized check if a matrix is a valid expression matrix.
+
+    A numeric DataFrame is valid. Large matrices are validated on a sample of
+    up to 100,000 values; negative or very large values only log.
+    """
+    try:
+        if not isinstance(matrix, pd.DataFrame):
+            return False
+
+        numeric_dtypes = set(
+            ["int16", "int32", "int64", "float16", "float32", "float64"]
+        )
+        has_numeric = any(str(dtype) in numeric_dtypes for dtype in matrix.dtypes)
+
+        if not has_numeric:
+            return False
+
+        if matrix.size > 1_000_000:
+            sample_size = min(100_000, int(matrix.size * 0.1))
+            flat_sample = matrix.select_dtypes(include=[np.number]).values.flatten()
+            if len(flat_sample) > sample_size:
+                indices = np.random.choice(len(flat_sample), sample_size, replace=False)
+                sample_data = flat_sample[indices]
+            else:
+                sample_data = flat_sample
+
+            if np.any(sample_data < 0):
+                logger.warning("Matrix contains negative values (detected in sample)")
+
+            max_val = np.max(sample_data)
+            if max_val > 1e6:
+                logger.info("Matrix contains very large values (possibly raw counts)")
+        else:
+            numeric_data = matrix.select_dtypes(include=[np.number])
+            values = numeric_data.values
+
+            if np.any(values < 0):
+                logger.warning("Matrix contains negative values")
+
+            max_val = np.max(values)
+            if max_val > 1e6:
+                logger.info("Matrix contains very large values (possibly raw counts)")
+
+        return True
+
+    except Exception as e:
+        logger.error(f"Error validating matrix: {e}")
+        return False
+
+
 class MatrixParser:
     """GEO matrix validation, file classification, and sample downloads.
 
@@ -678,57 +729,7 @@ class MatrixParser:
 
     def _is_valid_expression_matrix(self, matrix: pd.DataFrame) -> bool:
         """Optimized check if a matrix is a valid expression matrix."""
-        try:
-            if not isinstance(matrix, pd.DataFrame):
-                return False
-
-            numeric_dtypes = set(
-                ["int16", "int32", "int64", "float16", "float32", "float64"]
-            )
-            has_numeric = any(str(dtype) in numeric_dtypes for dtype in matrix.dtypes)
-
-            if not has_numeric:
-                return False
-
-            if matrix.size > 1_000_000:
-                sample_size = min(100_000, int(matrix.size * 0.1))
-                flat_sample = matrix.select_dtypes(include=[np.number]).values.flatten()
-                if len(flat_sample) > sample_size:
-                    indices = np.random.choice(
-                        len(flat_sample), sample_size, replace=False
-                    )
-                    sample_data = flat_sample[indices]
-                else:
-                    sample_data = flat_sample
-
-                if np.any(sample_data < 0):
-                    logger.warning(
-                        "Matrix contains negative values (detected in sample)"
-                    )
-
-                max_val = np.max(sample_data)
-                if max_val > 1e6:
-                    logger.info(
-                        "Matrix contains very large values (possibly raw counts)"
-                    )
-            else:
-                numeric_data = matrix.select_dtypes(include=[np.number])
-                values = numeric_data.values
-
-                if np.any(values < 0):
-                    logger.warning("Matrix contains negative values")
-
-                max_val = np.max(values)
-                if max_val > 1e6:
-                    logger.info(
-                        "Matrix contains very large values (possibly raw counts)"
-                    )
-
-            return True
-
-        except Exception as e:
-            logger.error(f"Error validating matrix: {e}")
-            return False
+        return is_valid_expression_matrix(matrix)
 
     def _determine_transpose_biologically(
         self,
