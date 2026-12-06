@@ -1505,3 +1505,133 @@ class TestNotebookExportCharacterization:
         assert len(summaries) == 1
         assert "orchestration activities" not in summaries[0].source
         assert "unrecorded_analysis" in summaries[0].source
+
+
+# --- which Lobster release exported the notebook --------------------------------
+
+
+def _lobster_installed(monkeypatch, tmp_path, direct_url=None, record=b""):
+    """Make metadata.distribution("lobster-ai") a dist-info of version 9.9.9 with
+    ``direct_url`` (a dict; None = no file) and ``record`` as its RECORD (None =
+    no file)."""
+    import hashlib
+    import json
+    from importlib import metadata
+
+    site = tmp_path / "site"
+    info = site / "lobster_ai-9.9.9.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text("Name: lobster-ai\nVersion: 9.9.9\n")
+    if direct_url is not None:
+        (info / "direct_url.json").write_text(json.dumps(direct_url))
+    if record is not None:
+        record = record or (
+            b"lobster/core/x.py,sha256=abc,12\n"
+            b"lobster_ai-9.9.9.dist-info/RECORD,,\n"
+        )
+        (info / "RECORD").write_bytes(record)
+    real = metadata.distribution
+    monkeypatch.setattr(
+        metadata,
+        "distribution",
+        lambda name: (
+            metadata.PathDistribution(info) if name == "lobster-ai" else real(name)
+        ),
+    )
+    return None if record is None else hashlib.sha256(record).hexdigest()
+
+
+class TestReleaseIdentity:
+    """The export record names the installed release: its version, how it was
+    installed, and for a wheel the SHA-256 of the RECORD that lists every file."""
+
+    def test_a_wheel_install_names_its_version_and_record_hash(
+        self, monkeypatch, tmp_path, provenance_tracker, data_manager
+    ):
+        digest = _lobster_installed(monkeypatch, tmp_path)
+        info = NotebookExporter(provenance_tracker, data_manager)._get_system_info()
+
+        assert info["lobster_install"] == {
+            "distribution": "lobster-ai",
+            "version": "9.9.9",
+            "kind": "wheel",
+            "record_sha256": digest,
+        }
+
+    def test_a_wheel_from_a_file_or_url_is_a_wheel_too(
+        self, monkeypatch, tmp_path, provenance_tracker, data_manager
+    ):
+        digest = _lobster_installed(
+            monkeypatch,
+            tmp_path,
+            {"url": "file:///w/lobster_ai-9.9.9.whl", "archive_info": {}},
+        )
+        info = NotebookExporter(provenance_tracker, data_manager)._get_system_info()
+
+        assert info["lobster_install"]["kind"] == "wheel"
+        assert info["lobster_install"]["record_sha256"] == digest
+
+    @pytest.mark.parametrize(
+        ("direct_url", "kind"),
+        [
+            ({"url": "file:///src", "dir_info": {"editable": True}}, "editable"),
+            ({"url": "file:///src", "dir_info": {}}, "directory"),
+            (
+                {
+                    "url": "https://x/l.git",
+                    "vcs_info": {"vcs": "git", "commit_id": "0" * 40},
+                },
+                "git",
+            ),
+            ([], "unknown"),
+        ],
+    )
+    def test_a_source_install_has_no_record_hash(
+        self, monkeypatch, tmp_path, provenance_tracker, data_manager, direct_url, kind
+    ):
+        """Its files can change after the install: a RECORD hash would claim more."""
+        _lobster_installed(monkeypatch, tmp_path, direct_url)
+        info = NotebookExporter(provenance_tracker, data_manager)._get_system_info()
+
+        assert info["lobster_install"] == {
+            "distribution": "lobster-ai",
+            "version": "9.9.9",
+            "kind": kind,
+            "record_sha256": None,
+        }
+
+    def test_a_wheel_without_a_record_says_so(
+        self, monkeypatch, tmp_path, provenance_tracker, data_manager
+    ):
+        _lobster_installed(monkeypatch, tmp_path, record=None)
+        info = NotebookExporter(provenance_tracker, data_manager)._get_system_info()
+
+        assert info["lobster_install"]["record_sha256"] == "unavailable"
+
+    def test_an_unreadable_install_never_fails_the_export(
+        self, monkeypatch, provenance_tracker, data_manager
+    ):
+        from importlib import metadata
+
+        def broken(name):
+            raise RuntimeError("unreadable site-packages")
+
+        exporter = NotebookExporter(provenance_tracker, data_manager)
+        monkeypatch.setattr(metadata, "distribution", broken)
+
+        assert exporter._get_system_info()["lobster_install"] == {
+            "distribution": "lobster-ai",
+            "version": "unavailable",
+            "kind": "unavailable",
+            "record_sha256": None,
+        }
+
+    def test_the_record_cell_explains_the_release_fields(
+        self, monkeypatch, tmp_path, provenance_tracker, data_manager
+    ):
+        _lobster_installed(monkeypatch, tmp_path)
+        exporter = NotebookExporter(provenance_tracker, data_manager)
+        source = exporter._create_integrity_manifest_cell().source
+
+        assert '"record_sha256"' in source
+        assert "`system.lobster_install`" in source and "`RECORD`" in source
