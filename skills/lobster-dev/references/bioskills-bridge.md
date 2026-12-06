@@ -92,20 +92,20 @@ at the pinned commit; its `skills/catalog.json` covers fewer skill folders than 
 **Licence:** the repository's [LICENSE](https://github.com/ClawBio/ClawBio/blob/45498629f6ca93ef21785c22f875b734382ce0f3/LICENSE)
 sets the default terms and carves out skills that declare their own; GitHub reports it as a non-standard licence. Read
 it there and do not restate it. Each catalog entry carries `license`, `model_license` and `data_license`, and the most
-restrictive of the three governs that skill. Models, weights and reference data that a skill downloads are covered by
-none of them.
+restrictive of the three governs that skill. No licence in the repository grants rights over third-party models, weights
+or reference data that a skill downloads; their terms are in that skill's `model_license` and `data_license`.
 
 ### Repository structure
 
 ```
 ClawBio/
 ├── skills/
-│   ├── catalog.json               # one entry per skill, generated from the tree
+│   ├── catalog.json               # the index, generated from the tree
 │   ├── directory.json             # the same inventory, shaped for the project's site
 │   └── {skill}/
 │       ├── SKILL.md               # the specification: when to use it, inputs, method, outputs
 │       ├── INTENTS.json           # routes and trigger terms, where the skill has them
-│       ├── {skill}.py             # the implementation, where the skill has one
+│       ├── *.py                   # scripts, where the skill has them
 │       ├── tests/                 # where it has tests
 │       └── demo data or example_data/
 ├── clawbio/                       # the runner and shared tooling behind the `clawbio` package
