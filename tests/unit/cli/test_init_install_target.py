@@ -12,6 +12,7 @@ from rich.console import Console
 
 from lobster.cli_internal.commands.heavy import init_commands
 from lobster.cli_internal.commands.light import agent_commands
+from tests.unit.cli.test_init_project import _init_impl, dirs  # noqa: F401
 
 
 @pytest.fixture(autouse=True)
@@ -174,3 +175,31 @@ def test_a_failed_provider_install_in_a_uv_tool_env_keeps_its_hint(monkeypatch):
     assert not init_commands._ensure_provider_installed("ollama")
     assert "Run manually: uv tool install" in console.export_text()
     assert init_commands._failed_install_lines() == []
+
+
+@pytest.mark.parametrize("global_config", [False, True])
+def test_non_interactive_init_gives_the_one_hint_in_both_modes(
+    dirs, monkeypatch, global_config  # noqa: F811
+):
+    def _run(cmd, **_kwargs):
+        raise subprocess.CalledProcessError(1, cmd, stderr="offline")
+
+    monkeypatch.setattr(agent_commands.subprocess, "run", _run)
+    monkeypatch.setitem(init_commands._PROVIDER_IMPORT_NAMES, "ollama", "no_such_mod")
+    console = Console(width=300, record=True)
+    monkeypatch.setattr(init_commands, "console", console)
+
+    _init_impl(
+        None if global_config else dirs / "study",
+        global_config=global_config,
+        non_interactive=True,
+        use_ollama=True,
+        skip_extras=False,
+        skip_ssl_test=True,
+        skip_docling=True,
+    )
+
+    text = console.export_text()
+    hints = [line for line in text.splitlines() if "pip install" in line]
+    assert len(hints) == 1, text
+    assert "langchain-ollama" in hints[0]
