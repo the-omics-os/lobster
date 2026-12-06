@@ -1330,23 +1330,3 @@ print(f"Cleared {stats['cleared_count']} plots")
             input_entities=[],
             output_entities=[],
         )
-
-    def _create_save_plots_ir(self, saved_count: int) -> AnalysisStep:
-        """Create provenance IR for save_plots_to_workspace operation."""
-        return AnalysisStep(
-            operation="plot_manager.save_plots_to_workspace",
-            tool_name="PlotManager.save_plots_to_workspace",
-            description=f"Save {saved_count} plots to workspace",
-            library="plotly",
-            imports=[
-                "from lobster.core.plot_manager import PlotManager",
-            ],
-            code_template="""# Save plots to workspace
-saved_files, stats, ir = plot_manager.save_plots_to_workspace()
-print(f"Saved {len(saved_files)} files to {stats['workspace_path']}")
-""",
-            parameters={"saved_count": saved_count},
-            parameter_schema={},
-            input_entities=["latest_plots"],
-            output_entities=["saved_files"],
-        )
