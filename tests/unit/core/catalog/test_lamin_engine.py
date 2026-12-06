@@ -3696,10 +3696,14 @@ CHILD_RUNS = """
     replay = ln.Run(nbt, name="replay:n", initiated_by_run=session, status="started")
     replay.extra_data = {"kind": "replay"}
     replay = replay.save()
+    # A tracked function of the user's own, run inside the session: not a tool call.
+    fnt = ln.Transform(key="user_fn", kind="function").save()
+    own = ln.Run(fnt, name="user_fn", initiated_by_run=session, status="started").save()
+    ln.Artifact(f("h.csv", "x\n8\n"), key="data/h.csv", run=own).save()
     eng.end_run("completed")
     session = ln.Run.get(session.id)
-    children = list(ln.Run.filter(initiated_by_run=session, transform__kind="function")
-                    .order_by("id"))
+    children = list(ln.Run.filter(initiated_by_run=session,
+                                  reference_type="lobster_tool_call").order_by("id"))
     def run_name(ref):
         return ln.Artifact.get(ref.uid).run.name
     rows = {row["name"]: row for row in eng.list_runs()}
@@ -3719,6 +3723,7 @@ CHILD_RUNS = """
             session.finished_at <= r.finished_at for r in children if r.status == "aborted"
         ),
         replay_status=ln.Run.get(replay.id).status,
+        own_status=ln.Run.get(own.id).status,
         listed=sorted(rows), session_outputs=rows["s1"]["outputs"],
         session_inputs=rows["s1"]["inputs"], overview_runs=eng.overview()["runs"],
         artifacts={x["key"]: [x["run"], x["tool"]] for x in eng.list_artifacts()},
@@ -3738,7 +3743,7 @@ def test_each_data_tool_call_is_one_child_run_of_the_session(child_runs):
     save, load, slow = child_runs["children"]
     assert save["entrypoint"] == "save_x"
     assert (save["transform"], save["kind"]) == ("lobster-ai/save_x", "function")
-    assert save["version"] != "9.9.9"  # the Lobster version is on the session's
+    assert save["version"] == "0000"  # LaminDB's; the Lobster version is the session's
     assert save["description"] == "Save x."
     assert save["params"] == {"name": "x"}
     assert save["started"].startswith("2026-01-02T03:04:05")
@@ -3780,6 +3785,13 @@ def test_no_child_run_for_a_step_of_another_session_or_one_that_cannot_be_made(
 
 def test_the_session_end_leaves_a_replay_of_it_open(child_runs):
     assert child_runs["replay_status"] == "started"
+
+
+def test_a_function_run_that_is_no_tool_call_is_left_alone(child_runs):
+    """A LaminDB-tracked function run inside the session is not a child of ours."""
+    assert child_runs["own_status"] == "started"
+    assert child_runs["artifacts"]["data/h.csv"] == ["user_fn", None]
+    assert child_runs["session_outputs"] == 6
 
 
 def test_session_listings_count_children_as_part_of_their_session(child_runs):
