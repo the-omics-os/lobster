@@ -78,52 +78,6 @@ def discover_plugins() -> Dict[str, Any]:
     return component_registry.list_agents()
 
 
-def _discover_via_entry_points() -> Dict[str, Any]:
-    """
-    DEPRECATED: This function is no longer used.
-
-    Use ComponentRegistry instead, which discovers both services and agents
-    via the new entry point groups:
-        - [project.entry-points."lobster.services"]
-        - [project.entry-points."lobster.agents"]
-
-    This old function discovered agents via the deprecated "lobster.plugins"
-    entry point group. It's kept for backward compatibility but is not
-    called by the new system.
-
-    Returns:
-        Dict of agent configurations from entry point packages (empty).
-    """
-    # DEPRECATED: No longer used, component_registry handles discovery
-    discovered: Dict[str, Any] = {}
-
-    try:
-        # Python 3.10+ style entry points discovery
-        entry_points = importlib.metadata.entry_points()
-
-        # Handle both old and new entry_points API
-        if hasattr(entry_points, "select"):
-            # Python 3.10+
-            lobster_eps = entry_points.select(group="lobster.plugins")
-        else:
-            # Python 3.9 compatibility
-            lobster_eps = entry_points.get("lobster.plugins", [])
-
-        for ep in lobster_eps:
-            try:
-                registry = ep.load()
-                if isinstance(registry, dict):
-                    discovered.update(registry)
-                    logger.info(f"Loaded agents from entry point: {ep.name}")
-            except Exception as e:
-                logger.warning(f"Failed to load entry point {ep.name}: {e}")
-
-    except Exception as e:
-        logger.debug(f"Entry point discovery not available: {e}")
-
-    return discovered
-
-
 def get_installed_packages() -> Dict[str, str]:
     """
     Return dict of installed lobster packages and their versions.

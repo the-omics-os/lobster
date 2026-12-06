@@ -419,5 +419,31 @@ class TestModalitySpecificAccessions:
         assert len(result.info) == 0
 
 
+@pytest.mark.unit
+class TestDefaultModality:
+    """Each module delegate keeps its own modality as the default argument."""
+
+    @pytest.mark.parametrize(
+        ("validate", "field", "value"),
+        [
+            (transcriptomics_validate, "geo_accession", "GSE194247"),
+            (proteomics_validate, "pride_accession", "PXD012345"),
+            (metabolomics_validate, "metabolights_accession", "MTBLS1234"),
+            (metagenomics_validate, "mgnify_accession", "MGYS00001234"),
+        ],
+    )
+    def test_default_modality_is_the_module_modality(
+        self, basic_adata, validate, field, value
+    ):
+        """Calling without a modality validates that module's accessions."""
+        basic_adata.uns[field] = value
+
+        result = validate(basic_adata)
+
+        assert isinstance(result, ValidationResult)
+        assert any(value in message for message in result.info)
+        assert result.warnings == []
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

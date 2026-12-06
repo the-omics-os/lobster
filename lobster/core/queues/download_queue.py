@@ -8,10 +8,9 @@ requests with atomic operations, automatic backups, and thread-safe access.
 import json
 import logging
 import os
-import shutil
+import shutil  # noqa: F401  # tests patch shutil.copyfileobj through this module
 import socket
 import threading
-from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List, Optional
@@ -19,15 +18,12 @@ from typing import List, Optional
 import psutil
 
 from lobster.core.figures.errors import ManagedPathError
-from lobster.core.figures.export_dirs import assert_dirs_allowed
-from lobster.core.figures.export_guard import (
-    MANAGED_EXPORT_REASON,
-    assert_export_allowed,
-)
 from lobster.core.queues.queue_storage import (
+    _copy_to_new_file,
+    _GuardedQueueFile,
+    _standard_workspace,
     atomic_write_jsonl,
     backups_enabled,
-    queue_file_lock,
 )
 from lobster.core.schemas.download_queue import DownloadQueueEntry, DownloadStatus
 
@@ -36,49 +32,6 @@ logger = logging.getLogger(__name__)
 # A claim that recorded no process (written before claims did) counts as left
 # behind once it is this old.
 UNOWNED_CLAIM_STALE_AFTER = timedelta(hours=1)
-
-
-def _standard_workspace(queue_file: Path) -> Optional[Path]:
-    """The workspace of a queue at the data manager's fixed location
-    ``<workspace>/.lobster/queues/<file>`` (lexical; None for any other location).
-
-    A relative ``queue_file`` is first joined to the current directory (no link is
-    resolved), so a shortened spelling of that location is recognised too."""
-    spelled = queue_file if queue_file.is_absolute() else Path.cwd() / queue_file
-    folder = spelled.parent
-    if folder.name == "queues" and folder.parent.name == ".lobster":
-        return folder.parent.parent
-    return None
-
-
-def _copy_to_new_file(source: Path, target: Path) -> None:
-    """Copy ``source`` to ``target`` like ``shutil.copy2``, creating ``target`` as a NEW
-    file: an existing entry of any kind (a link, dangling included, is never followed)
-    is a typed refusal (fixed reason), so a backup never writes through a link."""
-    with open(source, "rb") as src:  # the source first: nothing created if unreadable
-        try:
-            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
-        except FileExistsError:
-            raise ManagedPathError(MANAGED_EXPORT_REASON) from None
-        try:
-            try:
-                dst = os.fdopen(fd, "wb")
-            except BaseException:
-                os.close(fd)  # not handed over: close it here
-                raise
-            with dst:
-                shutil.copyfileobj(src, dst)
-            shutil.copystat(source, target)
-        except BaseException:
-            _remove_new_file(target)  # no partial backup is left behind
-            raise
-
-
-def _remove_new_file(path: Path) -> None:
-    try:
-        os.unlink(path)
-    except OSError:
-        pass
 
 
 class DownloadQueueError(Exception):
@@ -93,7 +46,7 @@ class EntryNotFoundError(DownloadQueueError):
     pass
 
 
-class DownloadQueue:
+class DownloadQueue(_GuardedQueueFile):
     """
     Thread-safe download queue with JSON Lines persistence.
 
@@ -149,26 +102,6 @@ class DownloadQueue:
             self.queue_file.touch()
 
         logger.debug(f"Initialized DownloadQueue at {self.queue_file}")
-
-    def _assert_writable(self) -> None:
-        """Raise ManagedPathError (fixed reason) before a queue write when the queue
-        file, its lock, its folder or its backup folder is inside the guarded
-        workspace's managed figure folder."""
-        if self.guard_workspace is None:
-            return
-        for leaf in (self._file_lock_path, self.queue_file):
-            assert_export_allowed(self.guard_workspace, leaf)
-        for folder in (self.queue_file.parent, self.backup_dir):
-            assert_dirs_allowed(self.guard_workspace, folder)
-
-    @contextmanager
-    def _locked(self):
-        # Every queue write (lock file, backup, temp file, replace, clear) is made
-        # under this lock: checked first, with the thread lock held.
-        with queue_file_lock(
-            self._lock, self._file_lock_path, check=self._assert_writable
-        ):
-            yield
 
     def add_entry(self, entry: DownloadQueueEntry) -> str:
         """
