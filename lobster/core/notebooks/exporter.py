@@ -504,6 +504,11 @@ SKIPPED_STEP_REASONS = {
     "uses_attempt_figure_helpers": "it uses figure helpers that exist only in a session",
     "excluded": "its record excludes it from replay",
 }
+# Cell metadata (under "lobster") on the cell that checks the notebook's input
+# against the files the session loaded; the error it raises starts with this.
+INPUT_CHECK_KEY = "input_check"
+INPUT_CHECK_ERROR = "input_data is not a file the session loaded"
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 UNRECORDED_INPUT_NOTE = (
     "*Input not recorded: this step runs on the result of the cells above.*"
 )
@@ -853,6 +858,9 @@ class NotebookExporter:
         if self._has_download_activity(exportable_pairs):
             notebook.cells.append(self._create_ml_run_reset_cell())
         else:
+            check = self._create_input_check_cell()
+            if check is not None:
+                notebook.cells.append(check)
             notebook.cells.append(self._create_data_loading_cell())
         loader_index = len(notebook.cells) - 1
 
@@ -1492,9 +1500,10 @@ Recorded when this notebook was exported, for your own checks.
 - `random_states`: each random state (a `random_state` or seed parameter, also one level into a parameter that holds a dict) a step's record declares, by the step's position among the recorded activities. A value that is not a number is named by its type only, such as `<RandomState>`. A step that passes none and relies on its library's default (for example scanpy's UMAP and Leiden, default 0) has no entry.
 {MIGRATED_RECORD_LINE if origin is not None else ""}- `system`: Lobster and Python versions, the platform, and the short Git commit of the directory the export ran in (if any), as plain text.
 - `system.lobster_install`: the installed `lobster-ai` release: its version, how it was installed (`wheel`, `archive`, `git`, `editable`, `directory`, ...), and for a wheel `record_sha256`: the SHA-256 of the package files its `RECORD` lists, as sorted `path,hash` rows without the installer's own rows, so the same wheel gives the same value whichever installer or Python installed it. It does not detect a file edited after installing. `null` for other installs, whose files can change after installing.
+- In the notebook's metadata, `lobster.installed_distributions` names every installed distribution and its version, private plugins and local builds included: remove it before sharing if those names are private.
 
 **Limits**
-- Nothing in this notebook checks these hashes when it runs, so changed input files are not detected automatically. Compare the hashes yourself if you need to.
+- When the notebook starts by loading `input_data` and the session loaded a file, the cell after the parameters stops the notebook unless `input_data` has the SHA-256 of a file the session loaded (`input_roles.loaded`), any of them. Set `lobster_check_input` to `False` to run on another file; Lobster's own runner does so unless told otherwise (`lobster replay` checks the input itself after the run). A notebook that starts with a download or a step that reads its own file has no such check. Nothing checks `input_files` when the notebook runs: compare those hashes yourself if you need to.
 - This record is not tamper evidence and not proof of regulatory compliance.
 - It does not show that running this notebook reproduces the original session.
 
@@ -1865,6 +1874,12 @@ Recorded when this notebook was exported, for your own checks.
                 if ok:
                     offered.setdefault(param_name, literal)
 
+        if "lobster_check_input" in read_names:
+            code += (
+                "lobster_check_input = True  # Stop unless input_data is a file the session "
+                "loaded (by SHA-256)\n"
+            )
+
         if offered:
             code += "\n# Analysis parameters read by the code below\n"
             for param_name, literal in sorted(offered.items()):
@@ -1875,6 +1890,52 @@ Recorded when this notebook was exported, for your own checks.
 
         logger.debug(f"Generated parameters cell with {len(offered)} IR parameters")
 
+        return cell
+
+    def _create_input_check_cell(self) -> Optional[NotebookNode]:
+        """The cell that stops the notebook unless ``input_data`` is a file the
+        session loaded, by SHA-256; None when the record names no loaded file
+        (a download, an object handed over in memory, a migrated session).
+
+        ``lobster_check_input = False`` turns it off, as Lobster's own runner does
+        unless told otherwise (``lobster replay`` checks the input itself after the
+        run and refuses a wrong one).
+        """
+        try:
+            loaded = self._get_input_roles({})["loaded"]
+        except Exception:
+            loaded = []
+        hashes = sorted(
+            {
+                entry["sha256"]
+                for entry in loaded
+                if isinstance(entry.get("sha256"), str)
+                and _SHA256_HEX.fullmatch(entry["sha256"])
+            }
+        )
+        if not hashes:
+            return None
+        cell = new_code_cell(
+            "# Input check: stop unless input_data is a file the session loaded.\n"
+            "# Its SHA-256 must be one in the export record (input_roles.loaded).\n"
+            "# Set lobster_check_input = False to run on another file.\n"
+            "if lobster_check_input:\n"
+            "    import hashlib as _lobster_hashlib\n"
+            "\n"
+            f"    _lobster_loaded = {hashes!r}\n"
+            "    _lobster_digest = _lobster_hashlib.sha256()\n"
+            "    with open(input_data, 'rb') as _lobster_file:\n"
+            "        for _lobster_block in iter(lambda: _lobster_file.read(1 << 20), b''):\n"
+            "            _lobster_digest.update(_lobster_block)\n"
+            "    if _lobster_digest.hexdigest() not in _lobster_loaded:\n"
+            "        raise RuntimeError(\n"
+            f"            {INPUT_CHECK_ERROR!r} + ' (SHA-256 '\n"
+            "            + _lobster_digest.hexdigest()\n"
+            "            + '). Pass the file the session loaded, or set lobster_check_input = False.'\n"
+            "        )\n"
+            "    print('Input checked: input_data is a file the session loaded (SHA-256).')\n"
+        )
+        cell.metadata["lobster"] = {INPUT_CHECK_KEY: True}
         return cell
 
     def _create_ml_run_reset_cell(self) -> NotebookNode:
@@ -2629,6 +2690,7 @@ IR coverage alone does not show that running it gives the same results.
             "created_at": datetime.now().isoformat(),
             "lobster_version": self._get_lobster_version(),
             "dependencies": self._snapshot_dependencies(),
+            "installed_distributions": self._installed_distributions(),
             "source_provenance_summary": {
                 "n_activities": len(self.provenance.activities),
                 "n_entities": len(self.provenance.entities),
@@ -2644,30 +2706,47 @@ IR coverage alone does not show that running it gives the same results.
         }
 
     def _snapshot_dependencies(self) -> Dict[str, str]:
-        """
-        Snapshot current package versions.
-
-        Returns:
-            Dictionary of package versions
-        """
+        """The versions of the core analysis packages installed, then Python."""
         versions = {}
-
-        # Core bioinformatics packages
-        packages = ["scanpy", "anndata", "pandas", "numpy", "scipy", "scikit-learn"]
-
-        for package in packages:
+        for package in [
+            "scanpy",
+            "anndata",
+            "pandas",
+            "numpy",
+            "scipy",
+            "scikit-learn",
+        ]:
             try:
-                module = __import__(package)
-                versions[package] = getattr(module, "__version__", "unknown")
-            except ImportError:
-                pass
-
-        # Add Python version
+                versions[package] = metadata.version(package)
+            except Exception as e:  # not installed
+                logger.debug(f"{package} version not read: {e}")
         versions["python"] = (
             f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
         )
-
         return versions
+
+    @staticmethod
+    def _installed_distributions() -> Dict[str, str]:
+        """Every installed distribution by normalized name and version, sorted.
+
+        Where a name is installed twice, the first on the path (the one imported).
+        A distribution whose metadata cannot be read is left out, and a failure
+        while listing them keeps those listed so far. A record of what was
+        installed, not a lock file: nothing installs from it.
+        """
+        found: Dict[str, str] = {}
+        try:
+            for dist in metadata.distributions():
+                try:
+                    name, version = dist.metadata["Name"], dist.version
+                except Exception as e:  # left out of the list
+                    logger.debug(f"Installed distribution not read: {e}")
+                    continue
+                if isinstance(name, str) and name:
+                    found.setdefault(re.sub(r"[-_.]+", "-", name).lower(), str(version))
+        except Exception as e:
+            logger.debug(f"Installed distributions not all listed: {e}")
+        return dict(sorted(found.items()))
 
     def _get_lobster_version(self) -> str:
         """Get Lobster version."""
