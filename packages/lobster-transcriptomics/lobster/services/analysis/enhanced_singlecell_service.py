@@ -1338,11 +1338,9 @@ print(f"Annotated {adata.obs['cell_type'].nunique()} cell types "
         """
         Annotate cell types using CellTypist automated classification.
 
-        **Status: Not Yet Implemented - Scheduled for Q2 2025**
-
-        CellTypist uses pretrained logistic regression models to classify cells
-        based on their transcriptomic profiles. This method will provide automated
-        annotation as an alternative or complement to marker-based approaches.
+        Not implemented: the method raises instead of returning. CellTypist would
+        classify cells with pretrained logistic regression models, as an alternative
+        or complement to marker-based annotation.
 
         Args:
             adata: AnnData object with log-normalized expression data
@@ -1352,31 +1350,11 @@ print(f"Annotated {adata.obs['cell_type'].nunique()} cell types "
             confidence_threshold: Minimum confidence score for high-quality predictions
 
         Returns:
-            Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]:
-                - AnnData with CellTypist predictions in .obs['celltypist_cell_type']
-                - Statistics dictionary with prediction confidence and quality metrics
-                - AnalysisStep for provenance tracking and notebook export
+            Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]: the shape the method
+            will have. It raises today, so nothing is returned.
 
         Raises:
-            NotImplementedError: This feature is scheduled for Q2 2025
-
-        Future Implementation Notes:
-            - Will add .obs['celltypist_cell_type'] (predicted cell types)
-            - Will add .obs['celltypist_conf_score'] (per-cell confidence)
-            - Will add .obs['celltypist_over_clustering'] (if enabled)
-            - Will support both pretrained and custom models
-            - Will integrate with existing marker-based annotation workflow
-            - Will provide comparison metrics vs manual annotations
-
-        Example Usage (Post-Implementation):
-            >>> service = EnhancedSingleCellService()
-            >>> adata_ann, stats, ir = service.annotate_with_celltypist(
-            ...     adata,
-            ...     model="Immune_All_Low.pkl",
-            ...     majority_voting=True,
-            ...     confidence_threshold=0.7
-            ... )
-            >>> print(stats['n_high_confidence'])  # cells above threshold
+            NotImplementedError: always.
         """
         raise NotImplementedError(
             "CellTypist integration is scheduled for Q2 2025. "
