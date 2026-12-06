@@ -119,8 +119,8 @@ def _installed_release() -> Dict[str, Any]:
             )
             data = Path(record.locate()).read_bytes()
             release["record_sha256"] = hashlib.sha256(data).hexdigest()
-        except Exception:
-            pass
+        except Exception as e:  # stays "unavailable"
+            logger.debug(f"lobster-ai RECORD not read: {e}")
     return release
 
 
