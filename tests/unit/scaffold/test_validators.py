@@ -2412,3 +2412,118 @@ class TestTheSkillScriptIsTheCommand:
         assert command.returncode == 1, command.stdout + command.stderr
         assert script.returncode == command.returncode, script.stdout + script.stderr
         assert script.stdout == command.stdout
+
+
+class TestAConfigModuleIsLight:
+    """Check 3: a config module that a ``lobster.agents`` entry point names,
+    apart from the agent module, imports only the standard library, typing and
+    ``lobster.config.agent_registry``, also through the packages Python imports
+    first and the package's own modules it imports. An agent module keeps the
+    AGENT_CONFIG position rule."""
+
+    CONFIG = (
+        "from lobster.config.agent_registry import AgentRegistryConfig\n\n"
+        "AGENT_CONFIG = AgentRegistryConfig(\n"
+        '    name="probe",\n'
+        '    display_name="Probe",\n'
+        '    description="p",\n'
+        '    factory_function="lobster.agents.dom.agent.probe",\n'
+        ")\n"
+    )
+    AGENT = (
+        "from lobster.agents.dom.probe_config import AGENT_CONFIG\n\n"
+        "from langgraph.prebuilt import create_react_agent\n\n\n"
+        "def probe(data_manager, callback_handler=None, agent_name='probe',\n"
+        "          delegation_tools=None, workspace_path=None):\n"
+        "    return create_react_agent\n"
+    )
+
+    def _pkg(self, tmp_path, config, init="", extra=None, target="dom.probe_config"):
+        dom = tmp_path / "lobster" / "agents" / "dom"
+        dom.mkdir(parents=True)
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "p"\n'
+            '[project.entry-points."lobster.agents"]\n'
+            f'probe = "lobster.agents.{target}:AGENT_CONFIG"\n'
+        )
+        (dom / "probe_config.py").write_text(config)
+        (dom / "agent.py").write_text(self.AGENT)
+        if init:
+            (dom / "__init__.py").write_text(init)
+        for name, text in (extra or {}).items():
+            (dom / name).write_text(text)
+        return validators._check_agent_config_position(tmp_path)
+
+    @staticmethod
+    def _about(results, text):
+        return [r for r in results if text in r.message]
+
+    def test_a_config_module_that_imports_only_the_registry_passes(self, tmp_path):
+        results = self._pkg(
+            tmp_path, "import os\nfrom typing import Any\n" + self.CONFIG
+        )
+        found = self._about(results, "probe_config.py")
+        assert found and all(r.passed and r.severity == "error" for r in found), [
+            r.message for r in results
+        ]
+
+    @pytest.mark.parametrize(
+        "heavy",
+        [
+            "import numpy\n",
+            "from langgraph.prebuilt import create_react_agent\n",
+            "from lobster.core.runtime.data_manager import DataManagerV2\n",
+        ],
+        ids=["numpy", "langgraph", "lobster-core"],
+    )
+    def test_a_config_module_with_a_heavy_import_fails(self, tmp_path, heavy):
+        results = self._pkg(tmp_path, self.CONFIG + heavy)
+        assert any(not r.passed and "probe_config.py" in r.message for r in results), [
+            r.message for r in results
+        ]
+
+    def test_a_heavy_import_in_the_domain_package_fails(self, tmp_path):
+        results = self._pkg(
+            tmp_path,
+            self.CONFIG,
+            init="from langgraph.prebuilt.chat_agent_executor import AgentState\n",
+        )
+        assert any(not r.passed and "dom/__init__.py" in r.message for r in results), [
+            r.message for r in results
+        ]
+
+    def test_a_heavy_module_of_the_package_it_imports_fails(self, tmp_path):
+        results = self._pkg(
+            tmp_path,
+            "from lobster.agents.dom.base import NAME\n" + self.CONFIG,
+            extra={"base.py": "import pandas\nNAME = 'probe'\n"},
+        )
+        assert any(not r.passed and "dom/base.py" in r.message for r in results), [
+            r.message for r in results
+        ]
+
+    def test_a_light_module_of_the_package_it_imports_passes(self, tmp_path):
+        results = self._pkg(
+            tmp_path,
+            "from .base import NAME\n" + self.CONFIG,
+            extra={"base.py": "NAME = 'probe'\n"},
+        )
+        assert all(r.passed for r in results), [r.message for r in results]
+
+    def test_imports_that_do_not_run_on_load_pass(self, tmp_path):
+        results = self._pkg(
+            tmp_path,
+            "from typing import TYPE_CHECKING\n"
+            "if TYPE_CHECKING:\n    import pandas\n\n"
+            "def _later():\n    import numpy\n    return numpy\n\n" + self.CONFIG,
+        )
+        assert all(r.passed for r in results), [r.message for r in results]
+
+    def test_an_agent_module_named_by_its_entry_point_keeps_the_position_rule(
+        self, tmp_path
+    ):
+        results = self._pkg(tmp_path, self.CONFIG, target="dom.agent")
+        assert not self._about(results, "config module"), [r.message for r in results]
+        assert all(r.passed and r.severity == "error" for r in results), [
+            r.message for r in results
+        ]
