@@ -15,7 +15,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from lobster.tools.knowledgebase_tools import (
+    _lazy,
     _map_to_ensembl_external_db,
+    _new_ensembl,
     create_cross_database_id_mapping_tool,
     create_sequence_retrieval_tool,
     create_variant_consequence_tool,
@@ -1104,3 +1106,42 @@ class TestLazyServiceLoading:
             }
         )
         assert MockUniProtClass.call_count == 1
+
+
+# =============================================================================
+# Shared lazy getter (one instance per tool, import on first call)
+# =============================================================================
+
+
+class TestLazyGetter:
+    def test_one_instance_per_getter(self):
+        calls = []
+
+        def build():
+            calls.append(1)
+            return object()
+
+        get = _lazy(build)
+        first = get()
+        second = get()
+
+        assert first is second
+        assert len(calls) == 1
+
+    def test_two_getters_keep_their_own_instance(self):
+        first_get = _lazy(object)
+        second_get = _lazy(object)
+
+        assert first_get() is not second_get()
+
+    @patch("lobster.services.data_access.ensembl_service.EnsemblService")
+    def test_new_ensembl_resolves_the_class_at_call_time(self, MockEnsemblClass):
+        mock_service = MagicMock()
+        MockEnsemblClass.return_value = mock_service
+
+        get = _lazy(_new_ensembl)
+
+        assert MockEnsemblClass.call_count == 0
+        assert get() is mock_service
+        assert get() is mock_service
+        assert MockEnsemblClass.call_count == 1
