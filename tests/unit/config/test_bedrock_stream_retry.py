@@ -82,8 +82,9 @@ def encode_error(kind, payload=None):
 
 
 class ScriptedProbe(HookProbe):
-    """Replies per request from a script: 'ok', 'error:<kind>', 'start_then_error:<kind>'
-    or 'partial_then_error:<kind>'."""
+    """Replies per request from a script: 'ok', 'error:<kind>', 'inband:<kind>',
+    'start_then_error:<kind>', 'stop_then_error:<kind>' or 'partial_then_error:<kind>'.
+    """
 
     def __init__(self, script):
         super().__init__()
@@ -95,9 +96,14 @@ class ScriptedProbe(HookProbe):
             return b"".join(encode_event(kind, value) for kind, value in EVENTS)
         if step.startswith("error:"):
             return encode_error(step.split(":", 1)[1])
+        if step.startswith("inband:"):
+            return encode_event(step.split(":", 1)[1], {"message": "synthetic"})
         if step.startswith("start_then_error:"):
             start = encode_event(*EVENTS[0])
             return start + encode_error(step.split(":", 1)[1])
+        if step.startswith("stop_then_error:"):
+            start, stop = encode_event(*EVENTS[0]), encode_event(*EVENTS[3])
+            return start + stop + encode_error(step.split(":", 1)[1])
         if step.startswith("partial_then_error:"):
             first = encode_event(
                 "contentBlockDelta",
@@ -261,15 +267,98 @@ def test_a_non_retryable_stream_error_is_not_retried(scripted):
     assert len(state["probe"].sent) == 1
 
 
-def test_a_retry_after_message_start_yields_one_message_start(scripted):
-    """A stream that failed after its messageStart is retried; the caller sees one start."""
-    state = scripted(["start_then_error:serviceUnavailableException", "ok"])
-    response = state["owner"].converse_stream(
+def _open(state):
+    return state["owner"].converse_stream(
         modelId=BEDROCK_MODEL,
         messages=[{"role": "user", "content": [{"text": "hello"}]}],
         inferenceConfig={"maxTokens": 137},
-    )
-    kinds = [next(iter(event)) for event in response["stream"]]
+    )["stream"]
+
+
+def _outcomes(state):
+    return [pair[1].outcome for pair in state["authorizer"].outcomes]
+
+
+def test_a_retry_after_message_start_yields_one_message_start(scripted):
+    """A stream that failed after its messageStart is retried; the caller sees one start."""
+    state = scripted(["start_then_error:serviceUnavailableException", "ok"])
+    kinds = [next(iter(event)) for event in _open(state)]
 
     assert len(state["probe"].sent) == 2
     assert kinds == [kind for kind, _ in EVENTS]
+
+
+def test_a_503_after_message_stop_is_not_retried(scripted):
+    """Any event past messageStart was already passed on; a retry would repeat it."""
+    state = scripted(["stop_then_error:serviceUnavailableException", "ok"])
+    with pytest.raises(InferenceRefused):
+        list(_open(state))
+
+    assert len(state["probe"].sent) == 1
+    assert _outcomes(state) == ["failed"]
+
+
+def test_an_in_band_exception_event_finalizes_the_attempt(scripted):
+    state = scripted(["inband:internalServerException"])
+    with pytest.raises(InferenceRefused):
+        list(_open(state))
+
+    assert _outcomes(state) == ["failed"]
+
+
+def test_a_request_refused_after_admission_is_finalized_as_refused(scripted):
+    state = scripted(["ok"])
+
+    def refuse(request, **kwargs):
+        raise InferenceRefused("context")
+
+    state["owner"].meta.events.register("before-send.bedrock-runtime.*", refuse)
+    with pytest.raises(InferenceRefused):
+        _open(state)
+
+    assert _outcomes(state) == ["refused"]
+
+
+def test_a_stream_is_registered_while_its_call_still_counts_as_active(scripted):
+    """owner.close() refuses while a call is active, so it cannot miss a new stream."""
+    state = scripted(["ok"])
+    owner = state["owner"]
+    active_at_add = []
+
+    class Recording(set):
+        def add(self, item):
+            active_at_add.append(owner._active)
+            super().add(item)
+
+    owner._streams = Recording()
+    list(_open(state))
+
+    assert active_at_add == [1]
+
+
+def test_closing_during_the_retry_wait_sends_no_new_request(scripted, monkeypatch):
+    from lobster.config.providers import controlled_bedrock_client as module
+
+    state = scripted(["error:serviceUnavailableException", "ok"])
+    stream = _open(state)
+    monkeypatch.setattr(module, "_retry_sleep", lambda index: stream.close() or 0.0)
+
+    assert list(stream) == []
+    assert len(state["probe"].sent) == 1
+    assert _outcomes(state) == ["failed"]
+
+
+def test_closing_while_the_retry_is_sent_cancels_the_new_attempt(scripted):
+    state = scripted(["error:serviceUnavailableException", "ok"])
+    stream = _open(state)
+
+    def close_on_retry(request, **kwargs):
+        if len(state["authorizer"].descriptors) == 2:
+            stream.close()
+
+    state["owner"].meta.events.register("before-send.bedrock-runtime.*", close_on_retry)
+
+    assert list(stream) == []
+    assert len(state["probe"].sent) == 2
+    assert _outcomes(state) == ["failed", "cancelled"]
+    assert not state["owner"]._streams
