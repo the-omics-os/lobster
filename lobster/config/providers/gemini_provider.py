@@ -22,6 +22,7 @@ import os
 from typing import Any, List, Optional
 
 from lobster.config.providers.base_provider import ILLMProvider, ModelInfo
+from lobster.config.providers.retired import refuse_retired
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,10 @@ class GeminiProvider(ILLMProvider):
     # docs/models and /docs/pricing. Gemini 4 Carbon and Argon list $2/$10 until 2026-11-30 and Gemini 3.8 Flash
     # $0.75/$3.75 until 2026-12-31; the prices below are the rates after those dates.
     # gemini-3-pro-preview shut down 2026-03-09: https://ai.google.dev/gemini-api/docs/deprecations
+    # Retired (Gemini deprecations page, read 2026-12-06): requests route to gemini-4-carbon
+    # from 2026-12-15; a config naming it stops with the replacement.
+    RETIRED_MODELS = {"gemini-4-argon": ("Google", "2026-12-15", "gemini-4-carbon")}
+
     KNOWN_MODELS = [
         ModelInfo(
             name="gemini-4-neon",
@@ -72,16 +77,6 @@ class GeminiProvider(ILLMProvider):
             name="gemini-4-carbon",
             display_name="Gemini 4 Carbon",
             description="Most capable model for demanding reasoning and long agentic work",
-            provider="gemini",
-            context_window=1048576,
-            is_default=False,
-            input_cost_per_million=4.0,
-            output_cost_per_million=20.0,
-        ),
-        ModelInfo(
-            name="gemini-4-argon",
-            display_name="Gemini 4 Argon",
-            description="Strong model for complex reasoning and coding",
             provider="gemini",
             context_window=1048576,
             is_default=False,
@@ -283,6 +278,7 @@ class GeminiProvider(ILLMProvider):
             - Override with api_key kwarg if needed
             - Temperature is enforced to 1.0 for Gemini 3+ models
         """
+        refuse_retired(self.RETIRED_MODELS, model_id)
         try:
             from langchain_google_genai import ChatGoogleGenerativeAI
         except ImportError:

@@ -170,11 +170,6 @@
       "input_per_million": 1.5,
       "output_per_million": 7.5
     },
-    "gemini-4-argon": {
-      "display_name": "Gemini 4 Argon",
-      "input_per_million": 4.0,
-      "output_per_million": 20.0
-    },
     "gemini-4-carbon": {
       "display_name": "Gemini 4 Carbon",
       "input_per_million": 4.0,
@@ -308,11 +303,6 @@
     "global.openai.gpt-6.2-sol": {
       "display_name": "GPT-6.2 Sol (Bedrock global)",
       "input_per_million": 2.0,
-      "output_per_million": 10.0
-    },
-    "google/gemini-2.5-pro-preview": {
-      "display_name": "Gemini 2.5 Pro Preview 06-05",
-      "input_per_million": 1.25,
       "output_per_million": 10.0
     },
     "google/gemini-4-hydrogen": {
@@ -475,11 +465,6 @@
       "input_per_million": 0.7,
       "output_per_million": 2.1
     },
-    "mistralai/mistral-large": {
-      "display_name": "Mistral Large",
-      "input_per_million": 2.0,
-      "output_per_million": 6.0
-    },
     "mistralai/mistral-large-4-0": {
       "display_name": "Mistral Large 4",
       "input_per_million": 0.7,
@@ -510,20 +495,10 @@
       "input_per_million": 0.1,
       "output_per_million": 3.0
     },
-    "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B": {
-      "display_name": "Nemotron 3 Nano 30B A3B",
-      "input_per_million": 0.06,
-      "output_per_million": 0.24
-    },
     "nvidia/Nemotron-3-Ultra-550b-a55b": {
       "display_name": "Nemotron 3 Ultra 550B A55B",
       "input_per_million": 1.0,
       "output_per_million": 3.0
-    },
-    "nvidia/nemotron-3-super-120b-a12b": {
-      "display_name": "Nemotron 3 Super 120B A12B",
-      "input_per_million": 0.3,
-      "output_per_million": 0.9
     },
     "openai/gpt-4o": {
       "display_name": "GPT-4o",
@@ -619,11 +594,6 @@
       "display_name": "Claude Opus 5.5 (Bedrock US)",
       "input_per_million": 4.4,
       "output_per_million": 22.0
-    },
-    "us.anthropic.claude-sonnet-4-20250514-v1:0": {
-      "display_name": "Claude Sonnet 4 (Bedrock)",
-      "input_per_million": 3.0,
-      "output_per_million": 15.0
     },
     "us.anthropic.claude-sonnet-4-5-20250929-v1:0": {
       "display_name": "Claude Sonnet 4.5 (Omics-OS Cloud)",
