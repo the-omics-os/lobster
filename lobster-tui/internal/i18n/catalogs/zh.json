@@ -82,5 +82,6 @@
   "tui.complete.data": "当前数据概况",
   "tui.complete.plots": "列出已生成的图",
   "tui.complete.read": "查看文件内容",
-  "tui.complete.files": "列出工作区文件"
+  "tui.complete.files": "列出工作区文件",
+  "config.model_retired": "{model} 已停用（{vendor}，停止日期 {date}）。请改用 {replacement}：lobster chat --model {replacement}。要长期使用，请在对话中运行 /config model {replacement} --save；如果是为单个智能体设置的模型，请运行 lobster config models。"
 }
