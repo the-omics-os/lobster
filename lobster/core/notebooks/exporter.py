@@ -9,7 +9,9 @@ generate code without manual mapping registries, achieving 95%+ executable noteb
 """
 
 import ast
+import csv
 import hashlib
+import io
 import json
 import logging
 import re
@@ -73,6 +75,72 @@ def _installed_commit() -> str:
     if isinstance(commit, str) and _COMMIT.fullmatch(commit):
         return commit[:8]
     return "unavailable"
+
+
+def _installed_release() -> Dict[str, Any]:
+    """Which lobster-ai is installed: version, kind of install, and for a wheel a
+    SHA-256 of the files its RECORD lists.
+
+    Only a wheel's: the files of a git, folder or editable install can change after
+    it. ``kind``: "wheel" (installed from an index, or a ``.whl`` file or URL),
+    "archive" (a source archive), the version control system ("git", ...),
+    "editable", "directory", else "unknown". Never raises: an export must not fail
+    on this.
+    """
+    release: Dict[str, Any] = {
+        "distribution": "lobster-ai",
+        "version": "unavailable",
+        "kind": "unavailable",
+        "record_sha256": None,
+    }
+    try:
+        dist = metadata.distribution("lobster-ai")
+        release["version"] = dist.version
+        text = dist.read_text("direct_url.json")
+        direct = None if text is None else json.loads(text)
+        record = dist.read_text("RECORD")
+    except Exception as e:
+        logger.debug(f"lobster-ai install not read: {e}")
+        return release
+    archive = isinstance(direct, dict) and isinstance(direct.get("archive_info"), dict)
+    vcs = direct.get("vcs_info") if isinstance(direct, dict) else None
+    if direct is None:
+        # from an index, if an installer recorded it (a legacy install has no RECORD)
+        release["kind"] = "unknown" if record is None else "wheel"
+    elif archive:
+        url = direct.get("url")
+        wheel = isinstance(url, str) and url.split("?")[0].endswith(".whl")
+        release["kind"] = "wheel" if wheel else "archive"
+    elif isinstance(vcs, dict):
+        name = vcs.get("vcs")
+        release["kind"] = name if name in ("git", "hg", "svn", "bzr") else "vcs"
+    elif isinstance(direct, dict) and isinstance(direct.get("dir_info"), dict):
+        editable = direct["dir_info"].get("editable") is True
+        release["kind"] = "editable" if editable else "directory"
+    else:
+        release["kind"] = "unknown"
+    if release["kind"] == "wheel":
+        release["record_sha256"] = (
+            "unavailable" if record is None else _record_files_sha256(record)
+        )
+    return release
+
+
+def _record_files_sha256(record: str) -> str:
+    """SHA-256 of a RECORD's rows for the package's own files: ``path,hash`` for
+    each row with a hash, sorted, one per line. Rows the installer writes (the
+    ``.dist-info`` folder, scripts outside site-packages, compiled files without a
+    hash) are left out, so the same wheel gives the same hash whichever installer
+    or Python installed it."""
+    rows = []
+    for row in csv.reader(io.StringIO(record)):
+        if len(row) < 2 or not row[1]:
+            continue
+        path = row[0]
+        if path.startswith("../") or path.split("/")[0].endswith(".dist-info"):
+            continue
+        rows.append(f"{path},{row[1]}")
+    return hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
 
 
 def _inside(path: Path, folder: Path) -> bool:
@@ -405,6 +473,18 @@ OUTDATED_STEPS_KEY = "outdated_steps"
 # {"step": <step number>, "tool": <step label>}; the code cell of each carries
 # the same entry under this key (under "lobster"). Replay refuses either.
 NOT_REPLAYED_STEPS_KEY = "not_replayed_steps"
+# Cell metadata (under "lobster") on the markdown cell a replay export puts where
+# a recorded step it leaves out ran: {"activity": <position among the recorded
+# activities>, "type": <fixed label>, "reason": <one of SKIPPED_STEP_REASONS>}.
+# Informational: the step was never in the replay, so replay does not refuse it.
+SKIPPED_STEP_KEY = "skipped_step"
+SKIPPED_STEP_REASONS = {
+    "marked_not_replayable": "its record marks it as not replayable",
+    "no_code_recorded": "no code was recorded for it",
+    "unreadable_record": "its record could not be read",
+    "uses_attempt_figure_helpers": "it uses figure helpers that exist only in a session",
+    "excluded": "its record excludes it from replay",
+}
 # Cell metadata (under "lobster") on the cell that checks the notebook's input
 # against the files the session loaded; the error it raises starts with this.
 INPUT_CHECK_KEY = "input_check"
@@ -511,6 +591,47 @@ class NotebookExporter:
             "(it may use paths of the machine it ran on)"
         ).format(source=self._source_words(origin))
         return new_markdown_cell(f"**{label}**\n\n{fence}python\n{code}\n{fence}\n")
+
+    @classmethod
+    def _skipped_cell(cls, activity: Dict[str, Any], position: int) -> NotebookNode:
+        """Where a recorded step a replay leaves out ran: what it was and why it is
+        not replayed; for manual review. The step's label (``_step_label``) and a
+        fixed reason, never other metadata."""
+        ir = activity.get("ir")
+        if ir is None:
+            reason = "no_code_recorded"
+        elif not cls._ir_readable(ir):
+            reason = "unreadable_record"
+        elif "replay_excluded" in cls._ir_context(activity):
+            known = cls._ir_context(activity).get("replay_excluded")
+            reason = (
+                known
+                if isinstance(known, str) and known in cls._EXCLUSION_REASONS
+                else "excluded"
+            )
+        else:
+            reason = "marked_not_replayable"
+        label = cls._step_label(activity)
+        text = h(
+            "Not replayed, for manual review: `{tool}` (recorded activity "
+            "{position}) ran here; {reason}. Check its effect before relying on the "
+            "cells below."
+        ).format(tool=label, position=position, reason=h(SKIPPED_STEP_REASONS[reason]))
+        cell = new_markdown_cell(f"**{text}**\n")
+        cell.metadata["lobster"] = {
+            SKIPPED_STEP_KEY: {"activity": position, "type": label, "reason": reason}
+        }
+        return cell
+
+    @staticmethod
+    def _ir_readable(ir: Any) -> bool:
+        if isinstance(ir, AnalysisStep):
+            return True
+        try:
+            AnalysisStep.from_dict(ir)
+        except Exception:
+            return False
+        return True
 
     @staticmethod
     def _outdated_cell(tool: str, step: int) -> NotebookNode:
@@ -714,6 +835,7 @@ class NotebookExporter:
 
         # Initialize ML bindings once per run, on mutually exclusive input paths.
         # Self-loading roots supply their own load but still need a run boundary.
+        self._loader_activity = None
         if self._has_download_activity(exportable_pairs):
             notebook.cells.append(self._create_ml_run_reset_cell())
         else:
@@ -721,6 +843,7 @@ class NotebookExporter:
             if check is not None:
                 notebook.cells.append(check)
             notebook.cells.append(self._create_data_loading_cell())
+        loader_index = len(notebook.cells) - 1
 
         # Convert exportable (activity, IR) pairs to code cells
         # This iterates over ONLY exportable IRs, not all activities
@@ -739,6 +862,22 @@ class NotebookExporter:
             and isinstance(ir.parameters.get("code"), str)  # else rendered as recorded
         }
         step_activities = [activity for _, activity, _ in steps]
+        # A replay marks each recorded step it leaves out where it ran: before the
+        # next step it keeps, else after the last.
+        skipped_before: Dict[int, List[NotebookNode]] = {}
+        skipped_after: List[NotebookNode] = []
+        if filter_strategy == "replay":
+            step_ids = {id(activity) for activity in step_activities}
+            for position, activity in enumerate(activities, start=1):
+                if id(activity) in step_ids:
+                    skipped_before[id(activity)] = skipped_after
+                    skipped_after = []
+                elif activity is self._loader_activity:
+                    # the loading cell renders it: steps before it, before that cell
+                    notebook.cells[loader_index:loader_index] = skipped_after
+                    skipped_after = []
+                elif id(activity) not in exportable_activity_ids:
+                    skipped_after.append(self._skipped_cell(activity, position))
         keep, rebind, save_at, read_plans, keep_vars = self._lineage(
             step_activities,
             list(saves),
@@ -782,6 +921,7 @@ class NotebookExporter:
 
         after(-1)
         for position, (idx, activity, ir) in enumerate(steps):
+            notebook.cells.extend(skipped_before.get(id(activity), []))
             # Add documentation cell
             doc_cell = self._create_doc_cell(activity, idx)
             if (keep or rebind) and self._reads_data_unnamed(activity, ir):
@@ -841,6 +981,7 @@ class NotebookExporter:
             notebook.cells.append(code_cell)
 
             after(position)
+        notebook.cells.extend(skipped_after)
 
         # The closing save cell, unless its modality was written where it was
         # made. A save the steps never made stays unwritten unless it is this
@@ -1178,7 +1319,8 @@ class NotebookExporter:
         if mode == "replay":
             mode_text = (
                 "`replay`: the recorded steps marked replayable; "
-                "steps that cannot be replayed are listed below"
+                "steps that cannot be replayed are marked where they ran "
+                "and listed below"
             )
         else:
             mode_text = (
@@ -1334,6 +1476,7 @@ Recorded when this notebook was exported, for your own checks.
 - `input_roles`: `loaded` lists the name, SHA-256 and size of each file a modality was loaded from, read when it was loaded (no path); `saved` repeats `input_files`.
 - `provenance.sha256`: SHA-256 of the session ID (`null` when the client session identity was unavailable or ambiguous at export time), the provenance namespace and the activity and entity counts only. It does not cover the content of the provenance record.
 {MIGRATED_RECORD_LINE if origin is not None else ""}- `system`: Lobster and Python versions, the platform, and the short Git commit of the directory the export ran in (if any), as plain text.
+- `system.lobster_install`: the installed `lobster-ai` release: its version, how it was installed (`wheel`, `archive`, `git`, `editable`, `directory`, ...), and for a wheel `record_sha256`: the SHA-256 of the package files its `RECORD` lists, as sorted `path,hash` rows without the installer's own rows, so the same wheel gives the same value whichever installer or Python installed it. It does not detect a file edited after installing. `null` for other installs, whose files can change after installing.
 
 **Limits**
 - When the notebook starts by loading `input_data` and the session loaded a file, the cell after the parameters stops the notebook unless `input_data` has the SHA-256 of a file the session loaded (`input_roles.loaded`), any of them. Set `lobster_check_input` to `False` to run on another file; Lobster's own runner does so unless told otherwise (`lobster replay` checks the input itself after the run). A notebook that starts with a download or a step that reads its own file has no such check. Nothing checks `input_files` when the notebook runs: compare those hashes yourself if you need to.
@@ -1533,6 +1676,7 @@ Recorded when this notebook was exported, for your own checks.
             "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
             "platform": sys.platform,
             "git_commit": _installed_commit(),
+            "lobster_install": _installed_release(),
         }
         return system_info
 
@@ -1751,6 +1895,7 @@ Recorded when this notebook was exported, for your own checks.
                     # any analysis step: the stock loader would not be this load.
                     code = self._ir_to_code_cell(ir, validate=False).source
                     logger.debug("Using IR for data loading cell")
+                    self._loader_activity = activity
                     return new_code_cell(code + ml_reset)
 
         # Fallback to hardcoded cell if no IR found

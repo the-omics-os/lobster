@@ -141,6 +141,10 @@ func renderRuntimeSummary(m Model) string {
 		m.styles.Dimmed.Render("   " + i18n.P("Storage:") + " " + storage + " " + i18n.P("(workspace)")),
 		m.styles.Muted.Render(providerLine),
 	}
+	if m.inlineFlowMode() {
+		// Printed once with the banner; the status line stays short.
+		lines = append(lines, m.styles.Dimmed.Render("   "+i18n.P("inline flow: use terminal scrollback")+"  ·  "+i18n.P("Ctrl+G optional mouse capture")))
+	}
 	return strings.Join(lines, "\n")
 }
 

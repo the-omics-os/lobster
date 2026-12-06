@@ -91,6 +91,15 @@ jobs:
         python -m pytest tests/unit/core/catalog/test_run_ends_before_shutdown.py \
           -v -rs -p no:cacheprovider -o addopts=""
 
+    # The real DLL search, which skips off Windows: a skip here fails the step.
+    - name: Visual C++ runtime is found
+      if: ${{ !cancelled() }}
+      run: |
+        python -m pytest \
+          tests/unit/cli_internal/test_windows_vc_runtime.py::test_the_ci_windows_runner_has_the_runtime \
+          -v -rs -p no:cacheprovider -o addopts="" --junitxml=vc-runtime.xml
+        python scripts/check_test_results.py --require-no-skips vc-runtime.xml
+
     - name: Go tests on Windows
       if: ${{ !cancelled() }}
       working-directory: lobster-tui
