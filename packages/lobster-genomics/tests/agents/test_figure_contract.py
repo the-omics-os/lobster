@@ -1,5 +1,6 @@
 """D8 figure contract for lobster-genomics (W8, step 5.5)."""
 
+import re
 from pathlib import Path
 
 import anndata as ad
@@ -59,11 +60,16 @@ def _store(dm, monkeypatch):
     dm.store_modality(GWAS, gwas_adata, parent_name=MOD)
 
 
-def _reply(text):
+def _check(marker):
+    """A success marker is present and no failure text appears in the reply."""
+
     def check(reply, dm):
-        assert (
-            text.lower() in str(reply).lower()
-        ), f"expected {text!r}: {str(reply)[:500]}"
+        text = str(reply)
+        low = text.lower()
+        for bad in ("not found", "unavailable", "traceback", "failed to"):
+            assert bad not in low, f"reply carries {bad!r}: {text[:400]}"
+        assert not low.lstrip().startswith("error"), f"reply is an error: {text[:400]}"
+        assert marker.lower() in low, f"expected {marker!r}: {text[:400]}"
 
     return check
 
@@ -83,42 +89,44 @@ class TestGenomicsExpertFigureContract(FigureContractTestMixin):
             FigureToolCase(
                 "load_vcf",
                 {
-                    "file_path": str(Path(__file__).parent.parent / "fixtures" / "mini.vcf"),
+                    "file_path": str(
+                        Path(__file__).parent.parent / "fixtures" / "mini.vcf"
+                    ),
                     "modality_name": "vcf_data",
                 },
                 lambda dm, mp: None,
-                _reply("load"),
+                _check("load"),
             ),
             FigureToolCase(
-                "assess_quality", {"modality_name": MOD}, _store, _reply("complete")
+                "assess_quality", {"modality_name": MOD}, _store, _check("complete")
             ),
             FigureToolCase(
                 "filter_samples",
                 {"modality_name": MOD + "_qc", "min_call_rate": 0.5},
                 _store,
-                _reply("filter"),
+                _check("filter"),
             ),
             FigureToolCase(
                 "filter_variants",
                 {"modality_name": MOD + "_qc", "min_call_rate": 0.5},
                 _store,
-                _reply("filter"),
+                _check("filter"),
             ),
-            FigureToolCase("ld_prune", {"modality_name": MOD}, _store, _reply("prune")),
+            FigureToolCase("ld_prune", {"modality_name": MOD}, _store, _check("prune")),
             FigureToolCase(
-                "compute_kinship", {"modality_name": MOD}, _store, _reply("kinship")
+                "compute_kinship", {"modality_name": MOD}, _store, _check("kinship")
             ),
             FigureToolCase(
                 "run_gwas",
                 {"modality_name": MOD, "phenotype": "phenotype"},
                 _store,
-                _reply("gwas"),
+                _check("gwas"),
             ),
             FigureToolCase(
-                "calculate_pca", {"modality_name": MOD + "_qc"}, _store, _reply("pca")
+                "calculate_pca", {"modality_name": MOD + "_qc"}, _store, _check("pca")
             ),
             FigureToolCase(
-                "clump_results", {"modality_name": GWAS}, _store, _reply("clump")
+                "clump_results", {"modality_name": GWAS}, _store, _check("clump")
             ),
         ]
 
@@ -137,12 +145,12 @@ class TestVariantAnalysisExpertFigureContract(FigureContractTestMixin):
     def figure_tool_cases(self):
         return [
             FigureToolCase(
-                "normalize_variants", {"modality_name": MOD}, _store, _reply("normaliz")
+                "normalize_variants", {"modality_name": MOD}, _store, _check("normaliz")
             ),
             FigureToolCase(
                 "prioritize_variants",
                 {"modality_name": MOD},
                 _store,
-                _reply("prioritiz"),
+                _check("prioritiz"),
             ),
         ]
