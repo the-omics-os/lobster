@@ -1634,8 +1634,11 @@ def _record_key(file_name: str, paths: Dict[str, str]) -> Optional[str]:
 
     The record lists a save under its modality's name with the file it hashed next
     to it; the notebook names its output after that file. Two entries with files
-    of the same name are no answer.
+    of the same name are no answer. An auto-save keeps the old rule (no entry of
+    its own, not compared): it may hold another state than the notebook's cell.
     """
+    if file_name.endswith("_autosave.h5ad"):
+        return None
     keys = [
         key
         for key, relative in paths.items()
@@ -2728,7 +2731,7 @@ class _ReplayRecord:
             return found
         except Exception as exc:
             self._failed(exc)
-            return _workspace_reference(self.workspace, stem, recorded)
+            return _workspace_reference(self.workspace, stem, recorded, paths)
 
     def end(self, outcome: Outcome) -> None:
         report = outcome.report
