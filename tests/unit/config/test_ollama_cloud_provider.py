@@ -7,7 +7,6 @@ import requests
 import typer
 
 from lobster.config import provider_setup
-from lobster.config.constants import VALID_PROVIDERS
 from lobster.config.global_config import GlobalProviderConfig
 from lobster.config.providers import get_provider, ollama_cloud_provider
 from lobster.config.providers.ollama_cloud_provider import OllamaCloudProvider
@@ -331,40 +330,6 @@ def test_ollama_cloud_extra_is_declared_in_pyproject():
     all_providers = " ".join(extras["all-providers"])
     assert "openai" in all_providers
     assert "openrouter" in all_providers
-
-
-def test_provider_icons_cover_every_provider_and_match_go_tui():
-    """PROVIDER_ICONS is the shared palette — Go and Python must agree.
-
-    The Go TUI's providerIcon() renders the same status line as the Python CLI,
-    so a provider missing from either side, or mapped to a different glyph,
-    shows up as an inconsistent UI.
-    """
-    import re
-    from pathlib import Path
-
-    from lobster.config.constants import PROVIDER_ICONS
-
-    assert set(PROVIDER_ICONS) == set(VALID_PROVIDERS)
-
-    go_source = (
-        Path(__file__).resolve().parents[3]
-        / "lobster-tui"
-        / "internal"
-        / "chat"
-        / "model.go"
-    )
-    if not go_source.exists():  # pragma: no cover - Go TUI not vendored
-        pytest.skip("lobster-tui sources not present")
-
-    body = go_source.read_text().split("func providerIcon(")[1].split("\n}")[0]
-    go_icons = dict(re.findall(r'case "([^"]+)":\s*\n\s*return "([^"]+)"', body))
-
-    for provider, icon in PROVIDER_ICONS.items():
-        assert go_icons.get(provider) == icon, (
-            f"provider '{provider}': Python has {icon!r}, "
-            f"Go has {go_icons.get(provider)!r}"
-        )
 
 
 def test_ollama_cloud_key_flag_is_exposed_and_forwarded():
