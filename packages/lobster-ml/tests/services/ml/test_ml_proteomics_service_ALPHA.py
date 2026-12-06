@@ -5,7 +5,6 @@ Note: This is an ALPHA service marked as experimental.
 Full integration tests will be added as the API stabilizes.
 """
 
-import pytest
 
 
 def test_service_import():

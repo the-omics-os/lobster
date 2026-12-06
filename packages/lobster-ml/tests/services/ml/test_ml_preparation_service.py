@@ -15,7 +15,7 @@ All tests run WITHOUT instantiating DataManagerV2 (isolated unit tests).
 """
 
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
