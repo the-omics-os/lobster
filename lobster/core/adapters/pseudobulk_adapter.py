@@ -107,12 +107,12 @@ class PseudobulkAdapter(BaseAdapter):
                 if validation_result.has_errors:
                     if self.strict_validation:
                         raise ValidationError(
-                            f"Pseudobulk schema validation failed: {validation_result.get_error_summary()}",
+                            f"Pseudobulk schema validation failed: {'; '.join(validation_result.errors)}",
                             details={"validation_result": validation_result.to_dict()},
                         )
                     else:
                         self.logger.warning(
-                            f"Pseudobulk validation warnings: {validation_result.get_warning_summary()}"
+                            f"Pseudobulk schema validation errors (non-strict): {'; '.join(validation_result.errors)}"
                         )
 
             self.logger.info(
