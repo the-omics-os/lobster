@@ -389,14 +389,7 @@ class AgentClient(BaseClient):
         # Initialize graph - pass all callbacks and workspace_path
 
         # Load workspace agent config for filtering enabled agents (Phase 5)
-        agent_config = None
-        if self.workspace_path:
-            try:
-                agent_config = WorkspaceAgentConfig.load(self.workspace_path)
-            except (
-                Exception
-            ):  # nosec B110 # Missing optional workspace preferences use the documented defaults.
-                pass  # No config file or invalid - will use all agents
+        agent_config = self._load_agent_config()
 
         self._graph_options = dict(
             data_manager=self.data_manager,
@@ -1294,6 +1287,18 @@ class AgentClient(BaseClient):
                         return _with_note(content, self.reply_facts.correction(text))
 
         return "No response generated."
+
+    def _load_agent_config(self) -> Optional[WorkspaceAgentConfig]:
+        """Load the workspace agent preferences, or None when absent or unreadable.
+
+        A missing or malformed file means the documented default agent set.
+        """
+        if not self.workspace_path:
+            return None
+        try:
+            return WorkspaceAgentConfig.load(self.workspace_path)
+        except Exception:
+            return None
 
     def _extract_content_from_message(self, message: AIMessage) -> str | Dict[str, str]:
         """
@@ -3285,14 +3290,7 @@ class AgentClient(BaseClient):
             self.provider_override = provider_name
 
             # Load config for agent filtering
-            agent_config = None
-            if self.workspace_path:
-                try:
-                    agent_config = WorkspaceAgentConfig.load(self.workspace_path)
-                except (
-                    Exception
-                ):  # nosec B110 # Missing optional workspace preferences use the documented defaults.
-                    pass
+            agent_config = self._load_agent_config()
 
             # Recreate graph with new provider. The previous model and manual
             # parameters belong to the previous provider.

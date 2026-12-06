@@ -36,6 +36,7 @@ from langchain_core.messages import (
 from langgraph.checkpoint.memory import InMemorySaver
 from pytest_mock import MockerFixture
 
+from lobster.config.workspace_agent_config import WorkspaceAgentConfig
 from lobster.core.client import AgentClient
 from lobster.core.data_manager_v2 import DataManagerV2
 from lobster.core.interfaces.base_client import BaseClient
@@ -315,6 +316,65 @@ class TestAgentClientInitialization:
 
             assert workspace_path.exists()
             assert workspace_path.is_dir()
+
+    def test_missing_agent_config_uses_defaults(
+        self, temp_workspace, mock_create_bioinformatics_graph
+    ):
+        """No config file means the default agent set, not an error."""
+        client = AgentClient(workspace_path=temp_workspace)
+
+        config = client._load_agent_config()
+        assert config is not None
+        assert config.enabled_agents == []
+        assert (
+            mock_create_bioinformatics_graph.call_args.kwargs["config"].enabled_agents
+            == []
+        )
+
+    def test_invalid_agent_config_uses_defaults(
+        self, temp_workspace, mock_create_bioinformatics_graph
+    ):
+        """A malformed config file means the default agent set, not a crash."""
+        (Path(temp_workspace) / "config.toml").write_text(
+            "[agent_settings.research_agent]\ntemperature = 'hot'\n"
+        )
+
+        client = AgentClient(workspace_path=temp_workspace)
+
+        config = client._load_agent_config()
+        assert config is not None
+        assert config.enabled_agents == []
+        assert mock_create_bioinformatics_graph.call_args.kwargs["config"] is not None
+
+    def test_valid_agent_config_reaches_the_graph(
+        self, temp_workspace, mock_create_bioinformatics_graph
+    ):
+        """A valid config is loaded and its filter reaches graph creation."""
+        WorkspaceAgentConfig(enabled_agents=["research_agent"]).save(
+            Path(temp_workspace)
+        )
+
+        client = AgentClient(workspace_path=temp_workspace)
+
+        config = mock_create_bioinformatics_graph.call_args.kwargs["config"]
+        assert config is not None
+        assert config.enabled_agents == ["research_agent"]
+        assert client._load_agent_config().enabled_agents == ["research_agent"]
+
+    def test_unreadable_agent_config_falls_back_to_none(
+        self, temp_workspace, mock_create_bioinformatics_graph, monkeypatch
+    ):
+        """A loader exception is swallowed once, and the graph gets no config."""
+
+        def refuse(*args, **kwargs):
+            raise OSError("unreadable")
+
+        monkeypatch.setattr(WorkspaceAgentConfig, "load", refuse)
+
+        client = AgentClient(workspace_path=temp_workspace)
+
+        assert client._load_agent_config() is None
+        assert mock_create_bioinformatics_graph.call_args.kwargs["config"] is None
 
 
 @pytest.mark.unit
