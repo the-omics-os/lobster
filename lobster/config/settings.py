@@ -473,6 +473,7 @@ class Settings:
         )
         self.ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
         self.NCBI_API_KEY = os.environ.get("NCBI_API_KEY", "")
+        self.NCBI_EMAIL = os.environ.get("NCBI_EMAIL", "")
         self._ncbi_api_keys = self._load_ncbi_api_keys()
         logger.info(f"Reloaded credentials for workspace: {workspace_path}")
 
