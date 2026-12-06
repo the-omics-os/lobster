@@ -11,8 +11,7 @@ The matrix scorer returns (AnnData, Dict, AnalysisStep) since it annotates data.
 All methods use SYNERGY_THRESHOLDS from config for classification cutoffs.
 """
 
-import math
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Tuple
 
 import anndata
 import numpy as np
