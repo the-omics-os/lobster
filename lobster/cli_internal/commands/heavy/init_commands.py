@@ -4723,7 +4723,9 @@ def init_impl(
                     success_message += h("Backup: [cyan]{path}[/cyan]\n").format(
                         path=backup_path
                     )
-                success_message += "\n"
+                from lobster.config.typed_questions import setting_line
+
+                success_message += _markup_escape(setting_line(None)) + "\n\n"
             except Exception as e:
                 if config_dict.get("provider") == "omics-os":
                     from lobster.config.cloud_setup import fail_cloud_setup_write
