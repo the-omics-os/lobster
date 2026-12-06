@@ -69,3 +69,19 @@ def test_drop_removes_a_fully_missing_feature(make, sparse):
 def test_keep_leaves_missing_values(make):
     adata = make("keep")._handle_missing_values(_adata(False))
     assert np.isnan(_dense(adata.X)).sum() == 5
+
+
+@pytest.mark.parametrize("make", ADAPTERS, ids=["metabolomics", "proteomics"])
+def test_drop_removes_an_observation_above_the_threshold(make):
+    x = np.ones((3, 5))
+    x[0, :] = np.nan  # 100% missing: dropped
+    x[1, :4] = np.nan  # 80% missing: at the 0.8 limit, kept
+    adata = anndata.AnnData(X=x)
+    adata = make("drop")._handle_missing_values(adata)
+    assert list(adata.obs_names) == ["1", "2"]
+
+
+@pytest.mark.parametrize("make", ADAPTERS, ids=["metabolomics", "proteomics"])
+def test_sparse_fill_zero_stores_no_zeros(make):
+    adata = make("fill_zero")._handle_missing_values(_adata(True))
+    assert adata.X.nnz == 7  # the seven measured values; filled NaN are not stored

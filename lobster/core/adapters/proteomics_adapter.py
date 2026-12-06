@@ -14,7 +14,7 @@ import anndata
 import numpy as np
 import pandas as pd
 
-from lobster.core.adapters.base import BaseAdapter
+from lobster.core.adapters.feature_table import _FeatureTableAdapter
 from lobster.core.interfaces.validator import ValidationResult
 from lobster.core.schemas.proteomics import ProteomicsSchema
 from lobster.core.utils.dtype_guards import boolean_flag_mask, is_text_dtype
@@ -22,7 +22,7 @@ from lobster.core.utils.dtype_guards import boolean_flag_mask, is_text_dtype
 logger = logging.getLogger(__name__)
 
 
-class ProteomicsAdapter(BaseAdapter):
+class ProteomicsAdapter(_FeatureTableAdapter):
     """
     Adapter for proteomics data with schema enforcement.
 
