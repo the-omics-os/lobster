@@ -2412,3 +2412,93 @@ class TestTheSkillScriptIsTheCommand:
         assert command.returncode == 1, command.stdout + command.stderr
         assert script.returncode == command.returncode, script.stdout + script.stderr
         assert script.stdout == command.stdout
+
+
+class TestDecoratedFactoriesAndImportForms:
+    """Check 4 names a decorated factory whose decorator the reader cannot see
+    through; check 7 reads imports from the AST, in every form, and never from
+    a string or a comment."""
+
+    _pkg = staticmethod(TestFactoryAndImportsAsTheRegistryFindsThem._pkg)
+    _check = staticmethod(TestFactoryAndImportsAsTheRegistryFindsThem._check)
+    _agent = TestFactoryAndImportsAsTheRegistryFindsThem._agent
+    _put_above_factory = TestFactoryAndImportsAsTheRegistryFindsThem._put_above_factory
+    DOMAIN = TestFactoryAndImportsAsTheRegistryFindsThem.DOMAIN
+
+    def _decorate(self, pkg, decorator):
+        agent = self._agent(pkg)
+        source = agent.read_text()
+        at = source.index("def epigenomics_expert(")
+        agent.write_text(source[:at] + decorator + "\n" + source[at:])
+
+    def test_a_factory_under_an_unseen_decorator_is_named(self, tmp_path):
+        pkg = self._pkg(tmp_path)
+        self._put_above_factory(pkg, "from somewhere import register")
+        self._decorate(pkg, "@register")
+        results = self._check(pkg, "Factory signature")
+        assert results and all(r.passed for r in results), [r.message for r in results]
+        assert any(
+            r.severity == "warning" and "epigenomics_expert()" in r.message
+            for r in results
+        ), [r.message for r in results]
+
+    def test_a_factory_under_a_wraps_decorator_of_its_module_is_checked(self, tmp_path):
+        pkg = self._pkg(tmp_path)
+        self._put_above_factory(
+            pkg,
+            "import functools\n\n\ndef logged(f):\n"
+            "    @functools.wraps(f)\n"
+            "    def inner(*a, **k):\n        return f(*a, **k)\n\n"
+            "    return inner",
+        )
+        self._decorate(pkg, "@logged")
+        results = self._check(pkg, "Factory signature")
+        assert results and all(r.passed and r.severity == "error" for r in results), [
+            r.message for r in results
+        ]
+
+    def test_a_decorated_factory_missing_a_param_still_fails(self, tmp_path):
+        pkg = self._pkg(tmp_path)
+        self._put_above_factory(pkg, "from somewhere import register")
+        self._decorate(pkg, "@register")
+        TestFactoryAndImportsAsTheRegistryFindsThem._drop_param(
+            None, pkg, self._agent(pkg)
+        )
+        results = self._check(pkg, "Factory signature")
+        assert any(not r.passed and "workspace_path" in r.message for r in results)
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "import lobster.agents.transcriptomics.shared_tools",
+            "from lobster.agents.transcriptomics import shared_tools",
+            "from lobster.agents import transcriptomics",
+            "from ..transcriptomics.shared_tools import x",
+            "def _late():\n    from lobster.agents.transcriptomics.shared_tools import x",
+        ],
+        ids=["import", "from-domain", "from-agents", "relative", "in-a-function"],
+    )
+    def test_every_import_form_of_another_packages_domain_fails(self, tmp_path, line):
+        pkg = self._pkg(tmp_path)
+        self._put_above_factory(pkg, line)
+        results = self._check(pkg, "Import boundaries")
+        assert any(
+            not r.passed and "lobster.agents.transcriptomics" in r.message
+            for r in results
+        ), [r.message for r in results]
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            'NOTE = "from lobster.agents.transcriptomics.shared_tools import x"',
+            "# from lobster.agents.transcriptomics.shared_tools import x",
+            "from lobster.agents.state import SingleCellExpertState",
+            "from lobster.agents.epigenomics.state import EpigenomicsExpertState",
+        ],
+        ids=["string", "comment", "core-module", "own-domain"],
+    )
+    def test_text_core_modules_and_own_domains_pass(self, tmp_path, line):
+        pkg = self._pkg(tmp_path)
+        self._put_above_factory(pkg, line)
+        results = self._check(pkg, "Import boundaries")
+        assert results and all(r.passed for r in results), [r.message for r in results]
