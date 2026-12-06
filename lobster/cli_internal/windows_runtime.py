@@ -8,12 +8,18 @@ agents fail to load with a long "DLL load failed" block.
 from __future__ import annotations
 
 import ctypes
+import importlib.metadata
+import platform
 import sys
 from typing import Any, Optional
 
 from lobster.i18n import t
 
-VC_REDIST_URL = "https://aka.ms/vc14/vc_redist.x64.exe"
+
+def vc_redist_url() -> str:
+    """Microsoft's permalink to the package for this Python's architecture."""
+    arch = "arm64" if platform.machine().upper() == "ARM64" else "x64"
+    return f"https://aka.ms/vc14/vc_redist.{arch}.exe"
 
 
 def missing_vc_runtime() -> bool:
@@ -31,11 +37,19 @@ def vc_runtime_message() -> Optional[str]:
     """The one line to show when the runtime is missing, else None."""
     if not missing_vc_runtime():
         return None
-    return t("cli.windows.vc_runtime_missing", url=VC_REDIST_URL)
+    return t("cli.windows.vc_runtime_missing", url=vc_redist_url())
+
+
+def _single_cell_installed() -> bool:
+    try:
+        importlib.metadata.version("lobster-transcriptomics")
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    return True
 
 
 def warn_if_vc_runtime_missing(console: Any) -> None:
-    """Print the line on a Rich console when the runtime is missing."""
+    """Print it if the runtime is missing and the single-cell agents are installed."""
     message = vc_runtime_message()
-    if message:
+    if message and _single_cell_installed():
         console.print(message, style="yellow", markup=False, soft_wrap=True)
