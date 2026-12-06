@@ -1556,13 +1556,45 @@ class TestRandomStates:
             {"activity": 5, "type": "split", "parameter": "random_seed", "value": "13"},
         ]
 
-    def test_a_value_json_cannot_hold_is_kept_as_text(self, data_manager):
+    def test_a_value_that_is_no_number_is_named_by_its_type_only(self, data_manager):
+        """A generator object or a path never reaches a shared notebook as text."""
         import numpy as np
 
-        tracker = self._tracker(("fit", {"random_state": np.random.RandomState(0)}))
-        (entry,) = NotebookExporter(tracker, data_manager)._get_random_states()
+        class Unprintable:
+            def __str__(self):
+                raise RuntimeError("no text")
 
-        assert isinstance(entry["value"], str) and "RandomState" in entry["value"]
+        tracker = self._tracker(
+            (
+                "fit",
+                {
+                    "random_state": np.random.RandomState(0),
+                    "run_seed": "/Users/someone/private/run_1",
+                    "odd_seed": Unprintable(),
+                },
+            )
+        )
+        values = [
+            e["value"]
+            for e in NotebookExporter(tracker, data_manager)._get_random_states()
+        ]
+
+        assert values == ["<RandomState>", "<str>", "<Unprintable>"]
+
+    def test_nested_parameters_and_steps_without_code_are_searched(self, data_manager):
+        tracker = self._tracker(
+            ("cv", {"random_state": 7, "model_params": {"random_state": 42}}),
+        )
+        tracker.create_activity(
+            activity_type="no_code", agent="t", parameters={"seed": 17}
+        )
+        entries = NotebookExporter(tracker, data_manager)._get_random_states()
+
+        assert [(e["activity"], e["parameter"], e["value"]) for e in entries] == [
+            (1, "random_state", 7),
+            (1, "model_params.random_state", 42),
+            (2, "seed", 17),
+        ]
 
     def test_a_numpy_integer_is_kept_as_a_number(self, data_manager):
         import numpy as np
