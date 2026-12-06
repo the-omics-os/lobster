@@ -1,7 +1,6 @@
 """The shared 10x barcode/feature readers through the archive and parser paths."""
 
 import gzip
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
