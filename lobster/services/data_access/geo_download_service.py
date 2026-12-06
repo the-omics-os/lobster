@@ -610,8 +610,9 @@ with open(input_data, "rb") as _raw:
         _digest.update(_block)
 if _digest.hexdigest() != {{ expected_sha256 | string | repr }}:
     raise RuntimeError(
-        "The raw file does not match the SHA-256 recorded for this session "
-        "({{ raw_name }}); it is not downloaded again."
+        "The raw file does not match the SHA-256 recorded for this session ("
+        + {{ raw_name | string | repr }}
+        + "); it is not downloaded again."
     )
 adata = ad.read_h5ad(input_data)
 print(f"Loaded { {{ dataset_id | repr }} }: {adata.n_obs} observations × {adata.n_vars} variables")
