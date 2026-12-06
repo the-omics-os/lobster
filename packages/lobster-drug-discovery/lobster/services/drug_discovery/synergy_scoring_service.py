@@ -392,6 +392,10 @@ print(f"Synergy: {stats['n_synergistic']}, Additive: {stats['n_additive']}, Anta
             Tuple of (None, result dict with expected/observed/excess/classification,
             AnalysisStep).
         """
+        # Validate before logging: %.3f raises on a non-numeric value
+        self._validate_effect(effect_a, "effect_a")
+        self._validate_effect(effect_b, "effect_b")
+        self._validate_effect(effect_ab, "effect_ab")
         logger.info(
             "Bliss Independence: E_a=%.3f, E_b=%.3f, E_ab=%.3f",
             effect_a,
@@ -400,10 +404,6 @@ print(f"Synergy: {stats['n_synergistic']}, Additive: {stats['n_additive']}, Anta
         )
 
         try:
-            self._validate_effect(effect_a, "effect_a")
-            self._validate_effect(effect_b, "effect_b")
-            self._validate_effect(effect_ab, "effect_ab")
-
             expected = effect_a + effect_b - effect_a * effect_b
             excess = effect_ab - expected
             classification = self._classify_synergy(excess)
@@ -470,6 +470,12 @@ print(f"Synergy: {stats['n_synergistic']}, Additive: {stats['n_additive']}, Anta
         Returns:
             Tuple of (None, result dict with CI and classification, AnalysisStep).
         """
+        # Validate before logging: %.3f raises on a non-numeric value
+        self._validate_dose(dose_a, "dose_a")
+        self._validate_dose(dose_b, "dose_b")
+        self._validate_dose(ic50_a, "ic50_a")
+        self._validate_dose(ic50_b, "ic50_b")
+        self._validate_effect(effect_ab, "effect_ab")
         logger.info(
             "Loewe Additivity: d_a=%.3f, d_b=%.3f, IC50_a=%.3f, IC50_b=%.3f",
             dose_a,
@@ -479,12 +485,6 @@ print(f"Synergy: {stats['n_synergistic']}, Additive: {stats['n_additive']}, Anta
         )
 
         try:
-            self._validate_dose(dose_a, "dose_a")
-            self._validate_dose(dose_b, "dose_b")
-            self._validate_dose(ic50_a, "ic50_a")
-            self._validate_dose(ic50_b, "ic50_b")
-            self._validate_effect(effect_ab, "effect_ab")
-
             # Standard Loewe CI
             ci = dose_a / ic50_a + dose_b / ic50_b
 
@@ -552,6 +552,10 @@ print(f"Synergy: {stats['n_synergistic']}, Additive: {stats['n_additive']}, Anta
             Tuple of (None, result dict with HSA reference/excess/classification,
             AnalysisStep).
         """
+        # Validate before logging: %.3f raises on a non-numeric value
+        self._validate_effect(effect_a, "effect_a")
+        self._validate_effect(effect_b, "effect_b")
+        self._validate_effect(effect_ab, "effect_ab")
         logger.info(
             "HSA model: E_a=%.3f, E_b=%.3f, E_ab=%.3f",
             effect_a,
@@ -560,10 +564,6 @@ print(f"Synergy: {stats['n_synergistic']}, Additive: {stats['n_additive']}, Anta
         )
 
         try:
-            self._validate_effect(effect_a, "effect_a")
-            self._validate_effect(effect_b, "effect_b")
-            self._validate_effect(effect_ab, "effect_ab")
-
             hsa_reference = max(effect_a, effect_b)
             excess = effect_ab - hsa_reference
             classification = self._classify_synergy(excess)
