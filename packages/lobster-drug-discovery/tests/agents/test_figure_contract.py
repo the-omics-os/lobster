@@ -1,8 +1,9 @@
 """D8 figure contract for lobster-drug-discovery (W8, step 5.5).
 
 Chemistry tools need the optional ``chemistry`` extra (rdkit), which the CI
-package lane does not install; the network tools need ChEMBL/OpenTargets. Both
-groups are skipped with the dependency named in the reason.
+package lane does not install; the network tools need ChEMBL, OpenTargets,
+PubChem or the optional protein-model extra. Both groups are skipped with the
+dependency named in the reason.
 """
 
 import anndata as ad
@@ -43,13 +44,21 @@ def _store_screen(dm, monkeypatch):
     dm.store_modality(SYNERGY, ad.AnnData(X=rng.normal(size=(len(obs), 3)), obs=obs))
 
 
-def _reply(text):
+def _check(marker):
+    """A success marker is present and no failure text appears in the reply."""
+
     def check(reply, dm):
-        assert (
-            text.lower() in str(reply).lower()
-        ), f"expected {text!r}: {str(reply)[:500]}"
+        text = str(reply)
+        low = text.lower()
+        for bad in ("error", "not found", "failed", "unavailable"):
+            assert bad not in low, f"reply carries {bad!r}: {text[:400]}"
+        assert marker.lower() in low, f"expected {marker!r}: {text[:400]}"
 
     return check
+
+
+def _no_setup(dm, monkeypatch):
+    return None
 
 
 @pytest.mark.contract
@@ -64,7 +73,7 @@ class TestCheminformaticsExpertFigureContract(FigureContractTestMixin):
         "predict_admet": "needs the chemistry extra (rdkit)",
         "prepare_molecule_3d": "needs the chemistry extra (rdkit)",
         "compare_molecules": "needs the chemistry extra (rdkit)",
-        "cas_to_smiles": "needs the chemistry extra (rdkit) for CAS lookup",
+        "cas_to_smiles": "needs PubChem network access",
     }
 
     def figure_tool_cases(self):
@@ -73,7 +82,7 @@ class TestCheminformaticsExpertFigureContract(FigureContractTestMixin):
                 "identify_binding_site",
                 {"modality_name": PDB},
                 _store_structure,
-                _reply("binding site"),
+                _check("binding site"),
             ),
         ]
 
@@ -96,8 +105,8 @@ class TestClinicalDevExpertFigureContract(FigureContractTestMixin):
             FigureToolCase(
                 "score_drug_synergy",
                 {"effect_a": 0.2, "effect_ab": 0.7, "effect_b": 0.2},
-                lambda dm, mp: None,
-                _reply("synerg"),
+                _no_setup,
+                _check("synergy"),
             ),
             FigureToolCase(
                 "combination_matrix",
@@ -108,7 +117,7 @@ class TestClinicalDevExpertFigureContract(FigureContractTestMixin):
                     "response_col": "response",
                 },
                 _store_screen,
-                _reply("matrix"),
+                _check("combination"),
             ),
         ]
 
@@ -120,16 +129,28 @@ class TestDrugDiscoveryExpertFigureContract(FigureContractTestMixin):
 
     figure_contract_skips = {
         "search_drug_targets": "needs OpenTargets network access",
-        "score_drug_target": "needs OpenTargets network access",
         "rank_targets": "needs OpenTargets network access",
         "get_compound_bioactivity": "needs ChEMBL network access",
         "get_target_compounds": "needs ChEMBL network access",
-        "get_compound_properties": "needs ChEMBL network access",
         "get_drug_indications": "needs ChEMBL network access",
+        "get_compound_properties": "needs PubChem network access",
     }
 
     def figure_tool_cases(self):
-        return []
+        return [
+            FigureToolCase(
+                "score_drug_target",
+                {
+                    "gene_symbol": "BRAF",
+                    "evidence": (
+                        '{"genetic_association": 0.8, "known_drug": 0.6, '
+                        '"expression": 0.4, "pathway": 0.5}'
+                    ),
+                },
+                _no_setup,
+                _check("score"),
+            ),
+        ]
 
 
 @pytest.mark.contract
@@ -138,15 +159,31 @@ class TestPharmacogenomicsExpertFigureContract(FigureContractTestMixin):
     factory_name = "pharmacogenomics_expert"
 
     figure_contract_skips = {
-        "predict_mutation_effect": "needs a protein model call",
-        "extract_protein_embedding": "needs a protein model call",
+        "predict_mutation_effect": "needs the optional plm extra (ESM model)",
+        "extract_protein_embedding": "needs the optional plm extra (ESM model)",
         "get_variant_drug_interactions": "needs OpenTargets network access",
         "get_pharmacogenomic_evidence": "needs ChEMBL network access",
-        "score_variant_impact": "needs the variant-effect model",
-        "expression_drug_sensitivity": "needs the CCLE network service",
-        "compare_variant_sequences": "needs a sequence alignment library not in the extra set",
-        "mutation_frequency_analysis": "needs the COSMIC network service",
+        "expression_drug_sensitivity": "needs OpenTargets network access",
     }
 
     def figure_tool_cases(self):
-        return []
+        return [
+            FigureToolCase(
+                "compare_variant_sequences",
+                {"wt_sequence": "MKTAYIAKQRQISFVKSHFSRQ", "mutations": "K2A,T3S"},
+                _no_setup,
+                _check("variant sequence"),
+            ),
+            FigureToolCase(
+                "mutation_frequency_analysis",
+                {"mutations": "V600E,G12D,G12V"},
+                _no_setup,
+                _check("mutation"),
+            ),
+            FigureToolCase(
+                "score_variant_impact",
+                {"gene_symbol": "BRAF", "variant_id": "V600E"},
+                _no_setup,
+                _check("composite score"),
+            ),
+        ]
