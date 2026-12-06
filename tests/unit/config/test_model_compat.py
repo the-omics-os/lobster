@@ -260,17 +260,14 @@ class TestCatalog:
         )
         assert OpenAIProvider().get_default_model() == "gpt-6.2-sol"
 
-    def test_omics_os_default_waits_for_gateway(self):
-        # The gateway admits 5.5 only after its catalog update; keep 4.5 until then.
+    def test_omics_os_default_is_the_gateway_default(self):
+        # The gateway names Sonnet 5.5 as its default (read 2026-12-06); 4.5 stays listed.
         from lobster.config.providers.omics_os_provider import OmicsOSProvider
 
         provider = OmicsOSProvider()
-        assert (
-            provider.get_default_model()
-            == "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
-        )
+        assert provider.get_default_model() == "global.anthropic.claude-sonnet-5-5"
         names = [m.name for m in provider.list_models()]
-        assert "global.anthropic.claude-sonnet-5-5" in names
+        assert "us.anthropic.claude-sonnet-4-5-20250929-v1:0" in names
 
     @pytest.mark.parametrize(
         "provider_cls,model,context,price_in,price_out",

@@ -20,6 +20,7 @@
   "cli.init.install_failed": "These installs failed: {packages}",
   "cli.init.next_install": "Next: install them, then run lobster chat: {command}",
   "cli.init.windows_tool_install": "Close Lobster first: Windows does not let it replace itself while it runs. Then run: {command}",
+  "cli.windows.vc_runtime_missing": "The Microsoft Visual C++ Redistributable is not installed, so the single-cell agents cannot load. Install it from {url} and start Lobster again.",
   "cli.init.done_env": "Credentials: {path}",
   "cli.init.done_backup": "Backup: {path}",
   "cli.init.cancelled": "Setup cancelled.",
@@ -83,5 +84,6 @@
   "tui.complete.plots": "List generated plots",
   "tui.complete.read": "View file contents",
   "tui.complete.files": "List workspace files",
-  "config.model_retired": "{model} is retired ({vendor}, end date {date}). Use {replacement} instead: lobster chat --model {replacement}. To keep it, run /config model {replacement} --save in chat, or lobster config models for a model set for one agent."
+  "config.model_retired": "{model} is retired ({vendor}, end date {date}). Use {replacement} instead: lobster chat --model {replacement}. To keep it, run /config model {replacement} --save in chat, or lobster config models for a model set for one agent.",
+  "config.model_retired_no_region": "The replacement is a global. profile, which is not pinned to a region: check your data-residency needs before you switch."
 }

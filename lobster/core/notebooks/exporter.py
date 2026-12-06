@@ -9,7 +9,9 @@ generate code without manual mapping registries, achieving 95%+ executable noteb
 """
 
 import ast
+import csv
 import hashlib
+import io
 import json
 import logging
 import re
@@ -73,6 +75,72 @@ def _installed_commit() -> str:
     if isinstance(commit, str) and _COMMIT.fullmatch(commit):
         return commit[:8]
     return "unavailable"
+
+
+def _installed_release() -> Dict[str, Any]:
+    """Which lobster-ai is installed: version, kind of install, and for a wheel a
+    SHA-256 of the files its RECORD lists.
+
+    Only a wheel's: the files of a git, folder or editable install can change after
+    it. ``kind``: "wheel" (installed from an index, or a ``.whl`` file or URL),
+    "archive" (a source archive), the version control system ("git", ...),
+    "editable", "directory", else "unknown". Never raises: an export must not fail
+    on this.
+    """
+    release: Dict[str, Any] = {
+        "distribution": "lobster-ai",
+        "version": "unavailable",
+        "kind": "unavailable",
+        "record_sha256": None,
+    }
+    try:
+        dist = metadata.distribution("lobster-ai")
+        release["version"] = dist.version
+        text = dist.read_text("direct_url.json")
+        direct = None if text is None else json.loads(text)
+        record = dist.read_text("RECORD")
+    except Exception as e:
+        logger.debug(f"lobster-ai install not read: {e}")
+        return release
+    archive = isinstance(direct, dict) and isinstance(direct.get("archive_info"), dict)
+    vcs = direct.get("vcs_info") if isinstance(direct, dict) else None
+    if direct is None:
+        # from an index, if an installer recorded it (a legacy install has no RECORD)
+        release["kind"] = "unknown" if record is None else "wheel"
+    elif archive:
+        url = direct.get("url")
+        wheel = isinstance(url, str) and url.split("?")[0].endswith(".whl")
+        release["kind"] = "wheel" if wheel else "archive"
+    elif isinstance(vcs, dict):
+        name = vcs.get("vcs")
+        release["kind"] = name if name in ("git", "hg", "svn", "bzr") else "vcs"
+    elif isinstance(direct, dict) and isinstance(direct.get("dir_info"), dict):
+        editable = direct["dir_info"].get("editable") is True
+        release["kind"] = "editable" if editable else "directory"
+    else:
+        release["kind"] = "unknown"
+    if release["kind"] == "wheel":
+        release["record_sha256"] = (
+            "unavailable" if record is None else _record_files_sha256(record)
+        )
+    return release
+
+
+def _record_files_sha256(record: str) -> str:
+    """SHA-256 of a RECORD's rows for the package's own files: ``path,hash`` for
+    each row with a hash, sorted, one per line. Rows the installer writes (the
+    ``.dist-info`` folder, scripts outside site-packages, compiled files without a
+    hash) are left out, so the same wheel gives the same hash whichever installer
+    or Python installed it."""
+    rows = []
+    for row in csv.reader(io.StringIO(record)):
+        if len(row) < 2 or not row[1]:
+            continue
+        path = row[0]
+        if path.startswith("../") or path.split("/")[0].endswith(".dist-info"):
+            continue
+        rows.append(f"{path},{row[1]}")
+    return hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
 
 
 def _inside(path: Path, folder: Path) -> bool:
@@ -1328,6 +1396,7 @@ Recorded when this notebook was exported, for your own checks.
 - `provenance.sha256`: SHA-256 of the session ID (`null` when the client session identity was unavailable or ambiguous at export time), the provenance namespace and the activity and entity counts only.
 - `step_records.sha256`: SHA-256 of every recorded step (activity) of the session, in order, each as the session's `provenance.jsonl` stores it, as JSON with sorted keys, so a changed step record gives a different hash and a reopened session the same one. Values stored as text (such as large arrays) count as their text. `activities` is how many it covers.
 {MIGRATED_RECORD_LINE if origin is not None else ""}- `system`: Lobster and Python versions, the platform, and the short Git commit of the directory the export ran in (if any), as plain text.
+- `system.lobster_install`: the installed `lobster-ai` release: its version, how it was installed (`wheel`, `archive`, `git`, `editable`, `directory`, ...), and for a wheel `record_sha256`: the SHA-256 of the package files its `RECORD` lists, as sorted `path,hash` rows without the installer's own rows, so the same wheel gives the same value whichever installer or Python installed it. It does not detect a file edited after installing. `null` for other installs, whose files can change after installing.
 
 **Limits**
 - Nothing in this notebook checks these hashes when it runs, so changed input files are not detected automatically. Compare the hashes yourself if you need to.
@@ -1547,6 +1616,7 @@ Recorded when this notebook was exported, for your own checks.
             "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
             "platform": sys.platform,
             "git_commit": _installed_commit(),
+            "lobster_install": _installed_release(),
         }
         return system_info
 

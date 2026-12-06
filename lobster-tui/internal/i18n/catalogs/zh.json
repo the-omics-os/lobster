@@ -20,6 +20,7 @@
   "cli.init.install_failed": "以下安装失败：{packages}",
   "cli.init.next_install": "下一步：先安装它们，再运行 lobster chat：{command}",
   "cli.init.windows_tool_install": "请先关闭 Lobster：Windows 不允许其在运行时替换自身。然后运行：{command}",
+  "cli.windows.vc_runtime_missing": "未安装 Microsoft Visual C++ Redistributable，因此单细胞智能体无法加载。请从 {url} 安装，然后重新启动 Lobster。",
   "cli.init.done_env": "凭据文件：{path}",
   "cli.init.done_backup": "备份：{path}",
   "cli.init.cancelled": "已取消设置。",
@@ -83,5 +84,6 @@
   "tui.complete.plots": "列出已生成的图",
   "tui.complete.read": "查看文件内容",
   "tui.complete.files": "列出工作区文件",
-  "config.model_retired": "{model} 已停用（{vendor}，停止日期 {date}）。请改用 {replacement}：lobster chat --model {replacement}。要长期使用，请在对话中运行 /config model {replacement} --save；如果是为单个智能体设置的模型，请运行 lobster config models。"
+  "config.model_retired": "{model} 已停用（{vendor}，停止日期 {date}）。请改用 {replacement}：lobster chat --model {replacement}。要长期使用，请在对话中运行 /config model {replacement} --save；如果是为单个智能体设置的模型，请运行 lobster config models。",
+  "config.model_retired_no_region": "替代模型是 global. 配置文件，不固定在某个区域：切换前请先确认你的数据驻留要求。"
 }
