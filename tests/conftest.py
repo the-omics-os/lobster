@@ -471,32 +471,12 @@ def mock_provider_config(auto_mock_provider_config) -> Dict[str, Any]:
 
 @pytest.fixture(scope="session", autouse=True)
 def configure_ssl_for_tests():
-    """Configure SSL certificate handling for test environment.
+    """Disable SSL verification for the whole test session, then restore it.
 
-    Disables SSL verification for external API calls during testing to prevent
-    CERTIFICATE_VERIFY_FAILED errors when hitting NCBI/PubMed/GEO APIs.
-
-    This fixture:
-    - Runs automatically for all tests (autouse=True)
-    - Only affects test environment (not production code)
-    - Restores default SSL context after test session
-
-    Applies to tests marked with @pytest.mark.real_api that make actual
-    network calls to external services.
-
-    Note: This is test-only configuration. Production code should use proper
-    SSL certificate validation via certifi or system certificates.
-
-    Yields:
-        None: SSL context is modified, then restored after tests
-
-    Example:
-        This runs automatically, no explicit usage needed:
-        >>> @pytest.mark.real_api
-        ... def test_pubmed_api():
-        ...     # SSL verification is disabled for this test
-        ...     # No CERTIFICATE_VERIFY_FAILED errors
-        ...     pass
+    Session-scoped and automatic, test-only: every test in the run loses certificate
+    checking, which is what lets the tests marked ``@pytest.mark.real_api`` reach NCBI,
+    PubMed and GEO without CERTIFICATE_VERIFY_FAILED. Production code keeps normal
+    validation through certifi or the system store.
     """
     import ssl
 
@@ -1334,6 +1314,53 @@ def _console_files_follow_the_process_streams():
     if manager is not None:
         for console in (manager._console, manager._error_console):
             console._file = None
+
+
+HOSTED_SERVICES = ("omics-os.com", "ollama.com")
+
+
+@pytest.fixture(autouse=True)
+def no_hosted_service_lookups(request, monkeypatch):
+    """No test reaches the Omics-OS or Ollama hosted services: a placeholder key
+    arrives there as a rejected login. The lookup fails, and the test fails at
+    teardown even when the code under test catches that error. real_api tests may
+    reach them. Yields the blocked host names."""
+    reached = []
+    if request.node.get_closest_marker("real_api"):
+        yield reached
+        return
+    import socket
+
+    lookup = socket.getaddrinfo
+
+    def guarded(host, *args, **kwargs):
+        name = (host.decode() if isinstance(host, bytes) else str(host)).rstrip(".")
+        if any(name == d or name.endswith("." + d) for d in HOSTED_SERVICES):
+            reached.append(name)
+            raise socket.gaierror(f"tests may not reach the hosted service {name}")
+        return lookup(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", guarded)
+    yield reached
+    if reached:
+        pytest.fail(
+            f"test looked up {sorted(set(reached))}: mock the request or mark the "
+            "test real_api",
+            pytrace=False,
+        )
+
+
+@pytest.fixture(autouse=True)
+def no_hosted_model_catalog_network(request, monkeypatch):
+    """Model pickers list the hosted Ollama catalog over the network; tests get
+    the static catalog. Tests of discovery clear the cache and fake requests."""
+    if request.node.get_closest_marker("real_api"):
+        return
+    from lobster.config.providers.ollama_cloud_provider import OllamaCloudProvider
+
+    monkeypatch.setattr(
+        OllamaCloudProvider, "_models_cache", OllamaCloudProvider.static_models()
+    )
 
 
 @pytest.fixture(autouse=True)

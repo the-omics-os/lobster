@@ -935,40 +935,6 @@ def test_dot_plot_with_raw_data(service, basic_adata):
 
 
 def test_suite_summary():
-    """
-    Test suite summary:
-
-    Total tests: 85
-    Coverage areas:
-    - UMAP plots: 10 tests (edge cases, sparse, sizing)
-    - PCA plots: 5 tests (edge cases, components)
-    - Elbow plots: 5 tests (variance, PCs)
-    - Violin plots: 5 tests (missing genes, multiple genes, log scale)
-    - Feature plots: 5 tests (UMAP, genes, vmin/vmax)
-    - Dot plots: 5 tests (genes, scaling, zero expression)
-    - Heatmaps: 5 tests (missing genes, scaling, edge cases)
-    - QC plots: 5 tests (basic, doublets, batch, sparse)
-    - Cluster composition: 5 tests (edge cases, normalization)
-    - Export functionality: 5 tests (HTML, PNG, multiple plots)
-    - Color palette: 5 tests (extraction, generation, annotation)
-    - Plotly structure: 5 tests (hover data, labels, encoding)
-    - Interactive features: 5 tests (hover mode, Scattergl)
-    - Performance: 5 tests (large datasets, memory)
-    - Error handling: 5 tests (initialization, extreme values)
-    - Additional coverage: 5 tests (raw data, metrics, auto-detection)
-
-    Edge cases covered:
-    - Empty datasets
-    - Single cell/point
-    - Missing values (NaN)
-    - Extreme outliers
-    - Sparse matrices
-    - Large datasets (50k cells)
-    - Zero expression
-    - Constant values
-    - Missing coordinates
-    - Invalid columns
-    - Single groups
-    - Extreme coordinate values
-    """
+    """The plot kinds this file covers: UMAP, PCA, elbow, violin, feature, dot and heatmap plots,
+    QC plots, cluster composition, export, colour palettes and Plotly structure."""
     pass
