@@ -42,11 +42,16 @@ def _store_with_cox(dm, monkeypatch):
     dm.store_modality(COX, cox_adata, parent_name=MOD)
 
 
-def _reply(text):
+def _check(marker):
+    """A success marker is present and no failure text appears in the reply."""
+
     def check(reply, dm):
-        assert (
-            text.lower() in str(reply).lower()
-        ), f"expected {text!r}: {str(reply)[:500]}"
+        text = str(reply)
+        low = text.lower()
+        for bad in ("not found", "unavailable", "traceback", "failed to"):
+            assert bad not in low, f"reply carries {bad!r}: {text[:400]}"
+        assert not low.lstrip().startswith("error"), f"reply is an error: {text[:400]}"
+        assert marker.lower() in low, f"expected {marker!r}: {text[:400]}"
 
     return check
 
@@ -66,19 +71,19 @@ class TestFeatureSelectionExpertFigureContract(FigureContractTestMixin):
                 "run_variance_filter",
                 {"modality_name": MOD},
                 _store,
-                _reply("variance"),
+                _check("variance"),
             ),
             FigureToolCase(
                 "run_stability_selection",
                 {"modality_name": MOD, "target_column": "target"},
                 _store,
-                _reply("stability"),
+                _check("stability"),
             ),
             FigureToolCase(
                 "run_lasso_selection",
                 {"modality_name": MOD, "target_column": "target"},
                 _store,
-                _reply("lasso"),
+                _check("lasso"),
             ),
         ]
 
@@ -95,10 +100,10 @@ class TestMachineLearningExpertFigureContract(FigureContractTestMixin):
     def figure_tool_cases(self):
         return [
             FigureToolCase(
-                "prepare_ml_features", {"modality_name": MOD}, _store, _reply("feature")
+                "prepare_ml_features", {"modality_name": MOD}, _store, _check("feature")
             ),
             FigureToolCase(
-                "create_ml_splits", {"modality_name": MOD}, _store, _reply("split")
+                "create_ml_splits", {"modality_name": MOD}, _store, _check("split")
             ),
         ]
 
@@ -112,18 +117,18 @@ class TestSurvivalAnalysisExpertFigureContract(FigureContractTestMixin):
         args = {"event_column": "event", "time_column": "time"}
         return [
             FigureToolCase(
-                "train_cox_model", dict(args, modality_name=MOD), _store, _reply("cox")
+                "train_cox_model", dict(args, modality_name=MOD), _store, _check("cox")
             ),
             FigureToolCase(
                 "optimize_risk_threshold",
                 dict(args, modality_name=COX),
                 _store_with_cox,
-                _reply("threshold"),
+                _check("threshold"),
             ),
             FigureToolCase(
                 "run_kaplan_meier",
                 dict(args, modality_name=MOD),
                 _store,
-                _reply("kaplan"),
+                _check("kaplan"),
             ),
         ]
