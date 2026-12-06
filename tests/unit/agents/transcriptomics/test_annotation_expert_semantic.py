@@ -363,6 +363,7 @@ class TestSemanticToolDirect:
         mock_singlecell_service,
         mock_vector_service,
         tool_kwargs=None,
+        omit=(),
     ):
         """Build the annotation_expert factory, extract and invoke the semantic tool."""
         vs, backend = mock_vector_service
@@ -457,6 +458,8 @@ class TestSemanticToolDirect:
         }
         if tool_kwargs:
             kwargs.update(tool_kwargs)
+        for name in omit:
+            kwargs.pop(name)
 
         with patch(
             "lobster.vector.service.VectorSearchService",
@@ -479,6 +482,30 @@ class TestSemanticToolDirect:
         )
         assert isinstance(result, str)
         assert "Successfully annotated" in result or "semantic" in result.lower()
+
+    def test_louvain_only_clustering_needs_no_cluster_key(
+        self,
+        mock_data_manager,
+        mock_singlecell_service,
+        mock_vector_service,
+        mock_provider_config,
+    ):
+        """A louvain-only run writes 'louvain' and 'louvain_res1_0', never 'leiden'."""
+        adata = mock_data_manager.get_modality.return_value
+        labels = adata.obs.pop("leiden")
+        adata.obs["louvain"] = labels
+        adata.obs["louvain_res1_0"] = labels
+
+        result, _, _ = self._build_and_call_tool(
+            mock_data_manager,
+            mock_singlecell_service,
+            mock_vector_service,
+            omit=("cluster_key",),
+        )
+
+        assert "Successfully annotated" in result
+        scores_call = mock_singlecell_service._calculate_marker_scores_from_adata
+        assert scores_call.call_args.kwargs["cluster_key"] == "louvain"
 
     def test_semantic_annotation_stores_modality(
         self,
