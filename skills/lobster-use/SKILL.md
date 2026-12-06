@@ -98,33 +98,14 @@ and provider policy before analyzing sensitive material.
    a collision message. Renaming an output file does not repair existing results;
    agree on labels before analysis.
 
-## Typed Questions
-
-Lobster can stop and ask the user for a decision instead of assuming an answer.
-The `ask_user` tool takes a short `question` and a `context` that carries the
-fields; the answer comes back as values, not as prose.
-
-A view decides how a field is drawn and never changes the answer: `slider` (one
-number in a range), `plate_map` (cells of a plate), `ontology_browser` (terms
-from an ontology), `sequence` (a region read from a file), and `dashboard`
-(several decisions on one screen). A profile names a domain meaning on top of a
-field type, such as `interval` (a start and an end).
-
-A question can carry checks: `each_option_kept` (an answer may not drop an
-option the question offered), `reason_required` (a choice must say why) and
-`no_default_for` (the user chooses it, never a pre-filled value). A refused
-answer is asked again with what the user got right; after repeated refusals the
-supervisor is told rather than the user being asked once more. If the user answers in free
-text instead of through the fields, the answer was not checked: say how you
-understood it and confirm before acting on it.
-
-Typed questions can be turned off: `lobster init` asks, `lobster config
-typed-questions on` or `off` changes it later, and `lobster mcp` keeps them.
-
 ## Where the Detail Lives (read references/ for X)
+
+A decision can be asked as a typed question with fields and checks instead of
+prose: see [typed-questions.md](references/typed-questions.md).
 
 | Task | Reference |
 |---|---|
+| Ask for a decision with fields, views and checks (typed questions, the off switch) | [typed-questions.md](references/typed-questions.md) |
 | Local Python setup with an Omics-OS Cloud account (`init --use-omics-os`, key handling, status checks) | [local-setup-omics-os.md](references/local-setup-omics-os.md) |
 | Local analysis example, session history vs. data saves, query-mode saves | [local-analysis-and-saves.md](references/local-analysis-and-saves.md) |
 | Managed Cloud session quick start (npm only) | [cloud-session-quickstart.md](references/cloud-session-quickstart.md) |
