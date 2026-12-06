@@ -7,6 +7,7 @@ from the environment. Other SDK operations are deliberately unavailable.
 
 import asyncio
 import json
+import random
 import time
 from contextvars import ContextVar
 from threading import RLock, local
@@ -23,6 +24,30 @@ from lobster.config.inference_context import (
     UsageOutcome,
 )
 from lobster.core.exceptions import InferenceRefused, reraise_inference_refusal
+
+try:  # the bedrock extra is optional; the module is imported without it too
+    from botocore.eventstream import EventStreamError
+except ImportError:  # pragma: no cover - exercised only without the extra
+    EventStreamError = None  # type: ignore[assignment]
+
+# A provider can fail inside an open stream (one at capacity answers 503 mid-answer).
+# botocore retries only before the stream opens, so the client retries these errors
+# itself, and only while no content has been yielded: a retry after a partial answer
+# would duplicate tokens the caller already saw.
+_RETRYABLE_STREAM_ERRORS = frozenset(
+    {"serviceUnavailableException", "throttlingException", "modelStreamErrorException"}
+)
+_RETRY_DELAYS = (1.0, 4.0)
+_STREAM_CONTENT_EVENTS = ("contentBlockDelta", "contentBlockStart")
+
+
+def _retry_sleep(index):
+    """Seconds to wait before retry ``index``: 1 s then 4 s, each with jitter."""
+    base = _RETRY_DELAYS[index]
+    return base + random.uniform(
+        0, base * 0.25
+    )  # nosec B311 # Retry timing jitter, not cryptographic randomness.
+
 
 _USAGE_FIELDS = (
     "inputTokens",
@@ -219,6 +244,7 @@ class ControlledBedrockClient:
             if descriptor.attempt_id in self._attempt_ids:
                 raise InferenceRefused("context")
             self._attempt_ids.add(descriptor.attempt_id)
+        attempt.deadline = descriptor.deadline_at
         attempt.permit = self._authorizer.before_request(descriptor)
         attempt.admitted = True
         if descriptor.deadline_at <= time.time():
@@ -249,7 +275,8 @@ class ControlledBedrockClient:
             ),
         )
 
-    def _call(self, operation, parameters):
+    def _send(self, operation, parameters):
+        """One admission and one provider call; the caller owns the response."""
         with self._lock:
             if self._closed:
                 raise InferenceRefused("context")
@@ -261,8 +288,7 @@ class ControlledBedrockClient:
             raise InferenceRefused("context")
         self._local.attempt = attempt
         self._local.operation = operation
-        stream_transferred = False
-        outcome = "failed"
+        transferred = False
         try:
             method = (
                 self._client.converse_stream
@@ -272,19 +298,14 @@ class ControlledBedrockClient:
             response = method(**parameters)
             if not attempt.admitted:
                 raise InferenceRefused("context")
-            if operation == "ConverseStream":
-                stream = _ControlledStream(self, attempt, response["stream"])
-                with self._lock:
-                    self._streams.add(stream)
-                response = {**response, "stream": stream}
-                stream_transferred = True
-            else:
+            transferred = True
+            if operation != "ConverseStream":
                 attempt.observe(response.get("usage"), response.get("stopReason"))
-                outcome = "completed"
-            return response
+                self._finalize(attempt, "completed")
+            return attempt, response
         except BaseException as error:
             if isinstance(error, InferenceRefused):
-                outcome = "refused"
+                pass
             if isinstance(error, Exception):
                 reraise_inference_refusal(error)
                 raise InferenceRefused("provider") from None
@@ -294,8 +315,17 @@ class ControlledBedrockClient:
             self._local.operation = None
             with self._lock:
                 self._active -= 1
-            if not stream_transferred:
-                self._finalize(attempt, outcome)
+            if not transferred:
+                self._finalize(attempt, "failed")
+
+    def _call(self, operation, parameters):
+        if operation != "ConverseStream":
+            return self._send(operation, parameters)[1]
+        attempt, response = self._send(operation, parameters)
+        stream = _ControlledStream(self, attempt, response["stream"], parameters)
+        with self._lock:
+            self._streams.add(stream)
+        return {**response, "stream": stream}
 
     def converse(self, **parameters):
         return self._call("Converse", parameters)
@@ -327,41 +357,88 @@ class ControlledBedrockClient:
 
 
 class _ControlledStream:
-    def __init__(self, owner, attempt, stream):
+    def __init__(self, owner, attempt, stream, parameters=None):
         self._owner = owner
         self._attempt = attempt
         self._stream = stream
         self._iterator = iter(stream)
+        self._parameters = parameters
+        self._retries = 0
+        self._content_seen = False
+        self._started = False
         self._closed = False
         self._close_lock = RLock()
 
     def __iter__(self):
         return self
 
-    def __next__(self):
-        if self._closed:
-            raise StopIteration
+    def _retryable(self, error):
+        if EventStreamError is None or not isinstance(error, EventStreamError):
+            return False
+        code = (error.response or {}).get("Error", {}).get("Code")
+        return code in _RETRYABLE_STREAM_ERRORS
+
+    def _retry(self):
+        """Abandon this attempt as its own invocation, wait, and open a fresh stream."""
+        index = self._retries
+        self._retries += 1
+        deadline = self._attempt.deadline
         try:
-            event = next(self._iterator)
+            self._stream.close()
+        finally:
+            self._owner._finalize(self._attempt, "failed")
+        delay = _retry_sleep(index)
+        if deadline is not None:
+            delay = min(delay, max(0.0, deadline - time.time() - 0.5))
+        if delay > 0:
+            time.sleep(delay)
+        attempt, response = self._owner._send("ConverseStream", self._parameters)
+        self._attempt = attempt
+        self._stream = response["stream"]
+        self._iterator = iter(self._stream)
+
+    def __next__(self):
+        while not self._closed:
+            try:
+                event = next(self._iterator)
+            except StopIteration:
+                self._finish("completed" if self._attempt.stopped else "failed")
+                if not self._attempt.stopped:
+                    raise InferenceRefused("provider") from None
+                raise
+            except BaseException as error:
+                if (
+                    self._retryable(error)
+                    and not self._content_seen
+                    and self._retries < len(_RETRY_DELAYS)
+                    and self._parameters is not None
+                    and (
+                        self._attempt.deadline is None
+                        or time.time() + 0.5 < self._attempt.deadline
+                    )
+                ):
+                    self._retry()
+                    continue
+                self._finish("failed")
+                if isinstance(error, Exception):
+                    reraise_inference_refusal(error)
+                    raise InferenceRefused("provider") from None
+                raise
             if any(name.endswith("Exception") for name in event):
                 raise InferenceRefused("provider")
+            if "messageStart" in event:
+                if self._started:
+                    continue  # a retried stream opens again; the caller has its start
+                self._started = True
             if "messageStop" in event:
                 self._attempt.stopped = True
                 self._attempt.observe(None, event["messageStop"].get("stopReason"))
             if "metadata" in event:
                 self._attempt.observe(event["metadata"].get("usage"))
+            if any(name in event for name in _STREAM_CONTENT_EVENTS):
+                self._content_seen = True
             return event
-        except StopIteration:
-            self._finish("completed" if self._attempt.stopped else "failed")
-            if not self._attempt.stopped:
-                raise InferenceRefused("provider") from None
-            raise
-        except BaseException as error:
-            self._finish("failed")
-            if isinstance(error, Exception):
-                reraise_inference_refusal(error)
-                raise InferenceRefused("provider") from None
-            raise
+        raise StopIteration
 
     def _finish(self, outcome):
         with self._close_lock:

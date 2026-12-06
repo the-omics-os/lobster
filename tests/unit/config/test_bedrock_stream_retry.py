@@ -1,9 +1,10 @@
 """A Bedrock stream that fails before any content is retried; one that fails later is not.
 
-The science worker's Converse call can meet a mid-stream provider error (xAI capacity answers
-503 inside the stream). botocore retries only before the stream opens, so the controlled client
-now retries the stream itself, but only while nothing has been yielded to the caller: a retry
-after a partial answer would duplicate tokens the user already saw.
+A Converse stream can meet a mid-stream provider error (a provider at capacity answers 503
+inside the stream). botocore retries only before the stream opens, so the controlled client
+now retries the stream itself, but only while no content has been yielded to the caller: a retry
+after a partial answer would duplicate tokens the user already saw. The retried stream's own
+messageStart is not passed on a second time.
 
 Each retry is a new invocation: it takes a fresh admission and its own usage outcome.
 """
@@ -266,6 +267,7 @@ def test_a_retry_after_message_start_yields_one_message_start(scripted):
     response = state["owner"].converse_stream(
         modelId=BEDROCK_MODEL,
         messages=[{"role": "user", "content": [{"text": "hello"}]}],
+        inferenceConfig={"maxTokens": 137},
     )
     kinds = [next(iter(event)) for event in response["stream"]]
 
