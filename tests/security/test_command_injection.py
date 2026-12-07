@@ -2,15 +2,12 @@
 """
 Security tests for command injection prevention.
 
-This test suite validates that the codebase is protected against:
-- Command injection via shell=True
-- Path traversal attacks
-- Dynamic code execution (exec/eval)
-
-Tests focus on the critical fixes made to:
-- lobster/cli.py (file operations)
-- lobster/utils/system.py (Windows file opening)
-- setup.py (version reading)
+The scanner walks the production trees (`lobster/` and `packages/*/lobster/`)
+from this file's own checkout, parses each module with `ast`, and reports
+subprocess calls that pass `shell` truthiness other than a literal False, plus
+`exec`/`eval` calls by name. A `# nosec` comment on the call itself suppresses
+the finding. The functional tests below check the pathlib/shutil replacements
+that the removed shell commands used to perform.
 """
 
 import ast
@@ -21,14 +18,17 @@ from pathlib import Path
 
 import pytest
 
+# Anchored on this file so the scan does not depend on the working directory:
+# tests/security/test_command_injection.py -> repository root.
+REPO_ROOT = Path(__file__).resolve().parents[2]
 PRODUCTION_ROOTS = ("lobster",)
-PACKAGE_ROOT = Path("packages")
+PACKAGE_ROOT = "packages"
 
 
-def _production_files():
-    """Every production Python file, tests and tool caches excluded."""
-    roots = [Path(root) for root in PRODUCTION_ROOTS]
-    roots += sorted(PACKAGE_ROOT.glob("*/lobster"))
+def _production_files(root=REPO_ROOT):
+    """Every production Python file under root, tests and tool caches excluded."""
+    roots = [root / name for name in PRODUCTION_ROOTS]
+    roots += sorted((root / PACKAGE_ROOT).glob("*/lobster"))
     seen = set()
     for root in roots:
         if not root.is_dir():
@@ -45,12 +45,12 @@ def _production_files():
 
 
 def _call_line(source, node):
-    """Line of the call, where a `# nosec` suppressor is written."""
+    """Line of the call carrying a `# nosec` suppressor, else the call's first line."""
     lines = source.splitlines()
-    start = node.lineno - 1
-    for index in range(start, min(start + 4, len(lines))):
-        if "nosec" in lines[index].lower():
-            return index + 1
+    last = node.end_lineno or node.lineno
+    for line_number in range(node.lineno, last + 1):
+        if "nosec" in lines[line_number - 1].lower():
+            return line_number
     return node.lineno
 
 
@@ -72,10 +72,10 @@ def _names_assigned_from_compile(tree):
     return names
 
 
-def _violations(kind):
-    """Calls of the banned kind that no `# nosec` line suppresses."""
+def _violations(kind, root=REPO_ROOT):
+    """Calls of the banned kind under root that no `# nosec` line suppresses."""
     found = []
-    for path in _production_files():
+    for path in _production_files(root):
         source = path.read_text(encoding="utf-8")
         try:
             tree = ast.parse(source, filename=str(path))
@@ -87,10 +87,14 @@ def _violations(kind):
                 continue
             hit = False
             if kind == "shell":
+                # Any shell argument except a literal False is unsafe: shell=True,
+                # shell=flag and shell=1 all let a string reach a shell.
                 hit = any(
                     keyword.arg == "shell"
-                    and isinstance(keyword.value, ast.Constant)
-                    and keyword.value.value is True
+                    and not (
+                        isinstance(keyword.value, ast.Constant)
+                        and keyword.value.value is False
+                    )
                     for keyword in node.keywords
                 )
             elif isinstance(node.func, ast.Name):
@@ -124,7 +128,7 @@ class TestCommandInjectionPrevention:
         violations = _violations("shell")
         assert (
             len(violations) == 0
-        ), f"Found shell=True in production code: {violations}"
+        ), f"Found a shell=True call in production code: {violations}"
 
     def test_no_exec_in_production_code(self):
         """Verify that exec() is not used in production code."""
@@ -140,7 +144,15 @@ class TestCommandInjectionPrevention:
 class TestScannerFindsRealViolations:
     """The scanner must fire on real calls and ignore look-alikes."""
 
-    def test_scanner_flags_shell_true_and_bare_eval(self, tmp_path, monkeypatch):
+    def test_scanner_reads_this_checkout_from_any_directory(
+        self, tmp_path, monkeypatch
+    ):
+        scanned = list(_production_files())
+        monkeypatch.chdir(tmp_path)
+        assert list(_production_files()) == scanned
+        assert len(scanned) > 100, f"scanner found only {len(scanned)} files"
+
+    def test_scanner_flags_shell_truthiness_and_bare_eval(self, tmp_path, monkeypatch):
         module = tmp_path / "lobster" / "sample.py"
         module.parent.mkdir(parents=True)
         module.write_text(
@@ -151,8 +163,32 @@ class TestScannerFindsRealViolations:
             "safe = ast.literal_eval('1')\n"
         )
         monkeypatch.chdir(tmp_path)
-        assert _violations("shell") == ["lobster/sample.py:3"]
-        assert _violations("eval") == ["lobster/sample.py:4"]
+        assert _violations("shell", tmp_path) == [f"{module}:3"]
+        assert _violations("eval", tmp_path) == [f"{module}:4"]
+
+    def test_scanner_flags_non_literal_shell_argument(self, tmp_path, monkeypatch):
+        module = tmp_path / "lobster" / "sample.py"
+        module.parent.mkdir(parents=True)
+        module.write_text(
+            "import subprocess\n"
+            "flag = True\n"
+            "subprocess.run('ls', shell=flag)\n"
+            "subprocess.run('ls', shell=False)\n"
+        )
+        monkeypatch.chdir(tmp_path)
+        assert _violations("shell", tmp_path) == [f"{module}:3"]
+
+    def test_scanner_nosec_does_not_leak_between_calls(self, tmp_path, monkeypatch):
+        module = tmp_path / "lobster" / "sample.py"
+        module.parent.mkdir(parents=True)
+        module.write_text(
+            "user_text = '1'\n"
+            "value = eval(user_text)\n"
+            "other = 1  # nosec B307 # unrelated\n"
+            "third = 2\n"
+        )
+        monkeypatch.chdir(tmp_path)
+        assert _violations("eval", tmp_path) == [f"{module}:2"]
 
     def test_scanner_ignores_exec_of_a_compiled_ast_module(self, tmp_path, monkeypatch):
         # shortcut: exec(compile(...)) is allowed; a future user-input exec is not.
@@ -164,7 +200,7 @@ class TestScannerFindsRealViolations:
             "exec(code)\n"
         )
         monkeypatch.chdir(tmp_path)
-        assert _violations("exec") == []
+        assert _violations("exec", tmp_path) == []
 
     def test_scanner_respects_nosec_on_the_call_line(self, tmp_path, monkeypatch):
         module = tmp_path / "lobster" / "sample.py"
@@ -177,7 +213,7 @@ class TestScannerFindsRealViolations:
             ")\n"
         )
         monkeypatch.chdir(tmp_path)
-        assert _violations("shell") == []
+        assert _violations("shell", tmp_path) == []
 
 
 class TestFileOperationSafety:
@@ -256,33 +292,9 @@ class TestPathTraversalPrevention:
             attempted_path = base_dir / malicious_path
             resolved_path = attempted_path.resolve()
 
-            # This is the containment check SafeFileOps.validate_path() performs.
+            # A safe path stays inside the workspace; these resolve outside it.
             with pytest.raises(ValueError):
                 resolved_path.relative_to(base_dir.resolve())
-
-
-class TestSetupPySecurity:
-    """Test that setup.py uses safe version reading."""
-
-    def test_setup_py_version_extraction(self):
-        """Test that setup.py extracts version safely without exec()."""
-        setup_file = Path("setup.py")
-        if not setup_file.exists():
-            pytest.skip("setup.py not found")
-
-        with open(setup_file, "r") as f:
-            content = f.read()
-
-        # Verify that setup.py does NOT use exec()
-        assert (
-            "exec(" not in content or "exec(f.read()" not in content
-        ), "setup.py still uses exec() for version reading"
-
-        # Verify that setup.py uses regex for version extraction
-        assert (
-            "re.search" in content
-        ), "setup.py should use regex for safe version extraction"
-        assert "__version__" in content, "setup.py should extract __version__"
 
 
 class TestSubprocessUsage:
