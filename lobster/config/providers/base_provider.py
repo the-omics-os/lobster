@@ -49,6 +49,14 @@ class ModelInfo:
     output_cost_per_million: Optional[float] = None
 
 
+def _catalog_default(models: List[ModelInfo]) -> str:
+    """Return the catalog's default model, or the first model when none is marked."""
+    for model in models:
+        if model.is_default:
+            return model.name
+    return models[0].name
+
+
 class ILLMProvider(ABC):
     """
     Abstract interface for LLM providers.
