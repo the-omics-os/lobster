@@ -536,7 +536,7 @@ class TestMemoryProfiling:
 
         # Take final snapshot
         final_snapshot = tracemalloc.take_snapshot()
-        final_memory = tracemalloc.get_traced_memory()[1]
+        final_memory = tracemalloc.get_traced_memory()[0]  # current; [1] is the peak
 
         tracemalloc.stop()
 
