@@ -16,6 +16,7 @@ import stat
 import tempfile
 import threading
 import time
+import warnings
 import weakref
 import zipfile
 from collections import OrderedDict
@@ -3588,27 +3589,32 @@ class DataManagerV2:
         """
         Save all current modalities to a named workspace directory.
 
-        This method creates a dedicated directory for the workspace and saves
-        all loaded modalities as individual .h5ad files. It also saves session
-        metadata including the list of active modalities for later restoration.
+        This method creates a dedicated directory for the workspace under the
+        data directory and saves all loaded modalities as individual .h5ad
+        files. It also saves session metadata including the list of active
+        modalities for later restoration.
 
         Args:
-            workspace_name: Name for the workspace (will create a subdirectory)
+            workspace_name: Name for the workspace (will create a subdirectory
+                of the data directory)
 
         Returns:
             Path: Path to the workspace directory containing saved modalities
 
         Example:
             >>> dm.save_workspace("my_analysis_20250116")
-            PosixPath('/path/.lobster_workspace/my_analysis_20250116')
+            PosixPath('/path/.lobster_workspace/data/my_analysis_20250116')
 
         Note:
             - Uses thread-safe locking to prevent concurrent saves
             - Saves all modalities as {modality_name}.h5ad files
             - Creates session metadata for restoration via restore_session()
+            - "Modality '<name>' not re-saved: it was loaded from this
+              workspace; save it under a new modality name to keep changes"
+              comes as a UserWarning for each modality skipped this way
         """
-        # Create workspace directory
-        workspace_dir = self.workspace_path / workspace_name
+        # Under data_dir: the local backend writes every workspace path there
+        workspace_dir = self.data_dir / workspace_name
         workspace_dir.mkdir(parents=True, exist_ok=True)
 
         # Save each modality
@@ -3619,6 +3625,15 @@ class DataManagerV2:
                 self.save_modality(modality_name, str(save_path))
                 saved_modalities.append(modality_name)
                 logger.debug(f"Saved modality '{modality_name}' to {save_path}")
+            except RecordedInputError as e:
+                logger.error(f"Failed to save modality '{modality_name}': {e}")
+                warnings.warn(
+                    f"Modality '{modality_name}' not re-saved: it was loaded from "
+                    "this workspace; save it under a new modality name to keep "
+                    "changes",
+                    UserWarning,
+                    stacklevel=2,
+                )
             except Exception as e:
                 logger.error(f"Failed to save modality '{modality_name}': {e}")
 
@@ -3646,7 +3661,10 @@ class DataManagerV2:
 
         This is the symmetric counterpart to save_workspace(). It reads
         all .h5ad files from the named workspace directory and loads them
-        as modalities.
+        as modalities. That directory is ``data/<workspace_name>``, where
+        save_workspace() writes; ``<workspace_name>`` at the workspace root
+        (an older layout) is read too, and a name found in both loads from
+        the data directory.
 
         Args:
             workspace_name: Name of the workspace to load (must have been
@@ -3657,7 +3675,7 @@ class DataManagerV2:
                 restored modalities and any errors
 
         Raises:
-            FileNotFoundError: If the workspace directory does not exist
+            FileNotFoundError: If neither workspace directory exists
 
         Example:
             >>> dm.save_workspace("my_analysis")
@@ -3665,28 +3683,38 @@ class DataManagerV2:
             >>> dm.load_workspace("my_analysis")
             {'workspace_name': 'my_analysis', 'loaded': [...], 'errors': []}
         """
-        workspace_dir = self.workspace_path / workspace_name
-        if not workspace_dir.exists():
+        workspace_dirs = [
+            d
+            for d in (
+                self.data_dir / workspace_name,
+                self.workspace_path / workspace_name,
+            )
+            if d.exists()
+        ]
+        if not workspace_dirs:
             raise FileNotFoundError(
-                f"Workspace '{workspace_name}' not found at {workspace_dir}"
+                f"Workspace '{workspace_name}' not found at "
+                f"{self.data_dir / workspace_name}"
             )
 
         _ensure_anndata()
         loaded = []
         errors = []
 
-        # Load session metadata if available
-        metadata_path = workspace_dir / ".session.json"
-        if metadata_path.exists():
-            with open(metadata_path, "r") as f:
-                session_metadata = json.load(f)
-        else:
-            session_metadata = {}
+        # Load session metadata if available (earlier saves kept it at the root)
+        session_metadata = {}
+        for workspace_dir in workspace_dirs:
+            metadata_path = workspace_dir / ".session.json"
+            if metadata_path.exists():
+                with open(metadata_path, "r") as f:
+                    session_metadata = json.load(f)
+                break
 
-        # Load all h5ad files from the workspace directory
-        h5ad_files = sorted(workspace_dir.glob("*.h5ad"))
-        for h5ad_file in h5ad_files:
-            modality_name = h5ad_file.stem
+        # Load all h5ad files from the workspace directories
+        h5ad_files = {}
+        for workspace_dir in reversed(workspace_dirs):  # data/<name> wins a name
+            h5ad_files.update({f.stem: f for f in workspace_dir.glob("*.h5ad")})
+        for modality_name, h5ad_file in sorted(h5ad_files.items()):
             try:
                 adata = _read_h5ad_smart(
                     h5ad_file, backed_mode_enabled=self.backed_mode
