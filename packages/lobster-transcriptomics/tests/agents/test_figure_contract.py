@@ -151,10 +151,12 @@ def _check(marker):
     def check(reply, dm):
         text = str(reply)
         low = text.lower()
+        first = low.lstrip().splitlines()[0] if low.strip() else ""
         for bad in ("not found", "unavailable", "traceback", "failed to"):
             assert bad not in low, f"reply carries {bad!r}: {text[:400]}"
+        # A failure reply leads with the failure; later text may say "are not available".
         assert not re.match(
-            r"\s*(❌\s*)?error", low
+            r"\s*(❌\s*)?(error|not available)", first
         ), f"reply is an error: {text[:400]}"
         assert marker.lower() in low, f"expected {marker!r}: {text[:400]}"
 
@@ -197,7 +199,12 @@ class TestTranscriptomicsExpertFigureContract(FigureContractTestMixin):
             ),
             FigureToolCase(
                 "filter_and_normalize",
-                {"modality_name": SC},
+                {
+                    "modality_name": SC,
+                    "min_genes_per_cell": 5,
+                    "min_cells_per_gene": 3,
+                    "max_mito_percent": 100.0,
+                },
                 _store_sc,
                 _check("filter"),
             ),
