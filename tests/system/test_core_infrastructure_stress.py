@@ -25,7 +25,6 @@ Test Scenarios:
 import concurrent.futures
 import gc
 import logging
-import os
 import shutil
 import tempfile
 import threading
@@ -33,7 +32,6 @@ import time
 import traceback
 import tracemalloc
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
 
 import anndata
 import numpy as np
@@ -512,7 +510,6 @@ class TestMemoryProfiling:
     def test_memory_usage_with_large_datasets(self, data_manager, mock_adata_factory):
         """Profile memory usage with large datasets."""
         tracemalloc.start()
-        start_snapshot = tracemalloc.take_snapshot()
 
         # Create 50 large datasets
         n_datasets = 50
@@ -523,8 +520,6 @@ class TestMemoryProfiling:
             adata = mock_adata_factory(n_obs=n_obs, n_vars=n_vars, name=f"large_{i}")
             data_manager.modalities[f"large_{i}"] = adata
 
-        # Take snapshot
-        peak_snapshot = tracemalloc.take_snapshot()
         peak_memory = tracemalloc.get_traced_memory()[1]
 
         # Clear some datasets
@@ -534,8 +529,6 @@ class TestMemoryProfiling:
         # Force garbage collection
         gc.collect()
 
-        # Take final snapshot
-        final_snapshot = tracemalloc.take_snapshot()
         final_memory = tracemalloc.get_traced_memory()[0]  # current; [1] is the peak
 
         tracemalloc.stop()

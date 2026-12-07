@@ -3627,7 +3627,8 @@ class DataManagerV2:
                 self.save_modality(modality_name, str(save_path))
                 saved_modalities.append(modality_name)
                 logger.debug(f"Saved modality '{modality_name}' to {save_path}")
-            except RecordedInputError:
+            except RecordedInputError as e:
+                logger.debug(e)
                 not_resaved.append(modality_name)
             except Exception as e:
                 logger.error(f"Failed to save modality '{modality_name}': {e}")
