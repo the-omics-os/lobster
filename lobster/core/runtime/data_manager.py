@@ -3609,9 +3609,10 @@ class DataManagerV2:
             - Uses thread-safe locking to prevent concurrent saves
             - Saves all modalities as {modality_name}.h5ad files
             - Creates session metadata for restoration via restore_session()
-            - "Modality '<name>' not re-saved: it was loaded from this
-              workspace; save it under a new modality name to keep changes"
-              comes as a UserWarning for each modality skipped this way
+            - Modalities loaded from this workspace are not re-saved; one
+              UserWarning per call lists them: "Not re-saved (loaded from this
+              workspace): a, b. To keep edits to any of them, save under a new
+              modality name."
         """
         # Under data_dir: the local backend writes every workspace path there
         workspace_dir = self.data_dir / workspace_name
@@ -3619,23 +3620,25 @@ class DataManagerV2:
 
         # Save each modality
         saved_modalities = []
+        not_resaved = []
         for modality_name in self.modalities:
             try:
                 save_path = workspace_dir / f"{modality_name}.h5ad"
                 self.save_modality(modality_name, str(save_path))
                 saved_modalities.append(modality_name)
                 logger.debug(f"Saved modality '{modality_name}' to {save_path}")
-            except RecordedInputError as e:
-                logger.error(f"Failed to save modality '{modality_name}': {e}")
-                warnings.warn(
-                    f"Modality '{modality_name}' not re-saved: it was loaded from "
-                    "this workspace; save it under a new modality name to keep "
-                    "changes",
-                    UserWarning,
-                    stacklevel=2,
-                )
+            except RecordedInputError:
+                not_resaved.append(modality_name)
             except Exception as e:
                 logger.error(f"Failed to save modality '{modality_name}': {e}")
+        if not_resaved:
+            message = (
+                "Not re-saved (loaded from this workspace): "
+                f"{', '.join(not_resaved)}. To keep edits to any of them, save "
+                "under a new modality name."
+            )
+            logger.error(message)
+            warnings.warn(message, UserWarning, stacklevel=2)
 
         # Save session metadata
         session_metadata = {
