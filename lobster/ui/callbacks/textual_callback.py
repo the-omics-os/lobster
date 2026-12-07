@@ -25,6 +25,7 @@ from langchain_core.messages import BaseMessage
 from langchain_core.outputs import LLMResult
 
 from lobster.config.agent_registry import get_all_agent_names
+from lobster.utils.callbacks import extract_task_description
 
 
 class TextualCallbackHandler(BaseCallbackHandler):
@@ -345,50 +346,8 @@ class TextualCallbackHandler(BaseCallbackHandler):
     def _extract_task_description(
         self, input_str: str, inputs: Dict[str, Any] | None = None
     ) -> str:
-        """
-        Extract task_description from tool input.
-
-        Uses structured `inputs` dict (preferred) with fallback to `input_str`
-        for simple string-only tools. Never parses input_str as JSON since
-        it's a Python repr string, not JSON.
-
-        Args:
-            input_str: String representation of tool input (display only)
-            inputs: Structured tool input dict (with injected args filtered out)
-
-        Returns:
-            Extracted task description or empty string if not found
-
-        Examples:
-            # Case 1: Simple string tool (graph.py delegation)
-            input_str = "Download GSE109564"
-            inputs = None
-            → Returns: "Download GSE109564"
-
-            # Case 2: Multiple params (handoff_tool.py)
-            input_str = "{'task_description': 'Download GSE109564', ...}"
-            inputs = {'task_description': 'Download GSE109564'}
-            → Returns: "Download GSE109564"
-        """
-        # Strategy 1: Use structured inputs dict (preferred)
-        if inputs and isinstance(inputs, dict):
-            # Look for explicit 'task_description' field
-            if "task_description" in inputs:
-                return inputs["task_description"]
-
-            # For tools with single parameter but different name
-            # (e.g., 'task', 'description', 'query')
-            if len(inputs) == 1:
-                return next(iter(inputs.values()), "")
-
-        # Strategy 2: Fallback for simple string-only tools
-        # (When tool has signature: def tool(task_description: str))
-        if not inputs:
-            # input_str IS the raw parameter value (no parsing needed)
-            return input_str if input_str else ""
-
-        # Strategy 3: If we have inputs but no recognizable field, return empty
-        return ""
+        """Extract the task description; see extract_task_description()."""
+        return extract_task_description(input_str, inputs)
 
     def on_tool_start(
         self,
