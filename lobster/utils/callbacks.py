@@ -434,7 +434,7 @@ class TerminalCallbackHandler(BaseCallbackHandler):
     def _extract_task_description(
         self, input_str: str, inputs: Dict[str, Any] | None = None
     ) -> str:
-        """Extract the task description; see extract_task_description()."""
+        """Extract the task description; see _extract_task_description()."""
         return _extract_task_description(input_str, inputs)
 
     def on_tool_start(
