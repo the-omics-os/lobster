@@ -151,3 +151,56 @@ def test_classic_chat_with_checkpointed_graph(tmp_path, stream, questions):
         assert len(resumes) == 1
         assert len(resumes[0]) == 2
     assert not graph.get_state({"configurable": {"thread_id": client.session_id}}).next
+
+
+def test_merged_helpers_are_the_shared_ones():
+    """The chat loop uses the one body of each helper, as module globals."""
+    from lobster.cli_internal.commands.heavy import (
+        animations,
+        display_helpers,
+        modality_commands,
+        slash_commands,
+    )
+
+    assert chat_commands._dna_helix_animation is animations._dna_helix_animation
+    assert chat_commands._show_workspace_prompt is slash_commands._show_workspace_prompt
+    assert chat_commands.handle_command is slash_commands.handle_command
+    assert modality_commands._get_matrix_info is display_helpers._get_matrix_info
+
+
+def test_workspace_prompt_prints_the_status_lines(monkeypatch, tmp_path):
+    """The kept body still renders the four status lines in English."""
+    from types import SimpleNamespace
+
+    from lobster.cli_internal.commands.heavy import slash_commands
+
+    console = Console(record=True, width=200)
+    monkeypatch.setattr(slash_commands, "console", console)
+
+    chat_commands._show_workspace_prompt(
+        SimpleNamespace(workspace_path=tmp_path, provider_override=None)
+    )
+
+    printed = console.export_text()
+    assert "lobster v" in printed
+    assert "Compute:" in printed
+    assert "Storage:" in printed
+    assert "Provider:" in printed
+
+
+def test_handle_command_routes_through_the_shared_executor(monkeypatch):
+    """chat_commands.handle_command keeps calling the slash_commands executor."""
+    from lobster.cli_internal.commands.heavy import slash_commands
+
+    calls = []
+
+    def fake_execute(cmd, client, original_command=None, output=None):
+        calls.append((cmd, original_command))
+        return None
+
+    monkeypatch.setattr(slash_commands, "_execute_command", fake_execute)
+    monkeypatch.setattr(slash_commands, "_maybe_print_timings", lambda *a, **k: None)
+
+    chat_commands.handle_command("/help", object())
+
+    assert calls == [("/help", "/help")]

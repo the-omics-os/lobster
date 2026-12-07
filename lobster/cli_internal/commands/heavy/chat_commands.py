@@ -7,7 +7,7 @@ supporting functions (input, display, welcome/goodbye, handle_command).
 
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import Any, Dict, Optional
 
 import typer
 from rich.console import Console
@@ -18,20 +18,25 @@ from rich.text import Text
 
 from lobster.cli_internal.classic_interaction import handle_interrupt_classic
 from lobster.cli_internal.commands.heavy.animations import (
+    # Kept as a module global: the delegate body was deleted, the name stays.
+    _dna_helix_animation,  # noqa: F401
     display_goodbye,
     display_welcome,
 )
 from lobster.cli_internal.commands.heavy.session_infra import (
-    _add_command_to_history,
     _maybe_print_timings,
     init_client_with_animation,
     should_show_progress,
     validate_startup_or_raise_startup_diagnostic,
 )
-from lobster.cli_internal.commands.heavy.slash_commands import (
+from lobster.cli_internal.commands.heavy.slash_commands import (  # noqa: F401
     _execute_command,
+)
+from lobster.cli_internal.commands.heavy.slash_commands import (  # Patch point: tests call chat_commands._execute_command directly.
+    _show_workspace_prompt,
     check_for_missing_slash_command,
     execute_shell_command,
+    handle_command,
 )
 from lobster.cli_internal.startup_diagnostics import (
     StartupDiagnosticError,
@@ -43,7 +48,6 @@ from lobster.i18n import h
 from lobster.ui import setup_logging
 from lobster.ui.console_manager import get_console_manager
 from lobster.utils.callbacks import TerminalCallbackHandler
-from lobster.version import __version__
 
 try:
     from prompt_toolkit import prompt
@@ -55,9 +59,6 @@ try:
     PROMPT_TOOLKIT_AVAILABLE = True
 except ImportError:
     PROMPT_TOOLKIT_AVAILABLE = False
-
-if TYPE_CHECKING:
-    from lobster.core.client import AgentClient
 
 logger = logging.getLogger(__name__)
 
@@ -200,139 +201,6 @@ def get_current_agent_name() -> str:
                             return f"🦞 {agent_name}"
                 break
     return "🦞 Lobster"
-
-
-def _dna_helix_animation(width: int, duration: float = 0.7):
-    """DNA sequence animation with colorful bases."""
-    from lobster.cli_internal.commands.heavy.animations import (
-        _dna_helix_animation as _impl,
-    )
-
-    _impl(width, duration)
-
-
-def _show_workspace_prompt(client):
-    """Display minimal oh-my-zsh style status with system information."""
-    try:
-        import shutil
-
-        import psutil
-
-        from lobster.config.agent_registry import AGENT_REGISTRY, _ensure_plugins_loaded
-        from lobster.core.license_manager import get_current_tier
-        from lobster.tools.gpu_detector import GPUDetector
-
-        # Ensure plugins are loaded before accessing AGENT_REGISTRY
-        _ensure_plugins_loaded()
-
-        tier = get_current_tier()
-        tier_color = {
-            "free": "green",
-            "premium": "yellow",
-            "enterprise": "magenta",
-        }.get(tier, "white")
-
-        # Count agents
-        child_agent_names = set()
-        for config in AGENT_REGISTRY.values():
-            if config.child_agents:
-                child_agent_names.update(config.child_agents)
-        agent_count = sum(
-            1
-            for name, config in AGENT_REGISTRY.items()
-            if config.supervisor_accessible is not False
-            and name not in child_agent_names
-        )
-
-        # Get current provider (same approach as /config command)
-        try:
-            from lobster.core.config_resolver import ConfigResolver
-
-            # Use ConfigResolver with workspace path (same as /config command)
-            resolver = ConfigResolver(workspace_path=Path(client.workspace_path))
-            current_provider, _ = resolver.resolve_provider(
-                runtime_override=getattr(client, "provider_override", None)
-            )
-
-            from lobster.config.constants import (
-                PROVIDER_ICON_FALLBACK,
-                PROVIDER_ICONS,
-            )
-
-            provider_icon = PROVIDER_ICONS.get(current_provider, PROVIDER_ICON_FALLBACK)
-            provider_display = f"{provider_icon} {current_provider}"
-        except Exception:
-            # Fallback to unknown if resolution fails
-            provider_display = "⚪ unknown"
-
-        # Get system information
-        # RAM
-        ram_gb = round(psutil.virtual_memory().total / (1024**3))
-
-        # GPU
-        hw_rec = GPUDetector.get_hardware_recommendation()
-        gpu_label = hw_rec["device"].upper()  # CUDA, MPS, or CPU
-
-        # Disk space (workspace)
-        try:
-            workspace_path = (
-                client.workspace_path
-                if hasattr(client, "workspace_path")
-                else Path.cwd()
-            )
-            disk_usage = shutil.disk_usage(workspace_path)
-            disk_free_gb = round(disk_usage.free / (1024**3))
-        except Exception:
-            disk_free_gb = "?"
-
-        # Check semantic search backend availability
-        try:
-            from lobster.vector.service import (  # noqa: F401
-                VectorSearchService,
-            )
-
-            has_semantic = True
-        except ImportError:
-            has_semantic = False
-        semantic_badge = " [dim]│ semantic[/]" if has_semantic else ""
-
-        # Line 1: Application status
-        console.print(
-            h(
-                "  [{tier_color}]●[/] lobster v{version} [{tier_color}]{tier}[/] [dim]│[/] {agent_count} agents{semantic_badge} [dim]│ local │[/] [dim italic]/help[/]"
-            ).format(
-                tier_color=tier_color,
-                version=__version__,
-                tier=tier,
-                agent_count=agent_count,
-                semantic_badge=semantic_badge,
-            )
-        )
-
-        # Line 2-4: System resources (stacked for clarity)
-        console.print(
-            h("[dim]  └─ Compute:[/] {ram_gb}GB RAM [dim]│[/] {gpu_label}").format(
-                ram_gb=ram_gb, gpu_label=gpu_label
-            )
-        )
-        console.print(
-            h("[dim]     Storage:[/] {disk_free_gb}GB free [dim](workspace)[/]").format(
-                disk_free_gb=disk_free_gb
-            )
-        )
-        console.print(
-            h("[dim]     Provider:[/] {provider_display}").format(
-                provider_display=provider_display
-            )
-        )
-        console.print()
-    except Exception as e:
-        # Fallback to basic prompt if system info fails
-        console.print(
-            h("[dim red]Error loading system info: {error}[/dim red]").format(error=e)
-        )
-        console.print(f"  [green]●[/] lobster v{__version__}")
-        console.print()
 
 
 def _collect_classic_answers(interrupts: list[dict[str, Any]]) -> dict[str, Any]:
@@ -878,46 +746,6 @@ def chat_impl(
                     word_wrap=True,
                     show_locals=True,
                 )
-
-
-def handle_command(command: str, client: "AgentClient"):
-    """Handle slash commands with enhanced error handling."""
-    cmd = command.lower().strip()
-
-    try:
-        # Execute command and capture summary for history
-        command_summary = _execute_command(
-            cmd, client, original_command=command.strip()
-        )
-
-        # Add to conversation history if summary provided
-        if command_summary:
-            _add_command_to_history(client, command, command_summary)
-
-        _maybe_print_timings(client, f"Command {cmd}")
-
-    except Exception as e:
-        # Enhanced command error handling
-        error_message = str(e)
-        error_type = type(e).__name__
-
-        # Log command failure to history
-        error_summary = f"Failed: {error_type}: {error_message[:100]}"
-        _add_command_to_history(client, command, error_summary, is_error=True)
-
-        # Command-specific error suggestions
-        if cmd.startswith("/read"):
-            suggestion = "Check if the file exists and you have read permissions"
-        elif cmd.startswith("/plot"):
-            suggestion = "Ensure plots have been generated and saved to workspace"
-        elif cmd in ["/files", "/data", "/metadata"]:
-            suggestion = "Check if workspace is properly initialized"
-        else:
-            suggestion = "Check command syntax with /help"
-
-        console_manager.print_error_panel(
-            f"Command failed ({error_type}): {error_message}", suggestion
-        )
 
 
 # ============================================================================
