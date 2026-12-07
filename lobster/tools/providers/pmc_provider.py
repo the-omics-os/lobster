@@ -519,42 +519,23 @@ class PMCProvider:
 
     def _has_body_content(self, xml_text: str) -> bool:
         """
-        Check if XML contains actual body content (not publisher-restricted).
+        Check whether PMC XML carries real body content.
 
-        Philosophy (inspired by pubmed_parser library - peer-reviewed, 2015-2020+):
-        - Trust the PMC API: If XML is returned, it's valid open-access content
-        - Check for explicit restriction markers (defensive)
-        - Check for <body> element presence (structural requirement)
-        - No arbitrary character thresholds (content length is irrelevant)
-
-        Publisher-restricted responses contain a comment like:
+        A publisher-restricted article has no `<body>` element and says so in a comment:
         "The publisher of this article does not allow downloading of the full text in XML form."
+        A returned JATS document with `<body>` is trusted as open-access content; content
+        length is not checked, because structured text is often short after stripping.
 
         Args:
-            xml_text: Raw XML string from PMC API
+            xml_text: Raw XML string from the PMC API.
 
         Returns:
-            True if valid body content present, False otherwise
+            True when the document has a `<body>` element and no restriction marker.
 
         Examples:
-            >>> # Valid: structured XML with sections
-            >>> xml = '<body><sec><title>Methods</title><p>Content</p></sec></body>'
-            >>> provider._has_body_content(xml)
+            >>> provider._has_body_content('<body><sec><p>Text</p></sec></body>')
             True
-
-            >>> # Valid: minimal whitespace but has <body>
-            >>> xml = '<body>\\n  <sec>\\n    <p>Text</p>\\n  </sec>\\n</body>'
-            >>> provider._has_body_content(xml)
-            True
-
-            >>> # Invalid: explicit publisher restriction
-            >>> xml = '<body>Publisher does not allow downloading</body>'
-            >>> provider._has_body_content(xml)
-            False
-
-            >>> # Invalid: no <body> element
-            >>> xml = '<article><front><title>Title</title></front></article>'
-            >>> provider._has_body_content(xml)
+            >>> provider._has_body_content('<body>Publisher does not allow downloading</body>')
             False
         """
         # Check 1: Explicit publisher restriction marker (defensive check)
