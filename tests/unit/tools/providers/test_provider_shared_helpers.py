@@ -20,13 +20,10 @@ from lobster.tools.providers.peptipedia_provider import (
 )
 from lobster.tools.providers.pubmed_provider import PubMedProvider
 
-
 CONFIGURED = [
     (
         DBAASPProvider,
-        DBAASPProviderConfig(
-            max_retry=2, sleep_time=0.75, timeout=11
-        ),
+        DBAASPProviderConfig(max_retry=2, sleep_time=0.75, timeout=11),
     ),
     (
         IEDBProvider,
