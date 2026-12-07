@@ -5,7 +5,7 @@ metabolomics matrix stored in the case's own DataManagerV2. The harness fails
 when a tool stages, saves or writes a figure, or when the expected science
 output is missing.
 
-Network-bound tools (pathway enrichment against the live INDRA Discovery API) are skipped with
+Network-bound tools (pathway enrichment against a live Enrichr-backed service) are skipped with
 a reason and reported by the mixin.
 """
 
@@ -81,7 +81,7 @@ class TestMetabolomicsExpertFigureContract(FigureContractTestMixin):
     factory_name = "metabolomics_expert"
 
     figure_contract_skips = {
-        "run_pathway_enrichment": "needs the INDRA Discovery REST API",
+        "run_pathway_enrichment": "needs a registered pathway_enrichment service",
     }
 
     def figure_tool_cases(self):
