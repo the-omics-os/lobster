@@ -5,18 +5,18 @@ Tests token extraction, cost calculation, and usage tracking across multiple pro
 """
 
 import json
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 from langchain_core.outputs import Generation, LLMResult
 from rich.console import Console
 
+from lobster.ui.callbacks.protocol_callback import ProtocolCallbackHandler
+from lobster.ui.callbacks.textual_callback import TextualCallbackHandler
 from lobster.utils.callbacks import (
     AgentEvent,
     EventType,
     TerminalCallbackHandler,
-    TokenInvocation,
     TokenTrackingCallback,
 )
 
@@ -854,3 +854,35 @@ class TestTerminalCallbackVisibility:
         assert callback.has_visible_output() is True
         assert callback.has_displayed_reasoning() is True
         assert "Investigating tool flow" in console.export_text()
+
+
+class TestExtractTaskDescription:
+    """Both terminal and Textual handlers share one extractor body."""
+
+    CASES = [
+        # (input_str, inputs, expected)
+        ("Download GSE109564", None, "Download GSE109564"),
+        ("repr", {"task_description": "Download GSE109564"}, "Download GSE109564"),
+        ("repr", {"query": "TP53"}, "TP53"),
+        ("repr", {"a": "x", "b": "y"}, ""),
+        ("", None, ""),
+    ]
+
+    @pytest.mark.parametrize("input_str,inputs,expected", CASES)
+    def test_terminal_handler(self, input_str, inputs, expected):
+        handler = TerminalCallbackHandler()
+        assert handler._extract_task_description(input_str, inputs) == expected
+
+    @pytest.mark.parametrize("input_str,inputs,expected", CASES)
+    def test_textual_handler(self, input_str, inputs, expected):
+        handler = TextualCallbackHandler()
+        assert handler._extract_task_description(input_str, inputs) == expected
+
+    def test_protocol_handler_differs_on_several_unrecognised_keys(self):
+        """The Go TUI reads its own handler, which keeps input_str instead of ""."""
+        emitted = []
+        handler = ProtocolCallbackHandler(emit_event=lambda *a: emitted.append(a))
+
+        assert handler._extract_task_description("raw", {"a": "x", "b": "y"}) == "raw"
+        terminal = TerminalCallbackHandler()
+        assert terminal._extract_task_description("raw", {"a": "x", "b": "y"}) == ""
