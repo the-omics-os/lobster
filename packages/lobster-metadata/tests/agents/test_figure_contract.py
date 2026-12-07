@@ -2,7 +2,6 @@
 
 import json
 import re
-from pathlib import Path
 
 import anndata as ad
 import numpy as np
