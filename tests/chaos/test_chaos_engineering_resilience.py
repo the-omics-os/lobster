@@ -13,7 +13,6 @@ Test Categories:
 """
 
 import gc
-import io
 import json
 import os
 import shutil
@@ -23,7 +22,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Dict
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import patch
 
 import anndata
 import numpy as np
@@ -296,7 +295,7 @@ class TestNetworkFailures:
                 else:
                     chaos_metrics.record_error_message_quality(clear=False)
                     chaos_metrics.record_graceful_failure()
-            except Exception as e:
+            except Exception:
                 # Unexpected exception type
                 chaos_metrics.record_catastrophic_failure()
 
@@ -355,11 +354,11 @@ class TestNetworkFailures:
             with tarfile.open(download_path, "r:gz") as tar:
                 tar.extractall(path=temp_workspace)
             chaos_metrics.record_catastrophic_failure()
-        except (tarfile.ReadError, EOFError) as e:
+        except (tarfile.ReadError, EOFError):
             # Should detect corruption
             chaos_metrics.record_error_message_quality(clear=True)
             chaos_metrics.record_graceful_failure()
-        except Exception as e:
+        except Exception:
             chaos_metrics.record_error_message_quality(clear=False)
             chaos_metrics.record_graceful_failure()
 
@@ -586,7 +585,7 @@ class TestMemoryFailures:
         """Test handling of large array allocation failure."""
         try:
             # Try to allocate impossibly large array
-            huge_array = np.zeros((10**10, 10**10))
+            np.zeros((10**10, 10**10))
             chaos_metrics.record_catastrophic_failure()
         except MemoryError:
             chaos_metrics.record_error_message_quality(clear=True)
@@ -752,7 +751,7 @@ class TestDataCorruption:
             f.write("val3,val4,val5,val6\n")  # Extra column
 
         try:
-            df = pd.read_csv(corrupted_csv)
+            pd.read_csv(corrupted_csv)
             # Pandas may handle this gracefully
             chaos_metrics.record_graceful_failure()
         except Exception as e:

@@ -537,42 +537,6 @@ class SRAProvider(BasePublicationProvider):
             logger.debug(f"Error extracting Item '{item_name}': {e}")
             return None
 
-    def _extract_xml_field(
-        self, doc: Dict, *path, prefix: Optional[str] = None, default: str = ""
-    ) -> str:
-        """
-        Safely extract nested field from XML document.
-
-        Args:
-            doc: XML document as dict
-            *path: Nested path to field
-            prefix: Optional prefix filter (e.g., "SRP" to find study accession)
-            default: Default value if field not found
-
-        Returns:
-            str: Extracted value or default
-        """
-        try:
-            current = doc
-            for key in path:
-                if isinstance(current, dict):
-                    current = current.get(key, {})
-                elif isinstance(current, list) and len(current) > 0:
-                    current = current[0].get(key, {})
-                else:
-                    return default
-
-            # Handle prefix filtering for accessions
-            if prefix and isinstance(current, str) and current.startswith(prefix):
-                return current
-            elif prefix:
-                return default
-
-            return str(current) if current else default
-
-        except Exception:
-            return default
-
     def _format_no_results(
         self, query: str, filters: Optional[Dict[str, Any]] = None
     ) -> str:

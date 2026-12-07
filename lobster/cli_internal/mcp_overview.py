@@ -15,6 +15,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from lobster.cli_internal.provider_hint import lobster_path as _lobster_path
+
 LISTED_MAX = 20  # data files and runs shown; the total is given beside them
 _SCAN_MAX = 2000  # folder entries looked at for data files, at most
 
@@ -92,23 +94,6 @@ TEAM_NOTE = (
     "experts load. data_expert_agent is the one that loads data files: a run "
     "given input_path whose list lacks it is refused."
 )
-
-
-def _lobster_path() -> str:
-    """The lobster executable of the install serving this process: the script
-    that started it, else the one beside its Python; "lobster" when neither is
-    found."""
-    names = ("lobster", "lobster.exe")
-    started = [Path(sys.argv[0])] if sys.argv and sys.argv[0] else []
-    beside = [Path(sys.executable).parent / name for name in names]
-    for candidate in started + beside:
-        if (
-            candidate.name in names
-            and candidate.is_file()
-            and os.access(candidate, os.X_OK)
-        ):
-            return os.path.abspath(candidate)
-    return "lobster"
 
 
 def _quote(arg: str) -> str:

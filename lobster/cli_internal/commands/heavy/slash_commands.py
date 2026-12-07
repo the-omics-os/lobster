@@ -2043,60 +2043,6 @@ def _execute_command(
     if output is None:
         output = ConsoleOutputAdapter(console)
 
-    # -------------------------------------------------------------------------
-    # Helper function for quantification directory detection
-    # -------------------------------------------------------------------------
-    def _is_quantification_directory(path: Path) -> Optional[str]:
-        """
-        Detect if directory contains Kallisto or Salmon quantification files.
-
-        Args:
-            path: Path object to check
-
-        Returns:
-            Tool type ('kallisto' or 'salmon') if quantification directory, None otherwise
-
-        Detection criteria:
-        - Kallisto: Looks for abundance.tsv, abundance.h5, or abundance.txt files
-        - Salmon: Looks for quant.sf or quant.genes.sf files
-        - Requires at least 2 sample subdirectories to avoid false positives
-        """
-        if not path.is_dir():
-            return None
-
-        kallisto_count = 0
-        salmon_count = 0
-
-        try:
-            for subdir in path.iterdir():
-                if not subdir.is_dir():
-                    continue
-
-                # Check for Kallisto signatures
-                if (
-                    (subdir / "abundance.tsv").exists()
-                    or (subdir / "abundance.h5").exists()
-                    or (subdir / "abundance.txt").exists()
-                ):
-                    kallisto_count += 1
-
-                # Check for Salmon signatures
-                if (subdir / "quant.sf").exists() or (
-                    subdir / "quant.genes.sf"
-                ).exists():
-                    salmon_count += 1
-        except (PermissionError, OSError):
-            return None
-
-        # Require at least 2 samples to identify as quantification directory
-        # This avoids false positives from directories with only 1 sample
-        if kallisto_count >= 2:
-            return "kallisto"
-        elif salmon_count >= 2:
-            return "salmon"
-
-        return None
-
     if cmd == "/lang" or cmd.startswith("/lang "):
         argument = original_command.strip()[len("/lang") :].strip()
         if not argument:

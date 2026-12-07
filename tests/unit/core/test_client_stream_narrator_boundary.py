@@ -15,7 +15,6 @@ The contract:
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-import pytest
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,

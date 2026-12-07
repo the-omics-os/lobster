@@ -97,3 +97,22 @@ def test_the_helper_pulls_in_no_engine():
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     ).stdout
     assert out.strip() == "[]"
+
+
+def test_mcp_overview_binds_the_same_lobster_path():
+    """One body, bound on both modules: unpatched, they return the same path."""
+    from lobster.cli_internal import mcp_overview
+
+    assert mcp_overview._lobster_path is provider_hint.lobster_path
+    assert mcp_overview._lobster_path() == provider_hint.lobster_path()
+
+
+def test_each_module_can_be_patched_alone(monkeypatch):
+    """The tests that patch mcp_overview and those that patch provider_hint stay independent."""
+    from lobster.cli_internal import mcp_overview
+
+    monkeypatch.setattr(mcp_overview, "_lobster_path", lambda: "/one/lobster")
+    monkeypatch.setattr(provider_hint, "lobster_path", lambda: "/two/lobster")
+
+    assert mcp_overview._lobster_path() == "/one/lobster"
+    assert provider_hint.lobster_path() == "/two/lobster"

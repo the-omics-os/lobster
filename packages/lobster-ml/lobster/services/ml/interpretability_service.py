@@ -53,7 +53,7 @@ class InterpretabilityService:
     def _check_shap(self) -> bool:
         """Check if SHAP is available."""
         try:
-            import shap
+            import shap  # noqa: F401 - availability probe: the import is the test
 
             return True
         except ImportError:
@@ -576,7 +576,7 @@ print(f"{'=' * 60}")
 
         elif model_type == "deep":
             try:
-                import torch
+                import torch  # noqa: F401 - availability probe: the import is the test
 
                 model.eval()
                 # Sample background data
@@ -843,10 +843,6 @@ print(f"{'=' * 60}")
         sorted_idx = np.argsort(global_importance)[::-1]
         feature_names = adata.var_names.tolist()
 
-        importance_dict = {
-            feature_names[idx]: float(global_importance[idx]) for idx in sorted_idx
-        }
-
         stats = {
             "n_features": len(feature_names),
             "normalized": normalize,
@@ -911,14 +907,14 @@ print(f"{'=' * 60}")
 
         # Check optional dependencies
         try:
-            import xgboost
+            import xgboost  # noqa: F401 - availability probe: the import is the test
 
             result["xgboost_available"] = True
         except ImportError:
             result["xgboost_available"] = False
 
         try:
-            import torch
+            import torch  # noqa: F401 - availability probe: the import is the test
 
             result["pytorch_available"] = True
         except ImportError:

@@ -574,6 +574,17 @@ def test_pr_lint_sees_the_files_the_pr_changes():
     base = "origin/${{ github.event.pull_request.base.ref }}"
     assert lint.count(base) == 1
     assert base + "...HEAD" in lint
+    assert "head -" not in lint, "every changed file is linted"
+
+
+def test_pr_change_detection_diffs_from_the_merge_base():
+    # Two dots compare against the base tip, so main's own changes since the
+    # cut would count as PR changes (core-file and Go TUI detection).
+    text = (WORKFLOWS / "pr-validation-basic.yml").read_text()
+    diffs = re.findall(
+        r"origin/\$\{\{ github\.event\.pull_request\.base\.ref \}\}(\.+)HEAD", text
+    )
+    assert diffs and set(diffs) == {"..."}, diffs
 
 
 def test_verification_artifact_names_are_retry_safe():
