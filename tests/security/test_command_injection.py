@@ -13,7 +13,6 @@ that the removed shell commands used to perform.
 import ast
 import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 
 import pytest
