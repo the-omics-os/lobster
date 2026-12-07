@@ -565,6 +565,17 @@ def test_pr_bandit_scans_only_files_the_pr_changes():
     assert base + "...HEAD'" in scan
 
 
+def test_pr_lint_sees_the_files_the_pr_changes():
+    # Without full history origin/<base> is missing, the diff fails and ruff
+    # never runs; two dots would also lint files main changed since the cut.
+    job = workflow("pr-validation-basic")["jobs"]["fast-validation"]
+    assert step(job, name="Checkout PR")["with"]["fetch-depth"] == "0"
+    lint = step(job, name="Run basic linting")["run"]
+    base = "origin/${{ github.event.pull_request.base.ref }}"
+    assert lint.count(base) == 1
+    assert base + "...HEAD" in lint
+
+
 def test_verification_artifact_names_are_retry_safe():
     upload = step(
         SUITE["jobs"]["verify-installation"],
