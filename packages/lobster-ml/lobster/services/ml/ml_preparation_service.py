@@ -69,6 +69,25 @@ ML_NOTEBOOK_BINDINGS = (
 )
 
 
+def _top_highly_variable(var: pd.DataFrame, n_features: int) -> Tuple[np.ndarray, int]:
+    """Positions of at most ``n_features`` highly variable genes, and how many
+    tied genes were dropped to get there.
+
+    scanpy keeps every gene tied at its dispersion cutoff, so it can flag more
+    genes than asked for. Ties among the genes scanpy flags are broken by
+    normalised dispersion, then gene name; scanpy's own cutoff can depend on
+    input order.
+    """
+    positions = np.where(var["highly_variable"].to_numpy())[0]
+    n_trimmed = max(len(positions) - n_features, 0)
+    if n_trimmed:
+        dispersion = var["dispersions_norm"].to_numpy()[positions]
+        names = var.index.to_numpy()[positions].astype(str)
+        order = np.lexsort((names, -dispersion))
+        positions = np.sort(positions[order[:n_features]])
+    return positions, n_trimmed
+
+
 class MLPreparationService:
     """
     Stateless service for ML data preparation workflows.
@@ -264,12 +283,14 @@ class MLPreparationService:
         # Step 2: Feature Selection
         X = adata_copy.X.toarray() if hasattr(adata_copy.X, "toarray") else adata_copy.X
 
+        n_tied_features_trimmed = 0
         if feature_selection == "variance" and scanpy_available:
             sc.pp.highly_variable_genes(
                 adata_copy, n_top_genes=min(n_features, adata_copy.n_vars)
             )
-            selected_features = adata_copy.var["highly_variable"]
-            selected_indices = np.where(selected_features)[0]
+            selected_indices, n_tied_features_trimmed = _top_highly_variable(
+                adata_copy.var, n_features
+            )
         elif feature_selection == "variance":
             variances = np.var(X, axis=0)
             selected_indices = np.argsort(variances)[-n_features:]
@@ -282,6 +303,11 @@ class MLPreparationService:
         processing_steps.append(
             f"Selected {len(selected_indices)} features using {feature_selection}"
         )
+        if n_tied_features_trimmed:
+            processing_steps.append(
+                f"Left out {n_tied_features_trimmed} of the genes tied at the highly "
+                "variable cutoff, by dispersion and then gene name"
+            )
 
         # Step 3: Scaling
         if scaling == "standard":
@@ -325,6 +351,7 @@ class MLPreparationService:
             "original_shape": adata.shape,
             "processed_shape": adata_processed.shape,
             "n_features_selected": len(selected_indices),
+            "n_tied_features_trimmed": n_tied_features_trimmed,
             "processing_steps": processing_steps,
             "timestamp": datetime.now().isoformat(),
         }
@@ -978,6 +1005,7 @@ print(f"Recommendations: {recommendations}")
         import anndata
 
         adata_ml = adata.copy()
+        n_tied_features_trimmed = 0
 
         if feature_selection == "highly_variable":
             try:
@@ -985,7 +1013,12 @@ print(f"Recommendations: {recommendations}")
 
                 if "highly_variable" not in adata_ml.var.columns:
                     sc.pp.highly_variable_genes(adata_ml, n_top_genes=n_features)
-                adata_ml = adata_ml[:, adata_ml.var.highly_variable]
+                    keep, n_tied_features_trimmed = _top_highly_variable(
+                        adata_ml.var, n_features
+                    )
+                else:
+                    keep = adata_ml.var.highly_variable
+                adata_ml = adata_ml[:, keep]
             except ImportError:
                 variances = np.var(adata_ml.X, axis=0)
                 if hasattr(variances, "A1"):
@@ -1098,6 +1131,7 @@ print(f"Recommendations: {recommendations}")
             "original_shape": adata.shape,
             "processed_shape": adata_ml.shape,
             "n_features_selected": int(adata_ml.shape[1]),
+            "n_tied_features_trimmed": n_tied_features_trimmed,
         }
 
         params = {
@@ -1264,8 +1298,13 @@ if feature_selection == "variance" and scanpy_available:
     sc.pp.highly_variable_genes(
         adata_copy, n_top_genes=min(n_features, adata_copy.n_vars)
     )
-    selected_features = adata_copy.var["highly_variable"]
-    selected_indices = np.where(selected_features)[0]
+    selected_indices = np.where(adata_copy.var["highly_variable"].to_numpy())[0]
+    # scanpy keeps every gene tied at its cutoff: drop the extras by dispersion, then name
+    if len(selected_indices) > n_features:
+        dispersion = adata_copy.var["dispersions_norm"].to_numpy()[selected_indices]
+        names = adata_copy.var_names.to_numpy()[selected_indices].astype(str)
+        order = np.lexsort((names, -dispersion))
+        selected_indices = np.sort(selected_indices[order[:n_features]])
 elif feature_selection == "variance":
     variances = np.var(X, axis=0)
     selected_indices = np.argsort(variances)[-n_features:]

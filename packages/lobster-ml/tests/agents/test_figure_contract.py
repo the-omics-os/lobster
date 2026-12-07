@@ -1,5 +1,7 @@
 """D8 figure contract for lobster-ml (W8, step 5.5)."""
 
+import re
+
 import anndata as ad
 import numpy as np
 import pandas as pd
@@ -48,9 +50,13 @@ def _check(marker):
     def check(reply, dm):
         text = str(reply)
         low = text.lower()
+        first = low.lstrip().splitlines()[0] if low.strip() else ""
         for bad in ("not found", "unavailable", "traceback", "failed to"):
             assert bad not in low, f"reply carries {bad!r}: {text[:400]}"
-        assert not low.lstrip().startswith("error"), f"reply is an error: {text[:400]}"
+        # A failure reply leads with the failure; later text may say "are not available".
+        assert not re.match(
+            r"\s*(❌\s*)?(error|not available)", first
+        ), f"reply is an error: {text[:400]}"
         assert marker.lower() in low, f"expected {marker!r}: {text[:400]}"
 
     return check

@@ -151,3 +151,27 @@ def test_classic_chat_with_checkpointed_graph(tmp_path, stream, questions):
         assert len(resumes) == 1
         assert len(resumes[0]) == 2
     assert not graph.get_state({"configurable": {"thread_id": client.session_id}}).next
+
+
+def test_input_helper_is_the_slash_commands_one():
+    """The classic loop uses the one get_user_input_with_editing body, as a module global."""
+    from lobster.cli_internal.commands.heavy import slash_commands
+
+    assert (
+        chat_commands.get_user_input_with_editing
+        is slash_commands.get_user_input_with_editing
+    )
+
+
+def test_input_helper_patch_in_chat_commands_namespace_is_used(monkeypatch):
+    """Tests patch the name in the chat_commands namespace; the call must see it."""
+    seen = []
+
+    def fake_input(prompt_text, client=None):
+        seen.append(prompt_text)
+        return "hello"
+
+    monkeypatch.setattr(chat_commands, "get_user_input_with_editing", fake_input)
+
+    assert chat_commands.get_user_input_with_editing("Q> ", None) == "hello"
+    assert seen == ["Q> "]

@@ -11,9 +11,9 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 from lobster.tools.providers.biomolecule_provider import (
-    BaseBiomoleculeProvider,
     BiomoleculeSource,
     PeptideMetadata,
+    _ConfiguredBiomoleculeProvider,
 )
 
 logger = logging.getLogger(__name__)
@@ -28,7 +28,7 @@ class DBAASPProviderConfig(BaseModel):
     timeout: int = Field(default=30, ge=5, le=120)
 
 
-class DBAASPProvider(BaseBiomoleculeProvider):
+class DBAASPProvider(_ConfiguredBiomoleculeProvider):
     """DBAASP v4 antimicrobial peptide database provider."""
 
     def __init__(self, config: Optional[DBAASPProviderConfig] = None):
@@ -133,16 +133,4 @@ class DBAASPProvider(BaseBiomoleculeProvider):
             charge=raw.get("charge", raw.get("net_charge")),
             source_protein=raw.get("source_protein", raw.get("parent_protein")),
             source_url=f"https://dbaasp.org/peptide/{accession}" if accession else None,
-        )
-
-    def _make_request(
-        self, url: str, params: Optional[Dict[str, Any]] = None
-    ) -> Optional[Any]:
-        """Delegate to base class with config-driven parameters."""
-        return super()._make_request(
-            url,
-            params=params,
-            max_retry=self.config.max_retry,
-            sleep_time=self.config.sleep_time,
-            timeout=self.config.timeout,
         )

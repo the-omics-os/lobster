@@ -1,7 +1,7 @@
 # Lobster AI Makefile
 # Professional build and development commands
 
-.PHONY: help install dev-install install-global uninstall-global test format lint clean docker-build docker-run release check-python setup-env update-pricing
+.PHONY: help install dev-install install-hooks install-global uninstall-global test format lint clean docker-build docker-run release check-python setup-env update-pricing
 
 # Configuration
 VENV_NAME := .venv
@@ -10,7 +10,7 @@ PYTHON_VERSION_MIN := 3.12
 PROJECT_NAME := lobster-ai
 DEV_INSTALL_EXTRAS := dev,transcriptomics,genomics,proteomics,research,classic-tui,extended-data,hdf5
 DEV_INSTALL_SPEC := .[$(DEV_INSTALL_EXTRAS)]
-DEV_LOCAL_PACKAGES := packages/lobster-vector packages/lobster-metadata packages/lobster-ml packages/lobster-structural-viz
+DEV_LOCAL_PACKAGES := packages/lobster-vector packages/lobster-metadata packages/lobster-ml packages/lobster-structural-viz packages/lobster-drug-discovery packages/lobster-metabolomics
 
 # Smart Python Discovery
 # Check for conda environment first (avoid conflicts)
@@ -277,7 +277,10 @@ check-python: check-env-conflicts
 		fi; \
 	fi
 
-$(VENV_PATH): check-python
+# check-python runs inside the recipe, not as a prerequisite: a phony prerequisite would
+# make .venv always out of date and re-run python -m venv for every target that needs it.
+$(VENV_PATH):
+	@$(MAKE) --no-print-directory check-python
 	@echo "🐍 Creating virtual environment..."
 	@echo "   Using: $(PYTHON) ($(PYTHON_ENV_TYPE))"
 	@if [ -n "$(CONDA_ACTIVE)" ]; then \
@@ -577,12 +580,7 @@ dev-install: $(VENV_PATH) setup-env
 			done; \
 		fi; \
 	fi
-	@echo "🔧 Installing pre-commit git hooks..."
-	@if [ -f "$(VENV_PATH)/bin/pre-commit" ]; then \
-		$(VENV_PATH)/bin/pre-commit install; \
-	else \
-		echo "$(YELLOW)⚠️ pre-commit not found, skipping hook installation$(NC)"; \
-	fi
+	@$(MAKE) --no-print-directory install-hooks
 	@echo "$(GREEN)🎉 Development installation complete!$(NC)"
 	@echo ""
 	@echo "$(BLUE)📋 Next steps:$(NC)"
@@ -590,6 +588,17 @@ dev-install: $(VENV_PATH) setup-env
 	@echo "   $(YELLOW)source $(VENV_PATH)/bin/activate$(NC)"
 	@echo "2. Configure your API keys in the .env file"
 	@echo "3. Run tests: $(YELLOW)make test$(NC)"
+
+# Without a .pre-commit-config.yaml the installed hook would block every commit.
+install-hooks:
+	@echo "🔧 Installing pre-commit git hooks..."
+	@if [ ! -f .pre-commit-config.yaml ]; then \
+		echo "$(YELLOW)⚠️ No .pre-commit-config.yaml, skipping hook installation$(NC)"; \
+	elif [ -f "$(VENV_PATH)/bin/pre-commit" ]; then \
+		$(VENV_PATH)/bin/pre-commit install; \
+	else \
+		echo "$(YELLOW)⚠️ pre-commit not found, skipping hook installation$(NC)"; \
+	fi
 
 clean-install: 
 	@echo "🧹 Clean installing Lobster AI..."

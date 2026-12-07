@@ -11,9 +11,9 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 from lobster.tools.providers.biomolecule_provider import (
-    BaseBiomoleculeProvider,
     BiomoleculeSource,
     PeptideMetadata,
+    _ConfiguredBiomoleculeProvider,
 )
 
 logger = logging.getLogger(__name__)
@@ -28,7 +28,7 @@ class IEDBProviderConfig(BaseModel):
     timeout: int = Field(default=30, ge=5, le=120)
 
 
-class IEDBProvider(BaseBiomoleculeProvider):
+class IEDBProvider(_ConfiguredBiomoleculeProvider):
     """IEDB immune epitope database provider."""
 
     def __init__(self, config: Optional[IEDBProviderConfig] = None):
@@ -121,16 +121,4 @@ class IEDBProvider(BaseBiomoleculeProvider):
             source_url=(
                 f"https://www.iedb.org/epitope/{epitope_id}" if epitope_id else None
             ),
-        )
-
-    def _make_request(
-        self, url: str, params: Optional[Dict[str, Any]] = None
-    ) -> Optional[Any]:
-        """Delegate to base class with config-driven parameters."""
-        return super()._make_request(
-            url,
-            params=params,
-            max_retry=self.config.max_retry,
-            sleep_time=self.config.sleep_time,
-            timeout=self.config.timeout,
         )

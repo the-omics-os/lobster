@@ -24,6 +24,7 @@ from lobster.tools.providers.base_provider import (
     DatasetType,
     PublicationMetadata,
     PublicationSource,
+    _legacy_dataset_accessions,
 )
 from lobster.tools.rate_limiter import NCBIRateLimiter
 from lobster.utils.logger import get_logger
@@ -1281,52 +1282,7 @@ class PubMedProvider(BasePublicationProvider):
 
         Uses centralized AccessionResolver for pattern matching.
         """
-        from lobster.core.identifiers import get_accession_resolver
-
-        resolver = get_accession_resolver()
-        extracted = resolver.extract_accessions_by_type(text)
-
-        # Map resolver output to legacy format for backward compatibility
-        accessions = {
-            "GEO": [],
-            "SRA": [],
-            "ArrayExpress": [],
-            "ENA": [],
-            "Platforms": [],
-        }
-
-        # GEO: include GSE and GSM
-        if "GEO" in extracted:
-            accessions["GEO"].extend(extracted["GEO"])
-        if "GEO_Sample" in extracted:
-            accessions["GEO"].extend(extracted["GEO_Sample"])
-
-        # SRA: include all SRA types
-        if "SRA" in extracted:
-            accessions["SRA"].extend(extracted["SRA"])
-
-        # ArrayExpress
-        if "ArrayExpress" in extracted:
-            accessions["ArrayExpress"].extend(extracted["ArrayExpress"])
-
-        # ENA: include ENA and BioProject (PRJEB, PRJDB)
-        if "ENA" in extracted:
-            accessions["ENA"].extend(extracted["ENA"])
-        if "BioProject" in extracted:
-            # Only include international BioProjects (PRJEB, PRJDB) in ENA
-            accessions["ENA"].extend(
-                [acc for acc in extracted["BioProject"] if not acc.startswith("PRJNA")]
-            )
-
-        # Platforms: GPL
-        if "GEO_Platform" in extracted:
-            accessions["Platforms"].extend(extracted["GEO_Platform"])
-
-        # Deduplicate
-        for key in accessions:
-            accessions[key] = sorted(list(set(accessions[key])))
-
-        return accessions
+        return _legacy_dataset_accessions(text, platforms=True)
 
     def _find_linked_datasets(self, pmid: str) -> Dict[str, List[str]]:
         """

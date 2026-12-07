@@ -437,3 +437,60 @@ class BasePublicationProvider(ABC):
                 formatted += "\n---\n\n"
 
         return formatted
+
+
+def _legacy_dataset_accessions(text: str, *, platforms: bool) -> Dict[str, List[str]]:
+    """Map ``AccessionResolver`` output onto the legacy dataset-accession dict.
+
+    PubMed and bioRxiv/medRxiv both keep this dict shape for their callers.
+    Only PubMed reports GPL ids, under ``"Platforms"``; bioRxiv/medRxiv omit the
+    key entirely, because its callers iterate over the keys.
+
+    Args:
+        text: Text to search (full text or abstract).
+        platforms: Include the ``"Platforms"`` key with GEO platform ids.
+
+    Returns:
+        Database name -> sorted, de-duplicated accessions.
+    """
+    from lobster.core.identifiers import get_accession_resolver
+
+    extracted = get_accession_resolver().extract_accessions_by_type(text)
+
+    accessions: Dict[str, List[str]] = {
+        "GEO": [],
+        "SRA": [],
+        "ArrayExpress": [],
+        "ENA": [],
+    }
+    if platforms:
+        accessions["Platforms"] = []
+
+    # GEO: include GSE and GSM
+    if "GEO" in extracted:
+        accessions["GEO"].extend(extracted["GEO"])
+    if "GEO_Sample" in extracted:
+        accessions["GEO"].extend(extracted["GEO_Sample"])
+
+    # SRA: include all SRA types
+    if "SRA" in extracted:
+        accessions["SRA"].extend(extracted["SRA"])
+
+    if "ArrayExpress" in extracted:
+        accessions["ArrayExpress"].extend(extracted["ArrayExpress"])
+
+    # ENA: include ENA and international BioProjects (PRJEB, PRJDB)
+    if "ENA" in extracted:
+        accessions["ENA"].extend(extracted["ENA"])
+    if "BioProject" in extracted:
+        accessions["ENA"].extend(
+            [acc for acc in extracted["BioProject"] if not acc.startswith("PRJNA")]
+        )
+
+    if platforms and "GEO_Platform" in extracted:
+        accessions["Platforms"].extend(extracted["GEO_Platform"])
+
+    for key in accessions:
+        accessions[key] = sorted(set(accessions[key]))
+
+    return accessions

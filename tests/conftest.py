@@ -53,13 +53,12 @@ from unittest.mock import Mock
 import anndata as ad
 import numpy as np
 import pandas as pd
-
-pd.options.future.infer_string = False
-
 import pytest
 import responses
 from faker import Faker
 from pytest_mock import MockerFixture
+
+pd.options.future.infer_string = False
 
 # Suppress warnings during testing
 logging.getLogger("scanpy").setLevel(logging.ERROR)

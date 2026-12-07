@@ -38,11 +38,11 @@ jobs:
       id: changes
       run: |
         # Count changed files
-        files_changed=$(git diff --name-only origin/${{ github.event.pull_request.base.ref }}..HEAD | wc -l)
+        files_changed=$(git diff --name-only origin/${{ github.event.pull_request.base.ref }}...HEAD | wc -l)
         echo "files_changed=$files_changed" >> $GITHUB_OUTPUT
         
         # Check for core changes
-        core_files=$(git diff --name-only origin/${{ github.event.pull_request.base.ref }}..HEAD | awk '/^lobster\/(core|agents|config)\// {count++} END {print count+0}')
+        core_files=$(git diff --name-only origin/${{ github.event.pull_request.base.ref }}...HEAD | awk '/^lobster\/(core|agents|config)\// {count++} END {print count+0}')
         has_core_changes="false"
         if [ $core_files -gt 0 ]; then
           has_core_changes="true"
@@ -79,6 +79,8 @@ jobs:
     - name: Checkout PR
       uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       with:
+        # The lint step diffs against origin/<base>, which a shallow clone lacks.
+        fetch-depth: 0
         ref: ${{ github.event.pull_request.head.sha }}
     
     - name: Set up Python 3.12
@@ -100,7 +102,7 @@ jobs:
     - name: Run basic linting
       run: |
         # Get list of changed Python files
-        changed_files=$(git diff --name-only --diff-filter=d origin/${{ github.event.pull_request.base.ref }}..HEAD -- '*.py' | head -20)
+        changed_files=$(git diff --name-only --diff-filter=d origin/${{ github.event.pull_request.base.ref }}...HEAD -- '*.py')
         
         if [ -n "$changed_files" ]; then
           echo "Linting changed Python files: $changed_files"
@@ -262,7 +264,7 @@ jobs:
     - name: Detect Go TUI changes
       id: detect
       run: |
-        tui_changes=$(git diff --name-only origin/${{ github.event.pull_request.base.ref }}..HEAD | awk '/^lobster-tui\/|^lobster\/i18n\/|^tests\/unit\/i18n\/|^lobster\/cli_internal\/go_tui_launcher\.py$|^lobster\/ui\/callbacks\/protocol_callback\.py$|^lobster\/ui\/bridge\/|^lobster\/services\/interaction\/|^lobster\/tools\/user_interaction\.py$|^lobster\/cli_internal\/(classic_interaction|decision_screens)\.py$|^tests\/integration\/decision_components\// {count++} END {print count+0}')
+        tui_changes=$(git diff --name-only origin/${{ github.event.pull_request.base.ref }}...HEAD | awk '/^lobster-tui\/|^lobster\/i18n\/|^tests\/unit\/i18n\/|^lobster\/cli_internal\/go_tui_launcher\.py$|^lobster\/ui\/callbacks\/protocol_callback\.py$|^lobster\/ui\/bridge\/|^lobster\/services\/interaction\/|^lobster\/tools\/user_interaction\.py$|^lobster\/cli_internal\/(classic_interaction|decision_screens)\.py$|^tests\/integration\/decision_components\// {count++} END {print count+0}')
         if [ "$tui_changes" -gt 0 ]; then
           echo "has_changes=true" >> $GITHUB_OUTPUT
         else

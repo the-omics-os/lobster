@@ -1,5 +1,6 @@
 """D8 figure contract for lobster-proteomics (W8, step 5.5)."""
 
+import re
 from pathlib import Path
 
 import anndata as ad
@@ -98,7 +99,10 @@ def _store_proteins_with_de(dm, monkeypatch):
     _store_proteins(dm, monkeypatch)
     adata = dm.get_modality(PROT).copy()
     rng = np.random.default_rng(3)
-    adata.var["log2_fold_change"] = rng.normal(size=adata.n_vars)
+    # Phosphosite names let the built-in kinase-substrate map score AKT1 (>= 3 substrates).
+    sites = ["GSK3B_S9", "FOXO3_S253", "MTOR_S1261", "BAD_S136", "TSC2_S939"]
+    adata.var_names = list(sites) + [f"P{i}" for i in range(adata.n_vars - len(sites))]
+    adata.var["log2_fold_change"] = rng.normal(1.5, 0.5, adata.n_vars)
     adata.var["p_value"] = rng.random(adata.n_vars)
     dm.store_modality("proteins_de", adata, parent_name=PROT)
 
@@ -135,9 +139,13 @@ def _check(marker):
     def check(reply, dm):
         text = str(reply)
         low = text.lower()
+        first = low.lstrip().splitlines()[0] if low.strip() else ""
         for bad in ("not found", "unavailable", "traceback", "failed to"):
             assert bad not in low, f"reply carries {bad!r}: {text[:400]}"
-        assert not low.lstrip().startswith("error"), f"reply is an error: {text[:400]}"
+        # A failure reply leads with the failure; later text may say "are not available".
+        assert not re.match(
+            r"\s*(❌\s*)?(error|not available)", first
+        ), f"reply is an error: {text[:400]}"
         assert marker.lower() in low, f"expected {marker!r}: {text[:400]}"
 
     return check
