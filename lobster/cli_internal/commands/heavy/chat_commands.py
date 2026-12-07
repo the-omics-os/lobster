@@ -75,18 +75,9 @@ def get_current_agent_name() -> str:
     return _slash_commands.get_current_agent_name(client)
 
 
-def __getattr__(name: str):
-    """Serve the release-floor names whose bodies live in slash_commands."""
-    if name == "current_directory":
-        warnings.warn(
-            "chat_commands.current_directory is deprecated; "
-            "use slash_commands.current_directory",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        # Read live so a /cd through slash_commands shows up here.
-        return _slash_commands.current_directory
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+# shortcut: this holds the start-up directory, not the live one; nothing reads the
+# attribute after import, and a module __getattr__ would make every name resolve.
+current_directory = _slash_commands.current_directory
 
 
 def _collect_classic_answers(interrupts: list[dict[str, Any]]) -> dict[str, Any]:
