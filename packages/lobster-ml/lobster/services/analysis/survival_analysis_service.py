@@ -43,7 +43,7 @@ class SurvivalAnalysisService:
     def _check_sksurv(self) -> bool:
         """Check if scikit-survival is available."""
         try:
-            import sksurv
+            import sksurv  # noqa: F401 - availability probe: the import is the test
 
             return True
         except ImportError:

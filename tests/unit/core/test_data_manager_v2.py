@@ -9,21 +9,15 @@ legacy compatibility, and error handling patterns.
 Test coverage target: 95%+ with meaningful tests, not just line coverage.
 """
 
-import json
 import os
-import shutil
 import tempfile
-from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
-from unittest.mock import MagicMock, Mock, call, mock_open, patch
+from unittest.mock import MagicMock, Mock, patch
 
-import anndata as ad
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import pytest
-from pytest_mock import MockerFixture
 
 from lobster.core.data_manager_v2 import DataManagerV2
 from lobster.core.interfaces.adapter import IModalityAdapter
@@ -33,7 +27,6 @@ from lobster.core.provenance import ProvenanceTracker
 from tests.mock_data.base import MEDIUM_DATASET_CONFIG, SMALL_DATASET_CONFIG
 from tests.mock_data.factories import (
     BulkRNASeqDataFactory,
-    MultiModalDataFactory,
     ProteomicsDataFactory,
     SingleCellDataFactory,
 )
@@ -1706,7 +1699,7 @@ class TestWorkspaceManagement:
             dm.modalities["protein"] = Mock()
             dm.modalities["other"] = Mock()
 
-            result = dm.to_mudata(modalities=["rna", "protein"])
+            dm.to_mudata(modalities=["rna", "protein"])
 
             # Check that only specified modalities were included
             call_args = mock_mudata.MuData.call_args[0][0]
@@ -2238,7 +2231,7 @@ class TestErrorHandling:
             dm.modalities["test_mod"] = Mock()
 
             # Should not raise exception, just log error
-            saved_items = dm.auto_save_state()
+            dm.auto_save_state()
             # May still return items if processing log was saved
 
     @pytest.mark.skip(
@@ -2268,7 +2261,7 @@ class TestErrorHandling:
             mock_base.return_value = mock_base_instance
             mock_base_instance.get_quality_metrics.return_value = {"basic": "metrics"}
 
-            metrics = dm.get_quality_metrics("corrupted_mod")
+            dm.get_quality_metrics("corrupted_mod")
 
             # Should fall back to base adapter
             mock_base.assert_called_once()
@@ -2458,7 +2451,7 @@ class TestGEOMetadataStorage:
 
         # Store updated metadata
         new_metadata = {"new": "data"}
-        entry = dm._store_geo_metadata(
+        dm._store_geo_metadata(
             geo_id="GSE12345",
             metadata=new_metadata,
             stored_by="second_function",
@@ -2651,7 +2644,7 @@ class TestGEOMetadataStorage:
         # Execute concurrent updates
         with ThreadPoolExecutor(max_workers=5) as executor:
             futures = [executor.submit(update_metadata, i) for i in range(10)]
-            results = [f.result() for f in futures]
+            [f.result() for f in futures]
 
         # Verify metadata structure is still valid after concurrent updates
         entry = dm._get_geo_metadata("GSE12345")
@@ -2695,7 +2688,7 @@ class TestIntegrationScenarios:
         test_data = SingleCellDataFactory(config=MEDIUM_DATASET_CONFIG)
         mock_adapter.from_source.return_value = test_data
 
-        adata = dm.load_modality(
+        dm.load_modality(
             "sc_data", "path/to/data.h5ad", "transcriptomics_single_cell"
         )
 
@@ -2704,7 +2697,7 @@ class TestIntegrationScenarios:
             "n_cells": 1000,
             "n_genes": 2000,
         }
-        metrics = dm.get_quality_metrics("sc_data")
+        dm.get_quality_metrics("sc_data")
 
         # Log processing steps
         dm.log_tool_usage("quality_control", {"min_genes": 200})

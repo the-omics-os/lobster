@@ -673,10 +673,12 @@ class TestBuildDiagnosticHelpText:
         # Split on lines for robust comparison — avoids fragility with trailing \n.
         text_lines = text.splitlines()
         global_line = next(
-            (i for i, l in enumerate(text_lines) if "lobster init --global" in l), None
+            (i for i, line in enumerate(text_lines) if "lobster init --global" in line),
+            None,
         )
         plain_line = next(
-            (i for i, l in enumerate(text_lines) if l.strip() == "lobster init"), None
+            (i for i, line in enumerate(text_lines) if line.strip() == "lobster init"),
+            None,
         )
         assert (
             global_line is not None

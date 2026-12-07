@@ -17,7 +17,6 @@ import anndata
 import numpy as np
 import pandas as pd
 import pytest
-import scanpy as sc
 from scipy import sparse as sp_sparse
 
 from lobster.core.backends.h5ad_backend import H5ADBackend

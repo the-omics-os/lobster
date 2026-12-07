@@ -8,7 +8,7 @@ defaults.
 Following the same factory pattern as proteomics shared_tools.py.
 """
 
-from typing import Any, Callable, Dict, List, Optional
+from typing import Callable, List, Optional
 
 import numpy as np
 from langchain_core.tools import tool
@@ -164,7 +164,7 @@ def create_shared_tools(
 
             if stats.get("qc_stats"):
                 qc = stats["qc_stats"]
-                response += f"\n**QC Sample Evaluation:**\n"
+                response += "\n**QC Sample Evaluation:**\n"
                 response += f"- QC samples: {qc.get('n_qc_samples', 0)}\n"
                 response += f"- Median QC RSD: {qc.get('median_qc_rsd', 0):.1f}%\n"
                 response += f"- Features below threshold: {qc.get('features_below_threshold', 0)}\n"
@@ -812,7 +812,7 @@ def create_shared_tools(
             response += (
                 f"- Reference DB size: {stats['reference_db_size']} metabolites\n"
             )
-            response += f"\n**MSI Level Distribution:**\n"
+            response += "\n**MSI Level Distribution:**\n"
             for level, count in sorted(stats.get("msi_level_distribution", {}).items()):
                 response += f"- {level}: {count}\n"
             response += f"\n**New modality created**: '{result_name}'"
@@ -874,7 +874,7 @@ def create_shared_tools(
             response += f"- Number of classes: {stats['n_classes']}\n"
             response += f"- MSI level: {stats['msi_level']}\n"
 
-            response += f"\n**Class Distribution:**\n"
+            response += "\n**Class Distribution:**\n"
             for cls, count in sorted(
                 stats.get("class_counts", {}).items(), key=lambda x: -x[1]
             ):

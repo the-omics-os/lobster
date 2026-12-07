@@ -20,7 +20,6 @@ import pytest
 
 # Skip entire module if vector-search deps not installed
 try:
-    from lobster.core.schemas.search import OntologyMatch
     from lobster.vector.backends.base import BaseVectorBackend
     from lobster.vector.embeddings.base import BaseEmbedder
     from lobster.vector.service import VectorSearchService
@@ -324,46 +323,8 @@ class TestSemanticToolDirect:
         """Build the annotation_expert factory, extract and invoke the semantic tool."""
         vs, backend = mock_vector_service
 
-        with (
-            patch(
-                "lobster.agents.transcriptomics.annotation_expert.EnhancedSingleCellService",
-                return_value=mock_singlecell_service,
-            ),
-            patch(
-                "lobster.agents.transcriptomics.annotation_expert.ManualAnnotationService",
-            ),
-            patch(
-                "lobster.agents.transcriptomics.annotation_expert.AnnotationTemplateService",
-            ),
-        ):
-            from lobster.agents.transcriptomics.annotation_expert import (
-                annotation_expert as ae_factory,
-            )
-
-            agent = ae_factory(mock_data_manager)
-
-        # Extract the tool function from the agent's tool list
-        # In LangGraph react agents, tools are accessible via the graph
-        tools = []
-        for node_name, node_data in agent.get_graph().nodes.items():
-            if node_name == "tools":
-                # The tools node has the tool executors
-                pass
-
-        # More direct approach: inspect the agent's bound tools
-        # LangGraph react agents store tools in the agent config
-        bound_tools = None
-        try:
-            # The agent stores tools internally
-            bound_tools = agent.get_graph().nodes["tools"]
-        except (KeyError, AttributeError):
-            pass
-
-        # Use the simplest approach: reconstruct the factory, capture tools list
-        # by patching create_react_agent to capture the tools argument
+        # Reconstruct the factory and capture the tools it passes to the graph.
         captured_tools = []
-
-        original_create = None
         with (
             patch(
                 "lobster.agents.transcriptomics.annotation_expert.EnhancedSingleCellService",
