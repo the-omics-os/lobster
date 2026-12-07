@@ -32,6 +32,7 @@ from lobster.cli_internal.commands.heavy.slash_commands import (
     _execute_command,
     check_for_missing_slash_command,
     execute_shell_command,
+    get_user_input_with_editing,
 )
 from lobster.cli_internal.startup_diagnostics import (
     StartupDiagnosticError,
@@ -45,17 +46,6 @@ from lobster.ui.console_manager import get_console_manager
 from lobster.utils.callbacks import TerminalCallbackHandler
 from lobster.version import __version__
 
-try:
-    from prompt_toolkit import prompt
-    from prompt_toolkit.completion import ThreadedCompleter
-    from prompt_toolkit.formatted_text import HTML
-    from prompt_toolkit.history import FileHistory
-    from prompt_toolkit.styles import Style
-
-    PROMPT_TOOLKIT_AVAILABLE = True
-except ImportError:
-    PROMPT_TOOLKIT_AVAILABLE = False
-
 if TYPE_CHECKING:
     from lobster.core.client import AgentClient
 
@@ -66,115 +56,6 @@ console = console_manager.console
 
 # Global state shared across functions in this module
 client = None
-
-
-def get_user_input_with_editing(prompt_text: str, client=None) -> str:
-    """
-    Get user input with advanced arrow key navigation, command history, and autocomplete.
-
-    Features:
-    - Left/Right arrows for cursor movement
-    - Up/Down arrows for command history navigation
-    - Ctrl+R for reverse search through history
-    - Home/End for line navigation
-    - Backspace/Delete for editing
-    - Tab completion for commands and files
-    - Cloud-aware file completion
-    - Full command history persistence
-    """
-    try:
-        # Create history file path for persistent command history
-        history_file = None
-        if PROMPT_TOOLKIT_AVAILABLE:
-            try:
-                history_dir = Path.home() / ".lobster"
-                history_dir.mkdir(exist_ok=True)
-                history_file = FileHistory(str(history_dir / "lobster_history"))
-            except Exception:
-                # If history file creation fails, continue without it
-                history_file = None
-
-        # Try to use prompt_toolkit with autocomplete if available
-        if PROMPT_TOOLKIT_AVAILABLE and client:
-            # Clean prompt text - remove Rich markup, keep just the symbol
-            import re
-
-            clean_prompt = re.sub(r"\[.*?\]", "", prompt_text).strip()
-            if not clean_prompt:
-                clean_prompt = "❯ "
-
-            # Create client-aware completer
-            from lobster.cli_internal.commands.heavy.slash_commands import (
-                LobsterContextualCompleter,
-            )
-
-            main_completer = ThreadedCompleter(LobsterContextualCompleter(client))
-
-            # Custom style to match Rich orange theme
-            style = Style.from_dict(
-                {
-                    "prompt": "#e45c47 bold",
-                    "completion-menu.completion": "bg:#2d2d2d #00d7ff",  # Cyan text (colorblind safe, high contrast)
-                    "completion-menu.completion.current": "bg:#0087ff #ffffff bold",  # Blue bg (colorblind safe)
-                    "completion-menu.meta": "bg:#2d2d2d #ffd700",  # Gold text (colorblind safe, high contrast)
-                    "completion-menu.meta.current": "bg:#0087ff #ffffff",  # Blue bg (colorblind safe)
-                    "completion.command": "#00d7ff",  # Cyan (high contrast, colorblind safe)
-                    "completion.file": "#ffd700",  # Gold/Yellow (high contrast, colorblind safe)
-                }
-            )
-
-            # Use prompt_toolkit with autocomplete - orange prompt
-            user_input = prompt(
-                HTML(f"<style fg='#e45c47' bold='true'>{clean_prompt}</style>"),
-                completer=main_completer,
-                complete_while_typing=True,
-                # Disable mouse support so terminal scroll remains usable
-                mouse_support=False,  # FIXME change this back to True if needed. I deactivated to allow scrolling
-                style=style,
-                complete_style="multi-column",
-                history=history_file,
-            )
-            return user_input.strip()
-
-        elif PROMPT_TOOLKIT_AVAILABLE:
-            # Clean prompt text for non-autocomplete mode too
-            import re
-
-            clean_prompt = re.sub(r"\[.*?\]", "", prompt_text).strip()
-            if not clean_prompt:
-                clean_prompt = "❯ "
-
-            # Use prompt_toolkit without autocomplete (no client provided)
-            user_input = prompt(
-                HTML(f"<style fg='#e45c47' bold='true'>{clean_prompt}</style>"),
-                # Disable mouse support so terminal scroll remains usable
-                mouse_support=False,  # FIXME change this back to True if needed. I deactivated to allow scrolling
-                history=history_file,
-            )
-            return user_input.strip()
-
-        else:
-            # Graceful fallback to current Rich input
-            user_input = console_manager.console.input(
-                prompt=prompt_text, markup=True, emoji=True
-            )
-            return user_input.strip()
-
-    except (KeyboardInterrupt, EOFError):
-        # Handle Ctrl+C or Ctrl+D gracefully
-        raise KeyboardInterrupt
-    except Exception as e:
-        # Fallback on any other error (e.g., prompt_toolkit issues)
-        console.print(
-            h("[dim red]Input error, using fallback: {error}[/dim red]").format(error=e)
-        )
-        try:
-            user_input = console_manager.console.input(
-                prompt=prompt_text, markup=True, emoji=True
-            )
-            return user_input.strip()
-        except (KeyboardInterrupt, EOFError):
-            raise KeyboardInterrupt
 
 
 def get_current_agent_name() -> str:
