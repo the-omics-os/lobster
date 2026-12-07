@@ -42,7 +42,6 @@ from lobster.core.catalog.factory import ctrl_c_ends_the_turn, note_run_status
 from lobster.i18n import h
 from lobster.ui import setup_logging
 from lobster.ui.console_manager import get_console_manager
-
 from lobster.version import __version__
 
 try:
