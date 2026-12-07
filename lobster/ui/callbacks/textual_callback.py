@@ -25,7 +25,7 @@ from langchain_core.messages import BaseMessage
 from langchain_core.outputs import LLMResult
 
 from lobster.config.agent_registry import get_all_agent_names
-from lobster.utils.callbacks import extract_task_description
+from lobster.utils.callbacks import _extract_task_description
 
 
 class TextualCallbackHandler(BaseCallbackHandler):
@@ -346,8 +346,8 @@ class TextualCallbackHandler(BaseCallbackHandler):
     def _extract_task_description(
         self, input_str: str, inputs: Dict[str, Any] | None = None
     ) -> str:
-        """Extract the task description; see extract_task_description()."""
-        return extract_task_description(input_str, inputs)
+        """Extract the task description; see _extract_task_description()."""
+        return _extract_task_description(input_str, inputs)
 
     def on_tool_start(
         self,

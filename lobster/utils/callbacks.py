@@ -62,7 +62,7 @@ class AgentEvent:
     duration: Optional[float] = None
 
 
-def extract_task_description(
+def _extract_task_description(
     input_str: str, inputs: dict[str, Any] | None = None
 ) -> str:
     """
@@ -435,7 +435,7 @@ class TerminalCallbackHandler(BaseCallbackHandler):
         self, input_str: str, inputs: Dict[str, Any] | None = None
     ) -> str:
         """Extract the task description; see extract_task_description()."""
-        return extract_task_description(input_str, inputs)
+        return _extract_task_description(input_str, inputs)
 
     def on_tool_start(
         self,
