@@ -43,8 +43,6 @@ from lobster.i18n import h
 from lobster.ui import setup_logging
 from lobster.ui.console_manager import get_console_manager
 
-# Re-exported for the release-floor fixture, which lists this name on this module.
-from lobster.utils.callbacks import TerminalCallbackHandler  # noqa: F401
 from lobster.version import __version__
 
 try:
