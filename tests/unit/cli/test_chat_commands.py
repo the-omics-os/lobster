@@ -247,3 +247,35 @@ def test_input_helper_patch_in_chat_commands_namespace_is_used(monkeypatch):
 
     assert chat_commands.get_user_input_with_editing("Q> ", None) == "hello"
     assert seen == ["Q> "]
+
+
+def test_release_floor_names_still_resolve(monkeypatch):
+    """PUBLIC_SURFACE.tsv rows for this module keep resolving, warning on use."""
+    from lobster.cli_internal.commands.heavy import slash_commands
+
+    assert (
+        chat_commands.PROMPT_TOOLKIT_AVAILABLE
+        is slash_commands.PROMPT_TOOLKIT_AVAILABLE
+    )
+
+    # current_directory is read live from slash_commands, so a /cd shows up here.
+    monkeypatch.setattr(slash_commands, "current_directory", "/tmp/after-cd")
+    with pytest.warns(DeprecationWarning, match="current_directory"):
+        assert chat_commands.current_directory == "/tmp/after-cd"
+
+    # get_current_agent_name passes this module's client global through.
+    seen = []
+
+    def fake_name(client=None):
+        seen.append(client)
+        return "🦞 Fake"
+
+    monkeypatch.setattr(slash_commands, "get_current_agent_name", fake_name)
+    sentinel = object()
+    monkeypatch.setattr(chat_commands, "client", sentinel)
+    with pytest.warns(DeprecationWarning, match="get_current_agent_name"):
+        assert chat_commands.get_current_agent_name() == "🦞 Fake"
+    assert seen == [sentinel]
+
+    with pytest.raises(AttributeError, match="has no attribute 'not_a_floor_name'"):
+        chat_commands.not_a_floor_name

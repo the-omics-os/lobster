@@ -6,6 +6,7 @@ supporting functions (input, display, welcome/goodbye, handle_command).
 """
 
 import logging
+import warnings
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -17,6 +18,7 @@ from rich.prompt import Confirm
 from rich.text import Text
 
 from lobster.cli_internal.classic_interaction import handle_interrupt_classic
+from lobster.cli_internal.commands.heavy import slash_commands as _slash_commands
 
 # Kept as a module global: the delegate body was deleted, the name stays.
 from lobster.cli_internal.commands.heavy.animations import (  # noqa: F401
@@ -32,7 +34,10 @@ from lobster.cli_internal.commands.heavy.session_infra import (
 )
 
 # Tests call chat_commands._execute_command directly, so the name stays imported here.
+# The names below are release-floor rows of PUBLIC_SURFACE.tsv: they must keep
+# resolving here even after their bodies moved to slash_commands.
 from lobster.cli_internal.commands.heavy.slash_commands import (  # noqa: F401
+    PROMPT_TOOLKIT_AVAILABLE,
     _execute_command,
     _show_workspace_prompt,
     check_for_missing_slash_command,
@@ -57,6 +62,31 @@ console = console_manager.console
 
 # Global state shared across functions in this module
 client = None
+
+
+def get_current_agent_name() -> str:
+    """Deprecated: use slash_commands.get_current_agent_name(client)."""
+    warnings.warn(
+        "chat_commands.get_current_agent_name is deprecated; "
+        "use slash_commands.get_current_agent_name(client)",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return _slash_commands.get_current_agent_name(client)
+
+
+def __getattr__(name: str):
+    """Serve the release-floor names whose bodies live in slash_commands."""
+    if name == "current_directory":
+        warnings.warn(
+            "chat_commands.current_directory is deprecated; "
+            "use slash_commands.current_directory",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        # Read live so a /cd through slash_commands shows up here.
+        return _slash_commands.current_directory
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _collect_classic_answers(interrupts: list[dict[str, Any]]) -> dict[str, Any]:
