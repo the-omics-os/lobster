@@ -757,6 +757,11 @@ class TestAgentRegistryThreadSafety:
         """Test concurrent access to ComponentRegistry."""
         from lobster.core.component_registry import component_registry
 
+        if not component_registry.list_agents():
+            # The registry discovers agents through installed entry points, which a
+            # source-only venv has none of; concurrency cannot be exercised there.
+            pytest.skip("needs at least one installed agent package")
+
         n_threads = 32
         n_reads_per_thread = 100
         errors = []
