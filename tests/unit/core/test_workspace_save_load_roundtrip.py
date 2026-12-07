@@ -43,27 +43,28 @@ def test_restore_session_by_workspace_name_restores_a_saved_workspace(tmp_path):
     np.testing.assert_array_equal(fresh.modalities["counts"].X, _counts().X)
 
 
-def test_resaving_a_loaded_modality_warns_and_keeps_its_file(tmp_path):
-    """A loaded file is never overwritten; the skipped edit must not be silent."""
+def test_resaving_loaded_modalities_warns_once_and_keeps_their_files(tmp_path):
+    """A loaded file is never overwritten; one warning per save names every
+    modality skipped, so an edit to one of them is not lost silently."""
     dm = DataManagerV2(workspace_path=tmp_path / "ws")
     dm.store_modality("counts", _counts())
+    dm.store_modality("other", _counts())
     saved = dm.save_workspace("analysis")
-    before = (saved / "counts.h5ad").read_bytes()
+    before = {n: (saved / f"{n}.h5ad").read_bytes() for n in ("counts", "other")}
 
     fresh = DataManagerV2(workspace_path=tmp_path / "ws")
     fresh.load_workspace("analysis")
-    changed = fresh.modalities["counts"].to_memory()
-    changed.X = changed.X * 2
-    fresh.modalities["counts"] = changed
+    fresh.store_modality("added", _counts())
     with pytest.warns(UserWarning) as caught:
         fresh.save_workspace("analysis")
 
-    skipped = [str(w.message) for w in caught if "not re-saved" in str(w.message)]
+    skipped = [str(w.message) for w in caught if "re-saved" in str(w.message)]
     assert skipped == [
-        "Modality 'counts' not re-saved: it was loaded from this workspace; "
-        "save it under a new modality name to keep changes"
+        "Not re-saved (loaded from this workspace): counts, other. To keep "
+        "edits to any of them, save under a new modality name."
     ]
-    assert (saved / "counts.h5ad").read_bytes() == before
+    assert {n: (saved / f"{n}.h5ad").read_bytes() for n in before} == before
+    assert (saved / "added.h5ad").is_file()
 
 
 def test_a_workspace_saved_by_an_earlier_version_loads(tmp_path):
