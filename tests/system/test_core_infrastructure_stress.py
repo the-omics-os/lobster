@@ -755,7 +755,14 @@ class TestAgentRegistryThreadSafety:
 
     def test_concurrent_agent_registry_access(self):
         """Test concurrent access to ComponentRegistry."""
+        from importlib.metadata import entry_points
+
         from lobster.core.component_registry import component_registry
+
+        # Probe entry points, never the registry: loading it here would warm the
+        # registry in this thread and the workers would then miss the cold load.
+        if not list(entry_points(group="lobster.agents")):
+            pytest.skip("needs at least one installed agent package")
 
         n_threads = 32
         n_reads_per_thread = 100
