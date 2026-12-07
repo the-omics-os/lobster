@@ -12,45 +12,13 @@ if TYPE_CHECKING:
     import numpy as np
     import pandas as pd
 
+from lobster.cli_internal.commands.heavy.display_helpers import _get_matrix_info
 from lobster.cli_internal.commands.output_adapter import OutputAdapter
 from lobster.i18n import h
 
 # ============================================================================
 # Helper Functions (Matrix/DataFrame Formatting)
 # ============================================================================
-
-
-def _get_matrix_info(matrix) -> Dict[str, Any]:
-    """
-    Get information about a matrix (sparse or dense).
-
-    Args:
-        matrix: numpy array or scipy sparse matrix
-
-    Returns:
-        Dictionary with matrix information (shape, dtype, sparsity, memory)
-    """
-    import scipy.sparse as sp
-
-    info = {}
-    info["shape"] = matrix.shape
-    info["dtype"] = str(matrix.dtype)
-
-    if sp.issparse(matrix):
-        info["sparse"] = True
-        info["format"] = matrix.format.upper()
-        info["nnz"] = matrix.nnz
-        info["density"] = (matrix.nnz / (matrix.shape[0] * matrix.shape[1])) * 100
-        info["memory_mb"] = (
-            matrix.data.nbytes + matrix.indices.nbytes + matrix.indptr.nbytes
-        ) / (1024**2)
-    else:
-        info["sparse"] = False
-        info["format"] = "Dense"
-        info["memory_mb"] = matrix.nbytes / (1024**2)
-        info["density"] = 100.0
-
-    return info
 
 
 def _format_data_preview(

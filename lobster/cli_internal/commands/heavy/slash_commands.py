@@ -1497,22 +1497,38 @@ def _show_workspace_prompt(client):
 
         # Line 1: Application status
         console.print(
-            f"  [{tier_color}]●[/] lobster v{__version__} [{tier_color}]{tier}[/] [dim]│[/] {h('{count} agents').format(count=agent_count)}{semantic_badge} [dim]│ local │[/] [dim italic]/help[/]"
+            h(
+                "  [{tier_color}]●[/] lobster v{version} [{tier_color}]{tier}[/] [dim]│[/] {agent_count} agents{semantic_badge} [dim]│ local │[/] [dim italic]/help[/]"
+            ).format(
+                tier_color=tier_color,
+                version=__version__,
+                tier=tier,
+                agent_count=agent_count,
+                semantic_badge=semantic_badge,
+            )
         )
 
         # Line 2-4: System resources (stacked for clarity)
         console.print(
-            f"[dim]  └─ {h('Compute:')}[/] {ram_gb}GB RAM [dim]│[/] {gpu_label}"
+            h("[dim]  └─ Compute:[/] {ram_gb}GB RAM [dim]│[/] {gpu_label}").format(
+                ram_gb=ram_gb, gpu_label=gpu_label
+            )
         )
         console.print(
-            f"[dim]     {h('Storage:')}[/] {h('{gb}GB free').format(gb=disk_free_gb)} [dim]({h('workspace')})[/]"
+            h("[dim]     Storage:[/] {disk_free_gb}GB free [dim](workspace)[/]").format(
+                disk_free_gb=disk_free_gb
+            )
         )
-        console.print(f"[dim]     {h('Provider:')}[/] {provider_display}")
+        console.print(
+            h("[dim]     Provider:[/] {provider_display}").format(
+                provider_display=provider_display
+            )
+        )
         console.print()
     except Exception as e:
         # Fallback to basic prompt if system info fails
         console.print(
-            f"[dim red]{h('Error loading system info: {e}').format(e=e)}[/dim red]"
+            h("[dim red]Error loading system info: {error}[/dim red]").format(error=e)
         )
         console.print(f"  [green]●[/] lobster v{__version__}")
         console.print()
