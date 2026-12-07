@@ -204,3 +204,22 @@ def test_handle_command_routes_through_the_shared_executor(monkeypatch):
     chat_commands.handle_command("/help", object())
 
     assert calls == [("/help", "/help")]
+
+
+def test_workspace_prompt_renders_the_chinese_line(monkeypatch, tmp_path):
+    """The kept body keeps the whole-line zh phrase, so 'local' reads 本地."""
+    from types import SimpleNamespace
+
+    from lobster.cli_internal.commands.heavy import slash_commands
+    from lobster.i18n import use_lang
+
+    console = Console(record=True, width=200)
+    monkeypatch.setattr(slash_commands, "console", console)
+
+    with use_lang("zh"):
+        chat_commands._show_workspace_prompt(
+            SimpleNamespace(workspace_path=tmp_path, provider_override=None)
+        )
+
+    printed = console.export_text()
+    assert "本地" in printed

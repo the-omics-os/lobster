@@ -17,9 +17,10 @@ from rich.prompt import Confirm
 from rich.text import Text
 
 from lobster.cli_internal.classic_interaction import handle_interrupt_classic
-from lobster.cli_internal.commands.heavy.animations import (
-    # Kept as a module global: the delegate body was deleted, the name stays.
-    _dna_helix_animation,  # noqa: F401
+
+# Kept as a module global: the delegate body was deleted, the name stays.
+from lobster.cli_internal.commands.heavy.animations import (  # noqa: F401
+    _dna_helix_animation,
     display_goodbye,
     display_welcome,
 )
@@ -29,10 +30,10 @@ from lobster.cli_internal.commands.heavy.session_infra import (
     should_show_progress,
     validate_startup_or_raise_startup_diagnostic,
 )
+
+# Tests call chat_commands._execute_command directly, so the name stays imported here.
 from lobster.cli_internal.commands.heavy.slash_commands import (  # noqa: F401
     _execute_command,
-)
-from lobster.cli_internal.commands.heavy.slash_commands import (  # Patch point: tests call chat_commands._execute_command directly.
     _show_workspace_prompt,
     check_for_missing_slash_command,
     execute_shell_command,
