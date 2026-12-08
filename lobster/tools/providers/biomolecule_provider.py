@@ -102,7 +102,9 @@ class BaseBiomoleculeProvider(ABC):
                 req = urllib.request.Request(
                     url, headers={"Accept": "application/json"}
                 )
-                with urllib.request.urlopen(req, timeout=timeout) as response:
+                with urllib.request.urlopen(  # nosec B310 # https base_url
+                    req, timeout=timeout
+                ) as response:
                     return json.loads(response.read().decode("utf-8"))
             except urllib.error.HTTPError as e:
                 if e.code == 404:

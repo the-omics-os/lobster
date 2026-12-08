@@ -444,7 +444,7 @@ class PMCProvider:
             },
         )
 
-        with urllib.request.urlopen(
+        with urllib.request.urlopen(  # nosec B310 # fixed https OAI-PMH URL
             request, timeout=30, context=ssl_context
         ) as response:
             xml_text = response.read().decode("utf-8")

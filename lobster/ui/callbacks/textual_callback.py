@@ -108,7 +108,7 @@ class TextualCallbackHandler(BaseCallbackHandler):
                     message[:150],
                     timeout=2,
                 )
-            except Exception:
+            except Exception:  # nosec B110 # best-effort UI update
                 pass
 
     def _update_activity_log(self, method: str, **kwargs) -> None:
@@ -155,7 +155,7 @@ class TextualCallbackHandler(BaseCallbackHandler):
 
         try:
             self.app.call_from_thread(_do_update)
-        except Exception:
+        except Exception:  # nosec B110 # best-effort UI update
             pass
 
     def _update_agents_panel(self, agent_name: str, active: bool) -> None:
@@ -169,12 +169,12 @@ class TextualCallbackHandler(BaseCallbackHandler):
                     self.agents_panel.set_agent_active(agent_name)
                 else:
                     self.agents_panel.set_agent_idle(agent_name)
-            except Exception:
+            except Exception:  # nosec B110 # best-effort UI update
                 pass
 
         try:
             self.app.call_from_thread(_do_update)
-        except Exception:
+        except Exception:  # nosec B110 # best-effort UI update
             pass
 
     def _update_token_panel(
@@ -210,12 +210,12 @@ class TextualCallbackHandler(BaseCallbackHandler):
                     total_tokens=self.total_tokens,
                     cost_usd=self.total_cost,
                 )
-            except Exception:
+            except Exception:  # nosec B110 # best-effort UI update
                 pass
 
         try:
             self.app.call_from_thread(_do_update)
-        except Exception:
+        except Exception:  # nosec B110 # best-effort UI update
             pass
 
     # LangChain Callback Methods
@@ -540,12 +540,12 @@ class TextualCallbackHandler(BaseCallbackHandler):
         def _do_update():
             try:
                 self.agents_panel.set_all_idle()
-            except Exception:
+            except Exception:  # nosec B110 # best-effort UI update
                 pass
 
         try:
             self.app.call_from_thread(_do_update)
-        except Exception:
+        except Exception:  # nosec B110 # best-effort UI update
             pass
 
         # Reset tracking state
