@@ -247,7 +247,15 @@ class TestTranscriptomicsExpertFigureContract(FigureContractTestMixin):
             ),
             FigureToolCase(
                 "integrate_batches",
-                {"modality_name": SC, "batch_key": "batch"},
+                {
+                    "modality_name": SC,
+                    "batch_key": "batch",
+                    # The contract runs on the package's base install, where harmonypy
+                    # (the [batch-integration] extra) is absent; n_pcs stays under the
+                    # 30-gene fixture.
+                    "method": "combat",
+                    "n_pcs": 10,
+                },
                 _store_sc,
                 _check("integrat"),
             ),
