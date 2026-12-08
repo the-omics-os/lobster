@@ -1,4 +1,4 @@
-"""D8 figure contract for lobster-proteomics (W8, step 5.5)."""
+"""D8 figure contract for lobster-proteomics."""
 
 import re
 from pathlib import Path

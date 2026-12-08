@@ -1,4 +1,4 @@
-"""D8 figure contract for lobster-ml (W8, step 5.5)."""
+"""D8 figure contract for lobster-ml."""
 
 import re
 
