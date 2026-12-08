@@ -10,7 +10,7 @@ import pytest
 
 def _original_custom_environment():
     """Snapshot of the pre-extraction custom-code child environment contract."""
-    return {
+    env = {
         "PATH": os.environ.get("PATH", ""),
         "HOME": os.environ.get("HOME", ""),
         "USER": os.environ.get("USER", ""),
@@ -22,6 +22,11 @@ def _original_custom_environment():
         "PYTHONPATH": "",
         "PYTHONHOME": os.environ.get("PYTHONHOME", ""),
     }
+    if os.name == "nt":  # the Windows essentials; nothing changes on Linux or macOS
+        for name in ("SYSTEMROOT", "TEMP", "TMP", "USERPROFILE"):
+            if name in os.environ:
+                env[name] = os.environ[name]
+    return env
 
 
 @pytest.mark.asyncio
@@ -151,3 +156,23 @@ def test_real_custom_code_receives_unchanged_environment(tmp_path, monkeypatch):
     assert result == 42 and stats["success"] is True
     assert len(captured) == 1
     assert json.dumps(captured[0]) == json.dumps(expected)
+
+
+def test_windows_child_gets_system_essentials_but_no_credentials(monkeypatch):
+    from types import SimpleNamespace
+
+    from lobster.utils import subprocess_env
+
+    essentials = {
+        "SYSTEMROOT": r"C:\Windows",
+        "TEMP": r"C:\Users\x\AppData\Local\Temp",
+        "TMP": r"C:\Users\x\AppData\Local\Temp",
+        "USERPROFILE": r"C:\Users\x",
+    }
+    environ = {**essentials, "FOO_API_KEY": "secret", "APPDATA": r"C:\Users\x\AppData"}
+    monkeypatch.setattr(
+        subprocess_env, "os", SimpleNamespace(name="nt", environ=environ)
+    )
+    env = subprocess_env.minimal_child_env()
+    assert {k: env[k] for k in essentials} == essentials
+    assert "FOO_API_KEY" not in env and "APPDATA" not in env
