@@ -582,7 +582,7 @@ class PubMedProvider(BasePublicationProvider):
                 )
 
                 # Make the request with SSL context
-                response = urllib.request.urlopen(
+                response = urllib.request.urlopen(  # nosec B310 # https eutils
                     url_with_email, context=ssl_context, timeout=30
                 )
                 content = response.read()
@@ -705,7 +705,7 @@ class PubMedProvider(BasePublicationProvider):
         if attempt < self.config.max_retry:
             # Progressive backoff with jitter for rate limits
             base_delay = self.config.base_sleep_time * (2**attempt)
-            jitter = random.uniform(0, base_delay * 0.1)
+            jitter = random.uniform(0, base_delay * 0.1)  # nosec B311 # retry jitter
             delay = min(base_delay + jitter, self.config.max_backoff_delay)
 
             logger.debug(f"Rate limited by NCBI, waiting {delay:.1f}s before retry...")
@@ -728,7 +728,7 @@ class PubMedProvider(BasePublicationProvider):
         delay = min(
             self.config.base_sleep_time * (2**attempt), self.config.max_backoff_delay
         )
-        jitter = random.uniform(0, delay * 0.1)
+        jitter = random.uniform(0, delay * 0.1)  # nosec B311 # retry jitter
         total_delay = delay + jitter
         logger.debug(f"Applying backoff delay: {total_delay:.2f}s")
         time.sleep(total_delay)
