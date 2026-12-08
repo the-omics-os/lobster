@@ -5,7 +5,7 @@ on disk while the current process is still running, causing Rich to crash with
 ModuleNotFoundError on lazy-loaded _unicode_data modules.
 """
 
-import subprocess
+import subprocess  # nosec B404 # only to build CompletedProcess for a mocked run
 from unittest.mock import MagicMock
 
 import pytest

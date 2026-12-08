@@ -868,8 +868,8 @@ class TestCombinedStress:
                             )
                             with stats_lock:
                                 stats["saves"] += 1
-                        except Exception:
-                            pass  # Save conflicts expected
+                        except Exception:  # nosec B110 # save conflicts expected
+                            pass
 
                     iteration += 1
                     time.sleep(0.01)  # Small delay to avoid spinning

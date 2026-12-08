@@ -352,7 +352,7 @@ class TestNetworkFailures:
             import tarfile
 
             with tarfile.open(download_path, "r:gz") as tar:
-                tar.extractall(path=temp_workspace)
+                tar.extractall(path=temp_workspace, filter="data")
             chaos_metrics.record_catastrophic_failure()
         except (tarfile.ReadError, EOFError):
             # Should detect corruption
@@ -486,7 +486,7 @@ class TestDiskFailures:
                 chaos_metrics.record_error_message_quality(clear=False)
                 chaos_metrics.record_graceful_failure()
         finally:
-            os.chmod(temp_workspace, 0o755)
+            os.chmod(temp_workspace, 0o755)  # nosec B103 # restore own temp dir
 
     def test_corrupted_h5ad_file(self, temp_workspace, data_manager, chaos_metrics):
         """Test handling of corrupted H5AD file."""
@@ -816,7 +816,7 @@ class TestDataCorruption:
             import tarfile
 
             with tarfile.open(truncated_file, "r:gz") as tar:
-                tar.extractall(path=temp_workspace)
+                tar.extractall(path=temp_workspace, filter="data")
             chaos_metrics.record_catastrophic_failure()
         except (tarfile.ReadError, EOFError):
             chaos_metrics.record_error_message_quality(clear=True)
