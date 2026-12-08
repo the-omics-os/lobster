@@ -397,8 +397,7 @@ class TestAgentFactoryInstantiation:
             # Mock factory accepts any kwargs, so this won't fail
             # In real implementation, this might raise an error
             assert agent is not None
-        except Exception:
-            # Expected behavior for strict validation
+        except Exception:  # nosec B110 # strict validation may reject the kwargs
             pass
 
     @pytest.mark.parametrize(

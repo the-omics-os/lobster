@@ -12,7 +12,7 @@ that the removed shell commands used to perform.
 
 import ast
 import shutil
-import subprocess
+import subprocess  # nosec B404 # the tests run fixed argv lists only
 from pathlib import Path
 
 import pytest
@@ -302,7 +302,7 @@ class TestSubprocessUsage:
     def test_subprocess_uses_list_arguments(self):
         """Test that subprocess calls use list arguments, not shell strings."""
         # Example of safe subprocess usage
-        result = subprocess.run(
+        result = subprocess.run(  # nosec B603 B607 # fixed argv, no shell
             ["echo", "test"],  # List arguments - safe
             capture_output=True,
             text=True,
@@ -316,7 +316,7 @@ class TestSubprocessUsage:
         user_input = "test; rm -rf /"  # Malicious input
 
         # Safe way: user input is a separate argument, not part of command
-        result = subprocess.run(
+        result = subprocess.run(  # nosec B603 B607 # fixed argv, no shell
             ["echo", user_input],  # user_input is separate argument
             capture_output=True,
             text=True,
