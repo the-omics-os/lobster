@@ -1,4 +1,4 @@
-"""D8 figure contract for lobster-drug-discovery (W8, step 5.5).
+"""D8 figure contract for lobster-drug-discovery.
 
 Chemistry tools need the optional ``chemistry`` extra (rdkit), which the CI
 package lane does not install; the network tools need ChEMBL, OpenTargets,

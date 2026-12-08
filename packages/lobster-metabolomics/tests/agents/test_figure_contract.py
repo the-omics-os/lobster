@@ -1,4 +1,4 @@
-"""D8 figure contract for lobster-metabolomics (W8, step 5.5).
+"""D8 figure contract for lobster-metabolomics.
 
 Every case is a valid invocation of a covered tool on a small synthetic
 metabolomics matrix stored in the case's own DataManagerV2. The harness fails

@@ -1,4 +1,4 @@
-"""D8 figure contract for lobster-metadata (W8, step 5.5)."""
+"""D8 figure contract for lobster-metadata."""
 
 import json
 import re
