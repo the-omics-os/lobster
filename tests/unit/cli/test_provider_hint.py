@@ -8,6 +8,9 @@ from pathlib import Path
 
 from lobster.cli_internal import provider_hint
 
+# Windows quotes with list2cmdline, everything else with shlex.
+q = provider_hint.quote
+
 
 def test_a_provider_is_listed_when_all_its_key_variables_are_set():
     env = {
@@ -21,7 +24,7 @@ def test_a_provider_is_listed_when_all_its_key_variables_are_set():
     ]
     assert provider_hint.suggested_lines(
         "/w/study", env, command="/x/lobster", extra=["--model", "m 1"]
-    ) == ["/x/lobster init /w/study --provider openai --model 'm 1'"]
+    ) == [f"/x/lobster init /w/study --provider openai --model {q('m 1')}"]
 
 
 def test_without_any_key_the_terminal_form_is_given():
@@ -67,15 +70,20 @@ def test_the_refusal_is_chinese_in_a_chinese_ui(monkeypatch):
 def test_the_default_command_is_the_running_executable(monkeypatch):
     monkeypatch.setattr(provider_hint, "lobster_path", lambda: "/opt/a b/lobster")
     line = provider_hint.command_line("init", provider_hint.Placeholder("<folder>"))
-    assert line == "'/opt/a b/lobster' init <folder>"
+    assert line == f"{q('/opt/a b/lobster')} init <folder>"
 
 
 def test_every_caller_value_is_quoted_even_when_it_looks_like_a_placeholder():
     line = provider_hint.command_line(
         "init", "d", "--model", "<a;touch X", command="/x/lobster"
     )
-    assert line == "/x/lobster init d --model '<a;touch X'"
-    assert provider_hint.quote("<folder>") != "<folder>"
+    assert line == f"/x/lobster init d --model {q('<a;touch X')}"
+    assert q("<a;touch X") != "<a;touch X"
+    if os.name == "nt":  # list2cmdline leaves an argument without spaces bare
+        assert q("m 1") == '"m 1"'
+    else:
+        assert q("m 1") == "'m 1'"
+        assert q("<folder>") != "<folder>"
 
 
 def test_the_message_starts_with_the_code_and_never_holds_a_value():
