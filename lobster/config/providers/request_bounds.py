@@ -22,11 +22,14 @@ Ollama uses 600/600 because a model load can be slow.
 
 An environment proxy (``HTTP(S)_PROXY``, ``ALL_PROXY``, ``NO_PROXY``, read the way
 httpx reads them) is mounted as a retrying transport, so the bounds and retries also
-apply behind a proxy.
+apply behind a proxy. httpcore does not pass ``retries`` on to proxy connections, so
+the wrapper retries a failed or timed-out connect to the proxy itself.
 
 shortcut: the idle bound is time between bytes. A host that keeps sending keep-alive
 comments but no content is not caught on the sync path (the async path also gets
 langchain-openai's own chunk-gap bound). Add a content-gap guard if that is seen.
+shortcut: a proxy that refuses the CONNECT tunnel (``ProxyError``, e.g. a 502 from
+the proxy) is not retried; retry it too if proxies are seen to fail that way.
 """
 
 import asyncio
@@ -96,17 +99,23 @@ def _timeout(h, read: Optional[float]):
     )
 
 
+def _backoff(attempt: int) -> float:
+    return 0.5 * 2**attempt
+
+
 def _delay(response, attempt: int) -> float:
     try:
         wait = float(response.headers.get("Retry-After", ""))
     except ValueError:
-        wait = 0.5 * 2**attempt
+        wait = _backoff(attempt)
     return min(max(wait, 0.0), _MAX_RETRY_DELAY)
 
 
 def _transports(h, retries: int, limits=None, proxy: Optional[str] = None):
     """A sync and an async transport of httpx flavour ``h`` that retry as above."""
     limits = limits or h.Limits(max_connections=100, max_keepalive_connections=20)
+    # Raised before any request byte is sent, so a resend is safe.
+    connect_errors = (h.ConnectError, h.ConnectTimeout) if proxy else ()
 
     class Sync(h.BaseTransport):
         def __init__(self):
@@ -114,7 +123,13 @@ def _transports(h, retries: int, limits=None, proxy: Optional[str] = None):
 
         def handle_request(self, request):
             for attempt in range(retries + 1):
-                response = self._inner.handle_request(request)
+                try:
+                    response = self._inner.handle_request(request)
+                except connect_errors:
+                    if attempt == retries:
+                        raise
+                    time.sleep(_backoff(attempt))
+                    continue
                 if response.status_code not in _RETRY_STATUSES or attempt == retries:
                     return response
                 wait = _delay(response, attempt)
@@ -132,7 +147,13 @@ def _transports(h, retries: int, limits=None, proxy: Optional[str] = None):
 
         async def handle_async_request(self, request):
             for attempt in range(retries + 1):
-                response = await self._inner.handle_async_request(request)
+                try:
+                    response = await self._inner.handle_async_request(request)
+                except connect_errors:
+                    if attempt == retries:
+                        raise
+                    await asyncio.sleep(_backoff(attempt))
+                    continue
                 if response.status_code not in _RETRY_STATUSES or attempt == retries:
                     return response
                 wait = _delay(response, attempt)

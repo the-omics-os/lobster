@@ -389,3 +389,30 @@ def test_a_callers_own_client_keeps_the_sdk_retries(no_proxy_env):
         assert host.requests == 2
     finally:
         host.close()
+
+
+def test_a_refused_proxy_connection_is_retried(no_proxy_env):
+    import socket
+
+    from lobster.config.providers import request_bounds
+
+    with socket.socket() as s:  # a port nobody listens on: connect is refused
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    no_proxy_env.setenv("HTTP_PROXY", f"http://127.0.0.1:{port}")
+    h = request_bounds._openai_httpx()
+    real = h.HTTPTransport.handle_request
+    attempts = []
+
+    def counted(self, request):
+        attempts.append(request.url)
+        return real(self, request)
+
+    no_proxy_env.setattr(h.HTTPTransport, "handle_request", counted)
+    no_proxy_env.setattr(request_bounds.time, "sleep", lambda s: None)
+    model = OpenAIProvider().create_chat_model(
+        "m", base_url="http://upstream.lobster.invalid/v1"
+    )
+    with pytest.raises(Exception):
+        model.invoke("hi")
+    assert len(attempts) == 3  # LOBSTER_LLM_CONNECT_RETRIES=2, as on the direct path
