@@ -27,7 +27,6 @@ import re
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import quote
 
 import anndata as ad
 import numpy as np
@@ -40,9 +39,11 @@ from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.core.schemas.download_queue import DownloadQueueEntry
 from lobster.services.data_access.metabolights_queue_preparer import (  # noqa: F401
     MAF_EXTENSIONS,
+    METABOLIGHTS_FTP_HTTPS_BASE,
     MZML_EXTENSIONS,
     RAW_EXTENSIONS,
     _classify_file,
+    metabolights_file_urls,
 )
 from lobster.utils.logger import get_logger
 from lobster.utils.safe_paths import safe_download_path
@@ -54,11 +55,6 @@ METABOLIGHTS_API_BASE = "https://www.ebi.ac.uk/metabolights/ws/studies"
 
 # MetaboLights FTP base for direct file downloads
 METABOLIGHTS_FTP_BASE = "ftp://ftp.ebi.ac.uk/pub/databases/metabolights/studies/public"
-
-# The same public FTP tree over HTTPS
-METABOLIGHTS_FTP_HTTPS_BASE = (
-    "https://ftp.ebi.ac.uk/pub/databases/metabolights/studies/public"
-)
 
 # MTBLS accession pattern
 MTBLS_PATTERN = re.compile(r"^MTBLS\d+$", re.IGNORECASE)
@@ -562,16 +558,7 @@ class MetaboLightsDownloadService(IDownloadService):
                 return output_path
             logger.warning(f"Existing {filename} is a web page, downloading again")
 
-        directory = file_info.get("directory")
-        path = quote(
-            f"{directory}/{filename}"
-            if isinstance(directory, str) and directory
-            else filename
-        )
-        urls = [
-            f"{METABOLIGHTS_API_BASE}/{dataset_id}/download?file={path}",
-            f"{METABOLIGHTS_FTP_HTTPS_BASE}/{dataset_id}/{path}",
-        ]
+        urls = metabolights_file_urls(dataset_id, filename, file_info.get("directory"))
         part = output_path.with_name(output_path.name + ".part")
 
         for attempt in range(max_retries):
@@ -608,6 +595,9 @@ class MetaboLightsDownloadService(IDownloadService):
                 except (requests.exceptions.RequestException, TimeoutError) as e:
                     transient = True
                     logger.warning(f"Connection error downloading {filename}: {e}")
+                except BaseException:
+                    part.unlink(missing_ok=True)  # e.g. Ctrl-C mid-body
+                    raise
                 part.unlink(missing_ok=True)
 
             if not transient:
@@ -758,14 +748,13 @@ class MetaboLightsDownloadService(IDownloadService):
             var_df[col] = maf_df[col].values
 
         # Use metabolite_identification or first annotation col as var index
+        fallback_names = pd.Series(
+            [f"metabolite_{i}" for i in range(len(maf_df))], index=maf_df.index
+        )
         if "metabolite_identification" in maf_df.columns:
-            var_names = maf_df["metabolite_identification"].fillna(
-                [f"metabolite_{i}" for i in range(len(maf_df))]
-            )
+            var_names = maf_df["metabolite_identification"].fillna(fallback_names)
         elif "database_identifier" in maf_df.columns:
-            var_names = maf_df["database_identifier"].fillna(
-                [f"metabolite_{i}" for i in range(len(maf_df))]
-            )
+            var_names = maf_df["database_identifier"].fillna(fallback_names)
         else:
             var_names = pd.Series([f"metabolite_{i}" for i in range(len(maf_df))])
 
