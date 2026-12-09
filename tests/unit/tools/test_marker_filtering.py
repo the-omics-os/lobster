@@ -7,6 +7,8 @@ Tests the new filtering parameters added in Task 2:
 - max_out_pct: Maximum out-group expression percentage
 """
 
+import ast
+
 import anndata
 import numpy as np
 import pandas as pd
@@ -249,7 +251,7 @@ class TestDEGFiltering:
         # Check code template contains both steps
         assert ir.code_template is not None, "Missing code template"
         assert "rank_genes_groups" in ir.code_template, "Missing rank_genes_groups call"
-        assert "_filter_marker_rankings" in ir.code_template, "Missing filter call"
+        assert "filter_rank_genes_groups" in ir.code_template, "Missing filter call"
 
         # Check parameters
         assert "min_fold_change" in ir.parameters, "Missing min_fold_change in IR"
@@ -410,6 +412,19 @@ class TestDEGFiltering:
             assert ranked_matrix.indptr[-1] == len(ranked_matrix.data)
             assert np.all(ranked_matrix.data != 0)
             assert (adata.raw if use_raw else adata).X.data[0] == 0
+        # The exported cell may use public Lobster names only.
+        exported = ast.parse("\n".join([*ir.imports, ir.render(), *ir.helper_code]))
+        private = [
+            f"{node.module}.{alias.name}"
+            for node in ast.walk(exported)
+            if isinstance(node, ast.ImportFrom)
+            and (node.module or "").split(".")[0] == "lobster"
+            for alias in node.names
+            if any(
+                part.startswith("_") for part in [*node.module.split("."), alias.name]
+            )
+        ]
+        assert private == []
         replayed = replay_ir(ir, adata=adata.copy())["adata"]
         for key in ("rank_genes_groups", "rank_genes_groups_filtered"):
             for result in (actual, replayed):

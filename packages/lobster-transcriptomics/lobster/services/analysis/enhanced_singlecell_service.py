@@ -1808,10 +1808,32 @@ print(f"Annotated {adata.obs['cell_type'].nunique()} cell types "
 
         code_template = """
 # Marker gene detection with specificity filtering
+import anndata
 import scanpy as sc
+from scipy import sparse
 
-# Step 1: Rank genes by differential expression
-_rank_marker_genes(
+# Rank on .raw when it exists (Scanpy's use_raw default).
+marker_use_raw = adata.raw is not None
+marker_matrix = adata.raw.X if marker_use_raw else adata.X
+# Scanpy's filter counts detections with getnnz(), which scipy sparse arrays lack:
+# run both steps on a sparse-matrix view of the same buffers.
+marker_sparse_array = isinstance(marker_matrix, (sparse.csr_array, sparse.csc_array))
+if marker_sparse_array:
+    marker_view = (
+        sparse.csr_matrix(marker_matrix, copy=False)
+        if marker_matrix.format == "csr"
+        else sparse.csc_matrix(marker_matrix, copy=False)
+    )
+    if marker_use_raw:
+        adata.raw = anndata.AnnData(
+            X=marker_view, var=adata.raw.var, varm=adata.raw.varm
+        )
+    else:
+        adata.X = marker_view
+
+# Step 1: Rank genes by differential expression. Detection fractions come from the
+# ranking only where they equal the filter's own count (no duplicate sparse entries).
+sc.tl.rank_genes_groups(
     adata,
     groupby={{ groupby | string | repr }},
     method={{ method | string | repr }},
@@ -1820,10 +1842,11 @@ _rank_marker_genes(
 {%- if groups is not none %}
     groups={{ groups | repr }},
 {%- endif %}
+    pts=not sparse.issparse(marker_matrix) or marker_matrix.has_canonical_format,
 )
 
 # Step 2: Filter for marker specificity
-_filter_marker_rankings(
+sc.tl.filter_rank_genes_groups(
     adata,
     key={{ result_keys.original | repr }},
     key_added={{ result_keys.filtered | repr }},
@@ -1831,6 +1854,19 @@ _filter_marker_rankings(
     min_in_group_fraction={{ min_pct }},       # Strict in-group fraction > threshold
     max_out_group_fraction={{ max_out_pct }},  # Strict out-group fraction < threshold
 )
+for marker_key in ({{ result_keys.original | repr }}, {{ result_keys.filtered | repr }}):
+    adata.uns[marker_key].pop("pts", None)
+    adata.uns[marker_key].pop("pts_rest", None)
+if marker_sparse_array:  # back to the original sparse-array type
+    if marker_use_raw:
+        adata.raw = anndata.AnnData(
+            X=type(marker_matrix)(adata.raw.X, copy=False),
+            var=adata.raw.var,
+            varm=adata.raw.varm,
+        )
+    else:
+        adata.X = type(marker_matrix)(adata.X, copy=False)
+
 # Step 3: Write-safe missing-name representation (numeric NaNs unchanged)
 repair_marker_names(adata)
 
@@ -1852,10 +1888,10 @@ repair_marker_names(adata)
             library="scanpy",
             code_template=code_template,
             imports=[
+                "import anndata",
                 "import scanpy as sc",
+                "from scipy import sparse",
                 "from lobster.core.utils.h5ad_utils import repair_marker_names",
-                "from lobster.services.analysis.enhanced_singlecell_service import "
-                "_filter_marker_rankings, _rank_marker_genes",
             ],
             parameters={
                 "groupby": groupby,
