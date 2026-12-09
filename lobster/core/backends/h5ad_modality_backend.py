@@ -213,7 +213,7 @@ class H5ADModalityBackend(WorkspaceModalityBackend):
                 try:
                     adata.file.close()
                 except Exception:
-                    pass
+                    pass  # nosec B110 # best-effort close of a read-only file
 
     def materialize_anndata(
         self,
