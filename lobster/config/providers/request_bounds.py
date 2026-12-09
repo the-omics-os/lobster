@@ -16,14 +16,17 @@ module bounds that:
 Settings (seconds; ``0`` turns a bound off):
 ``LOBSTER_LLM_STREAM_IDLE_TIMEOUT_S`` (180), ``LOBSTER_LLM_RESPONSE_TIMEOUT_S`` (600),
 ``LOBSTER_LLM_CONNECT_RETRIES`` (2). A caller can still pass ``timeout`` or
-``max_retries`` for one model; those win. Local Ollama uses 600/600 because a model
-load can be slow.
+``max_retries`` for one model; those win. A caller that passes its own
+``http_client`` or ``http_async_client`` keeps the SDK's clients and retries. Local
+Ollama uses 600/600 because a model load can be slow.
+
+An environment proxy (``HTTP(S)_PROXY``, ``ALL_PROXY``, ``NO_PROXY``, read the way
+httpx reads them) is mounted as a retrying transport, so the bounds and retries also
+apply behind a proxy.
 
 shortcut: the idle bound is time between bytes. A host that keeps sending keep-alive
 comments but no content is not caught on the sync path (the async path also gets
 langchain-openai's own chunk-gap bound). Add a content-gap guard if that is seen.
-shortcut: an environment proxy takes over from the retrying transport, so status
-retries are skipped behind a proxy; the timeouts still apply.
 """
 
 import asyncio
@@ -101,13 +104,13 @@ def _delay(response, attempt: int) -> float:
     return min(max(wait, 0.0), _MAX_RETRY_DELAY)
 
 
-def _transports(h, retries: int, limits=None):
-    limits = limits or h.Limits(max_connections=100, max_keepalive_connections=20)
+def _transports(h, retries: int, limits=None, proxy: Optional[str] = None):
     """A sync and an async transport of httpx flavour ``h`` that retry as above."""
+    limits = limits or h.Limits(max_connections=100, max_keepalive_connections=20)
 
     class Sync(h.BaseTransport):
         def __init__(self):
-            self._inner = h.HTTPTransport(retries=retries, limits=limits)
+            self._inner = h.HTTPTransport(retries=retries, limits=limits, proxy=proxy)
 
         def handle_request(self, request):
             for attempt in range(retries + 1):
@@ -123,7 +126,9 @@ def _transports(h, retries: int, limits=None):
 
     class Async(h.AsyncBaseTransport):
         def __init__(self):
-            self._inner = h.AsyncHTTPTransport(retries=retries, limits=limits)
+            self._inner = h.AsyncHTTPTransport(
+                retries=retries, limits=limits, proxy=proxy
+            )
 
         async def handle_async_request(self, request):
             for attempt in range(retries + 1):
@@ -140,25 +145,46 @@ def _transports(h, retries: int, limits=None):
     return Sync(), Async()
 
 
+def _clients_kwargs(h, retries: int, limits=None):
+    """Sync and async client kwargs: the retrying transport plus env proxy mounts.
+
+    httpx ignores env proxies once a transport is passed, so mount them here, read
+    by httpx's own rules (``NO_PROXY`` entries map to ``None``: go direct).
+    """
+    from importlib import import_module
+
+    proxies = import_module(f"{h.__name__}._utils").get_environment_proxies()
+    sync_mounts, async_mounts = {}, {}
+    for pattern, url in proxies.items():
+        sync, aio = _transports(h, retries, limits, url) if url else (None, None)
+        sync_mounts[pattern], async_mounts[pattern] = sync, aio
+    sync, aio = _transports(h, retries, limits)
+    return (
+        {"transport": sync, "mounts": sync_mounts},
+        {"transport": aio, "mounts": async_mounts},
+    )
+
+
 def chat_openai_kwargs(kwargs: Dict[str, Any]) -> Dict[str, Any]:
     """Return ChatOpenAI ``kwargs`` with the bounds added; the caller's values win."""
     import openai
 
     h = _openai_httpx()
-    # The SDK's own pool sizes; passing a transport would otherwise drop them.
-    sync, aio = _transports(
-        h, _retries(), h.Limits(max_connections=1000, max_keepalive_connections=100)
-    )
     bounded = dict(kwargs)
     if "request_timeout" not in bounded:
         bounded.setdefault(
             "timeout", _timeout(h, _setting("LOBSTER_LLM_RESPONSE_TIMEOUT_S", 600))
         )
-    bounded.setdefault("max_retries", 0)
-    bounded.setdefault("http_client", openai.DefaultHttpxClient(transport=sync))
-    bounded.setdefault(
-        "http_async_client", openai.DefaultAsyncHttpxClient(transport=aio)
+    if "http_client" in bounded or "http_async_client" in bounded:
+        # The caller's client has no retrying transport: leave retries to the SDK.
+        return bounded
+    # The SDK's own pool sizes; passing a transport would otherwise drop them.
+    sync, aio = _clients_kwargs(
+        h, _retries(), h.Limits(max_connections=1000, max_keepalive_connections=100)
     )
+    bounded.setdefault("max_retries", 0)
+    bounded["http_client"] = openai.DefaultHttpxClient(**sync)
+    bounded["http_async_client"] = openai.DefaultAsyncHttpxClient(**aio)
     return bounded
 
 
@@ -166,11 +192,11 @@ def chat_ollama_kwargs(kwargs: Dict[str, Any]) -> Dict[str, Any]:
     """Return ChatOllama ``kwargs`` with the bounds added (600 s read, same retries)."""
     import httpx
 
-    sync, aio = _transports(httpx, _retries())
+    sync, aio = _clients_kwargs(httpx, _retries())
     timeout = _timeout(httpx, _setting("LOBSTER_LLM_RESPONSE_TIMEOUT_S", 600))
     bounded = dict(kwargs)
-    bounded.setdefault("sync_client_kwargs", {"timeout": timeout, "transport": sync})
-    bounded.setdefault("async_client_kwargs", {"timeout": timeout, "transport": aio})
+    bounded.setdefault("sync_client_kwargs", {"timeout": timeout, **sync})
+    bounded.setdefault("async_client_kwargs", {"timeout": timeout, **aio})
     return bounded
 
 
