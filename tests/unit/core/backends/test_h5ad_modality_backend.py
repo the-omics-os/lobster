@@ -109,6 +109,40 @@ class TestGetMetadata:
             backend_with_data.get_metadata("nonexistent")
 
 
+@pytest.mark.parametrize("index_kind", ["string", "categorical", "nullable"])
+def test_metadata_without_x_matches_materialized_modality(data_dir, index_kind):
+    obs_index = pd.Index(["cell_a", "cell_b"], name="cell")
+    if index_kind == "categorical":
+        obs_index = pd.CategoricalIndex(
+            obs_index, categories=["unused", "cell_a", "cell_b"], name="cell"
+        )
+    elif index_kind == "nullable":
+        obs_index = obs_index.astype("string")
+    obs = pd.DataFrame({"batch": ["A", "B"]}, index=obs_index)
+    var = pd.DataFrame(index=pd.Index(["gene_a", "gene_b", "gene_c"], name="feature"))
+    adata = ad.AnnData(obs=obs, var=var)
+    counts = csr_matrix([[1, 0, 2], [0, 3, 4]], dtype=np.int32)
+    adata.layers["counts"] = counts
+    backend = H5ADModalityBackend(data_dir=data_dir)
+    if index_kind == "nullable":
+        with ad.settings.override(allow_write_nullable_strings=True):
+            adata.write_h5ad(data_dir / "counts_only.h5ad")
+    else:
+        backend.ingest_anndata("counts_only", adata)
+
+    materialized = backend.materialize_anndata("counts_only")
+    assert materialized.X is None
+    assert materialized.shape == (2, 3)
+    assert (materialized.layers["counts"] != counts).nnz == 0
+
+    metadata = backend.get_metadata("counts_only")
+    (record,) = backend.list_modalities()
+    assert (metadata.n_obs, metadata.n_vars) == materialized.shape
+    assert (record.n_obs, record.n_vars) == materialized.shape
+    assert "batch" in metadata.obs_columns
+    assert metadata.layers == ["counts"]
+
+
 class TestQueryObs:
 
     def test_returns_dataframe(self, backend_with_data):
