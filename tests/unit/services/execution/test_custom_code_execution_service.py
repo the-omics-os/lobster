@@ -593,3 +593,35 @@ result = add(5, 3)
         mock_data_manager.get_modality.assert_called_with("test_modality")
         # save_modality should NOT be called — we use local H5ADBackend directly
         mock_data_manager.save_modality.assert_not_called()
+
+    def test_setup_code_keeps_windows_paths_intact(self, service):
+        """A Windows path must reach the child script unchanged.
+
+        Pasted inside plain quotes, the "\\U" of "C:\\Users" is a unicode escape and the
+        whole script is a SyntaxError before the user's code runs."""
+        import ast
+        from pathlib import Path
+
+        ws = Path(r"C:\Users\tauhe\ws")
+        cache = Path(r"C:\Users\tauhe\ws\cache\execution\abc")
+        code = service._generate_context_setup_code(
+            modality_name="m",
+            workspace_path=ws,
+            load_workspace_files=False,
+            exec_cache_path=cache,
+        )
+        paths = {}
+        for node in ast.walk(ast.parse(code)):
+            if not (
+                isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+            ):
+                continue
+            value = node.value.left if isinstance(node.value, ast.BinOp) else node.value
+            if (
+                isinstance(value, ast.Call)
+                and getattr(value.func, "id", None) == "Path"
+            ):
+                paths[node.targets[0].id] = value.args[0].value
+        assert paths["WORKSPACE"] == str(ws)
+        assert paths["EXEC_CACHE"] == str(cache)
+        assert paths["_materialized_path"] == str(cache / "inputs")

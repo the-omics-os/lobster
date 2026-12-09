@@ -610,8 +610,14 @@ def _unsubmitted_warning(names: List[str]) -> Optional[str]:
 
 
 def _attempt_fence(data_manager) -> Any:
-    """The store's born-set fence for one attempt, or None for a store without one (Cloud)."""
-    store = data_manager.figure_store
+    """The store's born-set fence for one attempt, or None for a store without one (Cloud)
+    or where the local store is unsupported (native Windows): the code still runs."""
+    from lobster.core.figures.errors import StoreUnsupportedError
+
+    try:
+        store = data_manager.figure_store
+    except StoreUnsupportedError:
+        return None
     capture = getattr(store, "attempt_fence", None)
     return capture() if callable(capture) else None
 
@@ -680,6 +686,19 @@ def _commit_submitted_figures(
             report["figures"] = "No figure saved."
             report["unsubmitted_figures"] = warning
         return report
+    from lobster.core.figures.errors import FigureError, StoreUnsupportedError
+
+    try:
+        store = data_manager.figure_store
+    except StoreUnsupportedError:
+        report["figures"] = (
+            "No figure saved: figures cannot be saved on this platform (the local "
+            "figure store needs Linux or macOS; on Windows, use WSL 2), so "
+            f"{len(submitted)} submitted figure(s) were discarded."
+        )
+        if warning:
+            report["unsubmitted_figures"] = warning
+        return report
 
     # Inside a graph run LangChain always supplies the tool call id; a direct call gets a
     # one-off id with NO repeat-safety.
@@ -692,8 +711,6 @@ def _commit_submitted_figures(
     # Config: explicit -> exactly those bytes ({} = clear); omitted on an edit ->
     # the parent's EXACT saved config via a full sha-verified read (current lifecycle);
     # omitted on a create -> {}. A failed parent read is a typed refusal, never {}.
-    from lobster.core.figures.errors import FigureError
-
     configs: Dict[int, bytes] = {}
     pre_refused: Dict[int, FigureError] = {}
     for fig in submitted:
@@ -702,7 +719,7 @@ def _commit_submitted_figures(
             configs[fig.index] = explicit
         elif fig.parent:
             try:
-                configs[fig.index] = data_manager.figure_store.read(fig.parent)[2]
+                configs[fig.index] = store.read(fig.parent)[2]
             except FigureError as exc:
                 pre_refused[fig.index] = exc
                 configs[fig.index] = (
@@ -752,7 +769,7 @@ def _commit_submitted_figures(
         engine_version=engine_version,
         plotly_version=plotly_version,
     )
-    results = TrustedSaver(data_manager.figure_store).commit_attempt(
+    results = TrustedSaver(store).commit_attempt(
         info,
         candidates,
         succeeded=True,

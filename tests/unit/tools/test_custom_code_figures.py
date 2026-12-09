@@ -1212,3 +1212,41 @@ def test_journey_reply_manifest_restart_edit_and_export_name_the_same_bytes(tmp_
                 assert zf.read(f"plots/{fid}/{rid}/{name}") == data
     assert set(index) == {r1, r2}
     assert index[r2]["parents"] == [r1.split("@")[1]]
+
+
+def _refuse_local_store(monkeypatch):
+    """Make the local store refuse as it does where os.name != "posix" (native Windows)."""
+    from lobster.core.figures import store as store_mod
+    from lobster.core.figures.errors import StoreUnsupportedError
+
+    def refuse(self, *args, **kwargs):
+        raise StoreUnsupportedError(
+            "LocalFigureStore is qualified for POSIX local filesystems only"
+        )
+
+    monkeypatch.setattr(store_mod.LocalFigureStore, "__init__", refuse)
+
+
+def test_code_runs_and_is_recorded_where_the_figure_store_is_unsupported(
+    env, monkeypatch
+):
+    dm, tool = env
+    _refuse_local_store(monkeypatch)
+    out = _run(tool, "result = 1 + 1\n")
+    assert out["success"] is True and out["result"] == 2
+    assert [a["type"] for a in dm.provenance.activities] == ["execute_custom_code"]
+
+
+def test_a_submitted_figure_is_discarded_with_its_reason_where_the_store_is_unsupported(
+    env, monkeypatch
+):
+    dm, tool = env
+    _refuse_local_store(monkeypatch)
+    code = FIG + "submit_figure(go.Figure(go.Bar(x=['a'], y=[1])))\nresult = 'ok'\n"
+    out = _run(tool, code)
+    assert out["success"] is True and out["result"] == "ok"
+    assert out["figures"].startswith(
+        "No figure saved: figures cannot be saved on this platform"
+    )
+    assert "figure_refs" not in out
+    assert [a["type"] for a in dm.provenance.activities] == ["execute_custom_code"]

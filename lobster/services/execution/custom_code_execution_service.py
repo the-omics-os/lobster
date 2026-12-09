@@ -1206,11 +1206,11 @@ except (ImportError, AttributeError):
 # ==============================================================================
 # Workspace configuration
 # ==============================================================================
-WORKSPACE = Path('{workspace_path}')
+WORKSPACE = Path({str(workspace_path)!r})
 sys.path.append(str(WORKSPACE))  # SECURITY: Lower priority - cannot shadow stdlib
 
 # EXEC_CACHE: Per-execution temp directory for subprocess IPC (modality h5ad files)
-EXEC_CACHE = Path('{exec_cache_str}')
+EXEC_CACHE = Path({exec_cache_str!r})
 EXEC_CACHE.mkdir(parents=True, exist_ok=True)
 
 # OUTPUT_DIR: Recommended directory for all CSV/TSV/Excel exports (v1.0+)
@@ -1238,7 +1238,7 @@ modalities = []
 try:
     import anndata
     anndata.settings.allow_write_nullable_strings = True
-    _materialized_path = Path('{materialized_dir_str}') / '{safe_mod_name}.h5ad'
+    _materialized_path = Path({materialized_dir_str!r}) / '{safe_mod_name}.h5ad'
     _exec_cache_path = EXEC_CACHE / '{safe_mod_name}.h5ad'
     if _materialized_path.exists():
         adata = anndata.read_h5ad(_materialized_path)
