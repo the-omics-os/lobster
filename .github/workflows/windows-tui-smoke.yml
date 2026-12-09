@@ -1,8 +1,18 @@
 name: Windows TUI smoke
 
-# Never on push (Windows minutes bill double). Manual dispatch only; the PR
-# trigger returns in its own reviewed commit when the PR to main is planned.
+# Every pull request to main, with no path filter: Windows breaks have come
+# from engine code as well as the TUI. Also release tags, so each release's
+# Windows wheel gets a run; weekly, for runner image and dependency drift;
+# and by hand. Standard GitHub-hosted runners are free on a public
+# repository; a larger runner is billed, so this stays on windows-latest.
+# Not a required check yet.
 on:
+  pull_request:
+    branches: [main]
+  push:
+    tags: ['v*.*.*']
+  schedule:
+    - cron: '23 5 * * 1'
   workflow_dispatch:
 
 permissions:
@@ -18,6 +28,9 @@ env:
 jobs:
   windows-tui-smoke:
     name: Windows TUI wheel + agent stdio
+    # Runs where it is free: the-omics-os/lobster, a public repository. Any
+    # other copy runs it only by hand.
+    if: github.repository == 'the-omics-os/lobster' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -55,6 +68,8 @@ jobs:
         pip install --no-cache-dir packages/lobster-ai-tui/dist/*-win_amd64.whl
         # openai: the replay scenarios run on the ollama-cloud provider.
         pip install --no-cache-dir -e ".[dev,openai]"
+        # The tests below that once assumed POSIX live in these two packages.
+        pip install --no-cache-dir -e packages/lobster-ml -e packages/lobster-genomics
 
     - name: lobster-tui --smoke
       run: |
@@ -99,6 +114,31 @@ jobs:
           tests/unit/cli_internal/test_windows_vc_runtime.py::test_the_ci_windows_runner_has_the_runtime \
           -v -rs -p no:cacheprovider -o addopts="" --junitxml=vc-runtime.xml
         python scripts/check_test_results.py --require-no-skips vc-runtime.xml
+
+    # A real execute_custom_code call (a child Python process), and a figure
+    # submitted through the figure store: on Windows the code still runs and
+    # the figure is declined with its reason.
+    - name: Custom code runs, and a figure is submitted
+      if: ${{ !cancelled() }}
+      run: |
+        python -m pytest \
+          "tests/unit/tools/test_custom_code_figures.py::test_code_runs_and_is_recorded_where_the_figure_store_is_unsupported" \
+          "tests/unit/tools/test_custom_code_figures.py::test_a_submitted_figure_is_discarded_with_its_reason_where_the_store_is_unsupported" \
+          -v -rs -p no:cacheprovider -o addopts="" --import-mode=importlib
+
+    # Tests that once assumed POSIX quoting, Linux float rounding or a
+    # Linux-only VCF reader.
+    - name: Tests that once assumed POSIX
+      if: ${{ !cancelled() }}
+      run: |
+        python -m pytest \
+          "tests/unit/cli/test_provider_hint.py::test_a_provider_is_listed_when_all_its_key_variables_are_set" \
+          "tests/unit/cli/test_provider_hint.py::test_the_default_command_is_the_running_executable" \
+          "tests/unit/cli/test_provider_hint.py::test_every_caller_value_is_quoted_even_when_it_looks_like_a_placeholder" \
+          "packages/lobster-ml/tests/services/ml/test_ml_preparation_service.py::test_prepare_ml_features_returns_exactly_the_requested_count" \
+          "packages/lobster-ml/tests/services/ml/test_ml_preparation_service.py::test_select_ml_features_returns_exactly_the_requested_count" \
+          packages/lobster-genomics/tests/agents/test_figure_contract.py \
+          -v -rs -p no:cacheprovider -o addopts="" --import-mode=importlib
 
     - name: Go tests on Windows
       if: ${{ !cancelled() }}
