@@ -185,10 +185,12 @@ def _pca_for_clustering(
 
 
 def _raw_snapshot(adata: anndata.AnnData) -> None:
-    """``adata.raw = adata.copy()``, sharing ``X`` when it has no stored zeros.
+    """``adata.raw = adata.copy()``; with ``LOBSTER_SHARE_MODALITY_BUFFERS=1``,
+    ``.raw`` shares ``X`` when it has no stored zeros.
 
     ``rank_genes_groups`` compacts stored zeros of ``.raw.X`` in place. A shared
-    ``X`` is made read-only, so a write cannot change ``.raw`` with it.
+    ``X`` is made read-only, so a write cannot change ``.raw`` with it. With
+    sharing off (the default), ``.raw.X`` is a separate copy.
     """
     x = adata.X
     shareable = (
@@ -210,10 +212,12 @@ def _raw_snapshot(adata: anndata.AnnData) -> None:
 def _clustering_working_copy(
     adata: anndata.AnnData, drops_raw: bool
 ) -> anndata.AnnData:
-    """``adata.copy()`` without ``.raw``, sharing the input's sparse structure.
+    """``adata.copy()`` without ``.raw``; with ``LOBSTER_SHARE_MODALITY_BUFFERS=1``,
+    it shares the input's sparse structure.
 
     The PCA workflow replaces ``.raw`` and rewrites only the values of ``X``.
-    The shared ``indices``/``indptr`` are made read-only.
+    The shared ``indices``/``indptr`` are made read-only. With sharing off (the
+    default), ``X`` is copied whole.
     """
     if not (
         drops_raw and not adata.is_view and not adata.isbacked and adata.X is not None
