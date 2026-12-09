@@ -1,6 +1,7 @@
 """D8 figure contract for lobster-genomics."""
 
 import re
+from importlib.util import find_spec
 from pathlib import Path
 
 import anndata as ad
@@ -12,6 +13,8 @@ from lobster.testing.contract_mixins import FigureContractTestMixin, FigureToolC
 
 MOD = "variants"
 GWAS = "variants_gwas"
+# cyvcf2 does not install on native Windows, where load_vcf asks for WSL 2 instead.
+HAS_CYVCF2 = find_spec("cyvcf2") is not None
 
 
 def _store(dm, monkeypatch):
@@ -86,21 +89,18 @@ class TestGenomicsExpertFigureContract(FigureContractTestMixin):
     figure_contract_skips = {
         "load_plink": "needs the optional bed-reader extra (lobster-ai[plink])",
         "annotate_variants": "needs genebe / Ensembl VEP network access",
+        **({} if HAS_CYVCF2 else {"load_vcf": "needs cyvcf2 (WSL 2 on Windows)"}),
     }
 
     def figure_tool_cases(self):
-        return [
-            FigureToolCase(
-                "load_vcf",
-                {
-                    "file_path": str(
-                        Path(__file__).parent.parent / "fixtures" / "mini.vcf"
-                    ),
-                    "modality_name": "vcf_data",
-                },
-                lambda dm, mp: None,
-                _check("load"),
-            ),
+        vcf = Path(__file__).parent.parent / "fixtures" / "mini.vcf"
+        load_vcf = FigureToolCase(
+            "load_vcf",
+            {"file_path": str(vcf), "modality_name": "vcf_data"},
+            lambda dm, mp: None,
+            _check("load"),
+        )
+        return ([load_vcf] if HAS_CYVCF2 else []) + [
             FigureToolCase(
                 "assess_quality", {"modality_name": MOD}, _store, _check("complete")
             ),

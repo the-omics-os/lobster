@@ -847,6 +847,31 @@ def test_export_empty_adata(ml_service, output_dir):
 # - Isolated (no DataManagerV2 dependency)
 
 
+def _scanpy_extra_flags(adata, n_features):
+    """How many genes past ``n_features`` scanpy flags here. Float rounding decides
+    whether genes tie at the cutoff, so the count differs between platforms."""
+    import scanpy as sc
+
+    probe = adata.copy()
+    sc.pp.highly_variable_genes(probe, n_top_genes=n_features)
+    return int(probe.var["highly_variable"].sum()) - n_features
+
+
+def test_top_highly_variable_trims_ties_by_dispersion_then_name():
+    from lobster.services.ml.ml_preparation_service import _top_highly_variable
+
+    var = pd.DataFrame(
+        {
+            "highly_variable": [True, True, True, True, False],
+            "dispersions_norm": [2.0, 1.0, 1.0, 3.0, 5.0],
+        },
+        index=["g_d", "g_b", "g_a", "g_c", "g_e"],
+    )
+    positions, trimmed = _top_highly_variable(var, 3)
+    assert trimmed == 1
+    assert list(var.index[positions]) == ["g_d", "g_a", "g_c"]
+
+
 def test_prepare_ml_features_returns_exactly_the_requested_count(
     ml_service, sample_adata
 ):
@@ -863,8 +888,9 @@ def test_prepare_ml_features_returns_exactly_the_requested_count(
     replayed = replay_ir(ir, adata=sample_adata.copy())["selected_feature_names"]
     assert list(replayed) == list(result_adata.var_names)
     assert stats["n_features_selected"] == 15
-    assert stats["n_tied_features_trimmed"] == 1
-    assert any("tied" in step for step in stats["processing_steps"])
+    trimmed = _scanpy_extra_flags(sample_adata, 15)
+    assert stats["n_tied_features_trimmed"] == trimmed
+    assert any("tied" in step for step in stats["processing_steps"]) == bool(trimmed)
 
     # For this fixture scanpy flags the same genes in either order, so the trim
     # picks the same set
@@ -885,4 +911,4 @@ def test_select_ml_features_returns_exactly_the_requested_count(
     )
 
     assert result_adata.shape[1] == 15
-    assert stats["n_tied_features_trimmed"] == 1
+    assert stats["n_tied_features_trimmed"] == _scanpy_extra_flags(sample_adata, 15)
