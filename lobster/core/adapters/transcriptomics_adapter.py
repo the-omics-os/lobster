@@ -567,7 +567,8 @@ class TranscriptomicsAdapter(BaseAdapter):
                     if features_path and features_path.exists()
                     else "gene_ids"
                 ),
-                cache=True,
+                # cache=True writes ./cache/ under the working directory
+                cache=False,
             )
 
             # Enforce unique variable names (scanpy.read_10x_mtx bypasses BaseAdapter)
