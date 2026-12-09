@@ -1,0 +1,1 @@
+{"cluster_to_celltype": {"0": "T cell", "1": "B cell"}, "cluster_column": "cluster", "annotation_column": "cell_type", "source_modality": "scrna"}

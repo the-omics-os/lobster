@@ -11,11 +11,9 @@ from typing import Any, Dict, List, Optional, Tuple
 import anndata
 import numpy as np
 import pandas as pd
-import plotly.express as px
 import plotly.graph_objects as go
 import scanpy as sc
 from scipy import sparse
-from scipy.stats import pearsonr
 
 from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.core.utils.cluster_keys import ClusterKeyError, resolve_cluster_key
@@ -1338,11 +1336,9 @@ print(f"Annotated {adata.obs['cell_type'].nunique()} cell types "
         """
         Annotate cell types using CellTypist automated classification.
 
-        **Status: Not Yet Implemented - Scheduled for Q2 2025**
-
-        CellTypist uses pretrained logistic regression models to classify cells
-        based on their transcriptomic profiles. This method will provide automated
-        annotation as an alternative or complement to marker-based approaches.
+        Not implemented: the method raises instead of returning. CellTypist would
+        classify cells with pretrained logistic regression models, as an alternative
+        or complement to marker-based annotation.
 
         Args:
             adata: AnnData object with log-normalized expression data
@@ -1352,31 +1348,11 @@ print(f"Annotated {adata.obs['cell_type'].nunique()} cell types "
             confidence_threshold: Minimum confidence score for high-quality predictions
 
         Returns:
-            Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]:
-                - AnnData with CellTypist predictions in .obs['celltypist_cell_type']
-                - Statistics dictionary with prediction confidence and quality metrics
-                - AnalysisStep for provenance tracking and notebook export
+            Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]: the shape the method
+            will have. It raises today, so nothing is returned.
 
         Raises:
-            NotImplementedError: This feature is scheduled for Q2 2025
-
-        Future Implementation Notes:
-            - Will add .obs['celltypist_cell_type'] (predicted cell types)
-            - Will add .obs['celltypist_conf_score'] (per-cell confidence)
-            - Will add .obs['celltypist_over_clustering'] (if enabled)
-            - Will support both pretrained and custom models
-            - Will integrate with existing marker-based annotation workflow
-            - Will provide comparison metrics vs manual annotations
-
-        Example Usage (Post-Implementation):
-            >>> service = EnhancedSingleCellService()
-            >>> adata_ann, stats, ir = service.annotate_with_celltypist(
-            ...     adata,
-            ...     model="Immune_All_Low.pkl",
-            ...     majority_voting=True,
-            ...     confidence_threshold=0.7
-            ... )
-            >>> print(stats['n_high_confidence'])  # cells above threshold
+            NotImplementedError: always.
         """
         raise NotImplementedError(
             "CellTypist integration is scheduled for Q2 2025. "
@@ -1821,71 +1797,6 @@ repair_marker_names(adata)
         logger.info(f"Calculated marker scores for {len(unique_clusters)} clusters")
         return cluster_scores
 
-    def _create_doublet_plot(
-        self, doublet_scores: np.ndarray, predicted_doublets: np.ndarray
-    ) -> go.Figure:
-        """Create doublet score distribution plot."""
-        fig = go.Figure()
-
-        # Histogram of doublet scores
-        fig.add_trace(
-            go.Histogram(x=doublet_scores, nbinsx=50, name="All cells", opacity=0.7)
-        )
-
-        # Highlight predicted doublets
-        doublet_scores_filtered = doublet_scores[predicted_doublets]
-        if len(doublet_scores_filtered) > 0:
-            fig.add_trace(
-                go.Histogram(
-                    x=doublet_scores_filtered,
-                    nbinsx=50,
-                    name="Predicted doublets",
-                    opacity=0.7,
-                )
-            )
-
-        fig.update_layout(
-            title="Doublet Score Distribution",
-            xaxis_title="Doublet Score",
-            yaxis_title="Number of Cells",
-            barmode="overlay",
-            height=400,
-        )
-
-        return fig
-
-    def _create_annotation_plot(
-        self, cluster_annotations: Dict[str, Dict[str, float]]
-    ) -> go.Figure:
-        """Create cluster annotation heatmap."""
-        clusters = list(cluster_annotations.keys())
-        cell_types = list(list(cluster_annotations.values())[0].keys())
-
-        # Create score matrix
-        score_matrix = []
-        for cell_type in cell_types:
-            scores = [cluster_annotations[cluster][cell_type] for cluster in clusters]
-            score_matrix.append(scores)
-
-        fig = go.Figure(
-            data=go.Heatmap(
-                z=score_matrix,
-                x=[f"Cluster {c}" for c in clusters],
-                y=cell_types,
-                colorscale="Viridis",
-                colorbar=dict(title="Marker Score"),
-            )
-        )
-
-        fig.update_layout(
-            title="Cell Type Marker Scores by Cluster",
-            xaxis_title="Clusters",
-            yaxis_title="Cell Types",
-            height=500,
-        )
-
-        return fig
-
     def _marker_result_report(self, adata, results_key: str) -> Dict[str, Any]:
         """Describe existing result slots only; never mutate or recompute statistics."""
         result = adata.uns.get(results_key)
@@ -1965,31 +1876,6 @@ repair_marker_names(adata)
             if any(row[label] is None for row in records):
                 frame[label] = pd.Series([row[label] for row in records], dtype=object)
         return frame
-
-    def _create_marker_gene_plot(self, marker_genes_df: pd.DataFrame) -> go.Figure:
-        """Create marker gene expression plot."""
-        if marker_genes_df.empty:
-            return go.Figure().add_annotation(text="No marker genes to display")
-
-        # Take top genes from each group
-        top_genes = marker_genes_df.groupby("group").head(5)
-
-        fig = px.bar(
-            top_genes,
-            x="score",
-            y="gene",
-            color="group",
-            title="Top Marker Genes by Group",
-            labels={"score": "Expression Score", "gene": "Gene"},
-            height=500,
-            orientation="h",
-        )
-
-        fig.update_layout(
-            yaxis={"categoryorder": "total ascending"}, margin=dict(l=100)
-        )
-
-        return fig
 
     def run_pathway_enrichment(
         self,
@@ -2156,34 +2042,11 @@ repair_marker_names(adata)
 
         return fig
 
-    def _format_cell_type_counts(self, cell_type_counts: Dict[str, int]) -> str:
-        """Format cell type counts for display."""
-        formatted = []
-        for cell_type, count in sorted(
-            cell_type_counts.items(), key=lambda x: x[1], reverse=True
-        ):
-            formatted.append(f"- {cell_type}: {count} cells")
-        return "\n".join(formatted)
-
     def _format_cluster_annotations(self, cluster_annotations: Dict[str, str]) -> str:
         """Format cluster annotations for display."""
         formatted = []
         for cluster, cell_type in sorted(cluster_annotations.items()):
             formatted.append(f"- Cluster {cluster}: {cell_type}")
-        return "\n".join(formatted)
-
-    def _format_marker_genes(self, marker_genes_df: pd.DataFrame, n: int = 10) -> str:
-        """Format marker genes for display."""
-        if marker_genes_df.empty:
-            return "No marker genes found"
-
-        formatted = []
-        for group in marker_genes_df["group"].unique():
-            group_genes = marker_genes_df[marker_genes_df["group"] == group].head(5)
-            formatted.append(f"\n**{group}:**")
-            for _, row in group_genes.iterrows():
-                formatted.append(f"- {row['gene']}: score={row['score']:.2f}")
-
         return "\n".join(formatted)
 
     def _format_pathway_results(

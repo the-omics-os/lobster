@@ -14,7 +14,6 @@ from typing import Any, Dict, Optional, Tuple
 
 import anndata
 import numpy as np
-import pandas as pd
 from scipy import stats as scipy_stats
 from sklearn.cross_decomposition import PLSRegression
 from sklearn.decomposition import PCA
@@ -885,19 +884,13 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
                     f"Available: {unique_groups}"
                 )
 
-            # Get comparison group(s)
             comparison_groups = [g for g in unique_groups if g != reference_group]
-            if len(comparison_groups) == 1:
-                comparison = comparison_groups[0]
-            else:
-                # Multi-group: compare each against reference
-                comparison = ",".join(comparison_groups)
 
             # Calculate means
             ref_mask = groups == reference_group
             ref_means = np.nanmean(X[ref_mask], axis=0)
 
-            # For simplicity, compare first non-reference group (most common use case)
+            # Only the first non-reference group is compared; the stats name the rest
             comp_group = comparison_groups[0]
             comp_mask = groups == comp_group
             comp_means = np.nanmean(X[comp_mask], axis=0)
@@ -923,6 +916,7 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
             stats = {
                 "reference": reference_group,
                 "comparison": comp_group,
+                "groups_not_compared": comparison_groups[1:],
                 "n_upregulated": n_up,
                 "n_downregulated": n_down,
                 "analysis_type": "metabolomics_fold_change",

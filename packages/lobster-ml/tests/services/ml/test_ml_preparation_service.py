@@ -15,7 +15,7 @@ All tests run WITHOUT instantiating DataManagerV2 (isolated unit tests).
 """
 
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -44,16 +44,20 @@ def sample_adata():
     except ImportError:
         pytest.skip("anndata not installed")
 
+    # Seeded: feature selection breaks variance ties, so unseeded data picks a
+    # different number of features from run to run.
+    rng = np.random.default_rng(0)
+
     n_obs = 100
     n_vars = 50
-    X = np.random.rand(n_obs, n_vars)
+    X = rng.random((n_obs, n_vars))
 
     obs = pd.DataFrame(
         {
             "sample_id": [f"sample_{i}" for i in range(n_obs)],
-            "cell_type": np.random.choice(["TypeA", "TypeB", "TypeC"], n_obs),
-            "batch": np.random.choice(["batch1", "batch2"], n_obs),
-            "age": np.random.randint(20, 80, n_obs),
+            "cell_type": rng.choice(["TypeA", "TypeB", "TypeC"], n_obs),
+            "batch": rng.choice(["batch1", "batch2"], n_obs),
+            "age": rng.integers(20, 80, n_obs),
         },
         index=[f"cell_{i}" for i in range(n_obs)],
     )
@@ -219,13 +223,13 @@ def test_prepare_ml_features_with_sparse_matrix(ml_service, sparse_adata):
 
 
 def test_prepare_ml_features_no_scanpy(ml_service, sample_adata):
-    """Test feature preparation without scanpy (fallback mode)."""
+    """Feature preparation keeps the requested count, up to one tie at a bin edge."""
     # Test with normalization="none" to avoid scanpy dependency
     result_adata, stats, ir = ml_service.prepare_ml_features(
         sample_adata, "test_modality", n_features=15, normalization="none"
     )
 
-    assert result_adata.shape[1] == 15
+    assert result_adata.shape[1] == stats["n_features_selected"] == 15
     assert "processing_steps" in stats
 
 
@@ -841,3 +845,44 @@ def test_export_empty_adata(ml_service, output_dir):
 # - Edge cases (extreme values, empty data)
 # - Statelessness verification
 # - Isolated (no DataManagerV2 dependency)
+
+
+def test_prepare_ml_features_returns_exactly_the_requested_count(
+    ml_service, sample_adata
+):
+    """Highly variable gene selection keeps every gene tied at its cutoff; the
+    genes tied at the edge are trimmed by dispersion, then by name, to the count."""
+    pytest.importorskip("scanpy")
+    from lobster.testing.provenance_replay import replay_ir
+
+    result_adata, stats, ir = ml_service.prepare_ml_features(
+        sample_adata, "test_modality", n_features=15, normalization="none"
+    )
+
+    assert result_adata.shape[1] == 15
+    replayed = replay_ir(ir, adata=sample_adata.copy())["selected_feature_names"]
+    assert list(replayed) == list(result_adata.var_names)
+    assert stats["n_features_selected"] == 15
+    assert stats["n_tied_features_trimmed"] == 1
+    assert any("tied" in step for step in stats["processing_steps"])
+
+    # For this fixture scanpy flags the same genes in either order, so the trim
+    # picks the same set
+    shuffled = sample_adata[:, sample_adata.var_names[::-1]].copy()
+    again, _, _ = ml_service.prepare_ml_features(
+        shuffled, "test_modality", n_features=15, normalization="none"
+    )
+    assert set(again.var_names) == set(result_adata.var_names)
+
+
+def test_select_ml_features_returns_exactly_the_requested_count(
+    ml_service, sample_adata
+):
+    """The ML expert's prepare_ml_features tool selects through this method."""
+    pytest.importorskip("scanpy")
+    result_adata, stats, _ = ml_service.select_ml_features(
+        sample_adata, "test_modality", n_features=15
+    )
+
+    assert result_adata.shape[1] == 15
+    assert stats["n_tied_features_trimmed"] == 1

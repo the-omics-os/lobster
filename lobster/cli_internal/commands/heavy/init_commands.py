@@ -114,61 +114,11 @@ def _normalize_selected_agents(selected_agents: list[str]) -> list[str]:
     return normalized
 
 
-def _get_tui_agent_package_choices() -> list[tuple[str, str, list[str]]]:
-    """Return published init package choices for Go/questionary UIs."""
-    choices: list[tuple[str, str, list[str]]] = []
-    for (
-        pkg_name,
-        description,
-        agents,
-        published,
-        _experimental,
-    ) in AVAILABLE_AGENT_PACKAGES:
-        if not published:
-            continue
-        choices.append((pkg_name, description, list(agents)))
-    return choices
-
-
 def _get_installed_agents() -> dict[str, any]:
     """Get dict of installed agents from ComponentRegistry."""
     from lobster.core.component_registry import component_registry
 
     return component_registry.list_agents()
-
-
-def _display_agent_selection_list(
-    agents_dict: dict, enabled_set: set = None
-) -> list[str]:
-    """Display numbered list of agents for selection. Returns list of agent names in display order."""
-    from rich import box
-    from rich.console import Console
-    from rich.table import Table
-
-    console = Console()
-    enabled_set = enabled_set or set()
-
-    table = Table(
-        title=h("Available Agents"),
-        box=box.ROUNDED,
-        show_header=True,
-        header_style="bold",
-    )
-    table.add_column("#", style="cyan", width=4)
-    table.add_column(h("Name"), style="white")
-    table.add_column(h("Description"), style="dim")
-    table.add_column(h("Tier"), style="yellow")
-
-    # Sort agents alphabetically
-    sorted_agents = sorted(agents_dict.keys())
-    for i, name in enumerate(sorted_agents, 1):
-        config = agents_dict[name]
-        desc = getattr(config, "description", "")[:50]
-        tier = getattr(config, "tier_requirement", "free") or "free"
-        table.add_row(str(i), name, desc, tier)
-
-    console.print(table)
-    return sorted_agents
 
 
 def _packages_of(agents) -> list[str]:
@@ -481,79 +431,6 @@ def _prompt_manual_agent_selection(
         console.print(h("[dim]All selected packages already installed[/dim]"))
 
     return list(dict.fromkeys(all_agents))  # Remove duplicates preserving order
-
-
-def _prompt_automatic_agent_selection(workspace_path: Path) -> list[str]:
-    """LLM-assisted automatic agent selection. Returns list of selected agent names."""
-    from rich.console import Console
-    from rich.prompt import Confirm, Prompt
-
-    console = Console()
-
-    console.print(
-        h("\n[bold white]Describe your workflow and data types:[/bold white]")
-    )
-    console.print(
-        h(
-            "[dim]Example: I have single-cell RNA-seq data and want to identify cell types and run differential expression[/dim]"
-        )
-    )
-
-    description = Prompt.ask(h("[bold white]Workflow description[/bold white]"))
-
-    if not description.strip():
-        console.print(
-            h(
-                "[yellow]No description provided. Falling back to manual selection.[/yellow]"
-            )
-        )
-        return _prompt_manual_agent_selection(workspace_path)
-
-    # Call Omics-OS endpoint
-    console.print(
-        h("\n[dim]Contacting Omics-OS service for agent suggestions...[/dim]")
-    )
-
-    try:
-        from lobster.config.agent_config_endpoint import suggest_agents
-
-        result = suggest_agents(description)
-    except ImportError:
-        result = None
-
-    if result is None:
-        console.print(
-            h(
-                "[yellow]Can't reach Omics-OS service. Falling back to manual selection.[/yellow]"
-            )
-        )
-        return _prompt_manual_agent_selection(workspace_path)
-
-    # Show suggestions with reasoning
-    suggested_agents = result.get("agents", [])
-    reasoning = result.get("reasoning", {})
-
-    if not suggested_agents:
-        console.print(
-            h("[yellow]No agents suggested. Falling back to manual selection.[/yellow]")
-        )
-        return _prompt_manual_agent_selection(workspace_path)
-
-    console.print(h("\n[bold green]Suggested agents:[/bold green]"))
-    for agent in suggested_agents:
-        reason = reasoning.get(agent, "")
-        console.print(f"  [cyan]v[/cyan] {agent}")
-        if reason:
-            console.print(f"      [dim]{reason}[/dim]")
-
-    # Allow user to modify
-    if not Confirm.ask(
-        h("\n[bold white]Accept these suggestions?[/bold white]"), default=True
-    ):
-        console.print(h("[dim]Opening manual selection to modify...[/dim]"))
-        return _prompt_manual_agent_selection(workspace_path)
-
-    return suggested_agents
 
 
 def _check_and_prompt_install_packages(
@@ -1552,61 +1429,6 @@ def _ensure_provider_installed(provider_name: str) -> bool:
                 )
             )
         return False
-
-
-def _prompt_docling_install() -> None:
-    """Ask user about docling and install if desired."""
-    try:
-        import docling  # noqa: F401
-
-        return  # Already installed, skip prompt
-    except ImportError:
-        pass
-
-    console.print(h("\n[bold white]📄 Document Intelligence (Optional)[/bold white]"))
-    console.print(
-        h("  [dim]Structured extraction from scientific PDFs and web pages.[/dim]")
-    )
-    console.print(h("  [dim]Requires ~700 MB additional download.[/dim]\n"))
-    console.print(h("    [cyan]1[/cyan] - Yes, install Docling"))
-    console.print(h("    [cyan]2[/cyan] - No, skip for now"))
-    console.print()
-
-    choice = Prompt.ask(
-        h("  Will you analyze PDF publications?"),
-        choices=["1", "2"],
-        default="2",
-    )
-
-    if choice == "1":
-        console.print(h("  [dim]Installing docling (this may take a moment)...[/dim]"))
-        from rich.markup import escape as rich_escape
-
-        from lobster.cli_internal.commands.light.agent_commands import _uv_pip_install
-        from lobster.core.component_registry import get_install_command
-
-        s1, _ = _uv_pip_install("docling>=2.60.0")
-        s2, _ = _uv_pip_install("docling-core>=2.50.0")
-        if s1 and s2:
-            console.print(h("  [green]✓[/green] Docling installed"))
-        else:
-            docling_cmd = rich_escape(get_install_command("docling", is_extra=True))
-            console.print(
-                h("  [yellow]⚠ Install manually: {docling_cmd}[/yellow]").format(
-                    docling_cmd=docling_cmd
-                )
-            )
-    else:
-        from rich.markup import escape as rich_escape
-
-        from lobster.core.component_registry import get_install_command
-
-        docling_cmd = rich_escape(get_install_command("docling", is_extra=True))
-        console.print(
-            h("  [dim]Skipped. Install later: {docling_cmd}[/dim]").format(
-                docling_cmd=docling_cmd
-            )
-        )
 
 
 def _postprocess_tui_init_result(

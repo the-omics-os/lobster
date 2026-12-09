@@ -19,16 +19,6 @@ from lobster.services.ml.interpretability_service import InterpretabilityService
 from lobster.services.quality.cross_validation_service import CrossValidationService
 
 
-def _has_sksurv():
-    """Check if scikit-survival is installed."""
-    try:
-        import sksurv
-
-        return True
-    except ImportError:
-        return False
-
-
 @pytest.fixture
 def adata_with_factors():
     """

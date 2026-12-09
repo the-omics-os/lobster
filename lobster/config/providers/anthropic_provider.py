@@ -22,7 +22,11 @@ import logging
 import os
 from typing import Any, List, Optional
 
-from lobster.config.providers.base_provider import ILLMProvider, ModelInfo
+from lobster.config.providers.base_provider import (
+    ILLMProvider,
+    ModelInfo,
+    _catalog_default,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -283,10 +287,7 @@ class AnthropicProvider(ILLMProvider):
             >>> model_id = provider.get_default_model()
             >>> llm = provider.create_chat_model(model_id)
         """
-        for model in self.KNOWN_MODELS:
-            if model.is_default:
-                return model.name
-        return self.KNOWN_MODELS[0].name  # Fallback to first model
+        return _catalog_default(self.KNOWN_MODELS)
 
     def create_chat_model(
         self,

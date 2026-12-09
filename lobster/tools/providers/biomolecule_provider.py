@@ -102,7 +102,9 @@ class BaseBiomoleculeProvider(ABC):
                 req = urllib.request.Request(
                     url, headers={"Accept": "application/json"}
                 )
-                with urllib.request.urlopen(req, timeout=timeout) as response:
+                with urllib.request.urlopen(  # nosec B310 # https base_url
+                    req, timeout=timeout
+                ) as response:
                     return json.loads(response.read().decode("utf-8"))
             except urllib.error.HTTPError as e:
                 if e.code == 404:
@@ -157,3 +159,25 @@ class BaseBiomoleculeProvider(ABC):
             lines.append("")
 
         return "\n".join(lines)
+
+
+class _ConfiguredBiomoleculeProvider(BaseBiomoleculeProvider):
+    """Biomolecule provider whose retry, sleep and timeout come from its config.
+
+    The three config-driven providers (DBAASP, IEDB, Peptipedia) share this
+    override; base-class behaviour stays untouched for plugin providers.
+    """
+
+    config: Any
+
+    def _make_request(
+        self, url: str, params: Optional[Dict[str, Any]] = None
+    ) -> Optional[Any]:
+        """Delegate to the base implementation with config-driven parameters."""
+        return super()._make_request(
+            url,
+            params=params,
+            max_retry=self.config.max_retry,
+            sleep_time=self.config.sleep_time,
+            timeout=self.config.timeout,
+        )

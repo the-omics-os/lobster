@@ -25,7 +25,6 @@ Test Scenarios:
 import concurrent.futures
 import gc
 import logging
-import os
 import shutil
 import tempfile
 import threading
@@ -33,7 +32,6 @@ import time
 import traceback
 import tracemalloc
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
 
 import anndata
 import numpy as np
@@ -512,7 +510,6 @@ class TestMemoryProfiling:
     def test_memory_usage_with_large_datasets(self, data_manager, mock_adata_factory):
         """Profile memory usage with large datasets."""
         tracemalloc.start()
-        start_snapshot = tracemalloc.take_snapshot()
 
         # Create 50 large datasets
         n_datasets = 50
@@ -523,8 +520,6 @@ class TestMemoryProfiling:
             adata = mock_adata_factory(n_obs=n_obs, n_vars=n_vars, name=f"large_{i}")
             data_manager.modalities[f"large_{i}"] = adata
 
-        # Take snapshot
-        peak_snapshot = tracemalloc.take_snapshot()
         peak_memory = tracemalloc.get_traced_memory()[1]
 
         # Clear some datasets
@@ -534,9 +529,7 @@ class TestMemoryProfiling:
         # Force garbage collection
         gc.collect()
 
-        # Take final snapshot
-        final_snapshot = tracemalloc.take_snapshot()
-        final_memory = tracemalloc.get_traced_memory()[1]
+        final_memory = tracemalloc.get_traced_memory()[0]  # current; [1] is the peak
 
         tracemalloc.stop()
 
@@ -762,7 +755,14 @@ class TestAgentRegistryThreadSafety:
 
     def test_concurrent_agent_registry_access(self):
         """Test concurrent access to ComponentRegistry."""
+        from importlib.metadata import entry_points
+
         from lobster.core.component_registry import component_registry
+
+        # Probe entry points, never the registry: loading it here would warm the
+        # registry in this thread and the workers would then miss the cold load.
+        if not list(entry_points(group="lobster.agents")):
+            pytest.skip("needs at least one installed agent package")
 
         n_threads = 32
         n_reads_per_thread = 100
@@ -868,8 +868,8 @@ class TestCombinedStress:
                             )
                             with stats_lock:
                                 stats["saves"] += 1
-                        except Exception:
-                            pass  # Save conflicts expected
+                        except Exception:  # nosec B110 # save conflicts expected
+                            pass
 
                     iteration += 1
                     time.sleep(0.01)  # Small delay to avoid spinning

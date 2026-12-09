@@ -6,8 +6,9 @@ supporting functions (input, display, welcome/goodbye, handle_command).
 """
 
 import logging
+import warnings
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import Any, Dict, Optional
 
 import typer
 from rich.console import Console
@@ -17,21 +18,32 @@ from rich.prompt import Confirm
 from rich.text import Text
 
 from lobster.cli_internal.classic_interaction import handle_interrupt_classic
-from lobster.cli_internal.commands.heavy.animations import (
+from lobster.cli_internal.commands.heavy import slash_commands as _slash_commands
+
+# Kept as a module global: the delegate body was deleted, the name stays.
+from lobster.cli_internal.commands.heavy.animations import (  # noqa: F401
+    _dna_helix_animation,
     display_goodbye,
     display_welcome,
 )
 from lobster.cli_internal.commands.heavy.session_infra import (
-    _add_command_to_history,
     _maybe_print_timings,
     init_client_with_animation,
     should_show_progress,
     validate_startup_or_raise_startup_diagnostic,
 )
-from lobster.cli_internal.commands.heavy.slash_commands import (
+
+# Tests call chat_commands._execute_command directly, so the name stays imported here.
+# The names below are release-floor rows of PUBLIC_SURFACE.tsv: they must keep
+# resolving here even after their bodies moved to slash_commands.
+from lobster.cli_internal.commands.heavy.slash_commands import (  # noqa: F401
+    PROMPT_TOOLKIT_AVAILABLE,
     _execute_command,
+    _show_workspace_prompt,
     check_for_missing_slash_command,
     execute_shell_command,
+    get_user_input_with_editing,
+    handle_command,
 )
 from lobster.cli_internal.startup_diagnostics import (
     StartupDiagnosticError,
@@ -42,22 +54,6 @@ from lobster.core.catalog.factory import ctrl_c_ends_the_turn, note_run_status
 from lobster.i18n import h
 from lobster.ui import setup_logging
 from lobster.ui.console_manager import get_console_manager
-from lobster.utils.callbacks import TerminalCallbackHandler
-from lobster.version import __version__
-
-try:
-    from prompt_toolkit import prompt
-    from prompt_toolkit.completion import ThreadedCompleter
-    from prompt_toolkit.formatted_text import HTML
-    from prompt_toolkit.history import FileHistory
-    from prompt_toolkit.styles import Style
-
-    PROMPT_TOOLKIT_AVAILABLE = True
-except ImportError:
-    PROMPT_TOOLKIT_AVAILABLE = False
-
-if TYPE_CHECKING:
-    from lobster.core.client import AgentClient
 
 logger = logging.getLogger(__name__)
 
@@ -68,271 +64,20 @@ console = console_manager.console
 client = None
 
 
-def get_user_input_with_editing(prompt_text: str, client=None) -> str:
-    """
-    Get user input with advanced arrow key navigation, command history, and autocomplete.
-
-    Features:
-    - Left/Right arrows for cursor movement
-    - Up/Down arrows for command history navigation
-    - Ctrl+R for reverse search through history
-    - Home/End for line navigation
-    - Backspace/Delete for editing
-    - Tab completion for commands and files
-    - Cloud-aware file completion
-    - Full command history persistence
-    """
-    try:
-        # Create history file path for persistent command history
-        history_file = None
-        if PROMPT_TOOLKIT_AVAILABLE:
-            try:
-                history_dir = Path.home() / ".lobster"
-                history_dir.mkdir(exist_ok=True)
-                history_file = FileHistory(str(history_dir / "lobster_history"))
-            except Exception:
-                # If history file creation fails, continue without it
-                history_file = None
-
-        # Try to use prompt_toolkit with autocomplete if available
-        if PROMPT_TOOLKIT_AVAILABLE and client:
-            # Clean prompt text - remove Rich markup, keep just the symbol
-            import re
-
-            clean_prompt = re.sub(r"\[.*?\]", "", prompt_text).strip()
-            if not clean_prompt:
-                clean_prompt = "❯ "
-
-            # Create client-aware completer
-            from lobster.cli_internal.commands.heavy.slash_commands import (
-                LobsterContextualCompleter,
-            )
-
-            main_completer = ThreadedCompleter(LobsterContextualCompleter(client))
-
-            # Custom style to match Rich orange theme
-            style = Style.from_dict(
-                {
-                    "prompt": "#e45c47 bold",
-                    "completion-menu.completion": "bg:#2d2d2d #00d7ff",  # Cyan text (colorblind safe, high contrast)
-                    "completion-menu.completion.current": "bg:#0087ff #ffffff bold",  # Blue bg (colorblind safe)
-                    "completion-menu.meta": "bg:#2d2d2d #ffd700",  # Gold text (colorblind safe, high contrast)
-                    "completion-menu.meta.current": "bg:#0087ff #ffffff",  # Blue bg (colorblind safe)
-                    "completion.command": "#00d7ff",  # Cyan (high contrast, colorblind safe)
-                    "completion.file": "#ffd700",  # Gold/Yellow (high contrast, colorblind safe)
-                }
-            )
-
-            # Use prompt_toolkit with autocomplete - orange prompt
-            user_input = prompt(
-                HTML(f"<style fg='#e45c47' bold='true'>{clean_prompt}</style>"),
-                completer=main_completer,
-                complete_while_typing=True,
-                # Disable mouse support so terminal scroll remains usable
-                mouse_support=False,  # FIXME change this back to True if needed. I deactivated to allow scrolling
-                style=style,
-                complete_style="multi-column",
-                history=history_file,
-            )
-            return user_input.strip()
-
-        elif PROMPT_TOOLKIT_AVAILABLE:
-            # Clean prompt text for non-autocomplete mode too
-            import re
-
-            clean_prompt = re.sub(r"\[.*?\]", "", prompt_text).strip()
-            if not clean_prompt:
-                clean_prompt = "❯ "
-
-            # Use prompt_toolkit without autocomplete (no client provided)
-            user_input = prompt(
-                HTML(f"<style fg='#e45c47' bold='true'>{clean_prompt}</style>"),
-                # Disable mouse support so terminal scroll remains usable
-                mouse_support=False,  # FIXME change this back to True if needed. I deactivated to allow scrolling
-                history=history_file,
-            )
-            return user_input.strip()
-
-        else:
-            # Graceful fallback to current Rich input
-            user_input = console_manager.console.input(
-                prompt=prompt_text, markup=True, emoji=True
-            )
-            return user_input.strip()
-
-    except (KeyboardInterrupt, EOFError):
-        # Handle Ctrl+C or Ctrl+D gracefully
-        raise KeyboardInterrupt
-    except Exception as e:
-        # Fallback on any other error (e.g., prompt_toolkit issues)
-        console.print(
-            h("[dim red]Input error, using fallback: {error}[/dim red]").format(error=e)
-        )
-        try:
-            user_input = console_manager.console.input(
-                prompt=prompt_text, markup=True, emoji=True
-            )
-            return user_input.strip()
-        except (KeyboardInterrupt, EOFError):
-            raise KeyboardInterrupt
-
-
 def get_current_agent_name() -> str:
-    """Get the current active agent name for display."""
-    global client
-    if client and hasattr(client, "callbacks") and client.callbacks:
-        for callback in client.callbacks:
-            if isinstance(callback, TerminalCallbackHandler):
-                if hasattr(callback, "current_agent") and callback.current_agent:
-                    # Format the agent name properly
-                    agent_name = callback.current_agent.replace("_", " ").title()
-                    return f"🦞 {agent_name}"
-                # Check if there are any recent events that might indicate the active agent
-                elif hasattr(callback, "events") and callback.events:
-                    # Get the most recent agent from events
-                    for event in reversed(callback.events):
-                        if (
-                            event.agent_name
-                            and event.agent_name != "system"
-                            and event.agent_name != "unknown"
-                        ):
-                            agent_name = event.agent_name.replace("_", " ").title()
-                            return f"🦞 {agent_name}"
-                break
-    return "🦞 Lobster"
-
-
-def _dna_helix_animation(width: int, duration: float = 0.7):
-    """DNA sequence animation with colorful bases."""
-    from lobster.cli_internal.commands.heavy.animations import (
-        _dna_helix_animation as _impl,
+    """Deprecated: use slash_commands.get_current_agent_name(client)."""
+    warnings.warn(
+        "chat_commands.get_current_agent_name is deprecated; "
+        "use slash_commands.get_current_agent_name(client)",
+        DeprecationWarning,
+        stacklevel=2,
     )
+    return _slash_commands.get_current_agent_name(client)
 
-    _impl(width, duration)
 
-
-def _show_workspace_prompt(client):
-    """Display minimal oh-my-zsh style status with system information."""
-    try:
-        import shutil
-
-        import psutil
-
-        from lobster.config.agent_registry import AGENT_REGISTRY, _ensure_plugins_loaded
-        from lobster.core.license_manager import get_current_tier
-        from lobster.tools.gpu_detector import GPUDetector
-
-        # Ensure plugins are loaded before accessing AGENT_REGISTRY
-        _ensure_plugins_loaded()
-
-        tier = get_current_tier()
-        tier_color = {
-            "free": "green",
-            "premium": "yellow",
-            "enterprise": "magenta",
-        }.get(tier, "white")
-
-        # Count agents
-        child_agent_names = set()
-        for config in AGENT_REGISTRY.values():
-            if config.child_agents:
-                child_agent_names.update(config.child_agents)
-        agent_count = sum(
-            1
-            for name, config in AGENT_REGISTRY.items()
-            if config.supervisor_accessible is not False
-            and name not in child_agent_names
-        )
-
-        # Get current provider (same approach as /config command)
-        try:
-            from lobster.core.config_resolver import ConfigResolver
-
-            # Use ConfigResolver with workspace path (same as /config command)
-            resolver = ConfigResolver(workspace_path=Path(client.workspace_path))
-            current_provider, _ = resolver.resolve_provider(
-                runtime_override=getattr(client, "provider_override", None)
-            )
-
-            from lobster.config.constants import (
-                PROVIDER_ICON_FALLBACK,
-                PROVIDER_ICONS,
-            )
-
-            provider_icon = PROVIDER_ICONS.get(current_provider, PROVIDER_ICON_FALLBACK)
-            provider_display = f"{provider_icon} {current_provider}"
-        except Exception:
-            # Fallback to unknown if resolution fails
-            provider_display = "⚪ unknown"
-
-        # Get system information
-        # RAM
-        ram_gb = round(psutil.virtual_memory().total / (1024**3))
-
-        # GPU
-        hw_rec = GPUDetector.get_hardware_recommendation()
-        gpu_label = hw_rec["device"].upper()  # CUDA, MPS, or CPU
-
-        # Disk space (workspace)
-        try:
-            workspace_path = (
-                client.workspace_path
-                if hasattr(client, "workspace_path")
-                else Path.cwd()
-            )
-            disk_usage = shutil.disk_usage(workspace_path)
-            disk_free_gb = round(disk_usage.free / (1024**3))
-        except Exception:
-            disk_free_gb = "?"
-
-        # Check semantic search backend availability
-        try:
-            from lobster.vector.service import (  # noqa: F401
-                VectorSearchService,
-            )
-
-            has_semantic = True
-        except ImportError:
-            has_semantic = False
-        semantic_badge = " [dim]│ semantic[/]" if has_semantic else ""
-
-        # Line 1: Application status
-        console.print(
-            h(
-                "  [{tier_color}]●[/] lobster v{version} [{tier_color}]{tier}[/] [dim]│[/] {agent_count} agents{semantic_badge} [dim]│ local │[/] [dim italic]/help[/]"
-            ).format(
-                tier_color=tier_color,
-                version=__version__,
-                tier=tier,
-                agent_count=agent_count,
-                semantic_badge=semantic_badge,
-            )
-        )
-
-        # Line 2-4: System resources (stacked for clarity)
-        console.print(
-            h("[dim]  └─ Compute:[/] {ram_gb}GB RAM [dim]│[/] {gpu_label}").format(
-                ram_gb=ram_gb, gpu_label=gpu_label
-            )
-        )
-        console.print(
-            h("[dim]     Storage:[/] {disk_free_gb}GB free [dim](workspace)[/]").format(
-                disk_free_gb=disk_free_gb
-            )
-        )
-        console.print(
-            h("[dim]     Provider:[/] {provider_display}").format(
-                provider_display=provider_display
-            )
-        )
-        console.print()
-    except Exception as e:
-        # Fallback to basic prompt if system info fails
-        console.print(
-            h("[dim red]Error loading system info: {error}[/dim red]").format(error=e)
-        )
-        console.print(f"  [green]●[/] lobster v{__version__}")
-        console.print()
+# shortcut: this holds the start-up directory, not the live one; nothing reads the
+# attribute after import, and a module __getattr__ would make every name resolve.
+current_directory = _slash_commands.current_directory
 
 
 def _collect_classic_answers(interrupts: list[dict[str, Any]]) -> dict[str, Any]:
@@ -878,46 +623,6 @@ def chat_impl(
                     word_wrap=True,
                     show_locals=True,
                 )
-
-
-def handle_command(command: str, client: "AgentClient"):
-    """Handle slash commands with enhanced error handling."""
-    cmd = command.lower().strip()
-
-    try:
-        # Execute command and capture summary for history
-        command_summary = _execute_command(
-            cmd, client, original_command=command.strip()
-        )
-
-        # Add to conversation history if summary provided
-        if command_summary:
-            _add_command_to_history(client, command, command_summary)
-
-        _maybe_print_timings(client, f"Command {cmd}")
-
-    except Exception as e:
-        # Enhanced command error handling
-        error_message = str(e)
-        error_type = type(e).__name__
-
-        # Log command failure to history
-        error_summary = f"Failed: {error_type}: {error_message[:100]}"
-        _add_command_to_history(client, command, error_summary, is_error=True)
-
-        # Command-specific error suggestions
-        if cmd.startswith("/read"):
-            suggestion = "Check if the file exists and you have read permissions"
-        elif cmd.startswith("/plot"):
-            suggestion = "Ensure plots have been generated and saved to workspace"
-        elif cmd in ["/files", "/data", "/metadata"]:
-            suggestion = "Check if workspace is properly initialized"
-        else:
-            suggestion = "Check command syntax with /help"
-
-        console_manager.print_error_panel(
-            f"Command failed ({error_type}): {error_message}", suggestion
-        )
 
 
 # ============================================================================

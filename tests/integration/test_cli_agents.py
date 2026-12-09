@@ -23,7 +23,6 @@ import os
 import subprocess  # nosec B404 # Local CLI integration harness; no shell.
 import sys
 from pathlib import Path
-from typing import Optional
 
 import pytest
 from rich.text import Text
@@ -237,26 +236,19 @@ class TestAgentConfigEndpoint:
 
         assert callable(suggest_agents)
 
-    def test_suggest_agents_handles_unreachable_endpoint(self):
+    def test_suggest_agents_handles_unreachable_endpoint(self, monkeypatch):
         """suggest_agents returns None on unreachable endpoint."""
-        # Set environment to use a non-existent endpoint
-        import os
+        # The module reads OMICS_OS_SUGGEST_ENDPOINT once, at import.
+        from lobster.config import agent_config_endpoint
 
-        original = os.environ.get("OMICS_OS_SUGGEST_ENDPOINT")
-        try:
-            os.environ["OMICS_OS_SUGGEST_ENDPOINT"] = (
-                "http://localhost:9999/nonexistent"
-            )
+        monkeypatch.setattr(
+            agent_config_endpoint,
+            "OMICS_OS_SUGGEST_ENDPOINT",
+            "http://localhost:9999/nonexistent",
+        )
 
-            from lobster.config.agent_config_endpoint import suggest_agents
-
-            result = suggest_agents("Test workflow description")
-            assert result is None, "Expected None for unreachable endpoint"
-        finally:
-            if original:
-                os.environ["OMICS_OS_SUGGEST_ENDPOINT"] = original
-            else:
-                os.environ.pop("OMICS_OS_SUGGEST_ENDPOINT", None)
+        result = agent_config_endpoint.suggest_agents("Test workflow description")
+        assert result is None, "Expected None for unreachable endpoint"
 
     def test_suggest_agents_handles_empty_input(self):
         """suggest_agents returns None for empty description."""
@@ -365,7 +357,7 @@ class TestPhase8SuccessCriteria:
         """SC7: React Flow UI exports valid TOML config compatible with CLI."""
         toml_export_path = resolve_toml_export_path()
 
-        assert toml_export_path.exists(), f"SC7 FAIL: toml-export.tsx not found"
+        assert toml_export_path.exists(), "SC7 FAIL: toml-export.tsx not found"
 
         content = toml_export_path.read_text()
         assert "generateTomlConfig" in content, "SC7 FAIL: generateTomlConfig not found"

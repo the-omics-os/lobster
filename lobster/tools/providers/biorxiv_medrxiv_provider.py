@@ -40,6 +40,7 @@ from lobster.tools.providers.base_provider import (
     DatasetType,
     PublicationMetadata,
     PublicationSource,
+    _legacy_dataset_accessions,
 )
 from lobster.tools.providers.biorxiv_medrxiv_config import BioRxivMedRxivConfig
 from lobster.tools.providers.pmc_provider import PMCFullText, PMCProvider
@@ -1455,44 +1456,4 @@ class BioRxivMedRxivProvider(BasePublicationProvider):
         Returns:
             Dict[str, List[str]]: Dictionary mapping database type to accessions
         """
-        from lobster.core.identifiers import get_accession_resolver
-
-        resolver = get_accession_resolver()
-        extracted = resolver.extract_accessions_by_type(text)
-
-        # Map resolver output to legacy format for backward compatibility
-        accessions = {
-            "GEO": [],
-            "SRA": [],
-            "ArrayExpress": [],
-            "ENA": [],
-        }
-
-        # GEO: include GSE and GSM
-        if "GEO" in extracted:
-            accessions["GEO"].extend(extracted["GEO"])
-        if "GEO_Sample" in extracted:
-            accessions["GEO"].extend(extracted["GEO_Sample"])
-
-        # SRA: include all SRA types
-        if "SRA" in extracted:
-            accessions["SRA"].extend(extracted["SRA"])
-
-        # ArrayExpress
-        if "ArrayExpress" in extracted:
-            accessions["ArrayExpress"].extend(extracted["ArrayExpress"])
-
-        # ENA: include ENA and BioProject (PRJEB, PRJDB)
-        if "ENA" in extracted:
-            accessions["ENA"].extend(extracted["ENA"])
-        if "BioProject" in extracted:
-            # Only include international BioProjects (PRJEB, PRJDB) in ENA
-            accessions["ENA"].extend(
-                [acc for acc in extracted["BioProject"] if not acc.startswith("PRJNA")]
-            )
-
-        # Deduplicate
-        for key in accessions:
-            accessions[key] = sorted(list(set(accessions[key])))
-
-        return accessions
+        return _legacy_dataset_accessions(text, platforms=False)

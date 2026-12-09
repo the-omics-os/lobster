@@ -11,7 +11,6 @@ All methods return 3-tuples (AnnData, Dict, AnalysisStep) for provenance trackin
 from typing import Any, Dict, List, Optional, Tuple
 
 import anndata
-import numpy as np
 
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.utils.logger import get_logger

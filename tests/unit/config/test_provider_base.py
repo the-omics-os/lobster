@@ -130,3 +130,47 @@ class TestDefaultVerifyConnection:
         provider.verify_connection()
 
         mock_llm.invoke.assert_called_once_with("Hi")
+
+
+class TestCatalogDefault:
+    """The four catalog-driven providers share the same default-model rule."""
+
+    PROVIDERS = [
+        ("lobster.config.providers.anthropic_provider", "AnthropicProvider"),
+        ("lobster.config.providers.azure_provider", "AzureProvider"),
+        ("lobster.config.providers.gemini_provider", "GeminiProvider"),
+        ("lobster.config.providers.openai_provider", "OpenAIProvider"),
+    ]
+
+    @staticmethod
+    def _models(is_default_index: int = 0) -> List[ModelInfo]:
+        return [
+            ModelInfo(
+                name=f"model-{i}",
+                display_name=f"Model {i}",
+                description="",
+                provider="test",
+                is_default=(i == is_default_index if is_default_index >= 0 else False),
+            )
+            for i in range(3)
+        ]
+
+    @pytest.mark.parametrize("module_name,class_name", PROVIDERS)
+    def test_flagged_default_wins(self, monkeypatch, module_name, class_name):
+        import importlib
+
+        provider_class = getattr(importlib.import_module(module_name), class_name)
+        monkeypatch.setattr(provider_class, "KNOWN_MODELS", self._models(2))
+
+        assert provider_class().get_default_model() == "model-2"
+
+    @pytest.mark.parametrize("module_name,class_name", PROVIDERS)
+    def test_first_model_when_none_is_flagged(
+        self, monkeypatch, module_name, class_name
+    ):
+        import importlib
+
+        provider_class = getattr(importlib.import_module(module_name), class_name)
+        monkeypatch.setattr(provider_class, "KNOWN_MODELS", self._models(-1))
+
+        assert provider_class().get_default_model() == "model-0"

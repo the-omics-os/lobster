@@ -27,6 +27,25 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 
+def _lazy(build):
+    """Build the service once, on the first call, and reuse it after that."""
+    instance = None
+
+    def get():
+        nonlocal instance
+        if instance is None:
+            instance = build()
+        return instance
+
+    return get
+
+
+def _new_ensembl():
+    from lobster.services.data_access.ensembl_service import EnsemblService
+
+    return EnsemblService()
+
+
 # =============================================================================
 # Tool 1: Cross-Database ID Mapping (metadata_assistant)
 # =============================================================================
@@ -46,7 +65,6 @@ def create_cross_database_id_mapping_tool(data_manager: DataManagerV2):
         LangChain tool for cross-database ID mapping
     """
     _uniprot_service = None
-    _ensembl_service = None
 
     def _get_uniprot():
         nonlocal _uniprot_service
@@ -56,13 +74,7 @@ def create_cross_database_id_mapping_tool(data_manager: DataManagerV2):
             _uniprot_service = UniProtService()
         return _uniprot_service
 
-    def _get_ensembl():
-        nonlocal _ensembl_service
-        if _ensembl_service is None:
-            from lobster.services.data_access.ensembl_service import EnsemblService
-
-            _ensembl_service = EnsemblService()
-        return _ensembl_service
+    _get_ensembl = _lazy(_new_ensembl)
 
     @tool
     async def map_cross_database_ids(
@@ -348,15 +360,7 @@ def create_variant_consequence_tool(data_manager: DataManagerV2):
     Returns:
         LangChain tool for variant consequence prediction
     """
-    _ensembl_service = None
-
-    def _get_ensembl():
-        nonlocal _ensembl_service
-        if _ensembl_service is None:
-            from lobster.services.data_access.ensembl_service import EnsemblService
-
-            _ensembl_service = EnsemblService()
-        return _ensembl_service
+    _get_ensembl = _lazy(_new_ensembl)
 
     @tool
     async def predict_variant_consequences(
@@ -502,15 +506,7 @@ def create_sequence_retrieval_tool(data_manager: DataManagerV2):
     Returns:
         LangChain tool for sequence retrieval
     """
-    _ensembl_service = None
-
-    def _get_ensembl():
-        nonlocal _ensembl_service
-        if _ensembl_service is None:
-            from lobster.services.data_access.ensembl_service import EnsemblService
-
-            _ensembl_service = EnsemblService()
-        return _ensembl_service
+    _get_ensembl = _lazy(_new_ensembl)
 
     @tool
     async def get_ensembl_sequence(

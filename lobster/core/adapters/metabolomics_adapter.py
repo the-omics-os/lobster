@@ -8,7 +8,7 @@ GC-MS, and NMR platforms with appropriate schema enforcement.
 
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Union
 
 import anndata
 import numpy as np
@@ -17,7 +17,6 @@ import pandas as pd
 from lobster.core.adapters.feature_table import _FeatureTableAdapter
 from lobster.core.interfaces.validator import ValidationResult
 from lobster.core.schemas.metabolomics import MetabolomicsSchema
-from lobster.core.utils.dtype_guards import is_text_dtype
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +31,29 @@ class MetabolomicsAdapter(_FeatureTableAdapter):
     """
 
     _missing_feature_label = "metabolites"
+
+    _METADATA_PATTERNS = [
+        "metabolite",
+        "compound",
+        "mz",
+        "m/z",
+        "retention_time",
+        "rt",
+        "adduct",
+        "formula",
+        "hmdb",
+        "kegg",
+        "chebi",
+        "inchi",
+        "smiles",
+        "pathway",
+        "name",
+        "class",
+        "subclass",
+        "pubchem",
+        "identification",
+        "annotation",
+    ]
 
     def __init__(
         self,
@@ -143,7 +165,7 @@ class MetabolomicsAdapter(_FeatureTableAdapter):
         elif format_type in ["csv", "tsv", "txt"]:
             return self._load_csv_metabolomics_data(path, **kwargs)
         elif format_type in ["xlsx", "xls", "excel"]:
-            return self._load_excel_metabolomics_data(path, **kwargs)
+            return self._load_excel_feature_table(path, **kwargs)
         else:
             raise ValueError(f"Unsupported file format for metabolomics: {format_type}")
 
@@ -199,124 +221,6 @@ class MetabolomicsAdapter(_FeatureTableAdapter):
         )
 
         return adata
-
-    def _load_excel_metabolomics_data(
-        self, path: Union[str, Path], **kwargs
-    ) -> anndata.AnnData:
-        """Load metabolomics data from Excel file."""
-        transpose = kwargs.get("transpose", False)
-        sheet_name = kwargs.get("sheet_name", 0)
-
-        df = self._load_excel_data(path, sheet_name=sheet_name, index_col=0)
-
-        # Separate intensity and metadata columns
-        intensity_df, metadata_df = self._separate_intensity_metadata_columns(df)
-
-        return self._create_anndata_from_dataframe(
-            intensity_df, var_metadata=metadata_df, transpose=transpose
-        )
-
-    def _separate_intensity_metadata_columns(
-        self, df: pd.DataFrame
-    ) -> tuple[pd.DataFrame, Optional[pd.DataFrame]]:
-        """
-        Separate intensity data from metabolite metadata columns.
-
-        Args:
-            df: Input DataFrame
-
-        Returns:
-            tuple: (intensity_df, metadata_df)
-        """
-        # Common metabolomics metadata column patterns
-        metadata_patterns = [
-            "metabolite",
-            "compound",
-            "mz",
-            "m/z",
-            "retention_time",
-            "rt",
-            "adduct",
-            "formula",
-            "hmdb",
-            "kegg",
-            "chebi",
-            "inchi",
-            "smiles",
-            "pathway",
-            "name",
-            "class",
-            "subclass",
-            "pubchem",
-            "identification",
-            "annotation",
-        ]
-
-        # Identify metadata columns
-        metadata_cols = []
-        for col in df.columns:
-            col_lower = str(col).lower()
-            if any(pattern in col_lower for pattern in metadata_patterns):
-                metadata_cols.append(col)
-            elif is_text_dtype(df[col]) and not self._is_numeric_string_column(df[col]):
-                # Non-numeric text columns are likely metadata. Test the dtype
-                # semantically via is_text_dtype (object incl. object-with-NaN,
-                # StringDtype, and the pandas-3 str dtype); a bare ``== "object"``
-                # misses the string dtypes, leaving a text column classified as
-                # intensity and silently coerced to all-NaN by pd.to_numeric.
-                metadata_cols.append(col)
-
-        # Intensity columns are the remaining ones
-        intensity_cols = [col for col in df.columns if col not in metadata_cols]
-
-        if not intensity_cols:
-            raise ValueError("No intensity columns detected in the data")
-
-        intensity_df = df[intensity_cols].copy()
-        metadata_df = df[metadata_cols].copy() if metadata_cols else None
-
-        # Convert intensity columns to numeric, handling missing values
-        for col in intensity_cols:
-            intensity_df[col] = pd.to_numeric(intensity_df[col], errors="coerce")
-
-        return intensity_df, metadata_df
-
-    def _is_numeric_string_column(self, series: pd.Series) -> bool:
-        """Return True only if EVERY non-null value is numeric-coercible.
-
-        Uses ``is_text_dtype`` (object incl. object-with-NaN, StringDtype,
-        pandas-3 str) rather than ``dtype == "object"`` so a numeric-encoded
-        ``string``/``str`` column is still recognized as intensity data, not
-        routed to metadata.
-
-        Policy: the whole non-null column is tested, NOT a leading sample. The
-        prior ``.head(10)`` was position-dependent — a text value at row 11
-        after ten numeric-looking rows classified the column as intensity, and
-        the downstream ``pd.to_numeric(errors="coerce")`` then silently blanked
-        that text to NaN (the same silent-corruption class this guard exists to
-        stop). Scanning every value removes the positional bias, and the
-        fail-safe direction is deliberate: a column with ANY non-numeric token
-        is routed to metadata (text preserved, recoverable) rather than treated
-        as intensity (where the token is silently lost). A genuine intensity
-        column that encodes missingness as a non-numeric STRING marker (e.g.
-        "NA", "<LOD") therefore lands in metadata; normalizing such markers to
-        real NaN at load time is the correct upstream fix, tracked separately.
-        """
-        if not is_text_dtype(series):
-            return False
-
-        non_null = series.dropna()
-        if len(non_null) == 0:
-            return False
-
-        try:
-            coerced = pd.to_numeric(non_null, errors="raise")
-        except (ValueError, TypeError):
-            return False
-        # An empty string coerces to NaN WITHOUT raising; a column containing one
-        # is not fully numeric, so route it to metadata (preserve the token)
-        # rather than to intensity where the token would be silently lost.
-        return bool(coerced.notna().all())
 
     def _standardize_metabolomics_metadata(
         self, metadata_df: pd.DataFrame

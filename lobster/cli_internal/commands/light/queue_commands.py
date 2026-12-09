@@ -45,54 +45,6 @@ def _status_label(status_name: str, display_config: Dict[str, tuple]) -> str:
     return f"{icon} {display_name}"
 
 
-def _resolve_queue_file_path(
-    client: "AgentClient", filename: str, current_directory: Optional[Path]
-) -> tuple[Optional[Path], Optional[list[OutputBlock]]]:
-    if current_directory:
-        from lobster.cli_internal.utils.path_resolution import PathResolver
-
-        resolver = PathResolver(
-            current_directory=current_directory,
-            workspace_path=(
-                client.data_manager.workspace_path
-                if hasattr(client, "data_manager")
-                else None
-            ),
-        )
-        resolved = resolver.resolve(filename, search_workspace=True, must_exist=True)
-
-        if not resolved.is_safe:
-            return None, [
-                alert_block(
-                    h("Security error: {error}").format(error=resolved.error),
-                    level="error",
-                )
-            ]
-
-        if not resolved.exists:
-            return None, [
-                alert_block(
-                    h("File not found: {filename}").format(filename=filename),
-                    level="error",
-                )
-            ]
-
-        return resolved.path, None
-
-    file_path = Path(filename)
-    if not file_path.is_absolute():
-        file_path = client.data_manager.workspace_path / filename
-
-    if not file_path.exists():
-        return None, [
-            alert_block(
-                h("File not found: {filename}").format(filename=filename), level="error"
-            )
-        ]
-
-    return file_path, None
-
-
 def _get_download_queue_stats(client: "AgentClient") -> Tuple[Dict, int]:
     """
     Get download queue statistics.
@@ -129,38 +81,6 @@ def _get_publication_queue_stats(client: "AgentClient") -> Tuple[Dict, int]:
 
     stats = client.publication_queue.get_statistics()
     return stats, stats.get("total_entries", 0)
-
-
-def _build_status_table(
-    by_status: Dict[str, int],
-    display_config: Dict[str, tuple],
-    total: int,
-) -> OutputBlock:
-    """
-    Build table data for queue status display.
-
-    Args:
-        by_status: Status -> count mapping
-        display_config: Status -> (icon, style) mapping
-        total: Total entry count
-
-    Returns:
-        Structured table block.
-    """
-    rows = []
-    for status_name, count in by_status.items():
-        rows.append([_status_label(status_name, display_config), str(count)])
-
-    # Add total row
-    rows.append([h("Total"), str(total)])
-
-    return table_block(
-        columns=[
-            {"name": h("Status"), "style": "cyan"},
-            {"name": h("Count"), "style": "white", "justify": "right"},
-        ],
-        rows=rows,
-    )
 
 
 def show_queue_status(client: "AgentClient", output: OutputAdapter) -> Optional[str]:

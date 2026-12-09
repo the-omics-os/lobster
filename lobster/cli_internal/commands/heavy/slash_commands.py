@@ -1497,22 +1497,38 @@ def _show_workspace_prompt(client):
 
         # Line 1: Application status
         console.print(
-            f"  [{tier_color}]●[/] lobster v{__version__} [{tier_color}]{tier}[/] [dim]│[/] {h('{count} agents').format(count=agent_count)}{semantic_badge} [dim]│ local │[/] [dim italic]/help[/]"
+            h(
+                "  [{tier_color}]●[/] lobster v{version} [{tier_color}]{tier}[/] [dim]│[/] {agent_count} agents{semantic_badge} [dim]│ local │[/] [dim italic]/help[/]"
+            ).format(
+                tier_color=tier_color,
+                version=__version__,
+                tier=tier,
+                agent_count=agent_count,
+                semantic_badge=semantic_badge,
+            )
         )
 
         # Line 2-4: System resources (stacked for clarity)
         console.print(
-            f"[dim]  └─ {h('Compute:')}[/] {ram_gb}GB RAM [dim]│[/] {gpu_label}"
+            h("[dim]  └─ Compute:[/] {ram_gb}GB RAM [dim]│[/] {gpu_label}").format(
+                ram_gb=ram_gb, gpu_label=gpu_label
+            )
         )
         console.print(
-            f"[dim]     {h('Storage:')}[/] {h('{gb}GB free').format(gb=disk_free_gb)} [dim]({h('workspace')})[/]"
+            h("[dim]     Storage:[/] {disk_free_gb}GB free [dim](workspace)[/]").format(
+                disk_free_gb=disk_free_gb
+            )
         )
-        console.print(f"[dim]     {h('Provider:')}[/] {provider_display}")
+        console.print(
+            h("[dim]     Provider:[/] {provider_display}").format(
+                provider_display=provider_display
+            )
+        )
         console.print()
     except Exception as e:
         # Fallback to basic prompt if system info fails
         console.print(
-            f"[dim red]{h('Error loading system info: {e}').format(e=e)}[/dim red]"
+            h("[dim red]Error loading system info: {error}[/dim red]").format(error=e)
         )
         console.print(f"  [green]●[/] lobster v{__version__}")
         console.print()
@@ -2026,60 +2042,6 @@ def _execute_command(
 
     if output is None:
         output = ConsoleOutputAdapter(console)
-
-    # -------------------------------------------------------------------------
-    # Helper function for quantification directory detection
-    # -------------------------------------------------------------------------
-    def _is_quantification_directory(path: Path) -> Optional[str]:
-        """
-        Detect if directory contains Kallisto or Salmon quantification files.
-
-        Args:
-            path: Path object to check
-
-        Returns:
-            Tool type ('kallisto' or 'salmon') if quantification directory, None otherwise
-
-        Detection criteria:
-        - Kallisto: Looks for abundance.tsv, abundance.h5, or abundance.txt files
-        - Salmon: Looks for quant.sf or quant.genes.sf files
-        - Requires at least 2 sample subdirectories to avoid false positives
-        """
-        if not path.is_dir():
-            return None
-
-        kallisto_count = 0
-        salmon_count = 0
-
-        try:
-            for subdir in path.iterdir():
-                if not subdir.is_dir():
-                    continue
-
-                # Check for Kallisto signatures
-                if (
-                    (subdir / "abundance.tsv").exists()
-                    or (subdir / "abundance.h5").exists()
-                    or (subdir / "abundance.txt").exists()
-                ):
-                    kallisto_count += 1
-
-                # Check for Salmon signatures
-                if (subdir / "quant.sf").exists() or (
-                    subdir / "quant.genes.sf"
-                ).exists():
-                    salmon_count += 1
-        except (PermissionError, OSError):
-            return None
-
-        # Require at least 2 samples to identify as quantification directory
-        # This avoids false positives from directories with only 1 sample
-        if kallisto_count >= 2:
-            return "kallisto"
-        elif salmon_count >= 2:
-            return "salmon"
-
-        return None
 
     if cmd == "/lang" or cmd.startswith("/lang "):
         argument = original_command.strip()[len("/lang") :].strip()

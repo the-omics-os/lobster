@@ -15,7 +15,6 @@ The contract:
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-import pytest
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
@@ -147,11 +146,6 @@ def _handoff_tool_response(tool_call_id: str = "tc-h", namespace: tuple = ()) ->
     )
     metadata = {"langgraph_node": "tools"}
     return (namespace, "messages", (msg, metadata))
-
-
-def _updates_event(node: str, payload: dict) -> tuple:
-    """Build an updates stream tuple."""
-    return ("", "updates", {node: payload})
 
 
 def _events_of_type(events, event_type):

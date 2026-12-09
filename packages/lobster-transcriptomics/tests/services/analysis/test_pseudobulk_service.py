@@ -848,7 +848,7 @@ class TestPseudobulkAggregation:
             mock_from_source.side_effect = lambda x, **kwargs: x
 
             result = pseudobulk_service.aggregate_to_pseudobulk(
-                adata, sample_col="sample", celltype_col="celltype"
+                adata, sample_col="sample", celltype_col="celltype", min_genes=0
             )
 
         # Verify 3-tuple
@@ -916,7 +916,11 @@ class TestPseudobulkAggregation:
             mock_from_source.side_effect = lambda x, **kwargs: x
 
             adata_pb, stats, ir = pseudobulk_service.aggregate_to_pseudobulk(
-                adata, sample_col="sample", celltype_col="celltype", min_cells=10
+                adata,
+                sample_col="sample",
+                celltype_col="celltype",
+                min_genes=0,
+                min_cells=10,
             )
 
         # Verify required columns
@@ -950,7 +954,7 @@ class TestPseudobulkAggregation:
             mock_from_source.side_effect = lambda x, **kwargs: x
 
             adata_pb, stats, ir = pseudobulk_service.aggregate_to_pseudobulk(
-                adata, sample_col="sample", celltype_col="celltype"
+                adata, sample_col="sample", celltype_col="celltype", min_genes=0
             )
 
         # Var should be preserved (or filtered but not altered)
@@ -1013,6 +1017,7 @@ class TestPseudobulkAggregation:
                 adata,
                 sample_col="sample",
                 celltype_col="celltype",
+                min_genes=0,
                 aggregation_method="mean",  # Normalized aggregation
             )
 
@@ -1167,7 +1172,7 @@ class TestPseudobulkStatistics:
             mock_from_source.side_effect = lambda x, **kwargs: x
 
             adata_pb, stats, ir = pseudobulk_service.aggregate_to_pseudobulk(
-                adata, sample_col="sample", celltype_col="celltype"
+                adata, sample_col="sample", celltype_col="celltype", min_genes=0
             )
 
         required_keys = [
@@ -1204,7 +1209,11 @@ class TestPseudobulkStatistics:
             mock_from_source.side_effect = lambda x, **kwargs: x
 
             adata_pb, stats, ir = pseudobulk_service.aggregate_to_pseudobulk(
-                adata, sample_col="sample", celltype_col="celltype", min_cells=10
+                adata,
+                sample_col="sample",
+                celltype_col="celltype",
+                min_genes=0,
+                min_cells=10,
             )
 
         # Each pseudobulk should have cell count tracked
@@ -1263,7 +1272,11 @@ class TestPseudobulkStatistics:
             mock_from_source.side_effect = lambda x, **kwargs: x
 
             adata_pb, stats, ir = pseudobulk_service.aggregate_to_pseudobulk(
-                adata, sample_col="sample", celltype_col="celltype", min_cells=10
+                adata,
+                sample_col="sample",
+                celltype_col="celltype",
+                min_genes=0,
+                min_cells=10,
             )
 
         # Check that uns contains aggregation stats
@@ -1292,7 +1305,11 @@ class TestPseudobulkStatistics:
             mock_from_source.side_effect = lambda x, **kwargs: x
 
             adata_pb, stats, ir = pseudobulk_service.aggregate_to_pseudobulk(
-                adata, sample_col="sample", celltype_col="celltype", min_cells=20
+                adata,
+                sample_col="sample",
+                celltype_col="celltype",
+                min_genes=0,
+                min_cells=20,
             )
 
         # Check filtering happened

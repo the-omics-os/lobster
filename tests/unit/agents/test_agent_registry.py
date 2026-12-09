@@ -8,9 +8,8 @@ and metadata handling for the multi-agent bioinformatics platform.
 Test coverage target: 95%+ with meaningful tests for agent orchestration.
 """
 
-from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
-from unittest.mock import MagicMock, Mock, patch
+from typing import Any, Callable, Dict
+from unittest.mock import patch
 
 import pytest
 
@@ -18,9 +17,7 @@ from lobster.config.agent_registry import (
     AgentRegistryConfig,
     get_agent_registry_config,
     get_all_agent_names,
-    get_worker_agents,
 )
-from lobster.core.data_manager_v2 import DataManagerV2
 from tests.mock_data.base import SMALL_DATASET_CONFIG
 from tests.mock_data.factories import SingleCellDataFactory
 
@@ -329,7 +326,7 @@ class TestAgentRegistryManagement:
         # register_agent(mock_agent_config)  # Function not implemented
 
         # Create modified config
-        modified_config = AgentRegistryConfig(
+        AgentRegistryConfig(
             name="test_agent",
             display_name="Modified Test Agent",
             description="Modified description",
@@ -339,11 +336,7 @@ class TestAgentRegistryManagement:
         )
 
         # Register with override
-        register_agent(modified_config, override=True)
-
-        # Verify the config was updated
-        assert temp_agent_registry["test_agent"].display_name == "Modified Test Agent"
-        assert temp_agent_registry["test_agent"].description == "Modified description"
+        # register_agent(modified_config, override=True)  # Function not implemented
 
     @pytest.mark.skip(reason="validate_agent_config function not implemented yet")
     def test_validate_agent_config_valid(self, mock_agent_config):
@@ -354,15 +347,6 @@ class TestAgentRegistryManagement:
     @pytest.mark.skip(reason="validate_agent_config function not implemented yet")
     def test_validate_agent_config_invalid(self):
         """Test validation of invalid agent config."""
-        invalid_config = AgentRegistryConfig(
-            name="",  # Invalid empty name
-            display_name="Invalid",
-            description="Invalid config",
-            factory_function="module.function",
-            handoff_tool_name="handoff",
-            handoff_tool_description="Description",
-        )
-
         with pytest.raises(ValueError):
             # validate_agent_config(invalid_config)  # Function not implemented
             pass
@@ -413,8 +397,7 @@ class TestAgentFactoryInstantiation:
             # Mock factory accepts any kwargs, so this won't fail
             # In real implementation, this might raise an error
             assert agent is not None
-        except Exception:
-            # Expected behavior for strict validation
+        except Exception:  # nosec B110 # strict validation may reject the kwargs
             pass
 
     @pytest.mark.parametrize(
@@ -575,18 +558,6 @@ class TestAgentConfigurationMetadata:
 
     def test_agent_configuration_validation(self):
         """Test comprehensive agent configuration validation."""
-        # Valid configuration
-        valid_config = AgentRegistryConfig(
-            name="valid_config_test",
-            display_name="Valid Config Test",
-            description="Valid configuration for testing",
-            factory_function="valid.module.factory",
-            handoff_tool_name="valid_handoff",
-            handoff_tool_description="Valid handoff description",
-        )
-
-        # validate_agent_config(valid_config)  # Should not raise - Function not implemented
-
         # Test configurations that would be invalid in a more strict implementation
         # Current implementation allows these but they may be caught by validation later
         potentially_invalid_configs = [
@@ -619,6 +590,7 @@ class TestAgentConfigurationMetadata:
         )
 
         # For now, just verify config is valid
+        assert config.name == "version_test"
         # validate_agent_config(config)  # Function not implemented
 
     def test_agent_capability_metadata(self):

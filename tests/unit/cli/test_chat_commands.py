@@ -151,3 +151,130 @@ def test_classic_chat_with_checkpointed_graph(tmp_path, stream, questions):
         assert len(resumes) == 1
         assert len(resumes[0]) == 2
     assert not graph.get_state({"configurable": {"thread_id": client.session_id}}).next
+
+
+def test_merged_helpers_are_the_shared_ones():
+    """The chat loop uses the one body of each helper, as module globals."""
+    from lobster.cli_internal.commands.heavy import (
+        animations,
+        display_helpers,
+        modality_commands,
+        slash_commands,
+    )
+
+    assert chat_commands._dna_helix_animation is animations._dna_helix_animation
+    assert chat_commands._show_workspace_prompt is slash_commands._show_workspace_prompt
+    assert chat_commands.handle_command is slash_commands.handle_command
+    assert modality_commands._get_matrix_info is display_helpers._get_matrix_info
+
+
+def test_workspace_prompt_prints_the_status_lines(monkeypatch, tmp_path):
+    """The kept body still renders the four status lines in English."""
+    from types import SimpleNamespace
+
+    from lobster.cli_internal.commands.heavy import slash_commands
+
+    console = Console(record=True, width=200)
+    monkeypatch.setattr(slash_commands, "console", console)
+
+    chat_commands._show_workspace_prompt(
+        SimpleNamespace(workspace_path=tmp_path, provider_override=None)
+    )
+
+    printed = console.export_text()
+    assert "lobster v" in printed
+    assert "Compute:" in printed
+    assert "Storage:" in printed
+    assert "Provider:" in printed
+
+
+def test_handle_command_routes_through_the_shared_executor(monkeypatch):
+    """chat_commands.handle_command keeps calling the slash_commands executor."""
+    from lobster.cli_internal.commands.heavy import slash_commands
+
+    calls = []
+
+    def fake_execute(cmd, client, original_command=None, output=None):
+        calls.append((cmd, original_command))
+        return None
+
+    monkeypatch.setattr(slash_commands, "_execute_command", fake_execute)
+    monkeypatch.setattr(slash_commands, "_maybe_print_timings", lambda *a, **k: None)
+
+    chat_commands.handle_command("/help", object())
+
+    assert calls == [("/help", "/help")]
+
+
+def test_workspace_prompt_renders_the_chinese_line(monkeypatch, tmp_path):
+    """The kept body keeps the whole-line zh phrase, so 'local' reads 本地."""
+    from types import SimpleNamespace
+
+    from lobster.cli_internal.commands.heavy import slash_commands
+    from lobster.i18n import use_lang
+
+    console = Console(record=True, width=200)
+    monkeypatch.setattr(slash_commands, "console", console)
+
+    with use_lang("zh"):
+        chat_commands._show_workspace_prompt(
+            SimpleNamespace(workspace_path=tmp_path, provider_override=None)
+        )
+
+    printed = console.export_text()
+    assert "本地" in printed
+
+
+def test_input_helper_is_the_slash_commands_one():
+    """The classic loop uses the one get_user_input_with_editing body, as a module global."""
+    from lobster.cli_internal.commands.heavy import slash_commands
+
+    assert (
+        chat_commands.get_user_input_with_editing
+        is slash_commands.get_user_input_with_editing
+    )
+
+
+def test_input_helper_patch_in_chat_commands_namespace_is_used(monkeypatch):
+    """Tests patch the name in the chat_commands namespace; the call must see it."""
+    seen = []
+
+    def fake_input(prompt_text, client=None):
+        seen.append(prompt_text)
+        return "hello"
+
+    monkeypatch.setattr(chat_commands, "get_user_input_with_editing", fake_input)
+
+    assert chat_commands.get_user_input_with_editing("Q> ", None) == "hello"
+    assert seen == ["Q> "]
+
+
+def test_release_floor_names_still_resolve(monkeypatch):
+    """PUBLIC_SURFACE.tsv rows for this module keep resolving."""
+    from lobster.cli_internal.commands.heavy import slash_commands
+
+    assert (
+        chat_commands.PROMPT_TOOLKIT_AVAILABLE
+        is slash_commands.PROMPT_TOOLKIT_AVAILABLE
+    )
+
+    # current_directory is the start-up value copied from slash_commands at import.
+    assert "current_directory" in vars(chat_commands)
+    assert chat_commands.current_directory == slash_commands.current_directory
+
+    # get_current_agent_name passes this module's client global through.
+    seen = []
+
+    def fake_name(client=None):
+        seen.append(client)
+        return "🦞 Fake"
+
+    monkeypatch.setattr(slash_commands, "get_current_agent_name", fake_name)
+    sentinel = object()
+    monkeypatch.setattr(chat_commands, "client", sentinel)
+    with pytest.warns(DeprecationWarning, match="get_current_agent_name"):
+        assert chat_commands.get_current_agent_name() == "🦞 Fake"
+    assert seen == [sentinel]
+
+    with pytest.raises(AttributeError):
+        chat_commands.not_a_floor_name

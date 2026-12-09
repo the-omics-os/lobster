@@ -1079,53 +1079,6 @@ print(f"Top 10 HVGs: {adata.var_names[adata.var['highly_variable']].tolist()[:10
         else:
             return corrected_matrix
 
-    def _create_ambient_correction_plot(self, adata) -> go.Figure:
-        """Create before/after ambient RNA correction comparison plot."""
-        fig = make_subplots(
-            rows=1,
-            cols=2,
-            subplot_titles=["Before Correction", "After Correction"],
-            horizontal_spacing=0.1,
-        )
-
-        # Before correction (raw data)
-        raw_total_counts = np.array(adata.raw.X.sum(axis=1)).flatten()
-        fig.add_trace(
-            go.Histogram(
-                x=raw_total_counts,
-                nbinsx=50,
-                name="Before",
-                opacity=0.7,
-                marker_color="red",
-            ),
-            row=1,
-            col=1,
-        )
-
-        # After correction (current data)
-        corrected_total_counts = np.array(adata.X.sum(axis=1)).flatten()
-        fig.add_trace(
-            go.Histogram(
-                x=corrected_total_counts,
-                nbinsx=50,
-                name="After",
-                opacity=0.7,
-                marker_color="blue",
-            ),
-            row=1,
-            col=2,
-        )
-
-        fig.update_xaxes(title_text="Total UMI Counts per Cell")
-        fig.update_yaxes(title_text="Number of Cells")
-        fig.update_layout(
-            title="Ambient RNA Correction: UMI Distribution Before/After",
-            height=400,
-            showlegend=False,
-        )
-
-        return fig
-
     # Helper methods for filtering and normalization
     def _calculate_qc_metrics(self, adata):
         """Calculate quality control metrics."""
@@ -1272,73 +1225,6 @@ print(f"Top 10 HVGs: {adata.var_names[adata.var['highly_variable']].tolist()[:10
 
         return normalization_stats
 
-    def _create_filtering_plots(self, adata, filtering_stats) -> go.Figure:
-        """Create quality control filtering plots."""
-        fig = make_subplots(
-            rows=2,
-            cols=2,
-            subplot_titles=[
-                "Genes per Cell",
-                "UMI Counts per Cell",
-                "Mitochondrial %",
-                "Ribosomal %",
-            ],
-            vertical_spacing=0.1,
-        )
-
-        # Genes per cell
-        fig.add_trace(
-            go.Histogram(
-                x=adata.obs["n_genes_by_counts"],
-                nbinsx=50,
-                opacity=0.7,
-                marker_color="blue",
-            ),
-            row=1,
-            col=1,
-        )
-
-        # UMI counts per cell
-        fig.add_trace(
-            go.Histogram(
-                x=adata.obs["total_counts"],
-                nbinsx=50,
-                opacity=0.7,
-                marker_color="green",
-            ),
-            row=1,
-            col=2,
-        )
-
-        # Mitochondrial percentage
-        fig.add_trace(
-            go.Histogram(
-                x=adata.obs["pct_counts_mt"], nbinsx=50, opacity=0.7, marker_color="red"
-            ),
-            row=2,
-            col=1,
-        )
-
-        # Ribosomal percentage
-        fig.add_trace(
-            go.Histogram(
-                x=adata.obs["pct_counts_ribo"],
-                nbinsx=50,
-                opacity=0.7,
-                marker_color="orange",
-            ),
-            row=2,
-            col=2,
-        )
-
-        fig.update_layout(
-            title="Quality Control Metrics After Filtering",
-            height=600,
-            showlegend=False,
-        )
-
-        return fig
-
     def _create_normalization_plots(self, adata, normalization_stats) -> go.Figure:
         """Create normalization comparison plots."""
         fig = make_subplots(
@@ -1385,45 +1271,7 @@ print(f"Top 10 HVGs: {adata.var_names[adata.var['highly_variable']].tolist()[:10
 
         return fig
 
-    def _combine_preprocessing_plots(self, qc_plot, norm_plot) -> go.Figure:
-        """Combine QC and normalization plots."""
-        # For simplicity, return the QC plot as the main diagnostic
-        return qc_plot
-
     # Helper methods for batch correction and integration
-    def _find_integration_features(self, adata, n_features: int) -> Dict[str, Any]:
-        """Find highly variable genes for integration."""
-        logger.debug(f"Finding {n_features} highly variable genes for integration")
-
-        # Find highly variable genes
-        # Prefer seurat_v3 (expects raw counts) but fall back to seurat if
-        # scikit-misc is not installed (it requires a Fortran compiler).
-        if _check_scikit_misc_available():
-            hvg_flavor = "seurat_v3"
-        else:
-            hvg_flavor = "seurat"
-            logger.warning(
-                "scikit-misc is not installed — falling back to flavor='seurat' "
-                "for integration feature selection. Install "
-                "'lobster-transcriptomics[seurat-v3]' for Seurat v3 HVG."
-            )
-        sc.pp.highly_variable_genes(adata, n_top_genes=n_features, flavor=hvg_flavor)
-
-        # Count selected features
-        n_hvg_selected = np.sum(adata.var["highly_variable"])
-
-        # Store HVG information
-        adata.raw = adata.copy()  # Store full data
-        adata = adata[:, adata.var["highly_variable"]].copy()  # Subset to HVGs
-
-        integration_stats = {
-            "n_hvg_selected": n_hvg_selected,
-            "hvg_selection_method": hvg_flavor,
-            "target_n_features": n_features,
-        }
-
-        logger.debug(f"Selected {n_hvg_selected} highly variable genes")
-        return integration_stats
 
     def _compute_integration_pca(self, adata, n_components: int) -> Dict[str, Any]:
         """Compute PCA for integration."""
@@ -1446,50 +1294,6 @@ print(f"Top 10 HVGs: {adata.var_names[adata.var['highly_variable']].tolist()[:10
             f"PCA computed: {total_variance_explained:.1f}% variance explained"
         )
         return pca_stats
-
-    def _apply_harmony_like_correction(
-        self, adata, batch_key: str, theta: float, lambda_param: float
-    ) -> Dict[str, Any]:
-        """Apply Harmony-like batch correction."""
-        logger.debug("Applying Harmony-like batch correction")
-
-        # Get PCA coordinates
-        pca_coords = adata.obsm["X_pca"].copy()
-
-        # Simple batch correction: center each batch separately
-        corrected_coords = pca_coords.copy()
-
-        for batch in adata.obs[batch_key].unique():
-            batch_mask = adata.obs[batch_key] == batch
-            batch_coords = pca_coords[batch_mask, :]
-
-            # Center batch coordinates
-            batch_mean = np.mean(batch_coords, axis=0)
-            global_mean = np.mean(pca_coords, axis=0)
-
-            # Apply correction with theta parameter as scaling factor
-            correction = (batch_mean - global_mean) * (theta / (theta + 1))
-            corrected_coords[batch_mask, :] = batch_coords - correction
-
-        # Store corrected coordinates
-        adata.obsm["X_pca_corrected"] = corrected_coords
-
-        # Calculate correction strength
-        original_var = np.var(pca_coords, axis=0).mean()
-        corrected_var = np.var(corrected_coords, axis=0).mean()
-        correction_strength = f"{(1 - corrected_var / original_var) * 100:.1f}%"
-
-        correction_stats = {
-            "correction_method": "harmony_like",
-            "theta": theta,
-            "lambda_param": lambda_param,
-            "correction_strength": correction_strength,
-        }
-
-        logger.debug(
-            f"Harmony-like correction applied with strength: {correction_strength}"
-        )
-        return correction_stats
 
     def _apply_scanorama_like_correction(self, adata, batch_key: str) -> Dict[str, Any]:
         """Apply Scanorama-like batch correction."""
@@ -1572,74 +1376,3 @@ print(f"Top 10 HVGs: {adata.var_names[adata.var['highly_variable']].tolist()[:10
         # Restore original PCA if we replaced it
         if "X_pca_corrected" in adata.obsm:
             adata.obsm["X_pca"] = original_pca
-
-    def _create_integration_plots(
-        self, adata, batch_key: str, integration_stats
-    ) -> go.Figure:
-        """Create integration diagnostic plots."""
-        fig = make_subplots(
-            rows=1,
-            cols=2,
-            subplot_titles=["Before Integration", "After Integration"],
-            horizontal_spacing=0.1,
-        )
-
-        # Before integration (original PCA)
-        if "X_pca_corrected" in adata.obsm:
-            umap_coords = adata.obsm["X_umap"]
-            batches = adata.obs[batch_key]
-
-            # Plot original UMAP colored by batch (simplified)
-            colors = [
-                "red",
-                "blue",
-                "green",
-                "orange",
-                "purple",
-                "brown",
-                "pink",
-                "gray",
-            ]
-            for i, batch in enumerate(batches.unique()):
-                batch_mask = batches == batch
-                fig.add_trace(
-                    go.Scatter(
-                        x=umap_coords[batch_mask, 0],
-                        y=umap_coords[batch_mask, 1],
-                        mode="markers",
-                        name=f"Before - {batch}",
-                        marker=dict(color=colors[i % len(colors)], size=3, opacity=0.6),
-                    ),
-                    row=1,
-                    col=1,
-                )
-
-                # After integration (same UMAP but conceptually "after")
-                fig.add_trace(
-                    go.Scatter(
-                        x=umap_coords[batch_mask, 0],
-                        y=umap_coords[batch_mask, 1],
-                        mode="markers",
-                        name=f"After - {batch}",
-                        marker=dict(color=colors[i % len(colors)], size=3, opacity=0.8),
-                    ),
-                    row=1,
-                    col=2,
-                )
-
-        fig.update_xaxes(title_text="UMAP_1")
-        fig.update_yaxes(title_text="UMAP_2")
-        fig.update_layout(
-            title="Batch Integration Results", height=500, showlegend=True
-        )
-
-        return fig
-
-    def _format_batch_counts(self, batch_counts: Dict[str, int]) -> str:
-        """Format batch counts for display."""
-        formatted = []
-        for batch, count in sorted(
-            batch_counts.items(), key=lambda x: x[1], reverse=True
-        ):
-            formatted.append(f"- {batch}: {count:,} cells")
-        return "\n".join(formatted)

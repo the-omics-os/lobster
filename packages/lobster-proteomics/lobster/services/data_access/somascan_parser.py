@@ -23,6 +23,7 @@ import anndata
 import numpy as np
 import pandas as pd
 
+from lobster.services.data_access.proteomics_names import make_unique
 from lobster.services.data_access.proteomics_parsers.base_parser import (
     FileValidationError,
     ParsingError,
@@ -274,7 +275,6 @@ class SomaScanParser(ProteomicsParser):
         # 4. Build obs (sample metadata)
         obs_df = pd.DataFrame(sample_meta, columns=meta_headers[: len(sample_meta[0])])
         # Use first column as sample ID index
-        sample_id_col = meta_headers[0] if meta_headers else "sample_id"
         obs_df.index = obs_df.iloc[:, 0].astype(str)
         obs_df.index.name = None
 
@@ -462,13 +462,4 @@ class SomaScanParser(ProteomicsParser):
     @staticmethod
     def _make_unique_index(names: List[str]) -> List[str]:
         """Make index names unique by appending suffixes for duplicates."""
-        seen: Dict[str, int] = {}
-        unique_names = []
-        for name in names:
-            if name in seen:
-                seen[name] += 1
-                unique_names.append(f"{name}_{seen[name]}")
-            else:
-                seen[name] = 0
-                unique_names.append(name)
-        return unique_names
+        return make_unique(names)

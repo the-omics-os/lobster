@@ -20,7 +20,6 @@ import pytest
 
 # Skip entire module if vector-search deps not installed
 try:
-    from lobster.core.schemas.search import OntologyMatch
     from lobster.vector.backends.base import BaseVectorBackend
     from lobster.vector.embeddings.base import BaseEmbedder
     from lobster.vector.service import VectorSearchService
@@ -212,50 +211,6 @@ def mock_vector_service():
     return service, backend
 
 
-def _get_semantic_tool(mock_data_manager, mock_singlecell_service, mock_vector_service):
-    """Extract the annotate_cell_types_semantic tool function from the agent.
-
-    Patches the factory's service construction and VectorSearchService to use mocks.
-    Returns the tool's invoke function.
-    """
-    vs, _ = mock_vector_service
-
-    with (
-        patch(
-            "lobster.agents.transcriptomics.annotation_expert.EnhancedSingleCellService",
-            return_value=mock_singlecell_service,
-        ),
-        patch(
-            "lobster.agents.transcriptomics.annotation_expert.ManualAnnotationService",
-        ),
-        patch(
-            "lobster.agents.transcriptomics.annotation_expert.AnnotationTemplateService",
-        ),
-    ):
-        from lobster.agents.transcriptomics.annotation_expert import annotation_expert
-
-        # We need to patch VectorSearchService inside the factory closure
-        with patch(
-            "lobster.vector.service.VectorSearchService",
-            return_value=vs,
-        ):
-            agent = annotation_expert(mock_data_manager)
-
-    # Extract the semantic tool from the agent's tools
-    tools = agent.get_graph().nodes.get("agent", {}).get("metadata", {})
-
-    # Search for the tool in the agent's tool list
-    tool_func = None
-    for node_name, node_data in agent.get_graph().nodes.items():
-        if "annotate_cell_types_semantic" in node_name:
-            tool_func = node_name
-            break
-
-    # Alternative: find the tool directly from the factory's base_tools
-    # by re-calling with inspection
-    return agent, vs
-
-
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
@@ -368,46 +323,8 @@ class TestSemanticToolDirect:
         """Build the annotation_expert factory, extract and invoke the semantic tool."""
         vs, backend = mock_vector_service
 
-        with (
-            patch(
-                "lobster.agents.transcriptomics.annotation_expert.EnhancedSingleCellService",
-                return_value=mock_singlecell_service,
-            ),
-            patch(
-                "lobster.agents.transcriptomics.annotation_expert.ManualAnnotationService",
-            ),
-            patch(
-                "lobster.agents.transcriptomics.annotation_expert.AnnotationTemplateService",
-            ),
-        ):
-            from lobster.agents.transcriptomics.annotation_expert import (
-                annotation_expert as ae_factory,
-            )
-
-            agent = ae_factory(mock_data_manager)
-
-        # Extract the tool function from the agent's tool list
-        # In LangGraph react agents, tools are accessible via the graph
-        tools = []
-        for node_name, node_data in agent.get_graph().nodes.items():
-            if node_name == "tools":
-                # The tools node has the tool executors
-                pass
-
-        # More direct approach: inspect the agent's bound tools
-        # LangGraph react agents store tools in the agent config
-        bound_tools = None
-        try:
-            # The agent stores tools internally
-            bound_tools = agent.get_graph().nodes["tools"]
-        except (KeyError, AttributeError):
-            pass
-
-        # Use the simplest approach: reconstruct the factory, capture tools list
-        # by patching create_react_agent to capture the tools argument
+        # Reconstruct the factory and capture the tools it passes to the graph.
         captured_tools = []
-
-        original_create = None
         with (
             patch(
                 "lobster.agents.transcriptomics.annotation_expert.EnhancedSingleCellService",

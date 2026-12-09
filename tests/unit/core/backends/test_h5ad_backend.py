@@ -7,18 +7,16 @@ performance, and S3-ready functionality.
 """
 
 import collections
-import gc
 import shutil
 import tempfile
 import time
 from pathlib import Path
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import patch
 
 import anndata
 import numpy as np
 import pandas as pd
 import pytest
-import scanpy as sc
 from scipy import sparse as sp_sparse
 
 from lobster.core.backends.h5ad_backend import H5ADBackend

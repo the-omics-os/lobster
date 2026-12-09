@@ -22,16 +22,6 @@ def _hex_to_rgb(color: str) -> tuple[int, int, int]:
     return tuple(int(value[i : i + 2], 16) for i in (0, 2, 4))
 
 
-def _tint_hex_color(color: Any, amount: float = 0.15) -> str:
-    """Return a lighter hex color by mixing with white."""
-    hex_color = _normalize_color(color)
-    r, g, b = _hex_to_rgb(hex_color)
-    r = int(r + (255 - r) * amount)
-    g = int(g + (255 - g) * amount)
-    b = int(b + (255 - b) * amount)
-    return f"#{r:02x}{g:02x}{b:02x}"
-
-
 def _normalize_color(color: Any) -> str:
     """Coerce various color representations to a hex string."""
     if color is None:

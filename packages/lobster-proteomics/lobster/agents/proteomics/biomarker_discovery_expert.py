@@ -14,6 +14,7 @@ The agent is delegated to by the proteomics_expert parent agent for
 network analysis and survival-based biomarker discovery tasks.
 """
 
+# ruff: noqa: E402 - AGENT_CONFIG has to come before the heavy imports (entry-point discovery)
 # Agent configuration for entry point discovery (must be at top, before heavy imports)
 from lobster.config.agent_registry import AgentRegistryConfig
 
@@ -667,15 +668,19 @@ def biomarker_discovery_expert(
             # Encode target labels — handle pandas Categorical dtype
             import pandas as pd
 
+            # pandas 3 text columns have a string dtype numpy cannot interpret
             y_raw = adata_copy.obs[target_column]
-            if isinstance(y_raw.dtype, pd.CategoricalDtype):
-                y_raw = y_raw.astype(str)
-            y_raw = y_raw.values
-            if not np.issubdtype(y_raw.dtype, np.number):
-                le = LabelEncoder()
-                y = le.fit_transform(y_raw)
-            else:
+            # A sample without a label belongs to no group: fit without it
+            labelled = y_raw.notna().to_numpy()
+            n_unlabelled = int((~labelled).sum())
+            X, y_raw = X[labelled], y_raw[labelled]
+            if pd.api.types.is_numeric_dtype(y_raw) and not pd.api.types.is_bool_dtype(
+                y_raw
+            ):
                 y = np.asarray(y_raw, dtype=np.float64)
+            else:
+                le = LabelEncoder()
+                y = le.fit_transform(y_raw.astype(str).to_numpy(dtype=object))
 
             # Handle NaN in X (median imputation)
             nan_mask = np.isnan(X)
@@ -713,8 +718,6 @@ def biomarker_discovery_expert(
                 adata_copy.var["lasso_selected"] = lasso_selected
                 adata_copy.var["lasso_coef"] = coefs
 
-                # Top n by absolute coefficient
-                top_lasso_idx = np.argsort(np.abs(coefs))[-n_features:]
                 n_lasso = int(lasso_selected.sum())
                 method_results["lasso"] = {
                     "n_selected": n_lasso,
@@ -862,8 +865,10 @@ from sklearn.linear_model import LassoCV
 from sklearn.preprocessing import LabelEncoder, StandardScaler
 import numpy as np
 
-X = adata.X.copy()
-y = LabelEncoder().fit_transform(adata.obs[{{ target_column | tojson }}])
+labels = adata.obs[{{ target_column | tojson }}]
+labelled = labels.notna().to_numpy()  # samples without a label are left out
+X = adata.X[labelled].copy()
+y = LabelEncoder().fit_transform(labels[labelled])
 X_scaled = StandardScaler().fit_transform(X)
 
 # LASSO selection
@@ -896,6 +901,7 @@ stability_selected = stability_freq > 0.6""",
                     "target_column": ParameterSpec(
                         param_type="str",
                         papermill_injectable=True,
+                        default_value=None,
                         required=True,
                         description="Column in obs with group labels",
                     ),
@@ -946,7 +952,13 @@ stability_selected = stability_freq > 0.6""",
             )
             response += "**Multi-Method Biomarker Panel Selection Results:**\n"
             response += f"- Methods used: {', '.join(method_list)}\n"
-            response += f"- Target: {target_column}\n\n"
+            response += f"- Target: {target_column}\n"
+            if n_unlabelled:
+                response += (
+                    f"- {n_unlabelled} samples without a '{target_column}' label "
+                    "were left out\n"
+                )
+            response += "\n"
 
             for method_name, result in method_results.items():
                 response += f"**{method_name.upper()}**: {result['n_selected']} proteins selected"
@@ -1050,9 +1062,7 @@ stability_selected = stability_freq > 0.6""",
             # Validate proteins exist in var
             valid_proteins = [p for p in proteins if p in adata_copy.var_names]
             if not valid_proteins:
-                return (
-                    f"None of the specified proteins found in the modality var_names."
-                )
+                return "None of the specified proteins found in the modality var_names."
             if len(valid_proteins) < len(proteins):
                 logger.warning(
                     f"{len(proteins) - len(valid_proteins)} proteins not found, "
@@ -1069,15 +1079,19 @@ stability_selected = stability_freq > 0.6""",
             # Encode target — handle pandas Categorical dtype
             import pandas as pd
 
+            # pandas 3 text columns have a string dtype numpy cannot interpret
             y_raw = adata_copy.obs[target_column]
-            if isinstance(y_raw.dtype, pd.CategoricalDtype):
-                y_raw = y_raw.astype(str)
-            y_raw = y_raw.values
-            if not np.issubdtype(y_raw.dtype, np.number):
-                le = LabelEncoder()
-                y = le.fit_transform(y_raw)
-            else:
+            # A sample without a label belongs to no group: fit without it
+            labelled = y_raw.notna().to_numpy()
+            n_unlabelled = int((~labelled).sum())
+            X, y_raw = X[labelled], y_raw[labelled]
+            if pd.api.types.is_numeric_dtype(y_raw) and not pd.api.types.is_bool_dtype(
+                y_raw
+            ):
                 y = np.asarray(y_raw, dtype=np.float64)
+            else:
+                le = LabelEncoder()
+                y = le.fit_transform(y_raw.astype(str).to_numpy(dtype=object))
 
             # Handle NaN
             nan_mask = np.isnan(X)
@@ -1221,6 +1235,7 @@ stability_selected = stability_freq > 0.6""",
                 description=f"Nested CV biomarker panel evaluation ({classifier})",
                 library="sklearn",
                 code_template="""# Nested cross-validation for biomarker panel evaluation
+from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import StratifiedKFold, cross_val_score
 from sklearn.metrics import roc_auc_score
 from sklearn.preprocessing import StandardScaler, LabelEncoder
@@ -1228,8 +1243,10 @@ import numpy as np
 
 # Extract panel proteins
 proteins = {{ proteins | tojson }}
-X = adata[:, proteins].X.copy()
-y = LabelEncoder().fit_transform(adata.obs[{{ target_column | tojson }}])
+labels = adata.obs[{{ target_column | tojson }}]
+labelled = labels.notna().to_numpy()  # samples without a label are left out
+X = adata[labelled, proteins].X.copy()
+y = LabelEncoder().fit_transform(labels[labelled])
 
 # Nested CV
 outer_cv = StratifiedKFold(n_splits={{ n_outer_folds }}, shuffle=True, random_state={{ random_state }})
@@ -1247,6 +1264,7 @@ for train_idx, test_idx in outer_cv.split(X, y):
 
 print(f"AUC: {np.mean(aucs):.3f} +/- {np.std(aucs):.3f}")""",
                 imports=[
+                    "from sklearn.linear_model import LogisticRegression",
                     "from sklearn.model_selection import StratifiedKFold, cross_val_score",
                     "from sklearn.metrics import roc_auc_score",
                     "from sklearn.preprocessing import StandardScaler, LabelEncoder",
@@ -1264,6 +1282,7 @@ print(f"AUC: {np.mean(aucs):.3f} +/- {np.std(aucs):.3f}")""",
                     "target_column": ParameterSpec(
                         param_type="str",
                         papermill_injectable=True,
+                        default_value=None,
                         required=True,
                         description="Column in obs with group labels",
                     ),
@@ -1308,10 +1327,15 @@ print(f"AUC: {np.mean(aucs):.3f} +/- {np.std(aucs):.3f}")""",
             response += "**Nested Cross-Validation Results:**\n"
             response += f"- Classifier: {classifier}\n"
             response += f"- Panel size: {len(valid_proteins)} proteins\n"
+            if n_unlabelled:
+                response += (
+                    f"- {n_unlabelled} samples without a '{target_column}' label "
+                    "were left out\n"
+                )
             response += (
                 f"- Outer folds: {n_outer_folds}, Inner folds: {n_inner_folds}\n\n"
             )
-            response += f"**Overall Performance:**\n"
+            response += "**Overall Performance:**\n"
             response += f"- **AUC: {mean_auc:.3f} +/- {std_auc:.3f}**\n"
             response += f"- Sensitivity: {mean_sensitivity:.3f}\n"
             response += f"- Specificity: {mean_specificity:.3f}\n\n"
@@ -1372,7 +1396,6 @@ print(f"AUC: {np.mean(aucs):.3f} +/- {np.std(aucs):.3f}")""",
         Returns:
             str: Hub proteins per module with kME scores and suggested next steps
         """
-        import numpy as np
 
         try:
             adata = data_manager.get_modality(modality_name)
@@ -1536,7 +1559,7 @@ for module in target_modules:
             response = (
                 f"Successfully extracted hub proteins from '{modality_name}'!\n\n"
             )
-            response += f"**Hub Protein Extraction Results:**\n"
+            response += "**Hub Protein Extraction Results:**\n"
             response += f"- Modules analyzed: {len(target_modules)}\n"
             response += f"- kME threshold: {kme_threshold}\n"
             response += f"- Total hub proteins: {total_hubs}\n\n"
