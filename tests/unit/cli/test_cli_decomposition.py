@@ -111,6 +111,29 @@ def test_slash_commands_exports():
         assert hasattr(slash_commands, name), f"slash_commands missing export: {name}"
 
 
+def test_cli_keeps_slash_helper_names(monkeypatch):
+    """lobster.cli still offers the two helpers that moved to slash_commands."""
+    import lobster.cli as cli
+    from lobster.cli_internal.commands.heavy import slash_commands
+
+    seen = []
+
+    def fake_name(client=None):
+        seen.append(client)
+        return "🦞 Fake"
+
+    monkeypatch.setattr(slash_commands, "get_current_agent_name", fake_name)
+    monkeypatch.setattr(
+        slash_commands, "check_for_missing_slash_command", lambda text: f"/{text}"
+    )
+    sentinel = object()
+    monkeypatch.setattr(cli, "client", sentinel)
+
+    assert cli.get_current_agent_name() == "🦞 Fake"
+    assert seen == [sentinel]
+    assert cli.check_for_missing_slash_command("help") == "/help"
+
+
 def test_cli_is_wiring_only():
     """cli.py should be wiring-only: no function body exceeds ~10 lines
     (excluding Typer parameter declarations)."""

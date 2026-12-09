@@ -207,6 +207,22 @@ def change_mode(new_mode: str, current_client: "AgentClient") -> "AgentClient":
     return _impl(new_mode, current_client)
 
 
+def check_for_missing_slash_command(user_input: str) -> Optional[str]:
+    from lobster.cli_internal.commands.heavy.slash_commands import (
+        check_for_missing_slash_command as _impl,
+    )
+
+    return _impl(user_input)
+
+
+def get_current_agent_name() -> str:
+    from lobster.cli_internal.commands.heavy.slash_commands import (
+        get_current_agent_name as _impl,
+    )
+
+    return _impl(client)
+
+
 # =============================================================================
 # Available Agent Packages (static registry for init flow)
 # =============================================================================
