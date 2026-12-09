@@ -209,7 +209,7 @@ def _store(dm, name, adata, parent=None):
 @pytest.fixture
 def dm(tmp_path, monkeypatch):
     monkeypatch.setenv("LOBSTER_MODALITY_MEMORY_BUDGET_GB", "0")
-    monkeypatch.delenv("LOBSTER_SHARE_MODALITY_BUFFERS", raising=False)
+    monkeypatch.setenv("LOBSTER_SHARE_MODALITY_BUFFERS", "1")
     return DataManagerV2(workspace_path=tmp_path, enable_provenance=False)
 
 
@@ -305,8 +305,12 @@ def test_clustering_shares_its_input_structure_and_raw_is_frozen_once_stored(dm)
         clustered.raw.X.data[0] = 0  # .X and .raw.X must not diverge silently
 
 
-def test_raw_is_a_separate_copy_when_sharing_is_off(monkeypatch):
-    monkeypatch.setenv("LOBSTER_SHARE_MODALITY_BUFFERS", "0")
+@pytest.mark.parametrize("setting", [None, "0"], ids=["default", "off"])
+def test_raw_is_a_separate_copy_when_sharing_is_off(monkeypatch, setting):
+    if setting is None:
+        monkeypatch.delenv("LOBSTER_SHARE_MODALITY_BUFFERS", raising=False)
+    else:
+        monkeypatch.setenv("LOBSTER_SHARE_MODALITY_BUFFERS", setting)
     adata = _normalized(_counts())
 
     clustered, _, _ = ClusteringService().cluster_and_visualize(adata, resolution=0.5)
@@ -319,7 +323,7 @@ def test_raw_is_a_separate_copy_when_sharing_is_off(monkeypatch):
 
 @pytest.mark.parametrize("layout", [sparse.csr_matrix, sparse.csr_array])
 def test_a_shared_raw_is_frozen_and_markers_still_run(monkeypatch, layout):
-    monkeypatch.delenv("LOBSTER_SHARE_MODALITY_BUFFERS", raising=False)
+    monkeypatch.setenv("LOBSTER_SHARE_MODALITY_BUFFERS", "1")
     adata = _normalized(_counts())  # below the registry's sharing threshold
     adata.X = layout(adata.X)
 

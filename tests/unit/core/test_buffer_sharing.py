@@ -20,7 +20,7 @@ def _counts(n_obs=1200, n_vars=2000, seed=7):
 @pytest.fixture
 def dm(tmp_path, monkeypatch):
     monkeypatch.setenv("LOBSTER_MODALITY_MEMORY_BUDGET_GB", "0")
-    monkeypatch.delenv("LOBSTER_SHARE_MODALITY_BUFFERS", raising=False)
+    monkeypatch.setenv("LOBSTER_SHARE_MODALITY_BUFFERS", "1")
     return DataManagerV2(workspace_path=tmp_path, enable_provenance=False)
 
 
@@ -85,3 +85,35 @@ def test_masked_arrays_are_never_shared():
 
     assert second.X is not first.X
     np.testing.assert_array_equal(second.X.mask, values % 3 == 0)
+
+
+@pytest.mark.parametrize("setting", [None, "1"], ids=["unset", "on"])
+def test_sharing_is_opt_in(tmp_path, monkeypatch, setting):
+    import scanpy as sc
+
+    monkeypatch.setenv("LOBSTER_MODALITY_MEMORY_BUDGET_GB", "0")
+    if setting is None:
+        monkeypatch.delenv("LOBSTER_SHARE_MODALITY_BUFFERS", raising=False)
+    else:
+        monkeypatch.setenv("LOBSTER_SHARE_MODALITY_BUFFERS", setting)
+    manager = DataManagerV2(workspace_path=tmp_path, enable_provenance=False)
+    counts = _counts()
+    manager.store_modality(name="a", adata=counts.copy())
+    manager.store_modality(name="b", adata=counts.copy())
+    first, second = manager.get_modality("a"), manager.get_modality("b")
+
+    if setting is None:
+        # Off by default: each stored dataset owns writable buffers.
+        assert first.X.data is not second.X.data
+        for adata in (first, second):
+            assert adata.X.data.flags.writeable
+            sc.pp.normalize_total(adata, target_sum=1e4)
+        before = first.X.data[0]
+        second.X.data[0] = -1.0  # an in-place write changes this version only
+        assert first.X.data[0] == before
+    else:
+        # On: identical buffers are stored once and read-only.
+        assert second.X.data is first.X.data
+        assert not first.X.data.flags.writeable
+        with pytest.raises(ValueError):
+            second.X.data[0] = 0

@@ -2,10 +2,10 @@
 
 Consecutive steps often store the same matrix again (quality assessment keeps
 ``.X``, clustering snapshots it as ``.raw``). On store, large buffers already
-held by a resident modality are reused instead of kept twice. Shared buffers
-are made read-only, so an in-place write raises instead of changing another
-version: copy a stored modality before editing it in place, or set
-``LOBSTER_SHARE_MODALITY_BUFFERS=0`` to disable sharing.
+held by a resident modality are reused instead of kept twice. Sharing is off
+unless ``LOBSTER_SHARE_MODALITY_BUFFERS=1``. When on, shared buffers are made
+read-only, so an in-place write raises instead of changing another version:
+copy a stored modality before editing it in place.
 """
 
 from __future__ import annotations
@@ -27,9 +27,9 @@ _SPARSE_PARTS = ("data", "indices", "indptr")
 
 
 def sharing_enabled() -> bool:
-    """Sharing is on unless ``LOBSTER_SHARE_MODALITY_BUFFERS`` is 0/false/off."""
-    value = os.environ.get(ENV_VAR, "1").strip().lower()
-    return value not in {"0", "false", "no", "off"}
+    """Sharing is on only when ``LOBSTER_SHARE_MODALITY_BUFFERS`` is 1/true/yes/on."""
+    value = os.environ.get(ENV_VAR, "").strip().lower()
+    return value in {"1", "true", "yes", "on"}
 
 
 def is_read_only(matrix: Any) -> bool:
