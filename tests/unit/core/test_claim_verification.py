@@ -389,6 +389,20 @@ class TestCallbackCapture:
         assert len(tracker.handoff_returns) == 1
         assert read_manifests(tracker.handoff_returns).has_artifacts
 
+    def test_handoff_return_is_captured_after_the_expert_ran_tools(self):
+        """The expert's own tools start and end inside the handoff, so the
+        handoff's name has to come from its own run, not the last tool seen."""
+        tracker = self._tracker()
+        tracker.handoff_returns = []
+        tracker.on_tool_start(
+            {"name": "handoff_to_transcriptomics_expert"}, "{}", run_id="handoff"
+        )
+        tracker.on_tool_start({"name": "cluster_cells"}, "{}", run_id="inner")
+        tracker.on_tool_end("clustered", run_id="inner")
+        tracker.on_tool_end(f"QC done.\n\n{FULL_MANIFEST}", run_id="handoff")
+        assert len(tracker.handoff_returns) == 1
+        assert read_manifests(tracker.handoff_returns).has_artifacts
+
     def test_non_handoff_tool_output_is_not_captured(self):
         """Only delegation returns carry manifests; capturing code output would add
         noise and could pull data values into the record."""
