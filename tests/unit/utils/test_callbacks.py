@@ -821,6 +821,27 @@ class TestHandoffDetection:
         token_tracker.on_tool_end("outer done", run_id="outer")
         assert token_tracker.current_agent == "supervisor"
 
+    @pytest.mark.parametrize("end_order", [("a", "b"), ("b", "a")])
+    def test_parallel_handoffs_return_to_the_supervisor(self, token_tracker, end_order):
+        """The supervisor may hand off to two experts in one message. Both tool
+        runs share the ToolNode run as parent, so the second must not save the
+        first one's expert as its caller."""
+        token_tracker.on_tool_start(
+            serialized={"name": "handoff_to_data_expert_agent"},
+            input_str="{}",
+            run_id="a",
+            parent_run_id="tools",
+        )
+        token_tracker.on_tool_start(
+            serialized={"name": "handoff_to_research_agent"},
+            input_str="{}",
+            run_id="b",
+            parent_run_id="tools",
+        )
+        for run_id in end_order:
+            token_tracker.on_tool_end("done", run_id=run_id)
+        assert token_tracker.current_agent == "supervisor"
+
     def test_failed_handoff_restores_the_caller(self, token_tracker):
         token_tracker.on_tool_start(
             serialized={"name": "handoff_to_research_agent"},

@@ -956,6 +956,7 @@ class TokenTrackingCallback(BaseCallbackHandler):
         # supervisor's model calls carry no agent name, so each handoff run keeps its
         # caller's label and gives it back when the handoff ends.
         self._agent_before_handoff: Dict[Any, Optional[str]] = {}
+        self._handoff_parent: Dict[Any, Any] = {}
 
     # =================================================================
     # AGENT NAME DETECTION (Core Logic)
@@ -1188,7 +1189,23 @@ class TokenTrackingCallback(BaseCallbackHandler):
         if tool_name.startswith("handoff_to_"):
             target = tool_name.replace("handoff_to_", "")
             if self._is_valid_agent(target):
-                self._agent_before_handoff[run_id] = self.current_agent
+                # Parallel handoffs share their parent run, so a later one takes its
+                # open sibling's caller rather than the sibling's expert.
+                # shortcut: one label serves all concurrent experts, so a tool event
+                # between two model calls can carry a sibling's name; expert model
+                # calls relabel themselves from their metadata.
+                parent = kwargs.get("parent_run_id")
+                siblings = [
+                    r
+                    for r, p in self._handoff_parent.items()
+                    if parent is not None and p == parent
+                ]
+                self._agent_before_handoff[run_id] = (
+                    self._agent_before_handoff[siblings[0]]
+                    if siblings
+                    else self.current_agent
+                )
+                self._handoff_parent[run_id] = parent
                 self.current_agent = target
         elif tool_name == "transfer_back_to_supervisor":
             self.current_agent = "supervisor"
@@ -1242,8 +1259,7 @@ class TokenTrackingCallback(BaseCallbackHandler):
         # necessarily the one that ended.
         finished_tool = self._tool_names.pop(run_id, None) or self.current_tool
         self.current_tool = None
-        if run_id in self._agent_before_handoff:
-            self.current_agent = self._agent_before_handoff.pop(run_id)
+        self._return_from_handoff(run_id)
 
         if self.reply_facts is not None:
             try:
@@ -1270,8 +1286,13 @@ class TokenTrackingCallback(BaseCallbackHandler):
         """A tool that failed reported nothing; a failed handoff returns to its caller."""
         run_id = kwargs.get("run_id")
         self._tool_names.pop(run_id, None)
+        self._return_from_handoff(run_id)
+
+    def _return_from_handoff(self, run_id: Any) -> None:
+        """Give the label back to the caller of a handoff run that ended."""
         if run_id in self._agent_before_handoff:
             self.current_agent = self._agent_before_handoff.pop(run_id)
+            self._handoff_parent.pop(run_id, None)
 
     def on_llm_end(self, response: LLMResult, **kwargs) -> None:
         """
@@ -1979,6 +2000,7 @@ class TokenTrackingCallback(BaseCallbackHandler):
         self.current_tool = None
         self._tool_names = {}
         self._agent_before_handoff = {}
+        self._handoff_parent = {}
         # Reset new tracking state
         self.run_to_agent = {}
         self.current_run_id = None
