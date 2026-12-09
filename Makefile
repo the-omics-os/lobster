@@ -8,7 +8,7 @@ VENV_NAME := .venv
 VENV_PATH := $(VENV_NAME)
 PYTHON_VERSION_MIN := 3.12
 PROJECT_NAME := lobster-ai
-DEV_INSTALL_EXTRAS := dev,transcriptomics,genomics,proteomics,research,classic-tui,extended-data,hdf5
+DEV_INSTALL_EXTRAS := dev,transcriptomics,genomics,proteomics,research,classic-tui,extended-data
 DEV_INSTALL_SPEC := .[$(DEV_INSTALL_EXTRAS)]
 DEV_LOCAL_PACKAGES := packages/lobster-vector packages/lobster-metadata packages/lobster-ml packages/lobster-structural-viz packages/lobster-drug-discovery packages/lobster-metabolomics
 
