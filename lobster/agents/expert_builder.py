@@ -113,7 +113,6 @@ def build_expert(
             data_manager,
             registry_name,
             default=code_tool_default,
-            tool_agent_name=registry_name,
             post_processor=code_tool_post_processor,
         )
     slot = next((i for i, t in enumerate(tool_list) if t is CODE_TOOL), None)

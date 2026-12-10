@@ -86,7 +86,7 @@ PINNED = {
                 "3c6680a98e3ee1f55f96802fb7f853a950f643c97e34d1b854132a9e603687bb",
             ),
         ],
-        "prompt_sha256_normalized": "f89f9c07fa34e485b6ebea240a428ed4aa33acdf7943e20bdec12da41231b9ea",
+        "prompt_sha256": "f89f9c07fa34e485b6ebea240a428ed4aa33acdf7943e20bdec12da41231b9ea",
         "state_class": "lobster.agents.research.state.ResearchAgentState",
     },
     "data_expert_agent": {
@@ -178,7 +178,7 @@ PINNED = {
                 "b144121950ad280256c2c2221e033db8f7c9c19d84fc1cf0e7a8ea1b29f7a6a1",
             ),
         ],
-        "prompt_sha256_normalized": "622c19b22d3e99a8ec9c46613d188a6ce67a01dcc8327e1aa50a7e90fc71230c",
+        "prompt_sha256": "622c19b22d3e99a8ec9c46613d188a6ce67a01dcc8327e1aa50a7e90fc71230c",
         "state_class": "lobster.agents.data_expert.state.DataExpertState",
     },
     "metadata_assistant": {
@@ -260,7 +260,7 @@ PINNED = {
                 "2f1d2f6df5add096b19aedca7a3fa8d00fb4a676206e5dc42ae3bd5d493e962a",
             ),
         ],
-        "prompt_sha256_normalized": "262965d789d685e4c7c89fba84ca3975604ef580a68c72bedaa49b150d25b321",
+        "prompt_sha256": "262965d789d685e4c7c89fba84ca3975604ef580a68c72bedaa49b150d25b321",
         "state_class": "lobster.agents.metadata_assistant.state.MetadataAssistantState",
     },
 }
@@ -276,7 +276,7 @@ def test_pinned_agents_match_the_recorded_values(agent_name, tmp_path):
         for t in snapshot["tools"]
     ] == expected["tools"]
     assert snapshot["tool_names"] == [name for name, _, _ in expected["tools"]]
-    assert snapshot["prompt_sha256_normalized"] == expected["prompt_sha256_normalized"]
+    assert snapshot["prompt_sha256_normalized"] == expected["prompt_sha256"]
     assert snapshot["state_class"] == expected["state_class"]
     assert snapshot["create_llm_names"] == [agent_name]
     assert snapshot["graph_name"] == agent_name
