@@ -1901,7 +1901,8 @@ def create_write_to_workspace_tool(data_manager: DataManagerV2):
 
         Workspace Categories:
         - "literature": Publications, abstracts, methods sections
-        - "data": Dataset metadata, sample information
+        - "data": Dataset metadata, sample information (a new file only: a file
+          already in data/ is never replaced)
         - "metadata": Standardized metadata schemas
 
         Output Formats:

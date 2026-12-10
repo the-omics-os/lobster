@@ -497,13 +497,18 @@ class WorkspaceContentService:
         # Convert content to dict
         content_dict = content.model_dump()
 
-        # A file inside the managed figure folder is refused (typed error).
+        # A file inside the managed figure folder, or one a session loaded, is
+        # refused (typed error).
         assert_export_allowed(self.workspace_base, file_path)
-        if content_type == ContentType.DATASET:
-            self._assert_dataset_target_free(content, file_path, output_format)
 
         # Handle different output formats
-        if output_format == "csv":
+        if content_type == ContentType.DATASET:
+            if output_format == "csv":
+                text = self._csv_frame(content, content_dict).to_csv(index=False)
+            else:
+                text = json.dumps(content_dict, indent=2, default=str)
+            self._create_dataset_file(content, file_path, text)
+        elif output_format == "csv":
             self._write_csv(content, content_dict, file_path)
         else:  # json (default)
             with open(file_path, "w") as f:
@@ -515,47 +520,44 @@ class WorkspaceContentService:
 
         return str(file_path)
 
-    def _assert_dataset_target_free(
-        self, content: DatasetContent, file_path: Path, output_format: str
+    def _create_dataset_file(
+        self, content: DatasetContent, file_path: Path, text: str
     ) -> None:
-        """Refuse (FileExistsError) to write a cached dataset over another file in data/.
+        """Write a new cached dataset file; raise FileExistsError if one is in the way.
 
-        data/ also holds the user's own files and the files a session loaded, so the
-        only file a cached dataset may replace is its own earlier cache file.
+        data/ also holds the user's own files and the files a session loaded, and
+        nothing tells this cache's own earlier file apart from them. So a cached
+        dataset is only ever created: never at a loaded file's path (even one moved
+        away), never over an existing file or link, nor over one that appeared
+        after the checks ("x" mode).
         """
         loaded_as = self.data_manager.recorded_input(file_path)
-        if loaded_as is not None:
-            reason = f"is a file this session loaded (as modality '{loaded_as}')"
-        elif file_path.exists() and not self._is_cached_dataset(
-            content, file_path, output_format
-        ):
-            reason = "already exists and was not written by write_to_workspace"
-        else:
-            return
+        if isinstance(loaded_as, str):
+            self._refuse_dataset_target(
+                content,
+                file_path,
+                f"is a file this session loaded (as modality '{loaded_as}')",
+            )
+        try:
+            handle = open(file_path, "x", encoding="utf-8", newline="")
+        except FileExistsError:
+            self._refuse_dataset_target(content, file_path, "already exists")
+        with handle:
+            try:
+                handle.write(text)
+            except BaseException:
+                handle.close()
+                file_path.unlink(missing_ok=True)  # the file this call created
+                raise
+
+    def _refuse_dataset_target(
+        self, content: DatasetContent, file_path: Path, reason: str
+    ) -> None:
         raise FileExistsError(
             f"{self.datasets_dir.name}/{file_path.name} {reason}; caching "
             f"'{content.identifier}' there would overwrite it. Nothing was written. "
-            "Use another identifier, or workspace='metadata'."
-        )
-
-    @staticmethod
-    def _is_cached_dataset(
-        content: DatasetContent, file_path: Path, output_format: str
-    ) -> bool:
-        """Whether ``file_path`` begins the way :meth:`write_content` writes ``content``."""
-        if output_format == "csv":
-            expected = ",".join(type(content).model_fields)  # the header row
-        else:
-            expected = '{\n  "identifier": ' + json.dumps(content.identifier) + ","
-        try:
-            with open(file_path, "rb") as f:
-                head = f.read(len(expected.encode()) + 2).decode("utf-8", "replace")
-        except OSError:
-            return False
-        if output_format == "csv":
-            return head.splitlines()[:1] == [expected]
-        # The JSON is written in text mode: Windows starts it with "{\r\n".
-        return head.replace("\r\n", "\n").startswith(expected)
+            "Cache it with workspace='metadata' instead."
+        ) from None
 
     def _write_csv(
         self,
@@ -577,6 +579,20 @@ class WorkspaceContentService:
         Raises:
             ValueError: If data cannot be converted to DataFrame
         """
+        df = self._csv_frame(content, content_dict)
+
+        # Write CSV with proper formatting (checked again right before the write)
+        assert_export_allowed(self.workspace_base, file_path)
+        df.to_csv(file_path, index=False, encoding="utf-8")
+
+        logger.debug(f"Wrote DataFrame with shape {df.shape} to {file_path}")
+
+    @staticmethod
+    def _csv_frame(
+        content: Union[PublicationContent, DatasetContent, MetadataContent],
+        content_dict: Dict[str, Any],
+    ) -> pd.DataFrame:
+        """The table :meth:`_write_csv` writes for ``content``."""
         # Check if content has 'data' attribute (MetadataContent)
         if hasattr(content, "data") and content.data:
             data_content = content.data
@@ -618,11 +634,7 @@ class WorkspaceContentService:
 
             df = pd.DataFrame([flattened_dict])
 
-        # Write CSV with proper formatting (checked again right before the write)
-        assert_export_allowed(self.workspace_base, file_path)
-        df.to_csv(file_path, index=False, encoding="utf-8")
-
-        logger.debug(f"Wrote DataFrame with shape {df.shape} to {file_path}")
+        return df
 
     def read_content(
         self,
