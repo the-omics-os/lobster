@@ -1,0 +1,222 @@
+{
+ "schema": "lobster.ask/1",
+ "decision_id": "dec-qc-seven-fields",
+ "request_version": 1,
+ "actions": [
+  "submit",
+  "defer",
+  "cancel"
+ ],
+ "question": "Pick the QC filters for this PBMC file (6 linked decisions, then confirm)",
+ "view": "default",
+ "fields": [
+  {
+   "key": "gene_band",
+   "question": "Which gene-count band (genes detected per cell, raw counts) should be kept?",
+   "details": "Raw-count basis, from pbmc_raw.raw.X, measured on all 4,232 cells. min gene count = 384, p1 = 474, p5 = 579.55, median = 928, p99 = 3208.83, max = 7,362. Individual removals: genes<200 -> 0 cells; genes<300 -> 0; genes<500 -> 68 (1.61%); genes>2500 -> 100 (2.36%); genes>3000 -> 57 (1.35%); genes>4000 -> 17 (0.40%); genes>5000 -> 5 (0.12%); genes>6000 -> 3 (0.07%). Band pairs (union of both ends): 500-4000 removes 85 cells; 300-4000 removes 17; 500-5000 removes 73; 300-6000 removes 3; 200-6000 removes 3. No cell is below 200 genes, so a low-end floor alone removes nothing. The 3 highest cells have 7,362 / 7,185 / 6,466 genes. pbmc_raw already has 9,687 of 32,393 features flagged feature_is_filtered, and its obs n_genes_by_counts (384-7,362, median 928) matches these recomputed values exactly.",
+   "view": "default",
+   "depends_on": [],
+   "type": "choice",
+   "options": [
+    {
+     "id": "g500_4000",
+     "label": "500 <= genes <= 4000",
+     "details": "removes 85 cells (2.01%), keeps 4,147. Trims both a low-complexity tail and a 17-cell high-count tail. My recommendation."
+    },
+    {
+     "id": "g300_4000",
+     "label": "300 <= genes <= 4000",
+     "details": "removes 17 cells (0.40%), keeps 4,215. Leaves the 68 cells below 500 genes in."
+    },
+    {
+     "id": "g500_5000",
+     "label": "500 <= genes <= 5000",
+     "details": "removes 73 cells (1.68%), keeps 4,159. Keeps 5 cells above 5,000 genes."
+    },
+    {
+     "id": "g300_6000",
+     "label": "300 <= genes <= 6000",
+     "details": "removes 3 cells (0.07%), keeps 4,229. Effectively no gene-count filtering aside from 3 extreme cells."
+    },
+    {
+     "id": "g200_6000",
+     "label": "200 <= genes <= 6000",
+     "details": "No cells are below 200 genes (minimum is 384), so this only drops the same 3 extreme cells as 300-6000."
+    },
+    {
+     "id": "none",
+     "label": "No gene-count filter",
+     "details": "Gene-count filtering skipped; only the thresholds from the other sections apply. 0 cells removed by this section."
+    }
+   ]
+  },
+  {
+   "key": "mito_cutoff",
+   "question": "Which mitochondrial % ceiling (percent of raw counts in the 13 MT- genes, symbols starting MT-)?",
+   "details": "Distribution on raw counts: min 0, p1 0.90, p5 3.54, p25 5.57, median 7.29, p75 9.70, p95 14.53, p99 17.74, max 20.02. Individual removals: >5% -> 3,507 cells (82.87%); >10% -> 954 (22.54%); >15% -> 178 (4.21%); >20% -> 1 (0.02%); >25% -> 0. Blood PBMC, where 10% is a conventional bound, but this donor's median mito is 7.29% with a smooth right tail to 20.02%. The file's own obs pct_counts_mt is computed on the log2-CP10^6 matrix and reaches the same 20.02 maximum, but the figures above are the raw-count ones.",
+   "view": "default",
+   "depends_on": [],
+   "type": "choice",
+   "options": [
+    {
+     "id": "mt15",
+     "label": "keep cells with mito <= 15%",
+     "details": "removes 178 cells (4.21%). Recommended for this dataset: keeps the biologically plausible 15-20% tail."
+    },
+    {
+     "id": "mt10",
+     "label": "keep cells with mito <= 10%",
+     "details": "removes 954 cells (22.54%). The conventional PBMC bound, but it discards a fifth of an already pre-filtered 4,232-cell set."
+    },
+    {
+     "id": "mt20",
+     "label": "keep cells with mito <= 20%",
+     "details": "removes 1 cell (0.02%). Only removes the single 20.02% outlier."
+    },
+    {
+     "id": "mt_none",
+     "label": "No mito filter",
+     "details": "removes 0 cells. Mito QC skipped."
+    }
+   ]
+  },
+  {
+   "key": "count_floor",
+   "question": "Which total raw counts floor per cell?",
+   "details": "Distribution on raw counts: min 997, p1 1,126.31, p5 1,368.55, median 2,709.50, p95 6,518.70, p99 12,454.11, max 54,624. Individual removals: <500 -> 0 cells; <1000 -> 1 cell (0.02%); <2000 -> 998 cells (23.58%). Because the file is already pre-filtered, no floor above 1,000 removes anything. Pearson correlation of log10(raw counts) with genes detected = 0.881, so either metric carries the same signal; no upper count ceiling is needed (p99.5 = 19,720, max 54,624, and the highest-count cells are the high-gene cells).",
+   "view": "default",
+   "depends_on": [],
+   "type": "choice",
+   "options": [
+    {
+     "id": "cnt1000",
+     "label": "require total raw counts >= 1000",
+     "details": "removes 1 cell (0.02%). The minimum total is 997, so 1,000 is a no-op floor that documents intent."
+    },
+    {
+     "id": "cnt500",
+     "label": "require total raw counts >= 500",
+     "details": "removes 0 cells. No cell falls below 500."
+    },
+    {
+     "id": "cnt2000",
+     "label": "require total raw counts >= 2000",
+     "details": "removes 998 cells (23.58%). Nearly a quarter of the data, largely overlapping the cells a 10% mito filter removes; paired with mt10 it would keep 3,233 cells."
+    },
+    {
+     "id": "cnt_none",
+     "label": "No total-count floor",
+     "details": "removes 0 cells."
+    }
+   ]
+  },
+  {
+   "key": "hb",
+   "question": "Apply a haemoglobin fraction filter?",
+   "details": "Raw-count basis: 4,191 of 4,232 cells are exactly 0%. Max is 0.454%, so cutoffs at 1%, 2% and 5% each remove 0 cells. HB genes present: 10 (HBA1, HBA2, HBB, HBD, HBG1, HBG2, HBE1, HBM, HBQ1, HBZ). No erythrocyte-like cells present, so this filter is inert here. Recommended: leave off.",
+   "view": "default",
+   "depends_on": [],
+   "type": "choice",
+   "options": [
+    {
+     "id": "hb_on",
+     "label": "Apply a 1% haemoglobin cutoff",
+     "details": "removes 0 cells on this data."
+    },
+    {
+     "id": "hb_off",
+     "label": "Do not filter on haemoglobin",
+     "details": "removes 0 cells; the metric stays in the table regardless."
+    }
+   ]
+  },
+  {
+   "key": "ribo",
+   "question": "Apply a ribosomal fraction ceiling?",
+   "details": "Ribosomal fraction on raw counts: min 0.71%, p5 9.25%, median 30.80%, p75 34.96%, p95 39.13%, max 49.58%. Individual removals: >20% -> 3,067 cells (72.47%); >30% -> 2,246 (53.07%); >40% -> 135 (3.19%). High ribosomal content is normal for lymphocytes, so this filter would mostly delete T/NK cells, not low-quality ones. Recommended: leave off.",
+   "view": "default",
+   "depends_on": [],
+   "type": "choice",
+   "options": [
+    {
+     "id": "ribo40",
+     "label": "Apply a 40% ribosomal ceiling",
+     "details": "removes 135 cells (3.19%)."
+    },
+    {
+     "id": "ribo_off",
+     "label": "Do not filter on ribosomal fraction",
+     "details": "removes 0 cells."
+    }
+   ]
+  },
+  {
+   "key": "doublets",
+   "question": "Do you want any doublet handling?",
+   "details": "Scrublet is not installed in this session and the available doublet tool silently substituted an outlier-detection proxy, which flagged 106 cells at a 2.5% expected rate and 339 at 8%. Those are not doublet scores and I am not using them as a filter. Modality pbmc_raw_doublets_detected holds the proxy columns and must not be read as scrublet output.",
+   "view": "default",
+   "depends_on": [],
+   "type": "choice",
+   "options": [
+    {
+     "id": "dbl_off",
+     "label": "Skip doublet filtering (recommended)",
+     "details": "Doublet filtering skipped; the proxy columns stay unused and are not part of any saved result."
+    },
+    {
+     "id": "dbl_scrublet",
+     "label": "Run Scrublet anyway",
+     "details": "Scrublet is unavailable in this session, so this cannot be executed as stated.",
+     "unavailable": "Scrublet is not installed; the only doublet tool falls back to an outlier-detection proxy that is not a doublet score."
+    },
+    {
+     "id": "dbl_proxy",
+     "label": "Use the outlier proxy flags",
+     "details": "The outlier proxy would drop 106 cells on a criterion unrelated to doublet biology. Not recommended.",
+     "unavailable": "the proxy is not a doublet score; flagging cells with it would be unsupported"
+    }
+   ]
+  },
+  {
+   "key": "gene_filter",
+   "question": "Should genes be filtered as well as cells?",
+   "details": "Features flagged feature_is_filtered = True (9,687 of 32,393 rows) are already retained in the matrix with zero or near-zero counts. CELLxGENE convention keeps the full gene axis; clustering and DE ignore all-zero genes automatically. Cell filtering happens in every case.",
+   "view": "default",
+   "depends_on": [],
+   "type": "choice",
+   "options": [
+    {
+     "id": "genes_keep",
+     "label": "Keep all 32,393 genes",
+     "details": "Keeps the full 32,393-gene axis; all-zero rows are harmless downstream. Recommended."
+    },
+    {
+     "id": "genes_drop_zero",
+     "label": "Drop genes detected in 0 kept cells",
+     "details": "Drops rows detected in zero kept cells; the exact number is reported after filtering.",
+     "fields": [
+      {
+       "key": "reason",
+       "question": "Why drop genes?",
+       "view": "default",
+       "depends_on": [],
+       "type": "text"
+      }
+     ],
+     "removes": true
+    }
+   ]
+  }
+ ],
+ "checks": [
+  {
+   "check": "reason_required",
+   "field": "gene_filter",
+   "options": [
+    "genes_drop_zero"
+   ]
+  }
+ ],
+ "problems": [],
+ "prefilled_from_answer": false
+}

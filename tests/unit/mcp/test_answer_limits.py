@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -19,6 +20,7 @@ from lobster.cli_internal.mcp_stdio import (
     ThreadRunner,
     ToolError,
 )
+from lobster.core.runs import Decision
 from tests.unit.mcp.test_answer import (  # noqa: F401  (fixtures)
     SELECT,
     SLIDER,
@@ -38,6 +40,8 @@ from tests.unit.mcp.test_run import (  # noqa: F401  (fixtures)
     run_args,
     wait_terminal,
 )
+
+DATA = Path(__file__).parent / "data"
 
 
 def summary(kind, payload, question="Q?", fallback=None, version=1):
@@ -106,6 +110,78 @@ def test_view_cuts_the_fallback_prompt_of_the_kinds_that_keep_it():
     shown = mcp_decision.view(summary("text_input", {}, "Q?", "p" * 50_000))
     assert len(shown["fallback_prompt"]) == mcp_decision.SHOWN_MAX_CHARS
     assert shown["fallback_prompt"].endswith(mcp_decision.CUT)
+
+
+def ask_view(request):
+    """The ``needs_decision`` decision a host sees for typed *request*."""
+    decision = Decision(request["decision_id"], "lg_1", "run_1", request)
+    return mcp_decision.public(mcp_decision.view(decision.summary()))
+
+
+def test_a_typed_request_reaches_the_host_with_every_field():
+    # A seven-field QC request a model asked over MCP: 8,519 characters, which
+    # a fallback_prompt cut at SHOWN_MAX_CHARS ended inside the second field.
+    request = json.loads((DATA / "ask_qc_seven_fields.json").read_text())
+    shown = ask_view(request)
+    text = json.dumps(shown, ensure_ascii=False)
+    assert list(shown)[:5] == [
+        "decision_id",
+        "request_version",
+        "question",
+        "kind",
+        "answer_shapes",
+    ]
+    assert shown["kind"] == "ask/1"
+    assert shown["answer_shapes"] == [
+        "the answer in words, covering every field in fields"
+    ]
+    assert shown["fields"] == request["fields"]
+    assert [f["key"] for f in shown["fields"]] == [
+        "gene_band",
+        "mito_cutoff",
+        "count_floor",
+        "hb",
+        "ribo",
+        "doublets",
+        "gene_filter",
+    ]
+    assert shown["checks"] == request["checks"]
+    assert mcp_decision.CUT not in text and "fields_left_out" not in shown
+    assert len(text) < mcp_stdio.STATUS_MAX_CHARS // 2
+
+
+def test_a_typed_request_past_the_limits_says_what_it_left_out():
+    option = {"id": "o", "label": "L", "details": "d" * 400}
+    fields = [
+        {
+            "key": f"f{n}",
+            "type": "choice",
+            "question": f"Field {n}?",
+            "details": "x" * 10_000,
+            "options": [{**option, "id": f"o{i}"} for i in range(60)],
+            "default": "o0",
+        }
+        for n in range(40)
+    ]
+    request = {
+        "schema": "lobster.ask/1",
+        "decision_id": "dec_big",
+        "request_version": 1,
+        "question": "Q?",
+        "fields": fields,
+    }
+    shown = ask_view(request)
+    assert len(json.dumps(shown)) < mcp_stdio.STATUS_MAX_CHARS
+    first = shown["fields"][0]
+    assert first["default"] == "o0" and first["options"][0] == option | {"id": "o0"}
+    assert len(first["details"]) == mcp_decision.SHOWN_MAX_CHARS
+    assert first["details"].endswith(mcp_decision.CUT)
+    assert len(first["options"]) == mcp_decision.MAX_OPTIONS
+    assert first["options_truncated"] is True and first["options_total"] == 60
+    kept = len(shown["fields"])
+    assert 0 < kept < 40 and shown["fields_total"] == 40
+    assert shown["fields_left_out"] == [f"f{n}" for n in range(kept, 40)]
+    assert "fields_left_out" in shown["fields_left_out_note"]
 
 
 def test_view_leaves_a_small_question_alone():
