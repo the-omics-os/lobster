@@ -116,6 +116,150 @@ Here `tool` is the selected tool from the real factory; the envelope injects the
 call ID, not an invented scientific argument. An underlying service callable is
 a different interface.
 
+## The Tool Error Reply (stable protocol)
+
+Every tool that cannot do its work ends in one error reply, inside a
+`ToolMessage` whose `status` is `"error"`:
+
+```text
+Tool error (refused): cannot cluster modality 'pbmc_x'
+Why: no modality named 'pbmc_x' is loaded.
+Next step: Call the tool again with one of the loaded modalities.
+Valid values: pbmc_raw, pbmc_filtered
+```
+
+`refused` means a guard said no; `failed` means something broke, and its next
+step is always "Do not repeat the same call. Tell the user what failed, or use a
+different tool or different arguments." `Valid values` is optional and lists at
+most 20 values, then "and N more". Each field is one line; a failure's `Why` is
+`<ExceptionType>: <first line>`, never a traceback.
+
+The protocol is public and stable. `lobster.core.tool_contract.protocol` (standard
+library only) holds the prefixes (`REFUSED_PREFIX`, `FAILED_PREFIX`, `WHY_LABEL`,
+`NEXT_STEP_LABEL`, `VALID_VALUES_LABEL`), `render_tool_error_text` and
+`parse_tool_error`, which returns a `ToolErrorReply` or `None`.
+
+```python
+from lobster.core.tool_contract.errors import ToolRefusal, require_modality
+
+adata = require_modality(data_manager, modality_name)  # refuses, lists loaded names
+if group_column not in adata.obs:
+    raise ToolRefusal(
+        f"cannot compare groups in '{modality_name}'",
+        f"obs has no column '{group_column}'.",
+        "Call the tool again with one of the obs columns.",
+        valid_values=sorted(adata.obs.columns),
+    )
+```
+
+The rule for tool bodies: **never return error text from a blanket
+`except Exception`.** A guard raises `ToolRefusal(what, why, next_step,
+valid_values)`; anything else is left to rise. The graph wraps every tool with
+`apply_tool_contract` (`lobster.core.tool_contract.apply`), which logs the
+traceback and turns the exception into a `ToolFailure` reply, turns bad
+arguments into a refusal that names the fields, and lets interrupts, inference
+refusals and a retired model pass.
+
+## Executed Tool Contract (contract kit)
+
+`ToolContractTestMixin` (`lobster.testing`) runs every tool of one agent and
+checks what the tool does, not what it declares. It replaces the agent's
+`FigureContractTestMixin` class and runs the figure checks too.
+
+```python
+from lobster.testing import ToolCase, ToolContractTestMixin, stores
+
+
+class TestDomainExpertContract(ToolContractTestMixin):
+    agent_module = "lobster.agents.domain.domain_expert"
+    factory_name = "domain_expert"
+    expected_tools = {"assess_domain_quality", "cluster_domain", "list_domain_data"}
+
+    def tool_cases(self):
+        return [
+            ToolCase("cluster_domain", {"modality_name": "cells"},
+                     stores("cells", small_adata()), assert_clusters,
+                     writes=("obs:leiden", "uns:leiden")),
+            ...
+        ]
+```
+
+Each call runs the real factory on a fresh `DataManagerV2`, with the tool
+wrapped by `apply_tool_contract`, inside three doubles:
+
+- **No network.** Any IP connection (localhost included) or name lookup is
+  refused and fails the case.
+- **A fake model.** `LLMFactory.create_llm` returns a model that answers only
+  from the case's `model_replies`. The count must be exact: a tool that calls
+  the model without replies, or leaves replies unused, fails.
+- **Recorded replies.** `requests`, `httpx` and `urllib` answer from a
+  `RecordedResponseCase`; any other request fails the case.
+
+Class attributes:
+
+| Attribute | Meaning |
+|---|---|
+| `expected_tools` | every tool the factory binds, Utility tools included (not the handoff tools or the shared code tool) |
+| `optional_tools` | `{tool: module}`: the tool may be absent only while the module does not import |
+| `tool_contract_skips` | `{tool: Skip(reason, why, ...)}`, the only way a bound tool goes without a case |
+| `prompt_allowed_names` | `{name: reason}` for tool-like names the prompt may use that are not bound |
+| `parent_minimum_waiver` | reason a parent has no IMPORT or QUALITY tool; printed in the report |
+
+Cases: `ToolCase` (a `FigureToolCase` plus `writes`, `model_replies` and
+`new_feature_axis`), `ChainCase` of `ChainStep`s, `ParamEffectCase` and
+`RecordedResponseCase` with `RecordedResponse` bodies (at most 64 KB, kept under
+`tests/fixtures/recorded/`). `stores(name, adata)` is a ready setup.
+
+| Test | What fails it |
+|---|---|
+| `test_figure_tool_cases_hold` | a ToolCase errors, its `assert_success` fails, a figure check fails, the category rule fails, a logged step does not render to code that parses, or the case reaches the network or the model unexpectedly |
+| `test_tool_contract_coverage` | a bound tool has no ToolCase, no recorded case and no valid Skip |
+| `test_tool_inventory` | the bound tools differ from `expected_tools` |
+| `test_error_shape` | a call with an unknown modality (one probe modality loaded) does not return the refused reply naming the loaded modality, or stores data, logs a step or writes a file |
+| `test_prompt_names_bound_tools` | the prompt names a tool-like word that is not bound and not allowed |
+| `test_parent_and_handoffs` | `is_parent_agent` disagrees with `child_agents`, a child is not registered, a handoff name differs from the graph's `handoff_to_<child>`, or a parent lacks IMPORT + QUALITY + (ANALYZE or DELEGATE) without a waiver |
+| `test_chain_cases` | a parent has no chain, a step fails, or a later step passes an optional argument |
+| `test_param_effect_cases` | a Filter tool has no case, both values give the same `observe(dm, reply)`, or a `reply_numbers` value is missing from the reply |
+| `test_recorded_response_cases` | the recorded body fails, or an HTML page, a body cut in half or a 429 does not end in the error reply, or leaves a modality, a step or a file |
+
+The category rule is the one of the tool's primary category:
+
+| Category | Rule |
+|---|---|
+| Import | creates a modality (or refuses) |
+| Quality | `X` of every modality unchanged; a new modality has an input's `X` |
+| Filter | the result's rows and columns are a subset of the input; the counts before and after are in the reply |
+| Preprocess | a new modality; inputs unchanged; counts kept (below) |
+| Analyze | writes the keys in `writes` (`"obs:leiden"`, trailing `*` allowed); an undeclared new key fails; `X` and existing keys unchanged |
+| Annotate | only new obs or var columns and new uns keys |
+| Utility | no modality added, removed or changed |
+
+`uns["lineage"]` and `uns["provenance"]` are bookkeeping and not compared.
+
+Counts kept, exactly: the input has counts when it has `layers["counts"]` or
+`raw`, or when its `X` is non-negative, finite and integer-valued. The output's
+`layers["counts"]` (else its `raw`) must then equal those counts by value on the
+shared rows and columns. Float intensities and already normalised data are not
+counts; nothing must be kept, because the input stays unchanged. A tool that
+aggregates features (peptides to proteins) sets `new_feature_axis="why"` on its
+case: the output must keep the input's rows, the counts are not compared, and
+the case is listed in the report.
+
+Skip reasons (`SkipReason`), and no others:
+
+- `NETWORK`: valid only with a `RecordedResponseCase` for the same tool.
+- `OPTIONAL_DEPENDENCY`: `dependency` names a module or an executable. While it
+  is missing, the kit calls the tool once (`args`, `setup`) and expects the error
+  reply naming it; once installed, the skip fails as stale.
+
+For clients the HTTP patches do not reach (ftplib, GEOparse, Entrez), set
+`replace_function` to the dotted path of the function that fetches the body.
+For embedding search, `use_fake_vector_service(monkeypatch, terms)` from
+`lobster.testing.contract_doubles` installs a word-overlap ranker; call it in
+`setup`. The kit never calls `pytest.skip`, and a factory that cannot be
+imported fails. Every test lists all problems, one line each:
+`agent · tool · rule: what was seen`.
+
 ## Scientific and IR Tests
 
 For every service/tool, check:

@@ -11,6 +11,9 @@ Public API:
     - MockLLM: Mock LLM with configurable responses
     - MockProvenanceTracker: Mock provenance tracker for IR
     - AgentContractTestMixin: Test mixin for plugin API compliance validation
+    - ToolContractTestMixin: Executed per-agent tool contracts (contract kit),
+      with ToolCase, ChainCase, ChainStep, ParamEffectCase, RecordedResponseCase,
+      RecordedResponse, Skip, SkipReason and stores
 
 Example - Using mocks:
     >>> from lobster.testing import MockDataManager, MockLLM
@@ -41,6 +44,16 @@ import importlib
 # scientific stack through the mocks and mixins below.
 _EXPORTS = {
     "AgentContractTestMixin": "lobster.testing.contract_mixins",
+    "ToolContractTestMixin": "lobster.testing.contract_kit",
+    "ToolCase": "lobster.testing.contract_kit",
+    "ChainCase": "lobster.testing.contract_kit",
+    "ChainStep": "lobster.testing.contract_kit",
+    "ParamEffectCase": "lobster.testing.contract_kit",
+    "RecordedResponseCase": "lobster.testing.contract_kit",
+    "RecordedResponse": "lobster.testing.contract_kit",
+    "Skip": "lobster.testing.contract_kit",
+    "SkipReason": "lobster.testing.contract_kit",
+    "stores": "lobster.testing.contract_kit",
     "create_test_workspace": "lobster.testing.fixtures",
     "MockDataManager": "lobster.testing.mock_data_manager",
     "MockProvenanceTracker": "lobster.testing.mock_data_manager",
@@ -70,6 +83,17 @@ __all__ = [
     "MockProvenanceTracker",
     # Contract test mixins
     "AgentContractTestMixin",
+    # Contract kit
+    "ToolContractTestMixin",
+    "ToolCase",
+    "ChainCase",
+    "ChainStep",
+    "ParamEffectCase",
+    "RecordedResponseCase",
+    "RecordedResponse",
+    "Skip",
+    "SkipReason",
+    "stores",
     # Factory functions
     "create_test_workspace",
 ]
