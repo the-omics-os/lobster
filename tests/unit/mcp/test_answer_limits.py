@@ -254,16 +254,17 @@ def test_live_status_of_a_huge_question_stays_under_the_status_bound(
     assert wait_terminal(server, run_id)["status"] == "completed"
 
 
-def largest_ask(big_fields):
+def largest_ask(big_fields, pad="k"):
     """A valid typed request with every list past what is shown and every
     text at its limit: 80 fields with 60 options each (*big_fields*), or 80
-    fields with a question only; 60 checks and 60 problems in both."""
+    fields with a question only; 60 checks and 60 problems in both. Keys are
+    padded with *pad*: a character outside ASCII takes up to twelve in JSON."""
     text = "t" * mcp_decision.SHOWN_MAX_CHARS
     more = mcp_decision.MAX_OPTIONS + 10
     options = [{"id": f"o{i}", "label": text, "details": text} for i in range(more)]
 
     def key(n):
-        return f"f{n:03d}".ljust(mcp_decision.LEFT_OUT_NAME_MAX_CHARS + 20, "k")
+        return f"f{n:03d}".ljust(mcp_decision.LEFT_OUT_NAME_MAX_CHARS + 20, pad)
 
     def field(n):
         if big_fields:
@@ -291,12 +292,16 @@ def largest_ask(big_fields):
     }
 
 
-@pytest.mark.parametrize("big_fields", [True, False], ids=["big-fields", "many-fields"])
+@pytest.mark.parametrize(
+    "big_fields, pad",
+    [(True, "k"), (False, "k"), (False, "\u732b"), (False, "\U0001f99e")],
+    ids=["big-fields", "many-fields", "cjk-keys", "emoji-keys"],
+)
 def test_live_status_of_the_largest_typed_request_stays_under_the_status_bound(
-    engine, server, tmp_path, data, big_fields
+    engine, server, tmp_path, data, big_fields, pad
 ):
     _opened, script = engine
-    script.update(events=[largest_ask(big_fields)], resume_events=[COMPLETE])
+    script.update(events=[largest_ask(big_fields, pad)], resume_events=[COMPLETE])
     run_id = start(server, tmp_path, data)
     waiting = wait_waiting(server, run_id)
     assert len(json.dumps(waiting)) < mcp_stdio.STATUS_MAX_CHARS
@@ -313,7 +318,11 @@ def test_live_status_of_the_largest_typed_request_stays_under_the_status_bound(
     assert len(left) == mcp_decision.MAX_OPTIONS
     assert decision["fields_left_out_truncated"] is True
     assert left[0].startswith(f"f{len(decision['fields']):03d}")
-    assert all(len(name) == mcp_decision.LEFT_OUT_NAME_MAX_CHARS for name in left)
+    assert all(
+        len(json.dumps(name)) - 2 <= mcp_decision.LEFT_OUT_NAME_MAX_CHARS
+        and name.endswith(mcp_decision.CUT)
+        for name in left
+    )
     assert decision["problems_total"] == 60 and decision["checks_total"] == 60
     assert "fields_left_out_note" in decision and "fallback_prompt" not in decision
     reply = call(server, "lobster_answer", answer_args(run_id, waiting, "all keep"))

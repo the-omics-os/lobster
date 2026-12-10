@@ -26,8 +26,10 @@ CUT = "... (cut)"
 # SHOWN_MAX_CHARS: every text up to SHOWN_MAX_CHARS, every list up to
 # MAX_OPTIONS entries. Its fields, then checks, then problems are kept in order
 # while their JSON fits one budget; what is left out is counted, and at most
-# MAX_OPTIONS left-out field names of LEFT_OUT_NAME_MAX_CHARS are listed. The
-# waiting status is bounded by this view alone (only a final status is cut).
+# MAX_OPTIONS left-out field names of LEFT_OUT_NAME_MAX_CHARS characters of
+# JSON are listed. Lengths are of the escaped JSON text, where a character
+# outside ASCII takes up to twelve. The waiting status is bounded by this view
+# alone (only a final status is cut).
 ASK_SHOWN_MAX_CHARS = 30_000
 LEFT_OUT_NAME_MAX_CHARS = 100
 ASK_LEFT_OUT_NOTE = (
@@ -133,7 +135,7 @@ def _ask_fields(request: Dict[str, Any]) -> Dict[str, Any]:
     ``<key>_total`` and never dropped silently."""
     # Room kept for naming what is left out: the note, the names and the counts.
     room = ASK_SHOWN_MAX_CHARS - len(ASK_LEFT_OUT_NOTE) - 200
-    room -= MAX_OPTIONS * (LEFT_OUT_NAME_MAX_CHARS + len(CUT) + 4)
+    room -= MAX_OPTIONS * (LEFT_OUT_NAME_MAX_CHARS + 4)  # quotes, comma, space
     shown: Dict[str, Any] = {}
     for key in ("fields", "checks", "problems"):
         items = request.get(key) if isinstance(request.get(key), list) else []
@@ -152,7 +154,7 @@ def _ask_fields(request: Dict[str, Any]) -> Dict[str, Any]:
                 continue
             left = items[len(kept) :]
             shown["fields_left_out"] = [
-                cut(
+                _cut_json(
                     str(f.get("key") if isinstance(f, dict) else f),
                     LEFT_OUT_NAME_MAX_CHARS,
                 )
@@ -162,6 +164,25 @@ def _ask_fields(request: Dict[str, Any]) -> Dict[str, Any]:
                 shown["fields_left_out_truncated"] = True
             shown["fields_left_out_note"] = ASK_LEFT_OUT_NOTE
     return shown
+
+
+def _cut_json(text: str, limit: int) -> str:
+    """*text* cut so its escaped JSON, quotes aside, is at most *limit*
+    characters, the cut marked."""
+
+    def size(value: str) -> int:
+        return len(json.dumps(value)) - 2
+
+    if size(text) <= limit:
+        return text
+    low, high = 0, len(text)  # the longest prefix that fits
+    while low < high:
+        mid = (low + high + 1) // 2
+        if size(text[:mid] + CUT) <= limit:
+            low = mid
+        else:
+            high = mid - 1
+    return text[:low] + CUT
 
 
 def _within_limits(value: Any) -> Any:
