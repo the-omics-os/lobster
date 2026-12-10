@@ -269,7 +269,8 @@ class _Snapshot:
     keys: Dict[str, Dict[str, str]]
     obs: Dict[str, List[str]]
     var: Dict[str, List[str]]
-    counts: Dict[str, Tuple[List[str], List[str], Any]]
+    counts: Dict[str, Optional[Tuple[List[str], List[str], Any]]]
+    x: Dict[str, Any]
 
 
 def _dense(matrix):
@@ -323,16 +324,52 @@ def _kept_counts(adata):
     return None
 
 
-def _snapshot(dm, counts: bool = False) -> _Snapshot:
-    snap = _Snapshot({}, {}, {}, {})
+def _snapshot(dm, primary: str = "") -> _Snapshot:
+    """Key digests and names of every modality; before a Preprocess call also the
+    counts, before a Filter call also ``X``, for the by-value rules."""
+    snap = _Snapshot({}, {}, {}, {}, {})
     for name in dm.list_modalities():
         adata = dm.get_modality(name)
         snap.keys[name] = _key_digests(adata)
         snap.obs[name] = list(map(str, adata.obs_names))
         snap.var[name] = list(map(str, adata.var_names))
-        if counts:
+        if primary == "PREPROCESS":
             snap.counts[name] = _counts_of(adata)
+        if primary == "FILTER":
+            snap.x[name] = _dense(adata.X)
     return snap
+
+
+def _equal_on_shared(kept, source) -> Optional[bool]:
+    """Whether ``kept`` equals ``source`` by value on their shared rows and columns.
+
+    Both are ``(obs, var, matrix)``. ``None`` when they share no row or column.
+    """
+    import numpy as np
+    import pandas as pd
+
+    k_obs, k_var, k_matrix = kept
+    s_obs, s_var, s_matrix = source
+    source_obs, source_var = set(s_obs), set(s_var)
+    rows = [o for o in k_obs if o in source_obs]
+    cols = [v for v in k_var if v in source_var]
+    if not rows or not cols:
+        return None
+    kept_part = k_matrix[
+        np.ix_(pd.Index(k_obs).get_indexer(rows), pd.Index(k_var).get_indexer(cols))
+    ]
+    source_part = s_matrix[
+        np.ix_(pd.Index(s_obs).get_indexer(rows), pd.Index(s_var).get_indexer(cols))
+    ]
+    return kept_part.shape == source_part.shape and bool(
+        np.allclose(
+            kept_part.astype(float),
+            source_part.astype(float),
+            rtol=0,
+            atol=1e-9,
+            equal_nan=True,
+        )
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -445,6 +482,13 @@ def _category_problems(
                     f"reply does not report the counts before and after: "
                     f"{', '.join(missing)} missing"
                 )
+            kept = (after.obs[m], after.var[m], _dense(dm.get_modality(m).X))
+            source = (before.obs[parent], before.var[parent], before.x[parent])
+            if _equal_on_shared(kept, source) is False:
+                problems.append(
+                    f"'{m}' changed the X values of the rows and columns it kept "
+                    f"from '{parent}'"
+                )
         return problems
 
     if primary == "PREPROCESS":
@@ -509,19 +553,25 @@ def _new_key_problems(primary, modality, added, writes) -> List[str]:
                 "(declare them in writes)"
             ]
         return []
+    problems = []
     not_columns = [k for k in added if k.split(":")[0] not in ("obs", "var", "uns")]
     if not_columns:
-        return [f"added more than columns to '{modality}': {', '.join(not_columns)}"]
-    return []
+        problems.append(
+            f"added more than columns to '{modality}': {', '.join(not_columns)}"
+        )
+    uns = [k for k in added if k.startswith("uns:") and not _declared(k, writes)]
+    if uns:
+        problems.append(
+            f"added undeclared uns key(s) to '{modality}': {', '.join(uns)} "
+            "(declare them in writes)"
+        )
+    return problems
 
 
 def _counts_kept_problems(
     name, before: _Snapshot, after: _Snapshot, dm, new_feature_axis: str = ""
 ) -> List[str]:
     """When the input had counts, the new modality keeps them, by value."""
-    import numpy as np
-    import pandas as pd
-
     obs = set(after.obs[name])
     parents = [p for p in before.keys if obs <= set(before.obs[p])]
     if not parents:
@@ -537,25 +587,11 @@ def _counts_kept_problems(
     kept = _kept_counts(dm.get_modality(name))
     if kept is None:
         return [f"new modality '{name}' keeps no counts (layers['counts'] or raw)"]
-    label, k_obs, k_var, k_matrix = kept
-    s_obs, s_var, s_matrix = before.counts[parent]
-    rows = [o for o in k_obs if o in set(s_obs)]
-    cols = [v for v in k_var if v in set(s_var)]
-    if not rows or not cols:
+    label, *matrix = kept
+    same = _equal_on_shared(matrix, before.counts[parent])
+    if same is None:
         return [f"{label} of '{name}' shares no rows or columns with '{parent}'"]
-    kept_part = k_matrix[
-        np.ix_(pd.Index(k_obs).get_indexer(rows), pd.Index(k_var).get_indexer(cols))
-    ]
-    source_part = s_matrix[
-        np.ix_(pd.Index(s_obs).get_indexer(rows), pd.Index(s_var).get_indexer(cols))
-    ]
-    if kept_part.shape != source_part.shape or not np.allclose(
-        kept_part.astype(float),
-        source_part.astype(float),
-        rtol=0,
-        atol=1e-9,
-        equal_nan=True,
-    ):
+    if not same:
         return [f"{label} of '{name}' does not equal the counts of '{parent}'"]
     return []
 
@@ -682,7 +718,7 @@ def _call(ctx: _Context, tool_name: str, args, tool_call_id: str, replies=()):
     producer = is_transitional_figure_producer(figure_tool_key(tool))
     outcome = _Outcome(tool)
     primary = outcome.primary
-    outcome.before = _snapshot(ctx.dm, counts=primary == "PREPROCESS")
+    outcome.before = _snapshot(ctx.dm, primary)
     outcome.figure_before = {
         "tree": _file_tree(ctx.workspace),
         "catalog": _catalog(ctx.dm),
@@ -1082,9 +1118,13 @@ class ToolContractTestMixin(FigureContractTestMixin):
             problems.append(
                 f"raised {type(outcome.raised).__name__} without '{skip.dependency}'"
             )
-        elif outcome.reply is None or skip.dependency not in outcome.text:
+        elif (
+            outcome.reply is None
+            or not outcome.reply.refused
+            or skip.dependency not in outcome.text
+        ):
             problems.append(
-                f"without '{skip.dependency}' the tool must return the error reply "
+                f"without '{skip.dependency}' the tool must return the refused reply "
                 f"naming it; seen: {_first_line(outcome.text)}"
             )
         return problems
@@ -1275,7 +1315,7 @@ class ToolContractTestMixin(FigureContractTestMixin):
             )
         if waiver and not (parent and missing):
             problems.append(("*", "parent", "stale parent_minimum_waiver: remove it"))
-        if waiver:
+        if waiver and parent and missing:
             self._report(
                 record_property,
                 f"{self.factory_name}: parent minimum waived ({', '.join(missing)} "

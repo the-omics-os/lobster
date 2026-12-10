@@ -228,10 +228,10 @@ The category rule is the one of the tool's primary category:
 |---|---|
 | Import | creates a modality (or refuses) |
 | Quality | `X` of every modality unchanged; a new modality has an input's `X` |
-| Filter | the result's rows and columns are a subset of the input; the counts before and after are in the reply |
+| Filter | the result's rows and columns are a subset of the input; kept rows and columns keep their `X` values; the counts before and after are in the reply |
 | Preprocess | a new modality; inputs unchanged; counts kept (below) |
 | Analyze | writes the keys in `writes` (`"obs:leiden"`, trailing `*` allowed); an undeclared new key fails; `X` and existing keys unchanged |
-| Annotate | only new obs or var columns and new uns keys |
+| Annotate | only new obs or var columns; a new uns key only when declared in `writes` |
 | Utility | no modality added, removed or changed |
 
 `uns["lineage"]` and `uns["provenance"]` are bookkeeping and not compared.
@@ -249,8 +249,10 @@ Skip reasons (`SkipReason`), and no others:
 
 - `NETWORK`: valid only with a `RecordedResponseCase` for the same tool.
 - `OPTIONAL_DEPENDENCY`: `dependency` names a module or an executable. While it
-  is missing, the kit calls the tool once (`args`, `setup`) and expects the error
-  reply naming it; once installed, the skip fails as stale.
+  is missing, the kit calls the tool once (`args`, `setup`) and expects the
+  refused reply naming it, so the tool needs a guard that raises `ToolRefusal`
+  with the install step (a failed `ModuleNotFoundError` reply does not pass);
+  once installed, the skip fails as stale.
 
 For clients the HTTP patches do not reach (ftplib, GEOparse, Entrez), set
 `replace_function` to the dotted path of the function that fetches the body.

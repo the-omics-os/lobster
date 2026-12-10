@@ -38,7 +38,7 @@ def _counts(n_obs=4, n_vars=3):
 
 def _rule(primary, dm, change, text="", writes=(), new_feature_axis=""):
     """Snapshot, apply ``change(dm)``, snapshot, return the rule's problems."""
-    before = _snapshot(dm, counts=primary == "PREPROCESS")
+    before = _snapshot(dm, primary)
     change(dm)
     after = _snapshot(dm)
     return _category_problems(
@@ -104,6 +104,23 @@ def test_filter_shrinks_and_reports_counts_before_and_after():
     assert _rule("FILTER", _DM(m=_counts()), keep_all, "all 3 genes kept") == []
     problems = _rule("FILTER", _DM(m=_counts()), keep_all, "nothing removed")
     assert "4 or 3 missing" in problems[0]
+
+
+def test_filter_keeps_the_x_values_of_what_it_keeps():
+    def drop_and_scale(dm):
+        out = dm.modalities["m"][:3].copy()
+        out.X = out.X / out.X.sum(axis=1, keepdims=True)
+        dm.modalities["m_f"] = out
+
+    problems = _rule("FILTER", _DM(m=_counts()), drop_and_scale, "Kept 3 of 4")
+    assert problems == [
+        "'m_f' changed the X values of the rows and columns it kept from 'm'"
+    ]
+
+    def drop_in_place(dm):
+        dm.modalities["m"] = dm.modalities["m"][:, [2, 0]].copy()
+
+    assert _rule("FILTER", _DM(m=_counts()), drop_in_place, "3 -> 2 genes") == []
 
 
 def test_preprocess_keeps_the_counts_by_value():
@@ -228,6 +245,20 @@ def test_annotate_adds_columns_only():
 
     problems = _rule("ANNOTATE", _DM(m=_counts()), embed)
     assert problems == ["added more than columns to 'm': obsm:X_types"]
+
+
+def test_annotate_adds_uns_keys_only_when_declared():
+    def label_with_colors(dm):
+        dm.modalities["m"].obs["cell_type"] = "T cell"
+        dm.modalities["m"].uns["cell_type_colors"] = ["#000000"]
+
+    problems = _rule("ANNOTATE", _DM(m=_counts()), label_with_colors)
+    assert problems == [
+        "added undeclared uns key(s) to 'm': uns:cell_type_colors "
+        "(declare them in writes)"
+    ]
+    declared = ("uns:cell_type_colors",)
+    assert _rule("ANNOTATE", _DM(m=_counts()), label_with_colors, writes=declared) == []
 
 
 def test_utility_changes_no_data():

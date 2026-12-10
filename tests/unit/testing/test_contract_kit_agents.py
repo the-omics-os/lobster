@@ -1,6 +1,7 @@
 """ToolContractTestMixin on toy agents: a compliant agent passes every kit test,
 and each violation fails the test that owns it, naming the cause."""
 
+import importlib.util
 import inspect
 import sys
 import tempfile
@@ -17,7 +18,7 @@ from langgraph.prebuilt import create_react_agent
 from lobster.config import llm_factory
 from lobster.config.agent_registry import AgentRegistryConfig
 from lobster.core.provenance.analysis_ir import AnalysisStep
-from lobster.core.tool_contract.errors import require_modality
+from lobster.core.tool_contract.errors import ToolRefusal, require_modality
 from lobster.testing.contract_kit import (
     ChainCase,
     ChainStep,
@@ -169,6 +170,31 @@ def _bad_tools(dm):
     ]
 
 
+def _optional_tools(dm):
+    @tool
+    def export_toy_guarded(modality_name: str) -> str:
+        """Export with an optional package; refuse while it is missing."""
+        if importlib.util.find_spec("lobster_kit_no_such_module") is None:
+            raise ToolRefusal(
+                "cannot export the toy modality",
+                "the optional package 'lobster_kit_no_such_module' is not installed.",
+                "Install it with: pip install lobster_kit_no_such_module",
+            )
+        return "exported"
+
+    @tool
+    def export_toy_unguarded(modality_name: str) -> str:
+        """Export with an optional package, without a guard."""
+        import lobster_kit_no_such_module  # noqa: F401
+
+        return "exported"
+
+    return [
+        _tagged(export_toy_guarded, "UTILITY", False),
+        _tagged(export_toy_unguarded, "UTILITY", False),
+    ]
+
+
 GOOD_PROMPT = (
     "Use assess_toy_quality first, then filter_toy_cells or handoff_to_toy_child."
 )
@@ -218,6 +244,20 @@ def toy_agents(monkeypatch):
         monkeypatch, "lobster_kit_toy_good", _good_tools, GOOD_PROMPT, ["toy_child"]
     )
     _install(monkeypatch, "lobster_kit_toy_alone", _good_tools, GOOD_PROMPT)
+    _install(
+        monkeypatch,
+        "lobster_kit_toy_search",
+        lambda dm: [t for t in _good_tools(dm) if t.name != "import_toy_table"],
+        GOOD_PROMPT,
+        ["toy_child"],
+    )
+    _install(
+        monkeypatch,
+        "lobster_kit_toy_optional",
+        lambda dm: _good_tools(dm) + _optional_tools(dm),
+        GOOD_PROMPT,
+        ["toy_child"],
+    )
     _install(
         monkeypatch,
         "lobster_kit_toy_bad",
@@ -468,9 +508,38 @@ def test_a_missing_optional_dependency_must_be_named_in_a_refusal(tmp_path):
 
     message = _failure(Missing(), "test_tool_contract_coverage", tmp_path)
     assert (
-        "without 'lobster_kit_no_such_module' the tool must return the error reply"
+        "list_toy_modalities · skip: without 'lobster_kit_no_such_module' "
+        "the tool must return the refused reply" in message
+    )
+
+    def needs():
+        return Skip(
+            SkipReason.OPTIONAL_DEPENDENCY,
+            "needs an optional package",
+            dependency="lobster_kit_no_such_module",
+            args={"modality_name": "cells"},
+        )
+
+    class Optional(GoodToy):
+        agent_module = "lobster_kit_toy_optional"
+        expected_tools = GoodToy.expected_tools | {
+            "export_toy_guarded",
+            "export_toy_unguarded",
+        }
+        tool_contract_skips = {
+            **GoodToy.tool_contract_skips,
+            "export_toy_guarded": needs(),
+            "export_toy_unguarded": needs(),
+        }
+
+    message = _failure(Optional(), "test_tool_contract_coverage", tmp_path)
+    # A failed reply names the module (ModuleNotFoundError) but is not a refusal.
+    assert (
+        "export_toy_unguarded · skip: without 'lobster_kit_no_such_module' "
+        "the tool must return the refused reply naming it; seen: Tool error (failed)"
         in message
     )
+    assert "export_toy_guarded" not in message
 
 
 def test_parents_need_a_chain_and_the_minimum(tmp_path):
@@ -496,6 +565,16 @@ def test_parents_need_a_chain_and_the_minimum(tmp_path):
 
     message = _failure(Waived(), "test_parent_and_handoffs", tmp_path)
     assert "stale parent_minimum_waiver" in message
+
+    class Search(GoodToy):
+        agent_module = "lobster_kit_toy_search"
+        parent_minimum_waiver = "search parent with no data of its own"
+
+    reports = _run(Search(), "test_parent_and_handoffs", tmp_path / "search")
+    assert reports["tool_contract"] == (
+        "toy_expert: parent minimum waived (IMPORT missing): "
+        "search parent with no data of its own"
+    )
 
     class Alone(GoodToy):
         agent_module = "lobster_kit_toy_alone"
