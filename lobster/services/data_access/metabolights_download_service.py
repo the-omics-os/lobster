@@ -39,9 +39,11 @@ from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.core.schemas.download_queue import DownloadQueueEntry
 from lobster.services.data_access.metabolights_queue_preparer import (  # noqa: F401
     MAF_EXTENSIONS,
+    METABOLIGHTS_FTP_HTTPS_BASE,
     MZML_EXTENSIONS,
     RAW_EXTENSIONS,
     _classify_file,
+    metabolights_file_urls,
 )
 from lobster.utils.logger import get_logger
 from lobster.utils.safe_paths import safe_download_path
@@ -526,8 +528,10 @@ class MetaboLightsDownloadService(IDownloadService):
         """
         Download a single file from MetaboLights via HTTP.
 
-        Attempts the MetaboLights FTP mirror first, then falls back to
-        the REST API download endpoint.
+        Tries the study download endpoint, which serves the study's current
+        metadata files (the same copy the file list comes from), then the public
+        FTP tree over HTTPS, which serves data files (the endpoint refuses those
+        with 403). A web page (HTML) is never saved as the file.
 
         Args:
             dataset_id: MTBLS accession
@@ -549,72 +553,61 @@ class MetaboLightsDownloadService(IDownloadService):
             logger.warning(f"Skipping file: {e}")
             return None
         if output_path.exists() and output_path.stat().st_size > 0:
-            logger.info(f"File already exists, skipping download: {filename}")
-            return output_path
+            if not _is_html_file(output_path):
+                logger.info(f"File already exists, skipping download: {filename}")
+                return output_path
+            logger.warning(f"Existing {filename} is a web page, downloading again")
 
-        # Build download URL using FTP-over-HTTP proxy or direct API
-        directory = file_info.get("directory", "")
-        if directory:
-            download_url = (
-                f"https://www.ebi.ac.uk/metabolights/{dataset_id}/files/"
-                f"{directory}/{filename}"
-            )
-        else:
-            download_url = (
-                f"https://www.ebi.ac.uk/metabolights/{dataset_id}/files/" f"{filename}"
-            )
-
-        # Fallback URL via the study download API
-        fallback_url = (
-            f"{METABOLIGHTS_API_BASE}/{dataset_id}/download?" f"file={filename}"
-        )
+        urls = metabolights_file_urls(dataset_id, filename, file_info.get("directory"))
+        part = output_path.with_name(output_path.name + ".part")
 
         for attempt in range(max_retries):
-            try:
-                url = download_url if attempt == 0 else fallback_url
+            transient = False
+            for url in urls:
                 logger.info(
-                    f"Downloading {filename} (attempt {attempt + 1}/{max_retries})"
+                    f"Downloading {filename} from {url} "
+                    f"(attempt {attempt + 1}/{max_retries})"
                 )
-
-                response = self.session.get(url, stream=True, timeout=300)
-                response.raise_for_status()
-
-                with open(output_path, "wb") as f:
-                    for chunk in response.iter_content(chunk_size=8192):
-                        if chunk:
-                            f.write(chunk)
-
-                file_size = output_path.stat().st_size
-                logger.info(f"Downloaded: {filename} ({file_size / 1024:.1f} KB)")
-                return output_path
-
-            except requests.exceptions.HTTPError as e:
-                if (
-                    e.response is not None
-                    and e.response.status_code == 404
-                    and attempt == 0
-                ):
-                    logger.warning(
-                        f"Primary URL returned 404 for {filename}, "
-                        f"trying fallback URL"
+                try:
+                    response = self.session.get(url, stream=True, timeout=300)
+                    response.raise_for_status()
+                    content_type = str(response.headers.get("Content-Type") or "")
+                    if not content_type.lower().startswith("text/html"):
+                        with open(part, "wb") as f:
+                            for chunk in response.iter_content(chunk_size=8192):
+                                if chunk:
+                                    f.write(chunk)
+                        if not _is_html_file(part):
+                            part.replace(output_path)
+                            file_size = output_path.stat().st_size
+                            logger.info(
+                                f"Downloaded: {filename} ({file_size / 1024:.1f} KB)"
+                            )
+                            return output_path
+                    logger.warning(f"{url} returned a web page, not {filename}")
+                except requests.exceptions.HTTPError as e:
+                    status = getattr(e.response, "status_code", None)
+                    # 4xx (other than 429) will not change on a retry.
+                    transient |= (
+                        not isinstance(status, int) or status == 429 or status >= 500
                     )
-                    continue
-                logger.warning(
-                    f"HTTP error downloading {filename} "
-                    f"(attempt {attempt + 1}/{max_retries}): {e}"
-                )
-            except (requests.exceptions.ConnectionError, TimeoutError) as e:
-                logger.warning(
-                    f"Connection error downloading {filename} "
-                    f"(attempt {attempt + 1}/{max_retries}): {e}"
-                )
+                    logger.warning(f"HTTP error downloading {filename}: {e}")
+                except (requests.exceptions.RequestException, TimeoutError) as e:
+                    transient = True
+                    logger.warning(f"Connection error downloading {filename}: {e}")
+                except BaseException:
+                    part.unlink(missing_ok=True)  # e.g. Ctrl-C mid-body
+                    raise
+                part.unlink(missing_ok=True)
 
+            if not transient:
+                break
             if attempt < max_retries - 1:
                 wait_time = 2**attempt
                 logger.info(f"Retrying in {wait_time}s...")
                 time.sleep(wait_time)
 
-        logger.error(f"Failed to download {filename} after {max_retries} attempts")
+        logger.error(f"Failed to download {filename} from any MetaboLights source")
         return None
 
     # =========================================================================
@@ -755,14 +748,13 @@ class MetaboLightsDownloadService(IDownloadService):
             var_df[col] = maf_df[col].values
 
         # Use metabolite_identification or first annotation col as var index
+        fallback_names = pd.Series(
+            [f"metabolite_{i}" for i in range(len(maf_df))], index=maf_df.index
+        )
         if "metabolite_identification" in maf_df.columns:
-            var_names = maf_df["metabolite_identification"].fillna(
-                [f"metabolite_{i}" for i in range(len(maf_df))]
-            )
+            var_names = maf_df["metabolite_identification"].fillna(fallback_names)
         elif "database_identifier" in maf_df.columns:
-            var_names = maf_df["database_identifier"].fillna(
-                [f"metabolite_{i}" for i in range(len(maf_df))]
-            )
+            var_names = maf_df["database_identifier"].fillna(fallback_names)
         else:
             var_names = pd.Series([f"metabolite_{i}" for i in range(len(maf_df))])
 
@@ -905,7 +897,7 @@ files = response.json()
 
 # Download MAF (Metabolite Assignment File)
 # MAF files contain the processed intensity matrix
-maf_url = f"https://www.ebi.ac.uk/metabolights/{dataset_id}/files/<maf_filename>"
+maf_url = f"https://www.ebi.ac.uk/metabolights/ws/studies/{dataset_id}/download?file=<maf_filename>"
 maf_data = pd.read_csv(maf_url, sep="\\t")
 
 # Parse MAF into AnnData (transpose: metabolites x samples -> samples x metabolites)
@@ -940,6 +932,13 @@ maf_data = pd.read_csv(maf_url, sep="\\t")
 # =========================================================================
 # MODULE-LEVEL HELPERS
 # =========================================================================
+
+
+def _is_html_file(path: Path) -> bool:
+    """True when the file starts like a web page (an HTML doctype or tag)."""
+    with open(path, "rb") as f:
+        head = f.read(512).lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+    return head.startswith((b"<!doctype html", b"<html"))
 
 
 def _make_unique(names: List[str]) -> List[str]:
