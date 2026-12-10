@@ -497,11 +497,18 @@ class WorkspaceContentService:
         # Convert content to dict
         content_dict = content.model_dump()
 
-        # A file inside the managed figure folder is refused (typed error).
+        # A file inside the managed figure folder, or one a session loaded, is
+        # refused (typed error).
         assert_export_allowed(self.workspace_base, file_path)
 
         # Handle different output formats
-        if output_format == "csv":
+        if content_type == ContentType.DATASET:
+            if output_format == "csv":
+                text = self._csv_frame(content, content_dict).to_csv(index=False)
+            else:
+                text = json.dumps(content_dict, indent=2, default=str)
+            self._create_dataset_file(content, file_path, text)
+        elif output_format == "csv":
             self._write_csv(content, content_dict, file_path)
         else:  # json (default)
             with open(file_path, "w") as f:
@@ -512,6 +519,45 @@ class WorkspaceContentService:
         )
 
         return str(file_path)
+
+    def _create_dataset_file(
+        self, content: DatasetContent, file_path: Path, text: str
+    ) -> None:
+        """Write a new cached dataset file; raise FileExistsError if one is in the way.
+
+        data/ also holds the user's own files and the files a session loaded, and
+        nothing tells this cache's own earlier file apart from them. So a cached
+        dataset is only ever created: never at a loaded file's path (even one moved
+        away), never over an existing file or link, nor over one that appeared
+        after the checks ("x" mode).
+        """
+        loaded_as = self.data_manager.recorded_input(file_path)
+        if isinstance(loaded_as, str):
+            self._refuse_dataset_target(
+                content,
+                file_path,
+                f"is a file this session loaded (as modality '{loaded_as}')",
+            )
+        try:
+            handle = open(file_path, "x", encoding="utf-8", newline="")
+        except FileExistsError:
+            self._refuse_dataset_target(content, file_path, "already exists")
+        try:
+            # A short text only reaches the disk at close, so a full disk fails there.
+            with handle:
+                handle.write(text)
+        except BaseException:
+            file_path.unlink(missing_ok=True)  # the file this call created
+            raise
+
+    def _refuse_dataset_target(
+        self, content: DatasetContent, file_path: Path, reason: str
+    ) -> None:
+        raise FileExistsError(
+            f"{self.datasets_dir.name}/{file_path.name} {reason}; caching "
+            f"'{content.identifier}' there would overwrite it. Nothing was written. "
+            "Cache it with workspace='metadata' instead."
+        ) from None
 
     def _write_csv(
         self,
@@ -533,6 +579,20 @@ class WorkspaceContentService:
         Raises:
             ValueError: If data cannot be converted to DataFrame
         """
+        df = self._csv_frame(content, content_dict)
+
+        # Write CSV with proper formatting (checked again right before the write)
+        assert_export_allowed(self.workspace_base, file_path)
+        df.to_csv(file_path, index=False, encoding="utf-8")
+
+        logger.debug(f"Wrote DataFrame with shape {df.shape} to {file_path}")
+
+    @staticmethod
+    def _csv_frame(
+        content: Union[PublicationContent, DatasetContent, MetadataContent],
+        content_dict: Dict[str, Any],
+    ) -> pd.DataFrame:
+        """The table :meth:`_write_csv` writes for ``content``."""
         # Check if content has 'data' attribute (MetadataContent)
         if hasattr(content, "data") and content.data:
             data_content = content.data
@@ -574,11 +634,7 @@ class WorkspaceContentService:
 
             df = pd.DataFrame([flattened_dict])
 
-        # Write CSV with proper formatting (checked again right before the write)
-        assert_export_allowed(self.workspace_base, file_path)
-        df.to_csv(file_path, index=False, encoding="utf-8")
-
-        logger.debug(f"Wrote DataFrame with shape {df.shape} to {file_path}")
+        return df
 
     def read_content(
         self,
