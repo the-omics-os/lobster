@@ -6,7 +6,7 @@ keeps process-wide settings. Runs only with the ``lamin`` extra.
 
 import importlib.util
 import json
-import subprocess
+import subprocess  # nosec B404 # each scenario runs in a child process
 import sys
 import textwrap
 import time
@@ -168,7 +168,7 @@ def test_servers_starting_together_on_one_project_all_record_without_corruption(
             True,
         )
         procs.append(
-            subprocess.Popen(
+            subprocess.Popen(  # nosec B603 # this interpreter and the test's script, no shell
                 [sys.executable, "-c", PRELUDE + textwrap.dedent(RUNS)],
                 cwd=tmp_path,
                 env=env,
