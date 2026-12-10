@@ -30,6 +30,7 @@ import re
 import time
 import urllib.error
 import urllib.parse
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 import requests
@@ -606,6 +607,23 @@ class BioRxivMedRxivProvider(BasePublicationProvider):
         category: Optional[str] = None,
         cursor: int = 0,
     ) -> List[Dict]:
+        """Fetch preprint records from /details (see _fetch_details_response)."""
+        return self._fetch_details_response(
+            doi=doi,
+            server=server,
+            date_range=date_range,
+            category=category,
+            cursor=cursor,
+        ).get("collection", [])
+
+    def _fetch_details_response(
+        self,
+        doi: Optional[str] = None,
+        server: Optional[str] = None,
+        date_range: Optional[str] = None,
+        category: Optional[str] = None,
+        cursor: int = 0,
+    ) -> Dict:
         """
         Fetch preprint details from /details endpoint.
 
@@ -617,7 +635,8 @@ class BioRxivMedRxivProvider(BasePublicationProvider):
             cursor: Pagination cursor (default: 0)
 
         Returns:
-            List[Dict]: List of preprint records
+            Dict: API response with "collection" (preprint records) and
+            "messages" (window total, count and cursor)
 
         Raises:
             BioRxivNotFoundError: Preprint not found
@@ -667,7 +686,7 @@ class BioRxivMedRxivProvider(BasePublicationProvider):
             else:
                 logger.debug(f"No preprints found for query: {date_range}, {category}")
 
-        return collection
+        return response
 
     def _parse_preprint_to_metadata(self, preprint: Dict) -> PublicationMetadata:
         """
@@ -732,6 +751,51 @@ class BioRxivMedRxivProvider(BasePublicationProvider):
 
         return filtered
 
+    @staticmethod
+    def _interval_from_filter(date_range: Any) -> str:
+        """
+        Turn the date_range filter into a /details interval.
+
+        Accepts the API's "YYYY-MM-DD/YYYY-MM-DD" string as-is, or the research
+        tool's documented {"start": ..., "end": ...} dict with years or full
+        dates (a start year begins on Jan 1, an end year ends on Dec 31; no
+        end means today). No date_range means the last 30 days.
+
+        Raises:
+            ValueError: Malformed date_range
+        """
+        if not date_range:
+            end = date.today()
+            return f"{end - timedelta(days=30)}/{end}"
+        if isinstance(date_range, str):
+            return date_range
+
+        expected = (
+            'expected {"start": "YYYY" or "YYYY-MM-DD", "end": ...} '
+            'or "YYYY-MM-DD/YYYY-MM-DD"'
+        )
+        if not isinstance(date_range, dict) or not date_range.get("start"):
+            raise ValueError(f"Invalid date_range {date_range!r}: {expected}")
+
+        def to_date(value: Any, year_suffix: str) -> date:
+            text = str(value).strip()
+            if re.fullmatch(r"\d{4}", text):
+                text += year_suffix
+            try:
+                return datetime.strptime(text, "%Y-%m-%d").date()
+            except ValueError:
+                raise ValueError(
+                    f"Invalid date_range date {value!r}: {expected}"
+                ) from None
+
+        start = to_date(date_range["start"], "-01-01")
+        end = date.today()
+        if date_range.get("end"):
+            end = to_date(date_range["end"], "-12-31")
+        if start > end:
+            raise ValueError(f"Invalid date_range {date_range!r}: start is after end")
+        return f"{start}/{end}"
+
     # ========================================================================
     # BasePublicationProvider Interface (Abstract Methods)
     # ========================================================================
@@ -753,7 +817,8 @@ class BioRxivMedRxivProvider(BasePublicationProvider):
             query: Search query string (keyword to match)
             max_results: Maximum number of results (default: 5)
             filters: Optional filters:
-                - date_range: "YYYY-MM-DD/YYYY-MM-DD" (required for search)
+                - date_range: "YYYY-MM-DD/YYYY-MM-DD" or {"start": "YYYY",
+                  "end": "YYYY"} (years or YYYY-MM-DD; default: last 30 days)
                 - category: Category filter (e.g., "bioinformatics")
                 - server: Server override ("biorxiv" | "medrxiv")
             **kwargs: Additional parameters
@@ -776,64 +841,68 @@ class BioRxivMedRxivProvider(BasePublicationProvider):
 
             # Extract filters
             filters = filters or {}
-            date_range = filters.get("date_range")
+            date_range = self._interval_from_filter(filters.get("date_range"))
             category = filters.get("category")
             server = filters.get("server") or kwargs.get("server")
 
-            if not date_range:
-                # Default to last 30 days
-                from datetime import datetime, timedelta
-
-                end_date = datetime.now()
-                start_date = end_date - timedelta(days=30)
-                date_range = (
-                    f"{start_date.strftime('%Y-%m-%d')}/{end_date.strftime('%Y-%m-%d')}"
-                )
-                logger.debug(f"No date_range specified, using default: {date_range}")
-
-            # Fetch preprints with pagination
+            # The API has no keyword search: page through the window and filter
+            # locally. Page length is the API's choice (30 live, not page_size),
+            # so stop on the total it reports, and cap pages to bound latency.
             all_preprints = []
             cursor = 0
+            total = None
+            last_date = None
 
-            while len(all_preprints) < max_results:
-                # Fetch page
-                preprints = self._fetch_details(
+            for _ in range(self.config.max_search_pages):
+                response = self._fetch_details_response(
                     server=server,
                     date_range=date_range,
                     category=category,
                     cursor=cursor,
                 )
-
+                preprints = response.get("collection", [])
                 if not preprints:
-                    # No more results
                     break
 
-                # Filter by query
-                filtered = self._filter_preprints_by_query(preprints, query)
-                all_preprints.extend(filtered)
+                message = (response.get("messages") or [{}])[0]
+                if str(message.get("total", "")).isdigit():
+                    total = int(message["total"])
+                cursor += len(preprints)
+                last_date = preprints[-1].get("date")
 
-                # Check if we have enough results
+                all_preprints.extend(self._filter_preprints_by_query(preprints, query))
                 if len(all_preprints) >= max_results:
                     break
-
-                # Check if we got fewer than page_size (last page)
-                if len(preprints) < self.config.page_size:
+                if total is not None and cursor >= total:
                     break
 
-                # Next page
-                cursor += self.config.page_size
+            # Say what was scanned: this is a bounded local filter, not an index
+            coverage = f"Scanned {cursor:,}"
+            if total is not None:
+                coverage += f" of {total:,}"
+            coverage += f" preprints posted {date_range.replace('/', ' to ')}"
+            if last_date and (total is None or cursor < total):
+                coverage += f" (oldest first, through {last_date})"
+            coverage += (
+                "; the keyword filter is applied locally to title, abstract and"
+                " authors, so this is not a full-text index."
+            )
 
             # Truncate to max_results
             all_preprints = all_preprints[:max_results]
 
             if not all_preprints:
-                return f"No bioRxiv/medRxiv preprints found for query: {query}"
+                return (
+                    f"No bioRxiv/medRxiv preprints found for query: {query}\n\n"
+                    f"{coverage}"
+                )
 
             # Convert to PublicationMetadata
             pub_metadata = [self._parse_preprint_to_metadata(p) for p in all_preprints]
 
             # Format with base class formatter
             formatted_results = self.format_search_results(pub_metadata, query)
+            formatted_results += coverage
 
             # Add preprint-specific tip
             formatted_results += "\n\n💡 **Tip**: Use `get_full_text()` to extract methods and software tools from preprints.\n"
