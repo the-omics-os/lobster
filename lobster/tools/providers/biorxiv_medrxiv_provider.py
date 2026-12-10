@@ -758,8 +758,9 @@ class BioRxivMedRxivProvider(BasePublicationProvider):
 
         Accepts the API's "YYYY-MM-DD/YYYY-MM-DD" string as-is, or the research
         tool's documented {"start": ..., "end": ...} dict with years or full
-        dates (a start year begins on Jan 1, an end year ends on Dec 31; no
-        end means today). No date_range means the last 30 days.
+        dates (a start year begins on Jan 1, an end year ends on Dec 31; an
+        end after today, or no end, means today). No date_range means the
+        last 30 days.
 
         Raises:
             ValueError: Malformed date_range
@@ -789,9 +790,14 @@ class BioRxivMedRxivProvider(BasePublicationProvider):
                 ) from None
 
         start = to_date(date_range["start"], "-01-01")
-        end = date.today()
+        today = date.today()
+        if start > today:
+            raise ValueError(
+                f"Invalid date_range {date_range!r}: start is after today ({today})"
+            )
+        end = today
         if date_range.get("end"):
-            end = to_date(date_range["end"], "-12-31")
+            end = min(to_date(date_range["end"], "-12-31"), today)
         if start > end:
             raise ValueError(f"Invalid date_range {date_range!r}: start is after end")
         return f"{start}/{end}"
@@ -841,54 +847,109 @@ class BioRxivMedRxivProvider(BasePublicationProvider):
 
             # Extract filters
             filters = filters or {}
-            date_range = self._interval_from_filter(filters.get("date_range"))
+            try:
+                date_range = self._interval_from_filter(filters.get("date_range"))
+            except ValueError as e:
+                # Caller input error, not a fault: no traceback
+                logger.warning(f"bioRxiv/medRxiv search error: {e}")
+                return f"bioRxiv/medRxiv search error: {e}"
             category = filters.get("category")
             server = filters.get("server") or kwargs.get("server")
 
             # The API has no keyword search: page through the window and filter
             # locally. Page length is the API's choice (30 live, not page_size),
-            # so stop on the total it reports, and cap pages to bound latency.
-            all_preprints = []
-            cursor = 0
-            total = None
-            last_date = None
-
-            for _ in range(self.config.max_search_pages):
-                response = self._fetch_details_response(
+            # so follow the total it reports, and cap pages to bound latency.
+            def fetch_page(cursor: int) -> Dict:
+                return self._fetch_details_response(
                     server=server,
                     date_range=date_range,
                     category=category,
                     cursor=cursor,
                 )
-                preprints = response.get("collection", [])
-                if not preprints:
-                    break
 
-                message = (response.get("messages") or [{}])[0]
-                if str(message.get("total", "")).isdigit():
-                    total = int(message["total"])
-                cursor += len(preprints)
-                last_date = preprints[-1].get("date")
+            # The API has no count endpoint, so the first page supplies the
+            # window total and page length.
+            first = fetch_page(0)
+            preprints = first.get("collection", [])
+            message = (first.get("messages") or [{}])[0]
+            total = None
+            if str(message.get("total", "")).isdigit():
+                total = int(message["total"])
+            page_len = len(preprints)
+            max_pages = self.config.max_search_pages
+            # Recent windows are listed oldest first; if the cap cannot cover the
+            # window, walk back from its end so the scan holds the newest ones.
+            newest_first = total is not None and total > page_len * max_pages > 0
 
-                all_preprints.extend(self._filter_preprints_by_query(preprints, query))
-                if len(all_preprints) >= max_results:
-                    break
-                if total is not None and cursor >= total:
-                    break
+            all_preprints = []
+            scanned = 0
+            edge_date = None
+            listed = []  # newest-first scan: record dates in the API's order
+            if not newest_first:
+                pages = 1
+                while preprints:
+                    scanned += len(preprints)
+                    edge_date = preprints[-1].get("date")
+                    all_preprints.extend(
+                        self._filter_preprints_by_query(preprints, query)
+                    )
+                    if len(all_preprints) >= max_results or pages >= max_pages:
+                        break
+                    if total is not None and scanned >= total:
+                        break
+                    preprints = fetch_page(scanned).get("collection", [])
+                    pages += 1
+            else:
+                end = total
+                for _ in range(max_pages - 1):
+                    cursor = max(0, end - page_len)
+                    # Slice so a page clamped at 0 does not re-read records
+                    preprints = fetch_page(cursor).get("collection", [])[: end - cursor]
+                    if not preprints:
+                        break
+                    scanned += len(preprints)
+                    listed[:0] = [p["date"] for p in preprints if p.get("date")]
+                    all_preprints.extend(
+                        self._filter_preprints_by_query(preprints[::-1], query)
+                    )
+                    if len(all_preprints) >= max_results or cursor == 0:
+                        break
+                    end = cursor
 
             # Say what was scanned: this is a bounded local filter, not an index
-            coverage = f"Scanned {cursor:,}"
-            if total is not None:
-                coverage += f" of {total:,}"
-            coverage += f" preprints posted {date_range.replace('/', ' to ')}"
-            if last_date and (total is None or cursor < total):
-                coverage += f" (oldest first, through {last_date})"
+            window = date_range.replace("/", " to ")
+            # Old windows are not listed by date (live: the end of a year-long
+            # medRxiv window spans the whole year), so only claim "newest" when
+            # the scanned records are in date order.
+            if newest_first and listed != sorted(listed):
+                coverage = (
+                    f"Scanned the last {scanned:,} of {total:,} preprints the API"
+                    f" lists for {window}, which are not in date order (dated"
+                    f" {min(listed)} to {max(listed)})"
+                )
+            elif newest_first:
+                coverage = (
+                    f"Scanned the newest {scanned:,} of {total:,} preprints posted"
+                    f" {window}"
+                )
+                if listed:
+                    coverage += f" (back to {listed[0]})"
+            elif total is not None and scanned >= total:
+                coverage = f"Scanned all {total:,} preprints posted {window}"
+            else:
+                coverage = f"Scanned {scanned:,}"
+                if total is not None:
+                    coverage += f" of {total:,}"
+                coverage += f" preprints posted {window}"
+                if edge_date:
+                    coverage += f" (oldest first, through {edge_date})"
             coverage += (
                 "; the keyword filter is applied locally to title, abstract and"
                 " authors, so this is not a full-text index."
             )
 
-            # Truncate to max_results
+            # Newest first, then truncate to max_results
+            all_preprints.sort(key=lambda p: p.get("date") or "", reverse=True)
             all_preprints = all_preprints[:max_results]
 
             if not all_preprints:
