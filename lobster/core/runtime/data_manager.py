@@ -2283,6 +2283,9 @@ class DataManagerV2:
         self._recorded_ids[file_id] = resolved
         self._recorded_folded[folded] = resolved
         self._recorded_keys[resolved] = (file_id, folded)
+        # Exports and file tools check session_inputs, not this index: a file
+        # loaded at start-up or on restore is protected from them too.
+        session_inputs.note_input(self, resolved)
 
     def _forget_input(self, recorded: Path) -> None:
         file_id, folded = self._recorded_keys.pop(recorded)
