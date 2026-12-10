@@ -1843,10 +1843,12 @@ def create_write_to_workspace_tool(data_manager: DataManagerV2):
                     ),
                 )
                 workspace_service.ensure_content_dirs()
-                cache_file_path = workspace_service.write_content(
-                    content=content_model,
-                    content_type=target_content_type,
-                    output_format=output_format,
+                cache_file_path = Path(
+                    workspace_service.write_content(
+                        content=content_model,
+                        content_type=target_content_type,
+                        output_format=output_format,
+                    )
                 )
 
             response = f"""## Content Cached Successfully

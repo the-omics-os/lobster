@@ -499,6 +499,8 @@ class WorkspaceContentService:
 
         # A file inside the managed figure folder is refused (typed error).
         assert_export_allowed(self.workspace_base, file_path)
+        if content_type == ContentType.DATASET:
+            self._assert_dataset_target_free(content, file_path, output_format)
 
         # Handle different output formats
         if output_format == "csv":
@@ -512,6 +514,48 @@ class WorkspaceContentService:
         )
 
         return str(file_path)
+
+    def _assert_dataset_target_free(
+        self, content: DatasetContent, file_path: Path, output_format: str
+    ) -> None:
+        """Refuse (FileExistsError) to write a cached dataset over another file in data/.
+
+        data/ also holds the user's own files and the files a session loaded, so the
+        only file a cached dataset may replace is its own earlier cache file.
+        """
+        loaded_as = self.data_manager.recorded_input(file_path)
+        if loaded_as is not None:
+            reason = f"is a file this session loaded (as modality '{loaded_as}')"
+        elif file_path.exists() and not self._is_cached_dataset(
+            content, file_path, output_format
+        ):
+            reason = "already exists and was not written by write_to_workspace"
+        else:
+            return
+        raise FileExistsError(
+            f"{self.datasets_dir.name}/{file_path.name} {reason}; caching "
+            f"'{content.identifier}' there would overwrite it. Nothing was written. "
+            "Use another identifier, or workspace='metadata'."
+        )
+
+    @staticmethod
+    def _is_cached_dataset(
+        content: DatasetContent, file_path: Path, output_format: str
+    ) -> bool:
+        """Whether ``file_path`` begins the way :meth:`write_content` writes ``content``."""
+        if output_format == "csv":
+            expected = ",".join(type(content).model_fields)  # the header row
+        else:
+            expected = '{\n  "identifier": ' + json.dumps(content.identifier) + ","
+        try:
+            with open(file_path, "rb") as f:
+                head = f.read(len(expected.encode()) + 2).decode("utf-8", "replace")
+        except OSError:
+            return False
+        if output_format == "csv":
+            return head.splitlines()[:1] == [expected]
+        # The JSON is written in text mode: Windows starts it with "{\r\n".
+        return head.replace("\r\n", "\n").startswith(expected)
 
     def _write_csv(
         self,
