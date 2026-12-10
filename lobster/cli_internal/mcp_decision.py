@@ -24,11 +24,16 @@ LISTED_IN_REFUSAL = 20
 CUT = "... (cut)"
 # A typed request (ask/1) is shown as its own fields, not as text cut at
 # SHOWN_MAX_CHARS: every text up to SHOWN_MAX_CHARS, every list up to
-# MAX_OPTIONS entries, and the fields in order while their JSON fits this.
-ASK_FIELDS_MAX_CHARS = 30_000
+# MAX_OPTIONS entries. Its fields, then checks, then problems are kept in order
+# while their JSON fits one budget; what is left out is counted, and at most
+# MAX_OPTIONS left-out field names of LEFT_OUT_NAME_MAX_CHARS are listed. The
+# waiting status is bounded by this view alone (only a final status is cut).
+ASK_SHOWN_MAX_CHARS = 30_000
+LEFT_OUT_NAME_MAX_CHARS = 100
 ASK_LEFT_OUT_NOTE = (
-    "The fields named in fields_left_out did not fit in this status and are "
-    "not shown. Tell the user, and say in the answer which fields were not seen."
+    "Some fields did not fit in this status and are not shown: "
+    "fields_left_out names them. Tell the user, and say in the answer which "
+    "fields were not seen."
 )
 # The answers of a turn as its record and status list them.
 MAX_RECORDED = 50
@@ -52,7 +57,7 @@ ANSWER_SHAPES: Dict[str, list] = {
         '{"<cluster id>": "<cell type>"}',
     ],
     # A typed request (lobster.ask/1): answered in words, which the run reads
-    # as the user's free-text reply; fallback_prompt lists the fields.
+    # as the user's free-text reply; the view lists the fields.
     "ask/1": ["the answer in words, covering every field in fields"],
 }
 ANY_JSON = ["any string, number, boolean or object"]
@@ -123,28 +128,39 @@ def view(summary: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _ask_fields(request: Dict[str, Any]) -> Dict[str, Any]:
-    """The fields, problems and checks of a typed request, bounded; the fields
-    that do not fit ``ASK_FIELDS_MAX_CHARS`` are named, never dropped silently."""
-    shown = _within_limits(
-        {key: request[key] for key in ("problems", "checks") if request.get(key)}
-    )
-    fields = request.get("fields") if isinstance(request.get("fields"), list) else []
-    kept: list = []
-    room = ASK_FIELDS_MAX_CHARS
-    for field in fields:
-        item = _within_limits(field)
-        room -= len(json.dumps(item, default=str))
-        if room < 0:
-            break
-        kept.append(item)
-    shown["fields"] = kept
-    if len(kept) < len(fields):
-        shown["fields_total"] = len(fields)
-        shown["fields_left_out"] = [
-            cut(str(f.get("key") if isinstance(f, dict) else f), OPTION_MAX_CHARS)
-            for f in fields[len(kept) :]
-        ]
-        shown["fields_left_out_note"] = ASK_LEFT_OUT_NOTE
+    """The fields, checks and problems of a typed request within
+    ``ASK_SHOWN_MAX_CHARS`` together; whatever does not fit is counted in
+    ``<key>_total`` and never dropped silently."""
+    # Room kept for naming what is left out: the note, the names and the counts.
+    room = ASK_SHOWN_MAX_CHARS - len(ASK_LEFT_OUT_NOTE) - 200
+    room -= MAX_OPTIONS * (LEFT_OUT_NAME_MAX_CHARS + len(CUT) + 4)
+    shown: Dict[str, Any] = {}
+    for key in ("fields", "checks", "problems"):
+        items = request.get(key) if isinstance(request.get(key), list) else []
+        kept: list = []
+        for item in items:
+            bounded_item = _within_limits(item)
+            room -= len(json.dumps(bounded_item, default=str)) + 2
+            if room < 0:
+                break
+            kept.append(bounded_item)
+        if key == "fields" or kept:
+            shown[key] = kept
+        if len(kept) < len(items):
+            shown[f"{key}_total"] = len(items)
+            if key != "fields":
+                continue
+            left = items[len(kept) :]
+            shown["fields_left_out"] = [
+                cut(
+                    str(f.get("key") if isinstance(f, dict) else f),
+                    LEFT_OUT_NAME_MAX_CHARS,
+                )
+                for f in left[:MAX_OPTIONS]
+            ]
+            if len(left) > MAX_OPTIONS:
+                shown["fields_left_out_truncated"] = True
+            shown["fields_left_out_note"] = ASK_LEFT_OUT_NOTE
     return shown
 
 

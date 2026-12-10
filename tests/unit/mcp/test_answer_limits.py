@@ -21,6 +21,7 @@ from lobster.cli_internal.mcp_stdio import (
     ToolError,
 )
 from lobster.core.runs import Decision
+from lobster.services.interaction.component_schemas import DecisionRequest
 from tests.unit.mcp.test_answer import (  # noqa: F401  (fixtures)
     SELECT,
     SLIDER,
@@ -151,7 +152,7 @@ def test_a_typed_request_reaches_the_host_with_every_field():
 
 
 def test_a_typed_request_past_the_limits_says_what_it_left_out():
-    option = {"id": "o", "label": "L", "details": "d" * 400}
+    option = {"id": "o", "label": "L", "details": "d" * 300}
     fields = [
         {
             "key": f"f{n}",
@@ -250,6 +251,73 @@ def test_live_status_of_a_huge_question_stays_under_the_status_bound(
         server, "lobster_answer", answer_args(run_id, waiting, BIG_OPTIONS[2999])
     )
     assert reply["answer"] == {"selected": BIG_OPTIONS[2999], "index": 2999}
+    assert wait_terminal(server, run_id)["status"] == "completed"
+
+
+def largest_ask(big_fields):
+    """A valid typed request with every list past what is shown and every
+    text at its limit: 80 fields with 60 options each (*big_fields*), or 80
+    fields with a question only; 60 checks and 60 problems in both."""
+    text = "t" * mcp_decision.SHOWN_MAX_CHARS
+    more = mcp_decision.MAX_OPTIONS + 10
+    options = [{"id": f"o{i}", "label": text, "details": text} for i in range(more)]
+
+    def key(n):
+        return f"f{n:03d}".ljust(mcp_decision.LEFT_OUT_NAME_MAX_CHARS + 20, "k")
+
+    def field(n):
+        if big_fields:
+            return {"key": key(n), "type": "choice", "question": text,
+                    "details": text, "options": options}  # fmt: skip
+        if n == 0:  # the field the checks name must be a choice
+            return {"key": key(n), "type": "choice", "options": [{"id": "o0"}]}
+        return {"key": key(n), "type": "text", "question": text}
+
+    request = {
+        "schema": "lobster.ask/1",
+        "decision_id": "dec-largest",
+        "request_version": 1,
+        "question": text,
+        "fields": [field(n) for n in range(more + 20)],
+        "checks": [{"check": "reason_required", "field": key(0), "options": ["o0"]}]
+        * more,
+        "problems": [{"path": text, "message": text}] * more,
+    }
+    DecisionRequest.model_validate(request)
+    return {
+        "type": "interrupt",
+        "interrupt_id": "lg_1",
+        "data": {**request, "ask_id": "call_1"},
+    }
+
+
+@pytest.mark.parametrize("big_fields", [True, False], ids=["big-fields", "many-fields"])
+def test_live_status_of_the_largest_typed_request_stays_under_the_status_bound(
+    engine, server, tmp_path, data, big_fields
+):
+    _opened, script = engine
+    script.update(events=[largest_ask(big_fields)], resume_events=[COMPLETE])
+    run_id = start(server, tmp_path, data)
+    waiting = wait_waiting(server, run_id)
+    assert len(json.dumps(waiting)) < mcp_stdio.STATUS_MAX_CHARS
+    decision = waiting["decision"]
+    assert list(decision)[:5] == [
+        "decision_id",
+        "request_version",
+        "question",
+        "kind",
+        "answer_shapes",
+    ]
+    assert decision["fields_total"] == 80
+    left = decision["fields_left_out"]
+    assert len(left) == mcp_decision.MAX_OPTIONS
+    assert decision["fields_left_out_truncated"] is True
+    assert left[0].startswith(f"f{len(decision['fields']):03d}")
+    assert all(len(name) == mcp_decision.LEFT_OUT_NAME_MAX_CHARS for name in left)
+    assert decision["problems_total"] == 60 and decision["checks_total"] == 60
+    assert "fields_left_out_note" in decision and "fallback_prompt" not in decision
+    reply = call(server, "lobster_answer", answer_args(run_id, waiting, "all keep"))
+    assert reply["outcome"] == "answered"
     assert wait_terminal(server, run_id)["status"] == "completed"
 
 
