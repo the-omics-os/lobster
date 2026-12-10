@@ -425,7 +425,10 @@ class ContentAccessService:
             >>> results, stats, ir = service.search_literature("BRCA1 breast cancer")
             >>> results, stats, ir = service.search_literature("p53", sources=["pubmed"])
         """
-        from lobster.tools.providers.base_provider import ProviderCapability
+        from lobster.tools.providers.base_provider import (
+            ProviderCapability,
+            PublicationSource,
+        )
 
         logger.debug(f"Literature search: {query[:50]}...")
 
@@ -460,18 +463,35 @@ class ContentAccessService:
                 )
                 return error_msg, stats, ir
 
-            # Filter by sources if specified
+            # Each target is (source name, label, provider, preprint server).
+            # Without sources, the highest-priority provider is used as before.
+            targets = [(None, None, providers[0], None)]
             if sources:
-                # Map source names to provider classes
-                source_filter = [s.lower() for s in sources]
-                providers = [
-                    p
-                    for p in providers
-                    if type(p).__name__.lower().replace("provider", "") in source_filter
-                ]
+                # bioRxiv and medRxiv share one provider that selects the
+                # preprint server from filters["server"].
+                source_map = {
+                    "pubmed": ("PubMed", PublicationSource.PUBMED, None),
+                    "biorxiv": ("bioRxiv", PublicationSource.BIORXIV, "biorxiv"),
+                    "medrxiv": ("medRxiv", PublicationSource.BIORXIV, "medrxiv"),
+                }
+                targets = []
+                unknown = []
+                for name in dict.fromkeys(s.lower() for s in sources):
+                    label, source, server = source_map.get(name, (None, None, None))
+                    provider = next(
+                        (p for p in providers if source and p.source == source),
+                        None,
+                    )
+                    if provider is None:
+                        unknown.append(name)
+                    else:
+                        targets.append((name, label, provider, server))
 
-                if not providers:
-                    error_msg = f"No providers found for sources: {sources}"
+                if unknown:
+                    error_msg = (
+                        f"No providers found for sources: {unknown}. "
+                        f"Valid sources: {', '.join(source_map)}"
+                    )
                     stats["error"] = error_msg
                     ir = self._create_research_ir(
                         operation="search_literature",
@@ -486,16 +506,42 @@ class ContentAccessService:
                     )
                     return error_msg, stats, ir
 
-            # Use first provider (highest priority)
-            provider = providers[0]
-            provider_name = type(provider).__name__
-            logger.debug(f"Using provider: {provider_name}")
-            stats["provider_used"] = provider_name
+            blocks = []
+            providers_used = []
+            failed = []
+            for name, label, provider, server in targets:
+                provider_name = type(provider).__name__
+                logger.debug(f"Using provider: {provider_name}")
+                providers_used.append(provider_name)
+                source_filters = (
+                    {**(filters or {}), "server": server} if server else filters
+                )
+                try:
+                    text = provider.search_publications(
+                        query=query,
+                        max_results=max_results,
+                        filters=source_filters,
+                        **kwargs,
+                    )
+                except Exception as e:
+                    # A single source keeps the original error path below
+                    if len(targets) == 1:
+                        raise
+                    logger.error(f"{label} search failed: {e}", exc_info=True)
+                    text = f"{label} search error: {e}"
+                # Providers report failures as "<Source> search error: ..."
+                if "search error:" in str(text).partition("\n")[0]:
+                    failed.append(name or provider_name)
+                blocks.append((label, text))
 
-            # Call provider's search method
-            results = provider.search_publications(
-                query=query, max_results=max_results, filters=filters, **kwargs
-            )
+            stats["provider_used"] = ", ".join(dict.fromkeys(providers_used))
+            if len(targets) == 1:
+                results = blocks[0][1]
+            else:
+                stats["providers_used"] = providers_used
+                results = "\n\n".join(f"## {label}\n\n{text}" for label, text in blocks)
+            if failed:
+                stats["failed_sources"] = failed
 
             # Count results (approximate based on string content)
             stats["results_count"] = (
@@ -523,7 +569,7 @@ class ContentAccessService:
                 parameters={
                     "query": query[:100],
                     "max_results": max_results,
-                    "provider": provider_name,
+                    "provider": stats["provider_used"],
                     "filters": filters,
                 },
                 description="Literature search via ContentAccessService",
@@ -541,7 +587,11 @@ class ContentAccessService:
                 operation="search_literature",
                 tool_name="search_literature",
                 description=f"Literature search failed: {query[:50]}",
-                parameters={"query": query, "max_results": max_results},
+                parameters={
+                    "query": query,
+                    "max_results": max_results,
+                    "sources": sources,
+                },
                 stats=stats,
             )
             return error_msg, stats, ir
