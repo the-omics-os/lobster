@@ -879,7 +879,10 @@ class BioRxivMedRxivProvider(BasePublicationProvider):
             max_pages = self.config.max_search_pages
             # Recent windows are listed oldest first; if the cap cannot cover the
             # window, walk back from its end so the scan holds the newest ones.
-            newest_first = total is not None and total > page_len * max_pages > 0
+            # A one-page cap has no page left to walk back, so it scans page 0.
+            newest_first = (
+                max_pages > 1 and total is not None and total > page_len * max_pages > 0
+            )
 
             all_preprints = []
             scanned = 0

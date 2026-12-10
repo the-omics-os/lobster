@@ -111,6 +111,19 @@ def test_page_cap_bounds_scan_and_reply_states_coverage():
     assert "applied locally" in reply
 
 
+def test_a_one_page_cap_scans_the_first_page():
+    provider = _provider(total=601, match_at=(5,), max_search_pages=1)
+
+    reply = provider.search_publications(
+        "CRISPR", max_results=5, filters={"date_range": "2024-01-01/2024-01-31"}
+    )
+
+    assert [u.rsplit("/", 2)[1] for u in _urls(provider)] == ["0"]
+    assert "10.1101/2024.01.01.000005" in reply
+    assert "Scanned 30 of 601 preprints" in reply
+    assert "newest" not in reply
+
+
 def test_long_window_is_scanned_newest_first():
     provider = _provider(total=7120, match_at=(100, 6900, 7100, 7119))
 
