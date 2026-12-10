@@ -3026,7 +3026,7 @@ def test_the_run_is_closed_before_its_environment_is_captured(tmp_path):
 def test_two_workspaces_on_one_instance_share_one_environment_file(tmp_path):
     """A named instance: no copy without a record, whichever workspace saw the environment first."""
     inst = tmp_path / "inst"
-    created = _run(
+    _run(
         f"""
         import lamindb_setup
         lamindb_setup.init(storage={str(inst)!r}, name="shared2")
