@@ -3026,7 +3026,7 @@ def test_the_run_is_closed_before_its_environment_is_captured(tmp_path):
 def test_two_workspaces_on_one_instance_share_one_environment_file(tmp_path):
     """A named instance: no copy without a record, whichever workspace saw the environment first."""
     inst = tmp_path / "inst"
-    created = _run(
+    _run(
         f"""
         import lamindb_setup
         lamindb_setup.init(storage={str(inst)!r}, name="shared2")
@@ -3963,9 +3963,7 @@ RESAVE_PRELUDE = """
         return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
 """
 
-RESAVE_FIRST = (
-    RESAVE_PRELUDE
-    + """
+RESAVE_FIRST = RESAVE_PRELUDE + """
     dm = DataManagerV2(workspace_path=ws)
     catalog = factory.begin_session_run(dm, ws, "session_20261201_090000")
     dm.store_modality("x", adata(1))
@@ -3974,11 +3972,8 @@ RESAVE_FIRST = (
     getattr(catalog, "close", lambda status: None)("completed")  # off: NullCatalog
     emit(sha=sha(path))
 """
-)
 
-RESAVE_LATER = (
-    RESAVE_PRELUDE
-    + """
+RESAVE_LATER = RESAVE_PRELUDE + """
     backed = bool(os.environ.get("BACKED"))
     if backed:
         data_manager.BACKED_MODE_THRESHOLD_BYTES = 0  # every file loads backed
@@ -4027,7 +4022,6 @@ RESAVE_LATER = (
          kept=sha(kept), open_at_write=open_at_write,
          shape=list(ad.read_h5ad(target).shape))
 """
-)
 
 RESAVE_VERSIONS = """
     from pathlib import Path

@@ -519,3 +519,50 @@ def test_the_native_h5ad_writer_replaces_the_file(recorded_dm, engine):
     dm.store_modality("x", _adata(seed=2))
     dm.save_modality("x", "x.h5ad")
     assert os.stat(_keep(dm)).st_ino == inode != os.stat(v1).st_ino
+
+
+@pytest.mark.parametrize(
+    "mode, keep, holds, saved",
+    [
+        ("workspace", True, True, True),  # kept, then written over: a new version
+        ("workspace", True, False, False),  # bytes the catalog does not hold
+        ("workspace", False, True, False),  # held, but nowhere to keep them
+        ("instance", False, True, True),  # the instance's storage has a copy
+    ],
+)
+def test_a_loaded_file_is_saved_over_only_when_its_bytes_stay_held(
+    ws, engine, mode, keep, holds, saved
+):
+    (ws / "data").mkdir()
+    _adata(seed=1).write_h5ad(ws / "data" / "x.h5ad")
+    dm = DataManagerV2(workspace_path=ws)  # auto-loads x: a file this session loaded
+    dm.attach_catalog(engine)
+    engine.mode = mode
+    engine.next_keep_path = _keep(dm) if keep else None
+    engine.next_holds = holds
+    before = _sha(dm.data_dir / "x.h5ad")
+    dm.store_modality("y", _adata(seed=2))
+
+    if saved:
+        dm.save_modality("y", "x.h5ad")
+        assert _sha(dm.data_dir / "x.h5ad") != before
+        assert ("holds_recorded", (dm.data_dir / "x.h5ad", "data/x.h5ad")) in (
+            engine.calls
+        )
+        assert engine.ops()[-1] == "register_artifact"
+    else:
+        with pytest.raises(data_manager_module.RecordedInputError, match="Save under"):
+            dm.save_modality("y", "x.h5ad")
+        assert _sha(dm.data_dir / "x.h5ad") == before
+        assert "register_artifact" not in engine.ops()
+    if keep:  # the kept bytes are the old ones, or removed again on a refusal
+        assert (_sha(_keep(dm)) == before) if saved else not _keep(dm).exists()
+
+
+def test_a_save_that_is_not_over_a_loaded_file_does_not_ask(recorded_dm, engine):
+    dm = recorded_dm
+    dm.store_modality("x", _adata(seed=1))
+    dm.save_modality("x", "x.h5ad")
+    dm.store_modality("x", _adata(seed=2))
+    dm.save_modality("x", "x.h5ad")
+    assert "holds_recorded" not in engine.ops()

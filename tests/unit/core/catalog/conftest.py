@@ -23,6 +23,7 @@ class RecordingCatalog:
         self.input_steps: List[Any] = []
         self.threads: List[int] = []
         self.next_keep_path: Any = None
+        self.next_holds = False
         self.existing_ref: Optional[ArtifactRef] = None
         self.raise_on: Dict[str, BaseException] = {}
         self.block: Dict[str, threading.Event] = {}
@@ -44,6 +45,10 @@ class RecordingCatalog:
     def keep_path(self, path):
         self._enter("keep_path", path)
         return self.next_keep_path
+
+    def holds_recorded(self, path, key):
+        self._enter("holds_recorded", (Path(path), key))
+        return self.next_holds
 
     def register_artifact(
         self, path, *, key, kind, otype, description, meta, step=None
