@@ -305,3 +305,114 @@ def test_callers_request_timeout_wins(env):
         "m", base_url="http://127.0.0.1:1/v1", request_timeout=77
     )
     assert model.request_timeout == 77
+
+
+@pytest.fixture
+def no_proxy_env(env, monkeypatch):
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    return monkeypatch
+
+
+def test_requests_go_through_an_environment_proxy_and_still_retry(no_proxy_env):
+    proxy = _Host(_status_then_ok(503, 1))  # forwards nothing: answers itself
+    no_proxy_env.setenv("HTTP_PROXY", proxy.url.removesuffix("/v1"))
+    try:
+        model = OpenAIProvider().create_chat_model(
+            "m", base_url="http://upstream.lobster.invalid/v1"
+        )
+        chunks = list(model.stream("hi"))
+        assert "".join(c.content for c in chunks) == "ok"
+        assert proxy.requests == 2
+    finally:
+        proxy.close()
+
+
+def test_async_requests_go_through_an_environment_proxy_and_still_retry(
+    no_proxy_env,
+):
+    proxy = _Host(_status_then_ok(503, 1))
+    no_proxy_env.setenv("HTTP_PROXY", proxy.url.removesuffix("/v1"))
+
+    async def run():
+        model = OpenAIProvider().create_chat_model(
+            "m", base_url="http://upstream.lobster.invalid/v1"
+        )
+        return [c async for c in model.astream("hi")]
+
+    try:
+        assert "".join(c.content for c in asyncio.run(run())) == "ok"
+        assert proxy.requests == 2
+    finally:
+        proxy.close()
+
+
+def test_an_https_proxy_is_mounted_on_every_bounded_client(no_proxy_env):
+    from lobster.config.providers import request_bounds
+
+    no_proxy_env.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+    bounded = request_bounds.chat_openai_kwargs({})
+    h = request_bounds._openai_httpx()
+    for client in (bounded["http_client"], bounded["http_async_client"]):
+        transport = client._transport_for_url(h.URL("https://api.openai.com/v1"))
+        assert transport is not client._transport  # the proxy mount, not direct
+        assert hasattr(transport, "_inner")  # still the retrying transport
+    pytest.importorskip("httpx")
+    ollama = request_bounds.chat_ollama_kwargs({})
+    for side in ("sync_client_kwargs", "async_client_kwargs"):
+        assert set(ollama[side]["mounts"]) == {"https://"}
+
+
+def test_a_no_proxy_host_goes_direct(no_proxy_env):
+    host = _Host(_status_then_ok(503, 1))
+    no_proxy_env.setenv("HTTP_PROXY", "http://127.0.0.1:9")  # nothing listens there
+    no_proxy_env.setenv("NO_PROXY", "127.0.0.1")
+    try:
+        chunks = list(_model(host).stream("hi"))
+        assert "".join(c.content for c in chunks) == "ok"
+        assert host.requests == 2
+    finally:
+        host.close()
+
+
+def test_a_callers_own_client_keeps_the_sdk_retries(no_proxy_env):
+    import openai
+
+    host = _Host(_status_then_ok(503, 1))
+    try:
+        model = OpenAIProvider().create_chat_model(
+            "m", base_url=host.url, http_client=openai.DefaultHttpxClient()
+        )
+        chunks = list(model.stream("hi"))
+        assert "".join(c.content for c in chunks) == "ok"
+        assert host.requests == 2
+    finally:
+        host.close()
+
+
+def test_a_refused_proxy_connection_is_retried(no_proxy_env):
+    import socket
+
+    from lobster.config.providers import request_bounds
+
+    with socket.socket() as s:  # a port nobody listens on: connect is refused
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    no_proxy_env.setenv("HTTP_PROXY", f"http://127.0.0.1:{port}")
+    h = request_bounds._openai_httpx()
+    real = h.HTTPTransport.handle_request
+    attempts = []
+
+    def counted(self, request):
+        attempts.append(request.url)
+        return real(self, request)
+
+    no_proxy_env.setattr(h.HTTPTransport, "handle_request", counted)
+    no_proxy_env.setattr(request_bounds.time, "sleep", lambda s: None)
+    model = OpenAIProvider().create_chat_model(
+        "m", base_url="http://upstream.lobster.invalid/v1"
+    )
+    with pytest.raises(Exception):
+        model.invoke("hi")
+    assert len(attempts) == 3  # LOBSTER_LLM_CONNECT_RETRIES=2, as on the direct path
