@@ -47,13 +47,16 @@ CORE_LISTS = {
     "1.3.0": "core_1_3_0.txt",
     "1.3.1": "core_1_3_1.txt",
     "1.3.2": "core_1_3_2.txt",
-    "1.3.5": None,
+    # 1.3.5 reached TestPyPI only, from the commit tagged v1.3.5-test
+    "1.3.5": "core_1_3_5.txt",
+    "1.3.7": None,
 }
 # sha256 of each list's lines, so a list is not edited by hand unnoticed
 CORE_LISTS_SHA256 = {
     "core_1_3_0.txt": "b9acacc50f910171d0d3b77dc979713bf684f58ecf9f6a10a004a5596a259a7f",
     "core_1_3_1.txt": "65d980d927c6374d4b9f37fd500189828f12c4f52f61b39379de5827cf653065",
     "core_1_3_2.txt": "c6acd9a4b98f3af5b94093a759e9c99c65c220ecc6d549d300ea8d54b14c3c5d",
+    "core_1_3_5.txt": "5c6c41b7785efd8ddb1dde474712a7fdbab82c4d88e64faddf95b1cc2cadb018",
 }
 # Import failures the plugin handles itself
 _OPTIONAL = {"ImportError", "ModuleNotFoundError", "Exception"}

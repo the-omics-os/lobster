@@ -35,6 +35,20 @@ from lobster.core.backends.modality_backend import (
 logger = logging.getLogger(__name__)
 
 
+def _h5ad_axis_length(frame: h5py.Group | None) -> int:
+    """Read a dataframe index length from its HDF5 header."""
+    if not isinstance(frame, h5py.Group):
+        return 0
+
+    index = frame.get(frame.attrs.get("_index", "_index"))
+    if isinstance(index, h5py.Group):
+        key = "codes" if index.attrs.get("encoding-type") == "categorical" else "values"
+        index = index.get(key)
+    if isinstance(index, h5py.Dataset) and index.shape:
+        return int(index.shape[0])
+    return int(frame.attrs.get("_index_length", 0))
+
+
 def _peek_h5ad_metadata(path: Path) -> Dict[str, Any]:
     """Read shape + column schemas from h5ad header without loading X.
 
@@ -45,21 +59,22 @@ def _peek_h5ad_metadata(path: Path) -> Dict[str, Any]:
         with h5py.File(path, "r") as f:
             if "X" in f:
                 x = f["X"]
-                if isinstance(x, h5py.Dataset):
+                if (
+                    isinstance(x, h5py.Dataset)
+                    and x.shape is not None
+                    and len(x.shape) == 2
+                ):
                     meta["n_obs"], meta["n_vars"] = int(x.shape[0]), int(x.shape[1])
                 elif isinstance(x, h5py.Group):
                     shape = x.attrs.get("shape", None)
                     if shape is not None:
                         meta["n_obs"] = int(shape[0])
                         meta["n_vars"] = int(shape[1])
-                    else:
-                        meta["n_obs"] = int(f["obs"].attrs.get("_index_length", 0))
-                        meta["n_vars"] = int(f["var"].attrs.get("_index_length", 0))
 
             if "n_obs" not in meta:
-                meta["n_obs"] = int(f["obs"].attrs.get("_index_length", 0))
+                meta["n_obs"] = _h5ad_axis_length(f.get("obs"))
             if "n_vars" not in meta:
-                meta["n_vars"] = int(f["var"].attrs.get("_index_length", 0))
+                meta["n_vars"] = _h5ad_axis_length(f.get("var"))
 
             obs_cols = {}
             if "obs" in f:
@@ -198,7 +213,7 @@ class H5ADModalityBackend(WorkspaceModalityBackend):
                 try:
                     adata.file.close()
                 except Exception:
-                    pass
+                    pass  # nosec B110 # best-effort close of a read-only file
 
     def materialize_anndata(
         self,

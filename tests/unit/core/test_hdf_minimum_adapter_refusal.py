@@ -26,6 +26,8 @@ def refusal_type():
 
 
 def pandas_fixture(path, *, objects=False):
+    # PyTables is test-only: CI installs it, no Lobster extra does.
+    pytest.importorskip("tables")
     frame = pd.DataFrame(
         {"expression": [{"benign": 1}, {"benign": 2}] if objects else [1, 2]},
         index=["gene_a", "gene_b"],
@@ -40,6 +42,7 @@ def pandas_fixture(path, *, objects=False):
 
 
 def forbid_pandas_read(monkeypatch):
+    pytest.importorskip("tables")
     import tables.atom
     import tables.attributeset
 

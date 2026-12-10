@@ -62,8 +62,9 @@ jobs:
     - name: Install every package
       run: |
         uv venv --python 3.12 .venv
-        # hdf5 (PyTables): tests/unit/core/test_hdf_minimum_adapter_refusal.py writes real HDF files.
-        INSTALL_ARGS=(-e ".[dev,openai,server,hdf5]")
+        # PyTables: tests/unit/core/test_hdf_minimum_adapter_refusal.py writes real pandas HDF
+        # files with it. Test-only, so it is installed here and kept out of uv.lock.
+        INSTALL_ARGS=(-e ".[dev,openai,server]" "tables>=3.8.0")
         for PACKAGE_DIR in packages/*; do
           test -f "$PACKAGE_DIR/pyproject.toml" || continue
           INSTALL_ARGS+=(-e "$PACKAGE_DIR")

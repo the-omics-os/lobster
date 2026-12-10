@@ -771,6 +771,86 @@ class TestHandoffDetection:
         fresh = TokenTrackingCallback(session_id="test")
         assert fresh.current_agent == "supervisor"
 
+    def test_supervisor_call_after_a_handoff_is_labelled_supervisor(
+        self, token_tracker
+    ):
+        """Agents-as-tools never calls transfer_back_to_supervisor, and the
+        supervisor's own model calls carry no agent name, so the handoff's end
+        must hand the label back."""
+        usage = {
+            "usage": {"input_tokens": 1000, "output_tokens": 100},
+            "model_name": "claude-4-5-haiku",
+        }
+        token_tracker.on_tool_start(
+            serialized={"name": "handoff_to_research_agent"},
+            input_str="{}",
+            run_id="handoff",
+        )
+        token_tracker.on_llm_end(
+            LLMResult(generations=[[Generation(text="x")]], llm_output=usage)
+        )
+        token_tracker.on_tool_end("done", run_id="handoff")
+        token_tracker.on_chat_model_start(
+            serialized={"name": "ChatBedrockConverse"}, messages=[[]]
+        )
+        token_tracker.on_llm_end(
+            LLMResult(generations=[[Generation(text="y")]], llm_output=usage)
+        )
+
+        assert token_tracker.current_agent == "supervisor"
+        assert token_tracker.by_agent["research_agent"]["invocation_count"] == 1
+        assert token_tracker.by_agent["supervisor"]["invocation_count"] == 1
+
+    def test_nested_handoffs_restore_each_caller(self, token_tracker):
+        """An expert can delegate in turn; each return goes back one level."""
+        token_tracker.on_tool_start(
+            serialized={"name": "handoff_to_data_expert_agent"},
+            input_str="{}",
+            run_id="outer",
+        )
+        token_tracker.on_tool_start(
+            serialized={"name": "handoff_to_research_agent"},
+            input_str="{}",
+            run_id="inner",
+        )
+        assert token_tracker.current_agent == "research_agent"
+
+        token_tracker.on_tool_end("inner done", run_id="inner")
+        assert token_tracker.current_agent == "data_expert_agent"
+
+        token_tracker.on_tool_end("outer done", run_id="outer")
+        assert token_tracker.current_agent == "supervisor"
+
+    @pytest.mark.parametrize("end_order", [("a", "b"), ("b", "a")])
+    def test_parallel_handoffs_return_to_the_supervisor(self, token_tracker, end_order):
+        """The supervisor may hand off to two experts in one message. Both tool
+        runs share the ToolNode run as parent, so the second must not save the
+        first one's expert as its caller."""
+        token_tracker.on_tool_start(
+            serialized={"name": "handoff_to_data_expert_agent"},
+            input_str="{}",
+            run_id="a",
+            parent_run_id="tools",
+        )
+        token_tracker.on_tool_start(
+            serialized={"name": "handoff_to_research_agent"},
+            input_str="{}",
+            run_id="b",
+            parent_run_id="tools",
+        )
+        for run_id in end_order:
+            token_tracker.on_tool_end("done", run_id=run_id)
+        assert token_tracker.current_agent == "supervisor"
+
+    def test_failed_handoff_restores_the_caller(self, token_tracker):
+        token_tracker.on_tool_start(
+            serialized={"name": "handoff_to_research_agent"},
+            input_str="{}",
+            run_id="handoff",
+        )
+        token_tracker.on_tool_error(RuntimeError("boom"), run_id="handoff")
+        assert token_tracker.current_agent == "supervisor"
+
 
 class TestMetadataPropagation:
     """Test agent detection via RunnableConfig metadata (LangChain-idiomatic)."""
