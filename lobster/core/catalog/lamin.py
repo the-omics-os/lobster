@@ -410,8 +410,9 @@ class LaminCatalog:
         current = self._hash_or_none(path)
         if current is None:
             return False
-        if self.mode == "instance":
-            return self._record_of_bytes(key, current) is not None
+        if self.mode == "instance":  # and its object is still in the storage
+            record = self._record_of_bytes(key, current)
+            return record is not None and self._stored_path(record).exists()
         return any(_holds_sha(r, path, current) for r in self._records_at(path))
 
     def register_artifact(

@@ -6,6 +6,7 @@ modality adapters, storage backends, and validation to enable
 flexible multi-omics data analysis with complete provenance tracking.
 """
 
+import filecmp
 import hashlib
 import json
 import logging
@@ -680,6 +681,17 @@ def _same_file(a: Path, b: Path) -> bool:
             return False
 
 
+def _holds_same_bytes(a: Path, b: Path) -> bool:
+    """Whether ``a`` and ``b`` are one file or hold the same bytes (False if
+    either cannot be read)."""
+    if _same_file(a, b):
+        return a.exists()
+    try:
+        return filecmp.cmp(a, b, shallow=False)
+    except OSError:
+        return False
+
+
 def _autosave_file_name(modality_name: str) -> str:
     """The auto-save file of a modality, relative to data_dir (never double-suffixed)."""
     if modality_name.endswith("_autosave"):
@@ -1322,18 +1334,33 @@ class DataManagerV2:
             except Exception:
                 logger.debug("Catalog: could not prepare the save", exc_info=True)
             keep = self._catalog_usable_keep(None if save is None else save.keep)
-            with self._catalog_keeping(path, keep, replaces=replaces) as kept:
-                if refusal is not None:
-                    held = (
-                        save is not None
-                        and save.recorded
-                        and save.holds
-                        and (save.keep is None or kept)
-                    )
-                    if not held:
-                        raise refusal
-                    self._assert_no_backed_reader(name, path)
-                yield
+            moved: List[str] = []
+            try:
+                with self._catalog_keeping(path, keep, replaces=replaces) as kept:
+                    if refusal is not None:
+                        held = (
+                            save is not None
+                            and save.recorded
+                            and save.holds
+                            and (save.keep is None or kept)
+                        )
+                        if not held:
+                            raise refusal
+                        self._assert_no_backed_reader(name, path)
+                        moved = self._detach_readers(
+                            name, path, keep if kept else None, refusal
+                        )
+                    yield
+            finally:
+                if moved and not keep.exists():  # failed write: the old bytes stayed
+                    with self._state_lock:
+                        for other in moved:
+                            for files in (
+                                self._modality_spilled,
+                                self._modality_sources,
+                            ):
+                                if files.get(other) == keep:
+                                    files[other] = path
             if save is not None and save.recorded:
                 try:
                     fields = self._catalog_fields(name, adata, path)
@@ -1531,11 +1558,20 @@ class DataManagerV2:
         try:
             yield kept
         except BaseException:
-            if kept:
+            # Only while ``path`` still holds the kept bytes: a writer can fail after
+            # replacing the file, and then ``keep`` is the one copy left.
+            if kept and _holds_same_bytes(path, keep):
                 try:
                     keep.unlink()
                 except OSError:
                     pass
+            elif kept:
+                logger.warning(
+                    "Catalog: the save to %s failed after it changed the file; "
+                    "the earlier version stays at %s.",
+                    self._workspace_shown(path),
+                    self._workspace_shown(keep),
+                )
             raise
 
     def _catalog_fields(
@@ -2420,6 +2456,44 @@ class DataManagerV2:
             "Save under a new modality name."
         )
 
+    def _detach_readers(
+        self,
+        name: str,
+        path: Path,
+        keep: Optional[Path],
+        refusal: "RecordedInputError",
+    ) -> List[str]:
+        """Move every other modality that reads ``path`` to ``keep``, the old bytes,
+        before ``name`` is written there, so none is reloaded from (or spilled back
+        to) the new file. Without ``keep`` (an instance keeps them in its storage):
+        one in memory loses its source and counts as modified, one spilled there is
+        refused. Returns the modalities moved."""
+        moved = []
+        with self._state_lock:
+            spilled = [
+                other
+                for other, spill in self._modality_spilled.items()
+                if other != name and _same_file(Path(spill), path)
+            ]
+            if spilled and keep is None:
+                raise refusal
+            for other in spilled:
+                self._modality_spilled[other] = keep
+            sourced = [
+                other
+                for other, source in self._modality_sources.items()
+                if other != name and _same_file(Path(source), path)
+            ]
+            for other in sourced:
+                if keep is None:
+                    self._modality_sources.pop(other)
+                    self._modality_dirty.add(other)
+                else:
+                    self._modality_sources[other] = keep
+            if keep is not None:
+                moved = sorted(set(spilled) | set(sourced))
+        return moved
+
     def _assert_no_backed_reader(self, name: str, path: Path) -> None:
         """Refuse to write over a file a backed modality still reads from disk."""
         for other, adata in list(self.modalities.items()):
@@ -2492,8 +2566,12 @@ class DataManagerV2:
             # The destination is built from caller input (often a modality name):
             # never write into the managed figure folder (raises ManagedPathError).
             self._assert_save_allowed(path)
+            # A modality backend writes its own copy before the catalog could decide.
             self._assert_not_recorded_input(
-                name, path, own_snapshot=own_snapshot, catalog_decides=True
+                name,
+                path,
+                own_snapshot=own_snapshot,
+                catalog_decides=self._modality_backend is None,
             )
 
             adata = self.modalities[name]
