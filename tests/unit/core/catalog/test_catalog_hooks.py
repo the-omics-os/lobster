@@ -399,6 +399,39 @@ def test_loading_a_session_begins_its_run(ws, engine, client_graph, tmp_path):
     assert begins == ["session_20261108_100000", "session_20261101_090000"]
 
 
+def test_resuming_the_clients_own_session_opens_no_second_run(
+    ws, engine, client_graph, tmp_path
+):
+    """Query, chat, the Go TUI and MCP make the client for the saved session's id
+    and then load it: the run ``__init__`` opened stands for that session, and
+    ``load_session`` must not open another (the first would never end)."""
+    import sys
+
+    from lobster.core.client import AgentClient
+
+    sid = "session_20261108_100000"
+    saved = tmp_path / "saved_session.json"
+    saved.write_text(json.dumps({"session_id": sid, "conversation": []}))
+    openers = []
+    begin = AgentClient._begin_catalog_run
+
+    def opened_by(client):
+        openers.append(sys._getframe(1).f_code.co_name)
+        return begin(client)
+
+    with (
+        patch.object(factory, "get_catalog", return_value=engine),
+        patch.object(AgentClient, "_begin_catalog_run", opened_by),
+    ):
+        client = AgentClient(workspace_path=ws, session_id=sid)
+        client.load_session(saved)
+
+    assert openers == ["__init__"]
+    begins = [payload.session_id for op, payload in engine.calls if op == "begin_run"]
+    assert begins == [sid] and client.session_id == sid
+    assert len(_step_callbacks(client)) == 1
+
+
 def _step_callbacks(client):
     from lobster.core.catalog.steps import CatalogStepCallback
 
