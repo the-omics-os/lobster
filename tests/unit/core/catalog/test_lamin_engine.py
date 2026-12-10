@@ -3999,7 +3999,20 @@ RESAVE_LATER = RESAVE_PRELUDE + """
         open_at_write.append(os.path.realpath(target) in names)
         return real_save(self, adata, path, **kw)
     H5ADBackend.save = spy
+    if os.environ.get("FAIL_LOG"):  # the writer fails after replacing the file
+        real_log = H5ADBackend._log_operation
+        def failing(self, operation, path, **kw):
+            if operation == "save":
+                raise RuntimeError("bookkeeping")
+            return real_log(self, operation, path, **kw)
+        H5ADBackend._log_operation = failing
 
+    reader = os.environ.get("READER")  # x leaves memory: "first" or "after" the save
+    def spill_x():
+        with dm._state_lock:
+            assert dm._spill_modality("x") is not None
+    if reader == "first":
+        spill_x()
     before = sha(target)
     rerun_name = dm.unloaded_name(target.stem)  # a tool rerun still takes a new name
     error = None
@@ -4013,12 +4026,22 @@ RESAVE_LATER = RESAVE_PRELUDE + """
             dm.save_modality(name, target.name)
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
+    if reader == "after":
+        spill_x()
+    x_reads = (
+        Path(dm._modality_spilled["x"]).resolve().relative_to(ws.resolve()).as_posix()
+        if reader else None
+    )
+    x_back = (
+        bool(np.array_equal(np.asarray(dm.get_modality("x").X), adata(1).X))
+        if reader else None
+    )
     after = sha(target)
     factory.note_run_status(dm, "completed")
     getattr(catalog, "close", lambda status: None)("completed")
     kept = ws / ".lamindb" / "versions" / "data" / target.name / f"v0000{target.suffix}"
     emit(loaded=loaded, was_backed=was_backed, error=error, before=before, after=after,
-         rerun_name=rerun_name,
+         rerun_name=rerun_name, x_back=x_back, x_reads=x_reads,
          kept=sha(kept), open_at_write=open_at_write,
          shape=list(ad.read_h5ad(target).shape))
 """
@@ -4139,6 +4162,26 @@ def test_a_file_another_backed_modality_reads_is_refused(tmp_path):
     assert _versions(tmp_path) == [["0000", True]]
 
 
+@pytest.mark.parametrize("reader", ["after", "first"])
+def test_a_modality_read_from_the_file_saved_over_keeps_its_data(tmp_path, reader):
+    """x, loaded from data/x.h5ad, leaves memory after (or before) y is saved
+    there: it comes back as x, never as y."""
+    first, later = _resave(tmp_path, later_env={"READER": reader})
+    assert later["loaded"] == ["x"] and later["error"] is None
+    assert later["after"] != first["sha"] and later["kept"] == first["sha"]
+    assert later["x_reads"] == ".lamindb/versions/data/x.h5ad/v0000.h5ad"
+    assert later["x_back"] is True
+    assert _versions(tmp_path) == [["0000", False], ["0001", True]]
+
+
+def test_a_write_that_fails_after_replacing_the_file_keeps_the_old_bytes(tmp_path):
+    first, later = _resave(tmp_path, later_env={"FAIL_LOG": "1"})
+    assert later["error"].startswith("ValueError: Data was saved at ")
+    assert later["after"] != first["sha"]  # committed
+    assert later["kept"] == first["sha"]  # the one copy of the old bytes stays
+    assert _versions(tmp_path) == [["0000", True]]
+
+
 @pytest.mark.parametrize("instance", [None, "anonymous/holds"])
 def test_holds_recorded_answers_by_the_bytes(tmp_path, instance):
     """The engine says whether a file holds a version recorded at its key."""
@@ -4172,11 +4215,17 @@ def test_holds_recorded_answers_by_the_bytes(tmp_path, instance):
         x.write_text("a,b\\n1,2\\n")  # back to the recorded bytes
         answers.append(eng.holds_recorded(x, "data/x.csv"))
         answers.append(eng.holds_recorded(ws / "data" / "gone.csv", "data/gone.csv"))
+        if eng.mode == "instance":  # the stored object is gone: nothing holds them
+            stored = eng._stored_path(eng._files().filter(key="data/x.csv").first())
+            Path(stored).unlink()
+            answers.append(eng.holds_recorded(x, "data/x.csv"))
         eng.end_run("completed")
         emit(mode=eng.mode, answers=answers)
     """
     env = {"WS": str(tmp_path / "ws"), "INST_SLUG": instance or ""}
     r = _run(code, tmp_path, env_extra=env)
     assert r["mode"] == ("instance" if instance else "workspace")
-    assert r["answers"] == [True, False, False, True, False]
+    assert r["answers"] == [True, False, False, True, False] + (
+        [False] if instance else []
+    )
     assert r["net"] == []
