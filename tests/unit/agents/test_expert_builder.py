@@ -18,6 +18,7 @@ from langchain_core.tools import tool
 from lobster.agents import expert_builder
 from lobster.agents.expert_builder import CODE_TOOL, build_expert
 from lobster.config import subscription_tiers
+from lobster.config.inference_context import INFERENCE_BINDING_VERSION, InferenceContext
 from lobster.core.exceptions import InferenceRefused
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.testing.agent_snapshot import snapshot_agent
@@ -324,3 +325,57 @@ def test_a_partial_binding_refuses_before_any_tool_is_built():
             model_factory=object(),
         )
     assert built == []
+
+
+def test_a_full_binding_creates_the_model_from_it_without_settings(monkeypatch):
+    class Factory:
+        capability_version = INFERENCE_BINDING_VERSION
+
+        def create(self, *, component, context):
+            raise AssertionError("building an agent must not create a model here")
+
+    class Settings:
+        def get_agent_llm_params(self, name):
+            raise AssertionError("a bound agent must not read model settings")
+
+    calls = []
+
+    def create_llm(name, params, **kwargs):
+        calls.append((name, params, kwargs))
+        return KitChatModel(messages=iter([]))
+
+    monkeypatch.setattr(expert_builder, "get_settings", Settings)
+    monkeypatch.setattr(expert_builder, "create_llm", create_llm)
+    context = InferenceContext(
+        provider="bedrock",
+        model_id="us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        binding_id="synthetic-binding",
+        binding_version="version-a",
+        context_window=200_000,
+        max_output_tokens=4096,
+    )
+    factory = Factory()
+
+    build_expert(
+        "toy_registry_name",
+        None,
+        [handoff_to_data_expert_agent],
+        "You help.",
+        inference_context=context,
+        model_factory=factory,
+        code_tool=False,
+    )
+
+    assert calls == [
+        (
+            "toy_registry_name",
+            {},
+            {
+                "provider_override": None,
+                "model_override": None,
+                "workspace_path": None,
+                "inference_context": context,
+                "model_factory": factory,
+            },
+        )
+    ]
