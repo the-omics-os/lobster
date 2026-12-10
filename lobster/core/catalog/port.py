@@ -99,11 +99,15 @@ class RecordedSave:
     """One save being recorded: where to keep the old version, and how to register.
 
     ``recorded`` is False when the save goes ahead without a record (the catalog
-    was busy or is degraded); ``register`` then does nothing.
+    was busy or is degraded); ``register`` then does nothing. ``holds``: the bytes
+    at the path are a version the catalog holds, and stay readable after the write
+    (in the instance's storage, or once kept at ``keep``). Only a save that was
+    given the key asks; False otherwise.
     """
 
     keep: Optional[Path] = None
     recorded: bool = True
+    holds: bool = False
     _register: Optional[Callable[..., Optional[ArtifactRef]]] = field(
         default=None, repr=False
     )
@@ -113,10 +117,12 @@ class RecordedSave:
         keep: Optional[Path] = None,
         recorded: bool = True,
         register: Optional[Callable[..., Optional[ArtifactRef]]] = None,
+        holds: bool = False,
     ):
         self.keep = keep
         self.recorded = recorded and register is not None
         self._register = register
+        self.holds = holds
 
     def register(self, **fields: Any) -> Optional[ArtifactRef]:
         """Record the written file (``key``, ``kind``, ``otype``, ``description``, ``meta``)."""
@@ -126,15 +132,27 @@ class RecordedSave:
 
 
 @contextmanager
-def plain_save_section(catalog: "Catalog", path: Path) -> Iterator[RecordedSave]:
+def plain_save_section(
+    catalog: "Catalog", path: Path, key: Optional[str] = None
+) -> Iterator[RecordedSave]:
     """``save_section`` for a catalog without one (an engine used directly): no lock."""
     path = Path(path)
     try:
         keep = catalog.keep_path(path)
     except Exception:  # fail-open: the save goes ahead, still recorded
         keep = None
+    holds = False  # fail-closed: kept at ``keep``, or copied into the instance
+    if key is not None and (
+        keep is not None or getattr(catalog, "mode", "") == "instance"
+    ):
+        try:
+            holds = catalog.holds_recorded(path, key) is True
+        except Exception:
+            holds = False
     yield RecordedSave(
-        keep=keep, register=lambda **fields: catalog.register_artifact(path, **fields)
+        keep=keep,
+        register=lambda **fields: catalog.register_artifact(path, **fields),
+        holds=holds,
     )
 
 
@@ -155,6 +173,14 @@ class Catalog(Protocol):
         record at the kept copy. None: nothing to keep, write over ``path``.
         The engine changes no file here, so an answer that comes too late is
         harmless: the caller has not moved anything.
+        """
+
+    def holds_recorded(self, path: Path, key: str) -> bool:
+        """Whether the bytes now at ``path`` are a version recorded at ``key``.
+
+        Workspace mode: a record whose file is ``path`` holds them; instance mode:
+        a record at ``key`` has their SHA-256 (its copy is in the instance's
+        storage). Changes nothing. A file changed since, or never recorded: False.
         """
 
     def begin_step(self, step: StepInfo) -> None:

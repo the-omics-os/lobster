@@ -3934,3 +3934,298 @@ def test_tool_calls_through_langchain_become_child_runs(tmp_path):
         "save_then_fail": ["errored", ["data/y.h5ad"], {"name": "y"}, True],
     }
     assert back["session_outputs"] == []
+
+
+# -- A save in a later process onto a file an earlier save recorded -------------
+#
+# A later process loads data/x.h5ad again (auto-load at start, or load_modality).
+# Saving over it goes ahead only when the catalog holds the file's current bytes
+# as a recorded version: they are kept in .lamindb/versions/ and the save is the
+# next version. A file the catalog does not hold is refused as before.
+
+RESAVE_PRELUDE = """
+    import hashlib
+    from pathlib import Path
+    import anndata as ad, numpy as np
+    from lobster.core.catalog import factory
+    import lobster.core.runtime.data_manager as data_manager
+    from lobster.core.runtime.data_manager import DataManagerV2
+
+    ws = Path(os.environ["WS"])
+    def adata(seed):
+        rng = np.random.default_rng(seed)
+        a = ad.AnnData(rng.poisson(1.0, size=(40, 10)).astype(np.float32))
+        a.obs_names = [f"c{i}" for i in range(40)]
+        a.var_names = [f"g{i}" for i in range(10)]
+        return a
+    def sha(path):
+        path = Path(path)
+        return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+"""
+
+RESAVE_FIRST = RESAVE_PRELUDE + """
+    dm = DataManagerV2(workspace_path=ws)
+    catalog = factory.begin_session_run(dm, ws, "session_20261201_090000")
+    dm.store_modality("x", adata(1))
+    path = Path(dm.save_modality("x", "x.h5ad"))
+    factory.note_run_status(dm, "completed")
+    getattr(catalog, "close", lambda status: None)("completed")  # off: NullCatalog
+    emit(sha=sha(path))
+"""
+
+RESAVE_LATER = RESAVE_PRELUDE + """
+    backed = bool(os.environ.get("BACKED"))
+    if backed:
+        data_manager.BACKED_MODE_THRESHOLD_BYTES = 0  # every file loads backed
+    dm = DataManagerV2(workspace_path=ws, backed_mode=backed)
+    catalog = factory.begin_session_run(dm, ws, "session_20261202_090000")
+    target = dm.data_dir / os.environ.get("TARGET", "x.h5ad")
+    loaded = sorted(dm.list_modalities())
+    was_backed = {n: bool(getattr(dm.modalities[n], "isbacked", False)) for n in loaded}
+    if os.environ.get("LOAD"):
+        dm.load_modality("m", target, adapter="transcriptomics_single_cell",
+                         validate=False)
+    name = os.environ.get("SAVE", "y")
+    if name not in dm.modalities:
+        dm.store_modality(name, adata(2))
+
+    import h5py
+    from lobster.core.backends.h5ad_backend import H5ADBackend
+    open_at_write = []
+    real_save = H5ADBackend.save
+    def spy(self, adata, path, **kw):
+        files = h5py.h5f.get_obj_ids(h5py.h5f.OBJ_ALL, h5py.h5f.OBJ_FILE)
+        names = [os.path.realpath(f.name.decode()) for f in files]
+        open_at_write.append(os.path.realpath(target) in names)
+        return real_save(self, adata, path, **kw)
+    H5ADBackend.save = spy
+    if os.environ.get("FAIL_LOG"):  # the writer fails after replacing the file
+        real_log = H5ADBackend._log_operation
+        def failing(self, operation, path, **kw):
+            if operation == "save":
+                raise RuntimeError("bookkeeping")
+            return real_log(self, operation, path, **kw)
+        H5ADBackend._log_operation = failing
+
+    reader = os.environ.get("READER")  # x leaves memory: "first" or "after" the save
+    def spill_x():
+        with dm._state_lock:
+            assert dm._spill_modality("x") is not None
+    if reader == "first":
+        spill_x()
+    before = sha(target)
+    rerun_name = dm.unloaded_name(target.stem)  # a tool rerun still takes a new name
+    error = None
+    try:
+        if os.environ.get("TOOL"):  # the agent's save_modality tool
+            from lobster.services.data_management.modality_management_service import (
+                ModalityManagementService,
+            )
+            ModalityManagementService(dm).save_modality(name, target.name)
+        else:
+            dm.save_modality(name, target.name)
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+    if reader == "after":
+        spill_x()
+    x_reads = (
+        Path(dm._modality_spilled["x"]).resolve().relative_to(ws.resolve()).as_posix()
+        if reader else None
+    )
+    x_back = (
+        bool(np.array_equal(np.asarray(dm.get_modality("x").X), adata(1).X))
+        if reader else None
+    )
+    after = sha(target)
+    factory.note_run_status(dm, "completed")
+    getattr(catalog, "close", lambda status: None)("completed")
+    kept = ws / ".lamindb" / "versions" / "data" / target.name / f"v0000{target.suffix}"
+    emit(loaded=loaded, was_backed=was_backed, error=error, before=before, after=after,
+         rerun_name=rerun_name, x_back=x_back, x_reads=x_reads,
+         kept=sha(kept), open_at_write=open_at_write,
+         shape=list(ad.read_h5ad(target).shape))
+"""
+
+RESAVE_VERSIONS = """
+    from pathlib import Path
+    ws = Path(os.environ["WS"])
+    os.environ["LAMIN_SETTINGS_DIR"] = str(ws / ".lamindb" / "settings")
+    import lamindb_setup as lns
+    lns.connect(json.loads((ws / ".lamindb" / "lobster.json").read_text())["slug"],
+                _write_settings=False)
+    import lamindb as ln
+    key = "data/" + os.environ.get("TARGET", "x.h5ad")
+    emit(versions=[[a.version, a.is_latest]
+                   for a in ln.Artifact.filter(key=key).order_by("created_at")])
+"""
+
+
+def _resave(tmp_path, *, later_env=None, between=None, drop_enable=False):
+    """Record x.h5ad in one process, then save over it from a second one."""
+    env = {"WS": str(tmp_path / "ws")}
+    first = _run(RESAVE_FIRST, tmp_path, env_extra=env, drop_enable=drop_enable)
+    if between is not None:
+        between(tmp_path / "ws" / "data")
+    later = _run(
+        RESAVE_LATER,
+        tmp_path,
+        env_extra={**env, **(later_env or {})},
+        drop_enable=drop_enable,
+    )
+    assert first["net"] == [] and later["net"] == []
+    return first, later
+
+
+def _versions(tmp_path, target="x.h5ad"):
+    env = {"WS": str(tmp_path / "ws"), "TARGET": target}
+    return _run(RESAVE_VERSIONS, tmp_path, env_extra=env)["versions"]
+
+
+def test_a_later_process_saves_a_recorded_file_as_its_next_version(tmp_path):
+    first, later = _resave(tmp_path)
+    assert later["loaded"] == ["x"]  # auto-loaded: a file this session loaded
+    assert later["error"] is None
+    assert later["rerun_name"] == "x_2"
+    assert later["kept"] == first["sha"]  # the earlier bytes, kept
+    assert later["after"] not in (None, first["sha"])  # the name holds the new ones
+    assert _versions(tmp_path) == [["0000", False], ["0001", True]]
+
+
+def test_the_save_modality_tool_versions_a_recorded_file(tmp_path):
+    first, later = _resave(tmp_path, later_env={"TOOL": "1"})
+    assert later["error"] is None
+    assert later["kept"] == first["sha"] and later["after"] != first["sha"]
+    assert _versions(tmp_path) == [["0000", False], ["0001", True]]
+
+
+def test_a_file_loaded_with_load_modality_is_saved_over_the_same_way(tmp_path):
+    first, later = _resave(tmp_path, later_env={"LOAD": "1"})
+    assert later["error"] is None
+    assert later["kept"] == first["sha"] and later["after"] != first["sha"]
+    assert _versions(tmp_path) == [["0000", False], ["0001", True]]
+
+
+def test_a_file_the_catalog_never_recorded_is_still_refused(tmp_path):
+    def user_file(data):
+        import anndata
+        import numpy
+
+        user = anndata.AnnData(numpy.ones((3, 2), dtype="float32"))
+        user.write_h5ad(data / "u.h5ad")
+
+    _, later = _resave(tmp_path, later_env={"TARGET": "u.h5ad"}, between=user_file)
+    assert "u" in later["loaded"]
+    assert later["error"].startswith("RecordedInputError: data/u.h5ad is a file ")
+    assert later["after"] == later["before"] and later["kept"] is None
+    assert _versions(tmp_path, "u.h5ad") == []
+
+
+def test_a_recorded_file_changed_outside_lobster_is_still_refused(tmp_path):
+    def edit(data):
+        import anndata
+        import numpy
+
+        changed = anndata.AnnData(numpy.zeros((5, 4), dtype="float32"))
+        changed.write_h5ad(data / "x.h5ad")
+
+    first, later = _resave(tmp_path, between=edit)
+    assert later["error"].startswith("RecordedInputError: data/x.h5ad is a file ")
+    assert later["before"] != first["sha"] and later["after"] == later["before"]
+    assert later["shape"] == [5, 4] and later["kept"] is None
+    assert _versions(tmp_path) == [["0000", True]]
+
+
+@pytest.mark.parametrize("tool", ["", "1"])
+def test_without_the_catalog_a_loaded_file_is_still_refused(tmp_path, tool):
+    first, later = _resave(tmp_path, later_env={"TOOL": tool}, drop_enable=True)
+    assert later["error"].startswith("RecordedInputError: data/x.h5ad is ")
+    assert later["after"] == first["sha"]
+    assert not (tmp_path / "ws" / ".lamindb").exists()
+
+
+def test_a_backed_modality_saved_over_its_own_file_is_closed_first(tmp_path):
+    first, later = _resave(tmp_path, later_env={"BACKED": "1", "SAVE": "x"})
+    assert later["was_backed"] == {"x": True}
+    assert later["error"] is None
+    assert later["open_at_write"] == [False]  # never replaced while it is open
+    assert later["shape"] == [40, 10]
+
+
+def test_a_file_another_backed_modality_reads_is_refused(tmp_path):
+    first, later = _resave(tmp_path, later_env={"BACKED": "1"})
+    assert later["was_backed"] == {"x": True}
+    assert later["error"] == (
+        "RecordedInputError: data/x.h5ad is still read from disk by modality 'x' "
+        "(backed); saving 'y' there would replace it. Save under a new modality name."
+    )
+    assert later["after"] == first["sha"] and later["open_at_write"] == []
+    assert _versions(tmp_path) == [["0000", True]]
+
+
+@pytest.mark.parametrize("reader", ["after", "first"])
+def test_a_modality_read_from_the_file_saved_over_keeps_its_data(tmp_path, reader):
+    """x, loaded from data/x.h5ad, leaves memory after (or before) y is saved
+    there: it comes back as x, never as y."""
+    first, later = _resave(tmp_path, later_env={"READER": reader})
+    assert later["loaded"] == ["x"] and later["error"] is None
+    assert later["after"] != first["sha"] and later["kept"] == first["sha"]
+    assert later["x_reads"] == ".lamindb/versions/data/x.h5ad/v0000.h5ad"
+    assert later["x_back"] is True
+    assert _versions(tmp_path) == [["0000", False], ["0001", True]]
+
+
+def test_a_write_that_fails_after_replacing_the_file_keeps_the_old_bytes(tmp_path):
+    first, later = _resave(tmp_path, later_env={"FAIL_LOG": "1"})
+    assert later["error"].startswith("ValueError: Data was saved at ")
+    assert later["after"] != first["sha"]  # committed
+    assert later["kept"] == first["sha"]  # the one copy of the old bytes stays
+    assert _versions(tmp_path) == [["0000", True]]
+
+
+@pytest.mark.parametrize("instance", [None, "anonymous/holds"])
+def test_holds_recorded_answers_by_the_bytes(tmp_path, instance):
+    """The engine says whether a file holds a version recorded at its key."""
+    if instance:
+        inst = tmp_path / "inst"
+        _run(
+            f"""
+            import lamindb_setup
+            lamindb_setup.init(storage={str(inst)!r}, name="holds")
+            emit()
+            """,
+            tmp_path,
+        )
+    code = """
+        from pathlib import Path
+        from lobster.core.catalog.lamin import LaminCatalog
+        from lobster.core.catalog.port import SessionInfo
+        ws = Path(os.environ["WS"]).resolve()
+        (ws / "data").mkdir(parents=True)
+        x, y = ws / "data" / "x.csv", ws / "data" / "y.csv"
+        eng = LaminCatalog(ws, instance=os.environ.get("INST_SLUG") or None)
+        eng.begin_run(SessionInfo("s1", ws, "0.0.0"))
+        kw = dict(kind="dataset", otype=None, description="d", meta={})
+        x.write_text("a,b\\n1,2\\n")
+        eng.register_artifact(x, key="data/x.csv", **kw)
+        y.write_text("a,b\\n1,2\\n")  # the same bytes, never recorded at y
+        answers = [eng.holds_recorded(x, "data/x.csv"),
+                   eng.holds_recorded(y, "data/y.csv")]
+        x.write_text("a,b\\n3,4\\n")  # changed outside Lobster
+        answers.append(eng.holds_recorded(x, "data/x.csv"))
+        x.write_text("a,b\\n1,2\\n")  # back to the recorded bytes
+        answers.append(eng.holds_recorded(x, "data/x.csv"))
+        answers.append(eng.holds_recorded(ws / "data" / "gone.csv", "data/gone.csv"))
+        if eng.mode == "instance":  # the stored object is gone: nothing holds them
+            stored = eng._stored_path(eng._files().filter(key="data/x.csv").first())
+            Path(stored).unlink()
+            answers.append(eng.holds_recorded(x, "data/x.csv"))
+        eng.end_run("completed")
+        emit(mode=eng.mode, answers=answers)
+    """
+    env = {"WS": str(tmp_path / "ws"), "INST_SLUG": instance or ""}
+    r = _run(code, tmp_path, env_extra=env)
+    assert r["mode"] == ("instance" if instance else "workspace")
+    assert r["answers"] == [True, False, False, True, False] + (
+        [False] if instance else []
+    )
+    assert r["net"] == []

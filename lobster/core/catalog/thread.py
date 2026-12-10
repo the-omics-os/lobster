@@ -66,6 +66,18 @@ from lobster.core.catalog.port import (
 
 logger = logging.getLogger(__name__)
 
+
+def _engine_holds(engine: Any, path: Path, key: Optional[str]) -> bool:
+    """``engine.holds_recorded``; False without a key or on any error (fail-closed)."""
+    if key is None:
+        return False
+    try:
+        return engine.holds_recorded(path, key) is True
+    except Exception:
+        logger.debug("Catalog: holds_recorded failed", exc_info=True)
+        return False
+
+
 DEFAULT_TIMEOUT_S = 30.0
 AT_EXIT_TIMEOUT_S = 10.0
 BUILD_TIMEOUT_S = 120.0
@@ -343,7 +355,9 @@ class ThreadedCatalog:
             self._call("begin_run", session, write=True, wait=False)
 
     @contextmanager
-    def save_section(self, path: Path) -> Iterator[RecordedSave]:
+    def save_section(
+        self, path: Path, key: Optional[str] = None
+    ) -> Iterator[RecordedSave]:
         """One recorded save of ``path``, under the workspace lock throughout.
 
         The lock is taken (waiting at most ``LOCK_WAIT_S``) before ``keep_path``
@@ -352,6 +366,7 @@ class ThreadedCatalog:
         answer within ``KEEP_TIMEOUT_S``, the save is not recorded (fail-open).
         While the engine is starting, the save is registered later, unprepared.
         The registration is skipped when the file changed after the save wrote it.
+        Given ``key``, ``holds`` is answered under the same hold (see RecordedSave).
         """
         path = Path(path)
         if self._degraded_reason is not None:
@@ -365,7 +380,7 @@ class ThreadedCatalog:
                 register=lambda **fields: self.register_artifact(path, **fields)
             )
             return
-        begun = self._begin_section(path)
+        begun = self._begin_section(path, key)
         if begun is None:
             yield RecordedSave(recorded=False)
             # Once the lock is free, no record may point at bytes this save replaced.
@@ -380,12 +395,12 @@ class ThreadedCatalog:
             return self._end_section(path, fields, _file_state(path))
 
         try:
-            yield RecordedSave(keep=begun[0], register=register)
+            yield RecordedSave(keep=begun[0], register=register, holds=begun[1])
         finally:
             if not ended:
                 self._end_section(path, None, None)
 
-    def _begin_section(self, path: Path) -> Optional[tuple]:
+    def _begin_section(self, path: Path, key: Optional[str]) -> Optional[tuple]:
         abandoned = threading.Event()
 
         def begin() -> tuple:
@@ -404,19 +419,20 @@ class ThreadedCatalog:
                     keep, error = engine.keep_path(path), None
                 except Exception as exc:  # no keep, but the save is still recorded
                     keep, error = None, exc
+                holds = _engine_holds(engine, path, key)
                 if abandoned.is_set():
                     raise _EngineUnavailable()
             except BaseException:
                 self._unhold()
                 raise
-            return keep, error
+            return keep, error, holds
 
         try:
             future = self._worker.submit(begin)
         except RuntimeError:
             return None
         try:
-            keep, error = future.result(timeout=KEEP_TIMEOUT_S)
+            keep, error, holds = future.result(timeout=KEEP_TIMEOUT_S)
         except FutureTimeout:
             abandoned.set()
             future.cancel()
@@ -437,7 +453,9 @@ class ThreadedCatalog:
             return None
         if error is not None:
             self._report("keep_path", f"{type(error).__name__}: {error}")
-        return (self._usable_keep(path, keep),)
+        keep = self._usable_keep(path, keep)
+        # The bytes stay readable: kept at ``keep``, or copied into the instance.
+        return keep, holds and (keep is not None or self._label[1] == "instance")
 
     def _end_section(
         self, path: Path, fields: Optional[Dict[str, Any]], written: Optional[tuple]
@@ -536,6 +554,19 @@ class ThreadedCatalog:
             lock_wait=LOCK_WAIT_S,
         )
         return self._usable_keep(path, target)
+
+    def holds_recorded(self, path: Path, key: str) -> bool:
+        """The engine's answer, or False (busy, starting or degraded)."""
+        answer = self._call(
+            "holds_recorded",
+            Path(path),
+            key,
+            write=False,
+            default=False,
+            on_timeout="report",
+            timeout=KEEP_TIMEOUT_S,
+        )
+        return answer is True
 
     def register_artifact(
         self,
