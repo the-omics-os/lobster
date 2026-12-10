@@ -10,6 +10,7 @@ The export guard missed files loaded at start-up or on restore (they were kept i
 the data manager's own index only), so a file tool could also write over them.
 """
 
+import errno
 import hashlib
 import json
 import os
@@ -163,6 +164,38 @@ def test_a_file_that_appears_after_the_checks_is_kept(ws, monkeypatch):
 
     assert "already exists" in reply
     assert target.read_bytes() == b"competitor"
+
+
+def test_a_write_that_fails_at_close_leaves_no_file(ws, monkeypatch):
+    from lobster.services.data_access import workspace_content_service as service
+
+    dm = DataManagerV2(workspace_path=ws)
+    dm.metadata_store["GSE1"] = {"metadata": {"title": "A dataset"}}
+    target = ws / "data" / "gse1.json"
+
+    class FullDisk:  # half the text lands, then the flush at close fails
+        def __init__(self, handle):
+            self._handle = handle
+
+        def write(self, text):
+            return self._handle.write(text[: len(text) // 2])
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._handle.close()
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(
+        service, "open", lambda *a, **k: FullDisk(open(*a, **k)), raising=False
+    )
+    reply = _write(dm, "GSE1", "json")
+    monkeypatch.undo()
+
+    assert "No space left on device" in reply
+    assert not target.exists()
+    assert "Content Cached Successfully" in _write(dm, "GSE1", "json")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")

@@ -542,13 +542,13 @@ class WorkspaceContentService:
             handle = open(file_path, "x", encoding="utf-8", newline="")
         except FileExistsError:
             self._refuse_dataset_target(content, file_path, "already exists")
-        with handle:
-            try:
+        try:
+            # A short text only reaches the disk at close, so a full disk fails there.
+            with handle:
                 handle.write(text)
-            except BaseException:
-                handle.close()
-                file_path.unlink(missing_ok=True)  # the file this call created
-                raise
+        except BaseException:
+            file_path.unlink(missing_ok=True)  # the file this call created
+            raise
 
     def _refuse_dataset_target(
         self, content: DatasetContent, file_path: Path, reason: str
