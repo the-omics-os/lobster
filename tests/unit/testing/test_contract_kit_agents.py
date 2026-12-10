@@ -183,6 +183,15 @@ def _optional_tools(dm):
         return "exported"
 
     @tool
+    def export_toy_vague(modality_name: str) -> str:
+        """Export with an optional package; refuse without saying which."""
+        raise ToolRefusal(
+            "cannot export the toy modality",
+            "a package is missing.",
+            "Install the export extras.",
+        )
+
+    @tool
     def export_toy_unguarded(modality_name: str) -> str:
         """Export with an optional package, without a guard."""
         import lobster_kit_no_such_module  # noqa: F401
@@ -191,6 +200,7 @@ def _optional_tools(dm):
 
     return [
         _tagged(export_toy_guarded, "UTILITY", False),
+        _tagged(export_toy_vague, "UTILITY", False),
         _tagged(export_toy_unguarded, "UTILITY", False),
     ]
 
@@ -524,11 +534,13 @@ def test_a_missing_optional_dependency_must_be_named_in_a_refusal(tmp_path):
         agent_module = "lobster_kit_toy_optional"
         expected_tools = GoodToy.expected_tools | {
             "export_toy_guarded",
+            "export_toy_vague",
             "export_toy_unguarded",
         }
         tool_contract_skips = {
             **GoodToy.tool_contract_skips,
             "export_toy_guarded": needs(),
+            "export_toy_vague": needs(),
             "export_toy_unguarded": needs(),
         }
 
@@ -537,6 +549,12 @@ def test_a_missing_optional_dependency_must_be_named_in_a_refusal(tmp_path):
     assert (
         "export_toy_unguarded · skip: without 'lobster_kit_no_such_module' "
         "the tool must return the refused reply naming it; seen: Tool error (failed)"
+        in message
+    )
+    # A refusal that does not name the dependency does not pass either.
+    assert (
+        "export_toy_vague · skip: without 'lobster_kit_no_such_module' "
+        "the tool must return the refused reply naming it; seen: Tool error (refused)"
         in message
     )
     assert "export_toy_guarded" not in message
@@ -563,8 +581,13 @@ def test_parents_need_a_chain_and_the_minimum(tmp_path):
     class Waived(GoodToy):
         parent_minimum_waiver = "search parent with no data of its own"
 
-    message = _failure(Waived(), "test_parent_and_handoffs", tmp_path)
-    assert "stale parent_minimum_waiver" in message
+    reports = {}
+    with pytest.raises(AssertionError) as caught:
+        Waived().test_parent_and_handoffs(
+            tmp_path=tmp_path / "waived", record_property=reports.__setitem__
+        )
+    assert "stale parent_minimum_waiver" in str(caught.value)
+    assert reports == {}  # nothing missing: no waiver line
 
     class Search(GoodToy):
         agent_module = "lobster_kit_toy_search"

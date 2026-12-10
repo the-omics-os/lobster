@@ -122,6 +122,21 @@ def test_filter_keeps_the_x_values_of_what_it_keeps():
 
     assert _rule("FILTER", _DM(m=_counts()), drop_in_place, "3 -> 2 genes") == []
 
+    def scale_input_then_drop(dm):
+        dm.modalities["m"].X *= 2  # same buffer the snapshot read
+        dm.modalities["m_f"] = dm.modalities["m"][:3].copy()
+
+    problems = _rule("FILTER", _DM(m=_counts()), scale_input_then_drop, "Kept 3 of 4")
+    assert problems == [
+        "'m_f' changed the X values of the rows and columns it kept from 'm'"
+    ]
+
+    def drop_all(dm):
+        dm.modalities["m_f"] = dm.modalities["m"][:0].copy()
+
+    problems = _rule("FILTER", _DM(m=_counts()), drop_all, "Kept 0 of 4")
+    assert problems == ["'m_f' kept no rows or no columns of 'm'"]
+
 
 def test_preprocess_keeps_the_counts_by_value():
     def normalize(keep):
@@ -259,6 +274,30 @@ def test_annotate_adds_uns_keys_only_when_declared():
     ]
     declared = ("uns:cell_type_colors",)
     assert _rule("ANNOTATE", _DM(m=_counts()), label_with_colors, writes=declared) == []
+
+
+def test_annotate_into_a_new_modality_declares_the_uns_values_it_writes():
+    def with_colors():
+        adata = _counts()
+        adata.uns["colors"] = ["#000000"]
+        return adata
+
+    def annotated_copy(colors):
+        def make(dm):
+            out = dm.modalities["m"].copy()
+            out.obs["cell_type"] = "T cell"
+            out.uns["colors"] = colors
+            return out
+
+        return _store("m_annotated", make)
+
+    copied = annotated_copy(["#000000"])
+    assert _rule("ANNOTATE", _DM(m=with_colors()), copied) == []
+    rewritten = annotated_copy(["#ffffff"])
+    assert _rule("ANNOTATE", _DM(m=with_colors()), rewritten) == [
+        "added undeclared uns key(s) to 'm_annotated': uns:colors "
+        "(declare them in writes)"
+    ]
 
 
 def test_utility_changes_no_data():

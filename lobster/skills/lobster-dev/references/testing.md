@@ -228,10 +228,10 @@ The category rule is the one of the tool's primary category:
 |---|---|
 | Import | creates a modality (or refuses) |
 | Quality | `X` of every modality unchanged; a new modality has an input's `X` |
-| Filter | the result's rows and columns are a subset of the input; kept rows and columns keep their `X` values; the counts before and after are in the reply |
+| Filter | the result's rows and columns are a non-empty subset of the input; kept rows and columns keep their `X` values; the counts before and after are in the reply |
 | Preprocess | a new modality; inputs unchanged; counts kept (below) |
 | Analyze | writes the keys in `writes` (`"obs:leiden"`, trailing `*` allowed); an undeclared new key fails; `X` and existing keys unchanged |
-| Annotate | only new obs or var columns; a new uns key only when declared in `writes` |
+| Annotate | only new obs or var columns; a new uns key, or an input's uns key with a new value, only when declared in `writes` |
 | Utility | no modality added, removed or changed |
 
 `uns["lineage"]` and `uns["provenance"]` are bookkeeping and not compared.

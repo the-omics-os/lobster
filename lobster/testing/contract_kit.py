@@ -123,9 +123,10 @@ class ToolCase(FigureToolCase):
     """A valid call of one tool; runs the figure checks, the category rule and
     the provenance check.
 
-    ``writes``: keys an Analyze tool declares, as ``"<field>:<key>"`` (``obs``,
+    ``writes``: keys the tool declares, as ``"<field>:<key>"`` (``obs``,
     ``var``, ``uns``, ``obsm``, ``varm``, ``obsp``, ``varp``, ``layers``); a
-    trailing ``*`` matches a prefix (``"uns:rank_genes_*"``).
+    trailing ``*`` matches a prefix (``"uns:rank_genes_*"``). An Analyze tool
+    declares every key it writes; an Annotate tool declares the uns keys it adds.
     ``model_replies``: one reply (text or ``AIMessage``) per model call the tool
     makes; the count must be exact.
     ``new_feature_axis``: why a Preprocess output has other features than its
@@ -274,10 +275,11 @@ class _Snapshot:
 
 
 def _dense(matrix):
+    """A dense copy, so a snapshot never shares a buffer a tool may change."""
     import numpy as np
     import scipy.sparse as sp
 
-    return np.asarray(matrix.toarray() if sp.issparse(matrix) else matrix)
+    return np.array(matrix.toarray() if sp.issparse(matrix) else matrix)
 
 
 def _is_counts(matrix) -> bool:
@@ -484,7 +486,10 @@ def _category_problems(
                 )
             kept = (after.obs[m], after.var[m], _dense(dm.get_modality(m).X))
             source = (before.obs[parent], before.var[parent], before.x[parent])
-            if _equal_on_shared(kept, source) is False:
+            same = _equal_on_shared(kept, source)
+            if same is None:
+                problems.append(f"'{m}' kept no rows or no columns of '{parent}'")
+            elif not same:
                 problems.append(
                     f"'{m}' changed the X values of the rows and columns it kept "
                     f"from '{parent}'"
@@ -526,6 +531,15 @@ def _category_problems(
             if primary == "ANNOTATE" and (p := _x_from_input(m, before, after)):
                 problems.append(p)
             added = sorted(set(after.keys[m]) - union)
+            if primary == "ANNOTATE":
+                # an input's uns key with a value no input had was written here
+                added += sorted(
+                    k
+                    for k, digest in after.keys[m].items()
+                    if k.startswith("uns:")
+                    and k in union
+                    and digest not in {keys.get(k) for keys in before.keys.values()}
+                )
             written.update(added)
             written.update(
                 k
