@@ -55,7 +55,9 @@ def build_expert(
             settings, code tool switch and code tool provenance use it.
         data_manager: The session's DataManagerV2.
         tools: The agent's tools in order, or a function that takes the model
-            and returns them (for tools that call the model). Put
+            and returns them. The function runs after the binding check and
+            capture, so tools that call the model, or services that read the
+            binding, are built only for an accepted binding. Put
             :data:`CODE_TOOL` where the code tool goes.
         prompt: The system prompt, final text.
         agent_name: The graph name; defaults to ``registry_name``.

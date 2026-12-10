@@ -1,6 +1,7 @@
 """The agent snapshot helper: its method, and the values it gives for the three
 pinned agents, recorded at the base of this change by an independent script."""
 
+import importlib
 import os
 from pathlib import Path
 
@@ -265,10 +266,24 @@ PINNED = {
     },
 }
 
+# Optional features the recorded tool lists assume are installed.
+FEATURES = {
+    "research_agent": ["HAS_PUBLICATION_PROCESSING"],
+    "data_expert_agent": [],
+    "metadata_assistant": [
+        "MICROBIOME_FEATURES_AVAILABLE",
+        "HAS_VECTOR_SEARCH",
+        "HAS_ONTOLOGY_SERVICE",
+    ],
+}
+
 
 @pytest.mark.parametrize("agent_name", sorted(PINNED))
 def test_pinned_agents_match_the_recorded_values(agent_name, tmp_path):
     expected = PINNED[agent_name]
+    module = importlib.import_module(expected["factory"].rpartition(".")[0])
+    missing = [f for f in FEATURES[agent_name] if not getattr(module, f)]
+    assert missing == [], f"optional features not installed: {missing}"
     snapshot = snapshot_like_cloud(expected["factory"], agent_name, tmp_path)
 
     assert [
