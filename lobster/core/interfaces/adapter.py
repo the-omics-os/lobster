@@ -213,6 +213,8 @@ class IModalityAdapter(ABC):
         """
         import datetime
 
+        from lobster.core.provenance.provenance import provenance_uns
+
         provenance = {
             "adapter": self.__class__.__name__,
             "modality": self.get_modality_name(),
@@ -222,10 +224,7 @@ class IModalityAdapter(ABC):
             "version": "1.0.0",  # Could be extracted from package version
         }
 
-        # Add to uns (unstructured metadata)
-        if "provenance" not in adata.uns:
-            adata.uns["provenance"] = []
-
-        adata.uns["provenance"].append(provenance)
+        # One dict in uns, shared with the provenance tracker's record
+        provenance_uns(adata)["adapter"] = provenance
 
         return adata
