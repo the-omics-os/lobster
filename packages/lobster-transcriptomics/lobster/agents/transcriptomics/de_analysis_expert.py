@@ -3129,6 +3129,7 @@ def de_analysis_expert(
         modality_name: str = None,
         save_result: bool = True,
         de_results_key: str = None,
+        organism: str = "human",
     ) -> str:
         """
         Run pathway enrichment analysis on gene lists from differential expression results.
@@ -3139,7 +3140,17 @@ def de_analysis_expert(
             modality_name: Optional modality name to extract genes from DE results
             save_result: Whether to save enrichment results
             de_results_key: Explicit DE result choice if current identity is unavailable
+            organism: Enrichr organism for these libraries: "human" (default) or "mouse"
         """
+        # The GO/KEGG/Reactome/WikiPathways libraries used here are on the
+        # Enrichr instance that serves human and mouse; other organisms fail.
+        if organism not in ("human", "mouse"):
+            raise ToolRefusal(
+                f"cannot run enrichment for organism {organism!r}",
+                "these Enrichr libraries are available for human and mouse only.",
+                "Call the tool again with organism='human' or 'mouse'.",
+                valid_values=["human", "mouse"],
+            )
         try:
             # The reply names how genes were taken from a DE result
             source = ""
@@ -3179,6 +3190,23 @@ def de_analysis_expert(
                                         "adjusted p-value were used)"
                                     )
                                 source += "\n"
+                                lfc_col = next(
+                                    (
+                                        c
+                                        for c in ("log2FoldChange", "logFC", "log2FC", "lfc")
+                                        if c in de_df.columns
+                                    ),
+                                    None,
+                                )
+                                if lfc_col is None:
+                                    source += "- One pooled list (up and down are not tested separately)\n"
+                                else:
+                                    used = de_df.loc[gene_list, lfc_col]
+                                    source += (
+                                        f"- One pooled list: {int((used > 0).sum()):,} up, "
+                                        f"{int((used < 0).sum()):,} down (up and down are "
+                                        "not tested separately)\n"
+                                    )
                                 logger.info(
                                     f"Extracted {len(gene_list)} significant genes from {modality_name}"
                                 )
@@ -3195,7 +3223,7 @@ def de_analysis_expert(
             # Use bulk service for pathway enrichment
             enrichment_df, enrichment_stats, ir = (
                 bulk_rnaseq_service.run_pathway_enrichment(
-                    gene_list=gene_list, analysis_type=analysis_type
+                    gene_list=gene_list, analysis_type=analysis_type, organism=organism
                 )
             )
 
@@ -3206,6 +3234,7 @@ def de_analysis_expert(
                     "gene_list_size": len(gene_list),
                     "analysis_type": analysis_type,
                     "modality_name": modality_name,
+                    "organism": organism,
                 },
                 description=f"{analysis_type} enrichment: {enrichment_stats['n_significant_terms']} significant terms",
                 ir=ir,
@@ -3225,6 +3254,7 @@ def de_analysis_expert(
             response += source
             response += f"- Genes analyzed: {enrichment_stats['n_genes_input']:,}\n"
             response += f"- Database: {enrichment_stats['enrichment_database']}\n"
+            response += f"- Organism: {organism}\n"
             response += f"- Terms found: {enrichment_stats['n_terms_total']}\n"
             response += f"- Significant terms (p.adj < 0.05): {enrichment_stats['n_significant_terms']}\n\n"
 
