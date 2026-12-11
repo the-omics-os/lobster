@@ -868,6 +868,26 @@ class TestMuDataGlobalObservations:
         assert mdata.n_obs == 40
         pd.testing.assert_frame_equal(mdata.obs, before)
 
+    def test_shared_names_without_global_columns_get_only_summary_statistics(self):
+        # MuData >= 0.4 does not pull modality columns into the global obs, so a
+        # shared-name build has rows and no columns. Annotations stay per modality.
+        rna_data = TestMuDataCreation.create_rna_data(n_obs=30)
+        protein_data = TestMuDataCreation.create_protein_data(n_obs=30)
+        mdata = mudata.MuData({"rna": rna_data, "protein": protein_data})
+        assert len(mdata.obs.columns) == 0
+        index = mdata.obs.index.copy()
+
+        self.backend._update_global_obs(mdata)
+
+        assert list(mdata.obs.columns) == [
+            "rna_total_counts",
+            "rna_n_features",
+            "protein_total_counts",
+            "protein_n_features",
+        ]
+        pd.testing.assert_index_equal(mdata.obs.index, index)
+        assert "cell_type" in mdata.mod["rna"].obs.columns
+
     def test_zero_observation_rows_keep_the_first_modality_annotation_fallback(self):
         rna_data = TestMuDataCreation.create_rna_data(n_obs=0)
         mdata = mudata.MuData({"rna": rna_data})
