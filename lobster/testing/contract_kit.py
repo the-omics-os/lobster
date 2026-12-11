@@ -48,6 +48,7 @@ from typing import (
 from unittest.mock import MagicMock
 
 from lobster.testing import contract_doubles as doubles
+from lobster.testing.agent_snapshot import BUILDER_MODULE
 from lobster.testing.contract_mixins import (
     PRODUCER_DATASET_FIELDS,
     FigureContractTestMixin,
@@ -1225,14 +1226,21 @@ class ToolContractTestMixin(FigureContractTestMixin):
         module = importlib.import_module(self.factory_module or self.agent_module)
         captured: Dict[str, Any] = {}
 
-        def capture(dm, mp):
-            real = module.create_react_agent
-
+        def recording(real):
             def create_react_agent(*args, **kwargs):
                 captured["prompt"] = kwargs.get("prompt")
                 return real(*args, **kwargs)
 
-            mp.setattr(module, "create_react_agent", create_react_agent)
+            return create_react_agent
+
+        def capture(dm, mp):
+            # The factory's module, and the expert builder for a factory that
+            # builds through build_expert; each only where the name is imported.
+            builder = importlib.import_module(BUILDER_MODULE)
+            for target in dict.fromkeys((module, builder)):
+                if hasattr(target, "create_react_agent"):
+                    real = target.create_react_agent
+                    mp.setattr(target, "create_react_agent", recording(real))
 
         with self._context(tmp_path / "prompt", capture) as ctx:
             tools = dict(ctx.tools)
