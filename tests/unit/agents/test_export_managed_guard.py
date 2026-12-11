@@ -879,12 +879,20 @@ def _de_tools(s):
     return factory_tools(de_analysis_expert, DE_MODULE, s.dm)
 
 
+# The DE tools' fixed refusal text, written out so a change to it fails here.
+DE_EXPORT_NEXT_STEP = "Call the tool again with a new file name under exports/."
+
+
 def _assert_typed_refusal(response, reason):
     """The DE tools refuse in the tool error reply; the reason is the fixed text."""
     reply = parse_tool_error(response)
     assert reply is not None and reply.refused, response
+    assert (
+        response.splitlines()[0] == REFUSED_PREFIX + "cannot write the file"
+    ), response
     assert reply.why == reason, response
-    assert response.splitlines()[0] == REFUSED_PREFIX + reply.what, response
+    assert reply.next_step == DE_EXPORT_NEXT_STEP, response
+    assert reply.valid_values == (), response
 
 
 def _assert_de_refused(s, before, response, name="de_results"):
