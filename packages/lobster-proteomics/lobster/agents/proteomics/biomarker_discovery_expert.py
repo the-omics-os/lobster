@@ -1354,7 +1354,7 @@ from lobster.agents.proteomics.biomarker_discovery_expert import nested_panel_ev
 
 labels_all = adata.obs[{{ target_column | tojson }}]
 labelled = labels_all.notna().to_numpy()
-labels = labels_all[labelled].astype(str).str.replace(r"\.0$", "", regex=True).to_numpy()
+labels = labels_all[labelled].astype(str).str.replace(r"\\.0$", "", regex=True).to_numpy()
 X = np.asarray(adata.X, dtype=float)[labelled]
 ok = np.isfinite(X).all(axis=0)
 X, names = X[:, ok], np.asarray(adata.var_names)[ok]
