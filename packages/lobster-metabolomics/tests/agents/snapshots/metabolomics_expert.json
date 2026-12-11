@@ -7,9 +7,10 @@
   "agent",
   "tools"
  ],
- "prompt_sha256_normalized": "fb6c254cf11e34e2aeffac486bdac7e73f74abb7facdd81dc770498d41d6f32c",
+ "prompt_sha256_normalized": "86f4365837fc364cb2fee650f3d8b5534b7214e4819f1bb2af6a870a28b3d3a1",
  "state_class": "lobster.agents.metabolomics.state.MetabolomicsExpertState",
  "tool_names": [
+  "import_metabolomics_data",
   "assess_metabolomics_quality",
   "filter_metabolomics_features",
   "handle_missing_values",
@@ -21,6 +22,11 @@
   "analyze_lipid_classes"
  ],
  "tools": [
+  {
+   "args_schema_sha256": "ec17d30b979358c9485c8a49f473424f79095c91a8b3c07127d43ff3624025b3",
+   "description_sha256": "5a1b47d399ff4b7e099a983b904f95d9953905e274cce3d483a23bf8f9a64226",
+   "name": "import_metabolomics_data"
+  },
   {
    "args_schema_sha256": "d544927cca4fbff7c0192da8ee5349cb67591e020e49e397f0158372f1445ce0",
    "description_sha256": "6eb01d3b4e54b50c5647b56b5a827cbafd398e51ee6e92464b09f7c91b943ac5",
