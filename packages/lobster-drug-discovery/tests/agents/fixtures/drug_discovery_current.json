@@ -4,13 +4,13 @@
       "cheminformatics_expert"
     ],
     "factory": "lobster.agents.drug_discovery.cheminformatics_expert.cheminformatics_expert",
-    "fixed_request_tokens": 2051,
+    "fixed_request_tokens": 1630,
     "graph_name": "cheminformatics_expert",
     "graph_nodes": [
       "agent",
       "tools"
     ],
-    "prompt_sha256_normalized": "1bfc50135286912fc38846b5712a89ca6643eddc56ff07ccdfcf59920b24a7be",
+    "prompt_sha256_normalized": "476d98978b525b2b1c8de413ec7aa9235e56fc5eb88b7832c51bc3b75ab19d30",
     "state_class": "lobster.agents.drug_discovery.state.CheminformaticsExpertState",
     "tool_names": [
       "calculate_descriptors",
@@ -76,13 +76,13 @@
       "drug_discovery_expert"
     ],
     "factory": "lobster.agents.drug_discovery.clinical_dev_expert.clinical_dev_expert",
-    "fixed_request_tokens": 3722,
+    "fixed_request_tokens": 3138,
     "graph_name": "drug_discovery_expert",
     "graph_nodes": [
       "agent",
       "tools"
     ],
-    "prompt_sha256_normalized": "1885428748507c8f6ac22306a47204ffbc5ad3cf6ab5c9b2609867b689df4ca5",
+    "prompt_sha256_normalized": "7436adb25afac64170b23825fdf02a735f6ed93c7a3239621e61e4e6015f4d78",
     "state_class": "lobster.agents.drug_discovery.state.DrugDiscoveryExpertState",
     "tool_names": [
       "search_drug_targets",
@@ -232,13 +232,13 @@
       "drug_discovery_expert"
     ],
     "factory": "lobster.agents.drug_discovery.drug_discovery_expert.drug_discovery_expert",
-    "fixed_request_tokens": 3722,
+    "fixed_request_tokens": 3138,
     "graph_name": "drug_discovery_expert",
     "graph_nodes": [
       "agent",
       "tools"
     ],
-    "prompt_sha256_normalized": "1885428748507c8f6ac22306a47204ffbc5ad3cf6ab5c9b2609867b689df4ca5",
+    "prompt_sha256_normalized": "7436adb25afac64170b23825fdf02a735f6ed93c7a3239621e61e4e6015f4d78",
     "state_class": "lobster.agents.drug_discovery.state.DrugDiscoveryExpertState",
     "tool_names": [
       "search_drug_targets",
@@ -388,13 +388,13 @@
       "drug_discovery_expert"
     ],
     "factory": "lobster.agents.drug_discovery.pharmacogenomics_expert.pharmacogenomics_expert",
-    "fixed_request_tokens": 3722,
+    "fixed_request_tokens": 3138,
     "graph_name": "drug_discovery_expert",
     "graph_nodes": [
       "agent",
       "tools"
     ],
-    "prompt_sha256_normalized": "1885428748507c8f6ac22306a47204ffbc5ad3cf6ab5c9b2609867b689df4ca5",
+    "prompt_sha256_normalized": "7436adb25afac64170b23825fdf02a735f6ed93c7a3239621e61e4e6015f4d78",
     "state_class": "lobster.agents.drug_discovery.state.DrugDiscoveryExpertState",
     "tool_names": [
       "search_drug_targets",
