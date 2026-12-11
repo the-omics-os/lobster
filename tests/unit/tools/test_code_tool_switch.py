@@ -451,7 +451,10 @@ def test_real_tool_when_on(tmp_path):
 
 class _FakeAgent:
     def __init__(self, tools):
-        self.nodes = {"tools": SimpleNamespace(runnable=SimpleNamespace(tools=tools))}
+        tools_by_name = {t.name: t for t in tools}
+        self.nodes = {
+            "tools": SimpleNamespace(bound=SimpleNamespace(tools_by_name=tools_by_name))
+        }
 
     def with_config(self, *args, **kwargs):
         return self
