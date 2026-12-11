@@ -111,9 +111,6 @@ def _build_tissue_tool(mock_data_manager, mock_vector_service_instance):
     """Build the standardize_tissue_term tool with mocked vector service."""
     from langchain_core.tools import tool
 
-    from lobster.agents.metadata_assistant.metadata_assistant import (
-        metadata_assistant as _factory,
-    )
     from lobster.core.provenance.analysis_ir import AnalysisStep
 
     # We don't build the full agent -- we extract the tool by directly
@@ -385,9 +382,6 @@ class TestStandardizeDiseaseTerm:
         # by using a simplified version that checks the flag
         from langchain_core.tools import tool
 
-        from lobster.core.provenance.analysis_ir import AnalysisStep
-
-        dm = mock_data_manager
 
         @tool
         def standardize_disease_term_no_svc(term: str) -> str:

@@ -18,7 +18,6 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from lobster.agents.research.research_agent import research_agent
 from lobster.core.data_manager_v2 import DataManagerV2
 
 pytestmark = [pytest.mark.integration]
@@ -66,7 +65,6 @@ class TestContentAccessRealAPI:
         3. Response time <3s
         4. Results contain valid publications
         """
-        import time
 
         from lobster.services.data_access.content_access_service import (
             ContentAccessService,
@@ -115,7 +113,6 @@ class TestContentAccessRealAPI:
         Test Paper: PMID:35042229
         Expected: <1s response time, Nature journal
         """
-        import time
 
         from lobster.services.data_access.content_access_service import (
             ContentAccessService,
