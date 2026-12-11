@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 import h5py
-import scanpy as sc
 from openpyxl import load_workbook
 
 from lobster.utils.logger import get_logger
@@ -230,6 +229,8 @@ class FileAnalyzer:
     def _analyze_h5ad_data(cls, file_path: Path) -> Dict[str, Any]:
         """Analyze H5AD (AnnData) files using scanpy."""
         try:
+            import scanpy as sc  # heavy and optional for other formats
+
             # Use scanpy to read just the metadata without loading full data
             adata = sc.read_h5ad(
                 file_path, backed="r"

@@ -1,4 +1,4 @@
-# Scaffold and Validation — Lobster AI 1.2
+# Scaffold and Validation — Lobster AI 1.3
 
 Generate new agent packages with the installed engine's scaffold command. Do not
 manually construct namespace boundaries, entry points or placeholder contract tests.
@@ -10,7 +10,8 @@ which lobster
 lobster --version
 ```
 
-Use a compatible 1.2 engine environment. If missing, get permission before setup:
+Use an engine environment containing the expert builder and executed contract kit
+(1.3.8 or the corresponding source checkout). If missing, get permission before setup:
 
 ```bash
 uv venv --python 3.12 .venv
@@ -40,7 +41,9 @@ lobster validate-plugin ./lobster-domain/
 
 `--tier` is a hidden deprecated option, not a plugin access-control mechanism.
 For an in-repository plugin, choose `-o packages/`. Child generation wires the
-parent config and each child's entry point; inspect the resulting files.
+parent config and each child's entry point, state, prompt, separate tool module and
+contract tests. A child initially lists modalities only; replace that example with
+child-specific operations rather than copying the parent's tools.
 
 ## Generated Files
 
@@ -58,7 +61,12 @@ lobster-<domain>/
   tests/
     conftest.py
     test_contract.py
+    test_<child_name>_contract.py  # when --children is used
 ```
+
+Each child also has `<child_name>.py` and `<child_name>_tools.py`. Generated
+factories call `build_expert`, preserving inference bindings, callbacks and the
+optional graph store. Code-tool access is not enabled by the scaffold.
 
 Shared `lobster/` and `lobster/agents/` namespace boundaries have no `__init__.py`.
 The optional domain initializer must stay cheap and avoid eager agent imports.
@@ -72,15 +80,24 @@ The generated `pyproject.toml` uses `lobster-ai~=1.3`. Keep engine and plugin in
 - Produce real AnalysisStep IR; placeholder comments are not replay code.
 - Keep AGENT_CONFIG above heavy imports and factory dependencies lazy.
 - Customize decision trees, not a duplicate tool-name catalog in the prompt.
-- Replace generated fixture data and reply-substring smoke checks with small
-  real inputs and assertions against actual scientific output.
+- Replace generated matrix examples and their assertions together with small
+  domain inputs and assertions against actual scientific output.
 
-Generated `test_contract.py` imports `AgentContractTestMixin`,
-`FigureContractTestMixin` and `FigureToolCase`. The figure cases run with real
-DataManagerV2 and the real factory; ordinary analysis tools must not stage/save
-figures. Add cases/explicit skip reasons for exposed provenance-primary tools.
-Transitional producers require saving cases; previews are not saving cases.
-See [testing.md](testing.md).
+The working examples read an existing H5AD file into a new modality, report matrix
+dimensions, retain per-feature means in `var`, and list modalities. Dimensions are
+not domain-specific QC, and means are not statistical inference. Missing input,
+unsupported methods and attempts to replace an existing summary refuse instead of
+claiming success. Each successful provenance-required call records executable IR
+and its canonical agent name.
+
+Generated `test_contract.py` uses `AgentContractTestMixin` with tools required and
+`ToolContractTestMixin` with an exact inventory and `ToolCase` entries. The kit runs
+the real factory on a real DataManagerV2, checks data and IR, blocks unrecorded
+network/model calls, and tests unknown-modality refusals. A parent also has an
+import → inspect → summarize chain; each child gets its own contract file.
+Ordinary analysis tools must not stage/save figures. Extend the inventory, cases
+and data assertions when adding domain operations. Transitional producers require
+saving cases; previews are not saving cases. See [testing.md](testing.md).
 
 ## Install and Discover
 
@@ -102,7 +119,16 @@ boundaries are not collapsed by `__init__.py`. Do not edit installed site-packag
 
 `lobster validate-plugin` inspects namespace/entry points, config position, factory
 parameters, AQUADIF metadata/provenance, import boundaries and figure-contract
-declarations. Results vary with package contents; do not hardcode a result count.
+declarations, including flat agent modules. A crashed check fails while the other
+checks continue. A tool that a dependency flag or failed import leaves unbound
+fails: keep the tool bound and refuse with an install hint. A service
+availability flag that only changes behavior inside a bound tool passes.
+Contract declarations it cannot read as literals are warnings; see
+[testing.md](testing.md#static-validator-vs-executed-tests) for what it
+recognizes. Figure declarations use public tool names; duplicate implementations
+need separate agent declarations. This remains a static presence check, not
+proof of correct factory routing or that any case ran. It validates agent
+plugins only: a package needs `lobster.agents` entry points. Results vary with package contents; do not hardcode a result count.
 It does not execute the science. Like AgentContractTestMixin, it fails a
 provenance tool whose only `log_tool_usage` call passes `ir=None`.
 

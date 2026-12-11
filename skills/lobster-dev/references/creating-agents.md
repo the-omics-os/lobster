@@ -1,4 +1,4 @@
-# Creating Agents — Lobster AI 1.2
+# Creating Agents — Lobster AI 1.3
 
 Start with [planning-workflow.md](planning-workflow.md) for a new biological
 capability. For an existing agent's tool, read its actual factory and service
@@ -86,8 +86,12 @@ child routed through its parent. Provide concrete handoff descriptions; vague
 Use the scaffold's factory rather than copying an old complete factory example.
 The standard parameters include `data_manager`, `callback_handler`, `agent_name`,
 `delegation_tools` and `workspace_path`; source signatures determine supported
-optional inference overrides. Use the existing inference-construction path, not
-an independently created LLM that loses the session's authorized context.
+optional inference overrides. A new or migrated factory calls
+`lobster.agents.expert_builder.build_expert` instead of importing `create_llm`
+and `create_react_agent` itself. The builder checks the inference binding,
+creates the model under the registry name, and wires callbacks, tools, the code
+tool slot, handoffs and the optional graph store. Do not create an independent
+LLM that loses the session's authorized context.
 
 ### Infrastructure Import Paths
 
@@ -96,9 +100,9 @@ an independently created LLM that loses the session's authorized context.
 | AgentRegistryConfig | `lobster.config.agent_registry` |
 | DataManagerV2 | `lobster.core.runtime.data_manager` |
 | AnalysisStep | `lobster.core.provenance.analysis_ir` |
-| create_llm | `lobster.config.llm_factory` |
+| build_expert | `lobster.agents.expert_builder` (calls `create_llm` and `create_react_agent` for you) |
+| ToolRefusal, ToolFailure, require_modality | `lobster.core.tool_contract.errors` |
 | get_settings | `lobster.config.settings` |
-| create_react_agent | `langgraph.prebuilt` |
 | AgentState | `langgraph.prebuilt.chat_agent_executor` |
 
 Generated state inherits the appropriate AgentState rather than replacing it with
@@ -146,8 +150,13 @@ suggestions: contract tests resolve declared names against the installed catalog
 - Log a real IR describing the same operation, inputs, output and parameters.
 - Do not assume every tool's first argument is a modality; import/search tools
   have different contracts. Follow the actual exposed schema.
-- A returned error string is not successful science just because invocation
-  returned normally. Tests must reject it.
+- Do not return error text. A guard raises `ToolRefusal` (or calls
+  `require_modality`); anything else raises and becomes a `ToolFailure`. The
+  graph turns both into the shared `Tool error (refused)` / `Tool error (failed)`
+  reply, and tests read it with `parse_tool_error`. A returned error string
+  fails the kit's `test_error_shape`.
+- A missing optional dependency keeps the tool bound: the tool refuses with the
+  install hint. Do not leave a tool out of the list because an import failed.
 
 ## Scientific Results and Figures
 
@@ -169,8 +178,11 @@ reasons; transitional producers cannot skip and need saving cases. See
 [testing.md](testing.md), [plugin-architecture.md](plugin-architecture.md) and
 [aquadif-contract.md](aquadif-contract.md).
 
-Factories offering custom code must use
-`lobster.tools.code_tool_switch.attach_code_tool(tools, data_manager, AGENT_CONFIG.name,
+`build_expert` attaches the switchable code tool through
+`lobster.tools.code_tool_switch.attach_code_tool`; pass
+`code_tool_default=AGENT_CONFIG.code_tool_default`, or `code_tool=False` for an
+agent that never offers it. A factory that does not use the builder must call
+`attach_code_tool(tools, data_manager, AGENT_CONFIG.name,
  default=AGENT_CONFIG.code_tool_default)` rather than constructing and appending
 the tool unconditionally. The helper returns a new tool list; use that result.
 When disabled, it does not construct the code execution service. Declare the
@@ -227,7 +239,7 @@ Handle custom-code execution as powerful code access, not a confinement claim.
 - Real stateless services and typed tool schemas implemented.
 - Metadata/tags, real IR and template suggestions match runtime behavior.
 - Focused scientific/refusal tests and executed figure cases use real fixtures.
-- Placeholder `tools_required=False` changed once working tools exist.
+- `ToolContractTestMixin` inventory, cases and data assertions cover every bound tool.
 - Local discovery, approved CLI behavior and output paths checked.
 - Prompt decision trees do not duplicate the schema catalog.
 - Documentation describes only the delivered behavior; publication needs approval.

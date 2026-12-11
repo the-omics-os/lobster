@@ -417,12 +417,19 @@ print(f"Filtered to {adata.n_vars} genes (removed {int(np.sum(~keep))})")
             logger.info(f"Normalizing counts: method={method}")
             adata = adata.copy()
 
-            # Store raw counts
-            if sparse.issparse(adata.X):
-                # toarray() already returns a new array.
-                adata.layers["counts"] = adata.X.toarray()
-            else:
-                adata.layers["counts"] = np.asarray(adata.X).copy()
+            # Store raw counts. A matrix normalised by this method already
+            # keeps them in the layer; a second normalisation must not
+            # replace them with normalised values.
+            if "counts" not in adata.layers:
+                if sparse.issparse(adata.X):
+                    # toarray() already returns a new array.
+                    adata.layers["counts"] = adata.X.toarray()
+                else:
+                    adata.layers["counts"] = np.asarray(adata.X).copy()
+            elif sparse.issparse(adata.layers["counts"]):
+                # All normalization methods read dense counts, including pyDESeq2's
+                # DataFrame constructor. Materialize only this working copy's layer.
+                adata.layers["counts"] = adata.layers["counts"].toarray()
 
             stats: Dict[str, Any] = {
                 "analysis_type": "bulk_normalization",

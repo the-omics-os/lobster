@@ -126,8 +126,9 @@ class BaseBiomoleculeProvider(ABC):
                 )
                 time.sleep(sleep_time * (attempt + 1))
 
-        logger.error(f"{source_name} request failed after {max_retry} attempts: {url}")
-        return None
+        message = f"{source_name} request failed after {max_retry} attempts: {url}"
+        logger.error(message)
+        raise RuntimeError(message)
 
     def format_results(self, peptides: List[PeptideMetadata], query: str) -> str:
         """Format search results as readable text."""

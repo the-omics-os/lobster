@@ -1,4 +1,4 @@
-# Plugin Architecture — Lobster AI 1.2
+# Plugin Architecture — Lobster AI 1.3
 
 Plugins extend domain capabilities without editing a central catalog. Inspect
 current source and use scaffold for new agent packages; metadata declarations

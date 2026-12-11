@@ -20,34 +20,33 @@ AGENT_CONFIG = AgentRegistryConfig(
 )
 
 # === Heavy imports below ===
+import importlib
 import json
 from pathlib import Path
 from typing import Any, Dict, Optional, Union
 
 from langchain_core.tools import tool
-from langgraph.prebuilt import create_react_agent
 
 from lobster.agents.research.config import (
     ESSENTIAL_FIELDS,
     STANDARD_FIELDS,
 )
 from lobster.agents.research.prompts import create_research_agent_prompt
+from lobster.agents.expert_builder import build_expert
 from lobster.agents.research.state import ResearchAgentState
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,
-    validate_inference_binding,
 )
-from lobster.config.inference_runtime import capture_inference_binding
-from lobster.config.llm_factory import create_llm
-from lobster.config.settings import get_settings
 
 # Premium feature - graceful fallback if unavailable
 from lobster.core.component_registry import component_registry
 from lobster.core.exceptions import InferenceRefused, reraise_inference_refusal
 from lobster.core.figures.errors import ManagedPathError
 from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
+from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.tool_contract.errors import ToolCallError, ToolFailure, ToolRefusal
 from lobster.core.schemas.download_queue import (
     DownloadStatus,
     ValidationStatus,
@@ -63,6 +62,15 @@ from lobster.services.metadata.metadata_validation_service import (
 
 PublicationProcessingService = component_registry.get_service("publication_processing")
 HAS_PUBLICATION_PROCESSING = PublicationProcessingService is not None
+#: Why the publication processing service is unavailable (None when it is).
+PUBLICATION_PROCESSING_ERROR: Optional[str] = None
+if not HAS_PUBLICATION_PROCESSING:
+    try:
+        importlib.import_module(
+            "lobster.services.orchestration.publication_processing_service"
+        )
+    except ImportError as e:
+        PUBLICATION_PROCESSING_ERROR = f"{type(e).__name__}: {e}"
 
 # Phase 1: New providers for two-tier access
 from lobster.tools.providers.abstract_provider import AbstractProvider
@@ -75,6 +83,17 @@ from lobster.tools.workspace_tool import (
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+
+def _publication_service_missing(action: str) -> ToolRefusal:
+    """Refusal for the publication processing service that did not load."""
+    return ToolRefusal(
+        f"cannot {action}: publication processing is not available",
+        f"the publication_processing service did not load "
+        f"({PUBLICATION_PROCESSING_ERROR or 'not registered'}); an installation "
+        "problem, not a subscription limit",
+        "Report the incomplete installation to the supervisor.",
+    )
 
 
 def research_agent(
@@ -128,7 +147,6 @@ def research_agent(
                 filtered_delegation_tools.append(delegation_tool)
         delegation_tools = filtered_delegation_tools
 
-    strict_binding = validate_inference_binding(inference_context, model_factory)
     binding_kwargs = {
         name: value
         for name, value in (
@@ -137,34 +155,6 @@ def research_agent(
         )
         if value is not None
     }
-    capture_inference_binding(
-        data_manager, inference_context, model_factory, inherit=False
-    )
-    model_params = {}
-    if not strict_binding:
-        settings = get_settings()
-        model_params = settings.get_agent_llm_params("research_agent")
-    llm = create_llm(
-        "research_agent",
-        model_params,
-        provider_override=provider_override,
-        model_override=model_override,
-        workspace_path=workspace_path,
-        **(
-            {"inference_context": inference_context, "model_factory": model_factory}
-            if strict_binding
-            else {}
-        ),
-    )
-
-    # Normalize callbacks to a flat list (fix double-nesting bug)
-    if callback_handler and hasattr(llm, "with_config"):
-        callbacks = (
-            callback_handler
-            if isinstance(callback_handler, list)
-            else [callback_handler]
-        )
-        llm = llm.with_config(callbacks=callbacks)
 
     # ============================================================
     # Lazy Service Loaders (1.2s import speedup)
@@ -173,6 +163,65 @@ def research_agent(
     _content_service = None
     _data_expert = None
     _metadata_validator = None
+
+    def lookup_step(tool_name, parameters, description, ir=None):
+        """The IR and output entity ids of one research step; None without provenance.
+
+        Research steps are provenance only (not exported to a notebook). The
+        looked-up identifier becomes the step's output entity, so the activity's
+        outputs are entity ids (or an empty list). Each tool passes both to
+        `log_tool_usage` in its own body, where the provenance contract check
+        reads them.
+        """
+        provenance = getattr(data_manager, "provenance", None)
+        if provenance is None:
+            return None
+        if ir is None:
+            ir = AnalysisStep(
+                operation=f"research.{tool_name}",
+                tool_name=tool_name,
+                description=description,
+                library="lobster",
+                code_template="# research lookup - not included in notebook export",
+                imports=[],
+                parameters=parameters,
+                parameter_schema={},
+                input_entities=["identifier"],
+                output_entities=[],
+                execution_context={},
+                validates_on_export=False,
+                requires_validation=False,
+                exportable=False,
+            )
+        identifier = parameters.get("identifier") or parameters.get("accession")
+        outputs = []
+        if isinstance(identifier, str) and identifier:
+            outputs.append(
+                provenance.create_entity(
+                    entity_type="dataset",
+                    metadata={
+                        "accession": identifier,
+                        "repository": parameters.get("database", "unknown"),
+                    },
+                )
+            )
+        return ir, outputs
+
+    def log_step(tool_name, parameters, description, ir=None):
+        """Record one research step with a real IR (see lookup_step)."""
+        record = lookup_step(tool_name, parameters, description, ir)
+        if record is None:
+            return
+        record_ir, record_outputs = record
+        # outputs: entity ids by keyword, so the run record lists what the step found
+        data_manager.log_tool_usage(
+            tool_name=tool_name,
+            parameters=parameters,
+            description=description,
+            ir=record_ir,
+            agent=agent_name,
+            outputs=record_outputs,
+        )
 
     def get_content_service():
         """Lazy loader for ContentAccessService (saves 500-800ms on import)"""
@@ -357,9 +406,18 @@ def research_agent(
                 sources=source_list if source_list else None,
                 filters=filter_dict,
             )
+            # Nothing came back: a failed search is a failure, not a result.
+            # Partial results from some sources still go out with their error lines.
+            if stats.get("error") or (
+                stats.get("failed_sources") and not stats.get("results_count")
+            ):
+                raise ToolFailure(
+                    "search_literature did not finish",
+                    (str(results).strip().splitlines() or ["no source answered"])[0],
+                )
 
             # Log to provenance with IR
-            data_manager.log_tool_usage(
+            log_step(
                 tool_name="search_literature",
                 parameters={
                     "query": query,
@@ -369,7 +427,6 @@ def research_agent(
                 },
                 description=f"Literature search: {query[:50]}",
                 ir=ir,  # Pass IR for provenance tracking
-                agent=agent_name,
             )
 
             logger.debug(
@@ -377,9 +434,11 @@ def research_agent(
             )
             return results
 
+        except ToolCallError:
+            raise
         except Exception as e:
             logger.error(f"Error searching literature: {e}")
-            return f"Error searching literature: {str(e)}"
+            raise ToolFailure.from_exception(e, what='search_literature did not finish') from e
 
     search_literature.metadata = {"categories": ["UTILITY"], "provenance": False}
     search_literature.tags = ["UTILITY"]
@@ -441,17 +500,11 @@ def research_agent(
             )
 
             logger.debug(f"Dataset discovery completed for: {identifier}")
-            data_manager.log_tool_usage(
-                tool_name="find_related_entries",
-                parameters={"identifier": identifier, "dataset_types": dataset_types},
-                description=f"Found related entries for: {identifier}",
-                agent=agent_name,
-            )
             return results
 
         except Exception as e:
             logger.error(f"Error finding datasets: {e}")
-            return f"Error finding datasets from publication: {str(e)}"
+            raise ToolFailure.from_exception(e, what='find_related_entries did not finish') from e
 
     find_related_entries.metadata = {"categories": ["UTILITY"], "provenance": False}
     find_related_entries.tags = ["UTILITY"]
@@ -472,7 +525,8 @@ def research_agent(
 
         Args:
             query: Search query for datasets (keywords, disease names, technology)
-            data_type: Database to search (default: "geo", options: "geo,sra,bioproject,biosample,dbgap,pride,massive")
+            data_type: Repository to search (default: "geo", options: "geo,sra,pride,massive").
+                     Omics types are not repository names; an unknown name is refused.
             max_results: Maximum results to return (default: 5)
             filters: Optional filters as dict or JSON string. Available filters vary by database:
                      Can be passed as:
@@ -513,22 +567,29 @@ def research_agent(
             fast_dataset_search("cancer transcriptome", data_type="sra",
                                filters='{{"platform": "OXFORD_NANOPORE", "strategy": "RNA-Seq"}}')
         """
+        # G-01: a name no discovery provider supports is refused, never
+        # mapped to GEO; the valid set is computed from the registered providers
+        from lobster.services.data_access.content_access_service import (
+            searchable_dataset_types,
+        )
+
+        searchable = searchable_dataset_types(get_content_service().registry)
+        dataset_type = next(
+            (t for t in searchable if t.value == (data_type or "").strip().lower()),
+            None,
+        )
+        if dataset_type is None:
+            valid = sorted(t.value for t in searchable)
+            raise ToolRefusal(
+                f"data_type '{data_type}' is not a searchable repository",
+                "omics types are not repository names; an unknown name would "
+                "otherwise search another repository silently",
+                "Call again with one of the searchable repositories.",
+                valid_values=valid,
+            )
+        data_type = dataset_type.value
+
         try:
-            # Map string to DatasetType
-            type_mapping = {
-                "geo": DatasetType.GEO,
-                "sra": DatasetType.SRA,
-                "bioproject": DatasetType.BIOPROJECT,
-                "biosample": DatasetType.BIOSAMPLE,
-                "dbgap": DatasetType.DBGAP,
-                "arrayexpress": DatasetType.ARRAYEXPRESS,
-                "ena": DatasetType.ENA,
-                "pride": DatasetType.PRIDE,
-                "massive": DatasetType.MASSIVE,
-            }
-
-            dataset_type = type_mapping.get(data_type.lower(), DatasetType.GEO)
-
             # Parse filters with type coercion
             filter_dict = None
             if filters:
@@ -554,29 +615,54 @@ def research_agent(
                 max_results=max_results,
                 filters=filter_dict,
             )
+            if stats.get("error"):
+                raise ToolFailure(
+                    "fast_dataset_search did not finish",
+                    str(stats["error"]).strip().splitlines()[0],
+                )
 
-            # Log to provenance with IR
-            data_manager.log_tool_usage(
-                tool_name="fast_dataset_search",
-                parameters={
-                    "query": query,
-                    "data_type": data_type,
-                    "max_results": max_results,
-                    "filters": filters,
-                },
-                description=f"Dataset search: {query[:50]}",
-                ir=ir,  # Pass IR for provenance tracking
-                agent=agent_name,
-            )
+            # Log to provenance with IR. Each hit becomes an entity, and the
+            # activity's outputs are their ids: Cloud's run record reads the
+            # hits from there (accession and repository in the entity metadata).
+            import re as _re
+
+            hit_ids = sorted(set(_re.findall(r"\bGSE\d+\b", results)))[:max_results]
+            provenance = getattr(data_manager, "provenance", None)
+            outputs = []
+            for accession in hit_ids:
+                if provenance is None:
+                    break
+                outputs.append(
+                    provenance.create_entity(
+                        entity_type="dataset",
+                        metadata={"accession": accession, "repository": "geo"},
+                    )
+                )
+            if provenance is not None:
+                provenance.create_activity(
+                    activity_type="fast_dataset_search",
+                    agent=agent_name,
+                    parameters={
+                        "query": query,
+                        "data_type": data_type,
+                        "max_results": max_results,
+                        "filters": filters,
+                    },
+                    outputs=outputs,
+                    description=f"Dataset search: {query[:50]}",
+                    ir=ir,
+                )
 
             logger.info(
                 f"Direct dataset search completed: {query[:50]}... ({data_type})"
             )
             return results
 
+        except ToolCallError:
+            raise
         except Exception as e:
             logger.error(f"Error searching datasets directly: {e}")
-            return f"Error searching datasets directly: {str(e)}"
+            raise ToolFailure.from_exception(e, what='fast_dataset_search did not finish') from e
 
     fast_dataset_search.metadata = {"categories": ["UTILITY"], "provenance": False}
     fast_dataset_search.tags = ["UTILITY"]
@@ -757,18 +843,24 @@ def research_agent(
                     logger.info(
                         f"UniProt metadata extraction completed for: {identifier}"
                     )
-                    data_manager.log_tool_usage(
-                        tool_name="get_dataset_metadata",
-                        parameters={"identifier": identifier, "database": "uniprot"},
-                        description=f"UniProt metadata: {identifier}",
-                        ir=None,
-                        agent=agent_name,
-                    )
+                    record_params = {"identifier": identifier, "database": "uniprot"}
+                    record_text = f"UniProt metadata: {identifier}"
+                    record = lookup_step("get_dataset_metadata", record_params, record_text)
+                    if record is not None:  # None: no provenance tracker
+                        record_ir, record_outputs = record
+                        data_manager.log_tool_usage(
+                            tool_name="get_dataset_metadata",
+                            parameters=record_params,
+                            description=record_text,
+                            ir=record_ir,
+                            agent=agent_name,
+                            outputs=record_outputs,
+                        )
                     return formatted
 
                 except Exception as e:
                     logger.error(f"Error fetching UniProt metadata: {e}")
-                    return f"Error fetching UniProt metadata for {identifier}: {str(e)}"
+                    raise ToolFailure.from_exception(e, what='get_dataset_metadata did not finish') from e
 
             elif database.lower() == "ensembl":
                 # Ensembl gene/transcript metadata extraction
@@ -826,18 +918,24 @@ def research_agent(
                     logger.info(
                         f"Ensembl metadata extraction completed for: {identifier}"
                     )
-                    data_manager.log_tool_usage(
-                        tool_name="get_dataset_metadata",
-                        parameters={"identifier": identifier, "database": "ensembl"},
-                        description=f"Ensembl metadata: {identifier}",
-                        ir=None,
-                        agent=agent_name,
-                    )
+                    record_params = {"identifier": identifier, "database": "ensembl"}
+                    record_text = f"Ensembl metadata: {identifier}"
+                    record = lookup_step("get_dataset_metadata", record_params, record_text)
+                    if record is not None:  # None: no provenance tracker
+                        record_ir, record_outputs = record
+                        data_manager.log_tool_usage(
+                            tool_name="get_dataset_metadata",
+                            parameters=record_params,
+                            description=record_text,
+                            ir=record_ir,
+                            agent=agent_name,
+                            outputs=record_outputs,
+                        )
                     return formatted
 
                 except Exception as e:
                     logger.error(f"Error fetching Ensembl metadata: {e}")
-                    return f"Error fetching Ensembl metadata for {identifier}: {str(e)}"
+                    raise ToolFailure.from_exception(e, what='get_dataset_metadata did not finish') from e
 
             elif database.lower() in ["geo", "sra", "pride", "massive"]:
                 # Dataset metadata extraction
@@ -915,13 +1013,19 @@ def research_agent(
                         logger.info(
                             f"GEO metadata extraction completed for: {identifier}"
                         )
-                        data_manager.log_tool_usage(
-                            tool_name="get_dataset_metadata",
-                            parameters={"identifier": identifier, "database": "geo"},
-                            description=f"GEO metadata: {identifier}",
-                            ir=None,
-                            agent=agent_name,
-                        )
+                        record_params = {"identifier": identifier, "database": "geo"}
+                        record_text = f"GEO metadata: {identifier}"
+                        record = lookup_step("get_dataset_metadata", record_params, record_text)
+                        if record is not None:  # None: no provenance tracker
+                            record_ir, record_outputs = record
+                            data_manager.log_tool_usage(
+                                tool_name="get_dataset_metadata",
+                                parameters=record_params,
+                                description=record_text,
+                                ir=record_ir,
+                                agent=agent_name,
+                                outputs=record_outputs,
+                            )
                         return formatted
                     except Exception as e:
                         reraise_inference_refusal(e)
@@ -980,20 +1084,24 @@ def research_agent(
                         logger.info(
                             f"PRIDE metadata extraction completed for: {identifier}"
                         )
-                        data_manager.log_tool_usage(
-                            tool_name="get_dataset_metadata",
-                            parameters={"identifier": identifier, "database": "pride"},
-                            description=f"PRIDE metadata: {identifier}",
-                            ir=None,
-                            agent=agent_name,
-                        )
+                        record_params = {"identifier": identifier, "database": "pride"}
+                        record_text = f"PRIDE metadata: {identifier}"
+                        record = lookup_step("get_dataset_metadata", record_params, record_text)
+                        if record is not None:  # None: no provenance tracker
+                            record_ir, record_outputs = record
+                            data_manager.log_tool_usage(
+                                tool_name="get_dataset_metadata",
+                                parameters=record_params,
+                                description=record_text,
+                                ir=record_ir,
+                                agent=agent_name,
+                                outputs=record_outputs,
+                            )
                         return formatted
 
                     except Exception as e:
                         logger.error(f"Error fetching PRIDE metadata: {e}")
-                        return (
-                            f"Error fetching PRIDE metadata for {identifier}: {str(e)}"
-                        )
+                        raise ToolFailure.from_exception(e, what='get_dataset_metadata did not finish') from e
 
                 elif database.lower() == "massive":
                     # MassIVE dataset metadata extraction
@@ -1047,21 +1155,27 @@ def research_agent(
                         logger.info(
                             f"MassIVE metadata extraction completed for: {identifier}"
                         )
-                        data_manager.log_tool_usage(
-                            tool_name="get_dataset_metadata",
-                            parameters={
-                                "identifier": identifier,
-                                "database": "massive",
-                            },
-                            description=f"MassIVE metadata: {identifier}",
-                            ir=None,
-                            agent=agent_name,
-                        )
+                        record_params = {
+                            "identifier": identifier,
+                            "database": "massive",
+                        }
+                        record_text = f"MassIVE metadata: {identifier}"
+                        record = lookup_step("get_dataset_metadata", record_params, record_text)
+                        if record is not None:  # None: no provenance tracker
+                            record_ir, record_outputs = record
+                            data_manager.log_tool_usage(
+                                tool_name="get_dataset_metadata",
+                                parameters=record_params,
+                                description=record_text,
+                                ir=record_ir,
+                                agent=agent_name,
+                                outputs=record_outputs,
+                            )
                         return formatted
 
                     except Exception as e:
                         logger.error(f"Error fetching MassIVE metadata: {e}")
-                        return f"Error fetching MassIVE metadata for {identifier}: {str(e)}"
+                        raise ToolFailure.from_exception(e, what='get_dataset_metadata did not finish') from e
 
                 else:
                     # Other databases not yet implemented
@@ -1077,7 +1191,7 @@ def research_agent(
                 )
 
                 if isinstance(metadata, str):
-                    return metadata  # Error message
+                    raise ToolFailure("get_dataset_metadata did not finish", metadata)
 
                 # Format metadata for display
                 formatted = f"## Publication Metadata for {identifier}\n\n"
@@ -1100,21 +1214,31 @@ def research_agent(
                     formatted += f"\n**Abstract**:\n{metadata.abstract[:1000]}{'...' if len(metadata.abstract) > 1000 else ''}\n"
 
                 logger.debug(f"Metadata extraction completed for: {identifier}")
-                data_manager.log_tool_usage(
-                    tool_name="get_dataset_metadata",
-                    parameters={"identifier": identifier, "database": "pubmed"},
-                    description=f"Publication metadata: {identifier}",
-                    ir=None,
-                    agent=agent_name,
-                )
+                record_params = {"identifier": identifier, "database": "pubmed"}
+                record_text = f"Publication metadata: {identifier}"
+                record = lookup_step("get_dataset_metadata", record_params, record_text)
+                if record is not None:  # None: no provenance tracker
+                    record_ir, record_outputs = record
+                    data_manager.log_tool_usage(
+                        tool_name="get_dataset_metadata",
+                        parameters=record_params,
+                        description=record_text,
+                        ir=record_ir,
+                        agent=agent_name,
+                        outputs=record_outputs,
+                    )
                 return formatted
 
+        except ToolCallError:
+            raise
         except Exception as e:
             reraise_inference_refusal(e)
             logger.error(f"Error extracting metadata: {e}")
-            return f"Error extracting metadata for {identifier}: {str(e)}"
+            raise ToolFailure.from_exception(
+                e, what="get_dataset_metadata did not finish"
+            ) from e
 
-    get_dataset_metadata.metadata = {"categories": ["UTILITY"], "provenance": False}
+    get_dataset_metadata.metadata = {"categories": ["UTILITY"], "provenance": True}
     get_dataset_metadata.tags = ["UTILITY"]
 
     @tool
@@ -1151,8 +1275,12 @@ def research_agent(
             if required_values:
                 try:
                     values_dict = json.loads(required_values)
-                except json.JSONDecodeError:
-                    return f"Error: Invalid JSON for required_values: {required_values}"
+                except json.JSONDecodeError as error:
+                    raise ToolRefusal(
+                        what="Cannot parse required_values",
+                        why=str(error),
+                        next_step="Provide a valid JSON object mapping fields to required values.",
+                    ) from error
 
             # Use GEOService to fetch metadata only
             from lobster.services.data_access.geo_service import GEOService
@@ -1165,7 +1293,7 @@ def research_agent(
             # ------------------------------------------------
             if identifier in data_manager.metadata_store:
                 logger.debug(
-                    f"Metadata already stored for: {identifier}. returning summary"
+                    f"Metadata already stored for: {identifier}. revalidating current request"
                 )
                 cached_data = data_manager.metadata_store[identifier]
                 metadata = cached_data.get("metadata", {})
@@ -1177,8 +1305,31 @@ def research_agent(
                     if entry.dataset_id == identifier
                 ]
 
-                # Add to queue if requested and not already present
-                if add_to_queue and not queue_entries:
+                validation_result = get_metadata_validator().validate_dataset_metadata(
+                    metadata=metadata,
+                    geo_id=identifier,
+                    required_fields=fields_list,
+                    required_values=values_dict,
+                    threshold=threshold,
+                )
+                if not validation_result:
+                    raise ToolFailure(
+                        what=f"Metadata validation of {identifier} did not finish",
+                        why="The metadata validator returned no validation result.",
+                    )
+                report = get_metadata_validator().format_validation_report(
+                    validation_result, identifier
+                )
+                severity = getattr(
+                    validation_result, "severity", ValidationSeverity.WARNING
+                )
+
+                # Apply the same critical-severity queue gate as fresh metadata.
+                if (
+                    add_to_queue
+                    and not queue_entries
+                    and severity != ValidationSeverity.CRITICAL
+                ):
                     try:
                         logger.info(
                             f"Adding cached dataset {identifier} to download queue"
@@ -1212,7 +1363,8 @@ def research_agent(
                     title = title[:100] + "..."
 
                 response_parts = [
-                    f"## Dataset Already Validated: {identifier}",
+                    report,
+                    f"## Cached Metadata: {identifier}",
                     "",
                     "**Status**: ✅ Metadata cached in system",
                     f"**Title**: {title}",
@@ -1255,6 +1407,10 @@ def research_agent(
                                 "2. Then hand off to data_expert with the entry_id from the response",
                             ]
                         )
+                    elif severity == ValidationSeverity.CRITICAL:
+                        response_parts.append(
+                            "**Download Queue**: Not added (critical validation issue)"
+                        )
                     else:
                         # Should not happen after fix, but handle gracefully
                         response_parts.extend(
@@ -1267,13 +1423,19 @@ def research_agent(
                             ]
                         )
 
-                data_manager.log_tool_usage(
-                    tool_name="validate_dataset_metadata",
-                    parameters={"identifier": identifier, "add_to_queue": add_to_queue},
-                    description=f"Metadata validation (cached): {identifier}",
-                    ir=None,
-                    agent=agent_name,
-                )
+                record_params = {"identifier": identifier, "add_to_queue": add_to_queue}
+                record_text = f"Metadata validation (cached): {identifier}"
+                record = lookup_step("validate_dataset_metadata", record_params, record_text)
+                if record is not None:  # None: no provenance tracker
+                    record_ir, record_outputs = record
+                    data_manager.log_tool_usage(
+                        tool_name="validate_dataset_metadata",
+                        parameters=record_params,
+                        description=record_text,
+                        ir=record_ir,
+                        agent=agent_name,
+                        outputs=record_outputs,
+                    )
                 return "\n".join(response_parts)
 
             # ------------------------------------------------
@@ -1382,19 +1544,28 @@ def research_agent(
                                 # Return validation result even if queue addition fails
                                 report += f"\n\n⚠️ Warning: Could not add to download queue: {str(e)}\n"
 
-                        data_manager.log_tool_usage(
-                            tool_name="validate_dataset_metadata",
-                            parameters={
-                                "identifier": identifier,
-                                "add_to_queue": add_to_queue,
-                            },
-                            description=f"Metadata validation: {identifier}",
-                            ir=None,
-                            agent=agent_name,
-                        )
+                        record_params = {
+                            "identifier": identifier,
+                            "add_to_queue": add_to_queue,
+                        }
+                        record_text = f"Metadata validation: {identifier}"
+                        record = lookup_step("validate_dataset_metadata", record_params, record_text)
+                        if record is not None:  # None: no provenance tracker
+                            record_ir, record_outputs = record
+                            data_manager.log_tool_usage(
+                                tool_name="validate_dataset_metadata",
+                                parameters=record_params,
+                                description=record_text,
+                                ir=record_ir,
+                                agent=agent_name,
+                                outputs=record_outputs,
+                            )
                         return report
                     else:
-                        return f"Error: Failed to validate metadata for {identifier}"
+                        raise ToolFailure(
+                            what=f"Metadata validation of {identifier} did not finish",
+                            why="The metadata validator returned no validation result.",
+                        )
                 else:
                     # Non-GEO identifier — suggest using prepare_dataset_download
                     return (
@@ -1402,14 +1573,16 @@ def research_agent(
                         f"For '{identifier}', use `prepare_dataset_download(accession='{identifier}')` instead."
                     )
 
-            except (InferenceRefused, ManagedPathError):
+            except (InferenceRefused, ManagedPathError, ToolCallError):
                 raise
             except Exception as e:
                 reraise_inference_refusal(e)
                 logger.error(f"Error accessing dataset {identifier}: {e}")
-                return f"Error accessing dataset {identifier}: {str(e)}"
+                raise ToolFailure.from_exception(
+                    e, what=f"Metadata lookup for {identifier} did not finish"
+                ) from e
 
-        except InferenceRefused:
+        except (InferenceRefused, ToolCallError):
             raise
         except ManagedPathError:
             # Refused at the download queue: nothing was added.
@@ -1417,11 +1590,13 @@ def research_agent(
         except Exception as e:
             reraise_inference_refusal(e)
             logger.error(f"Error in metadata validation: {e}")
-            return f"Error validating dataset metadata: {str(e)}"
+            raise ToolFailure.from_exception(
+                e, what="validate_dataset_metadata did not finish"
+            ) from e
 
     validate_dataset_metadata.metadata = {
         "categories": ["UTILITY"],
-        "provenance": False,
+        "provenance": True,
     }
     validate_dataset_metadata.tags = ["UTILITY"]
 
@@ -1478,10 +1653,12 @@ def research_agent(
             # Detect database
             database = service.detect_database(accession)
             if database is None:
-                return (
-                    f"Cannot detect database for accession '{accession}'. "
-                    f"Supported databases: {', '.join(service.list_supported_databases())}. "
-                    f"Check the accession format."
+                supported = list(service.list_supported_databases())
+                raise ToolRefusal(
+                    f"prepare_dataset_download cannot detect a database for '{accession}'",
+                    "the accession does not match a supported repository's format",
+                    "Check the accession format, then call again with an accession from a supported repository.",
+                    valid_values=supported,
                 )
 
             # Prepare queue entry (the queue is checked first: nothing is fetched or
@@ -1531,23 +1708,34 @@ def research_agent(
                 f"(database={database})"
             )
 
-            data_manager.log_tool_usage(
-                tool_name="prepare_dataset_download",
-                parameters={"accession": accession, "priority": priority},
-                description=f"Download prepared: {accession}",
-                agent=agent_name,
-            )
+            record_params = {"accession": accession, "priority": priority}
+            record_text = f"Download prepared: {accession}"
+            record = lookup_step("prepare_dataset_download", record_params, record_text)
+            if record is not None:  # None: no provenance tracker
+                record_ir, record_outputs = record
+                data_manager.log_tool_usage(
+                    tool_name="prepare_dataset_download",
+                    parameters=record_params,
+                    description=record_text,
+                    ir=record_ir,
+                    agent=agent_name,
+                    outputs=record_outputs,
+                )
             return "\n".join(report_parts)
 
         except ManagedPathError:
             # Refused at the queue's write (its backup file): nothing was added.
             return MANAGED_EXPORT_MESSAGE
+        except ToolCallError:
+            raise
         except Exception as e:
             reraise_inference_refusal(e)
             logger.error(f"Failed to prepare download for {accession}: {e}")
-            return f"Error preparing download for '{accession}': {str(e)}"
+            raise ToolFailure.from_exception(
+                e, what="prepare_dataset_download did not finish"
+            ) from e
 
-    prepare_dataset_download.metadata = {"categories": ["UTILITY"], "provenance": False}
+    prepare_dataset_download.metadata = {"categories": ["UTILITY"], "provenance": True}
     prepare_dataset_download.tags = ["UTILITY"]
 
     @tool
@@ -1682,16 +1870,6 @@ def research_agent(
                 logger.info(
                     f"Batch processing complete: {len(batch_results)} papers processed"
                 )
-                data_manager.log_tool_usage(
-                    tool_name="extract_methods",
-                    parameters={
-                        "identifiers": ",".join(identifiers),
-                        "focus": focus,
-                        "batch_size": len(identifiers),
-                    },
-                    description=f"Batch method extraction: {len(batch_results)} papers",
-                    agent=agent_name,
-                )
                 return response
 
             else:
@@ -1706,6 +1884,12 @@ def research_agent(
                     max_paragraphs=100,
                 )
 
+                if content.get("error"):
+                    # No text to read: say why, with the service's next step
+                    raise ToolFailure(
+                        "extract_methods did not finish",
+                        f"{content['error']}. {content.get('suggestions', '')}".rstrip(". "),
+                    )
                 # Extract methods section
                 methods = get_content_service().extract_methods(content)
 
@@ -1746,23 +1930,15 @@ def research_agent(
                     f"Successfully extracted methods from paper: {identifier[:80]}..."
                 )
 
-                data_manager.log_tool_usage(
-                    tool_name="extract_methods",
-                    parameters={"identifier": identifier, "focus": focus},
-                    description=f"Method extraction: {identifier}",
-                    agent=agent_name,
-                )
                 return f"## Extracted Methods from Paper\n\n{formatted}\n\n**Source Type**: {content.get('source_type')}\n**Extraction Time**: {content.get('extraction_time', 0):.2f}s"
 
+        except ToolCallError:
+            raise
         except Exception as e:
             logger.error(f"Error extracting paper methods: {e}")
-            error_msg = str(e)
-
-            # Check if it's a paywalled paper with suggestions
-            if "not openly accessible" in error_msg or "paywalled" in error_msg.lower():
-                return f"## Paper Access Issue\n\n{error_msg}"
-            else:
-                return f"Error extracting methods from paper: {error_msg}"
+            raise ToolFailure.from_exception(
+                e, what="extract_methods did not finish"
+            ) from e
 
     extract_methods.metadata = {"categories": ["UTILITY"], "provenance": False}
     extract_methods.tags = ["UTILITY"]
@@ -1838,28 +2014,11 @@ def research_agent(
             logger.info(
                 f"Successfully retrieved abstract: {len(metadata.abstract)} chars"
             )
-            data_manager.log_tool_usage(
-                tool_name="fast_abstract_search",
-                parameters={"identifier": identifier},
-                description=f"Abstract retrieval: {identifier}",
-                agent=agent_name,
-            )
             return response
 
         except Exception as e:
             logger.error(f"Error getting quick abstract: {e}")
-            return f"""## Error Retrieving Abstract
-
-Could not retrieve abstract for: {identifier}
-
-**Error:** {str(e)}
-
-**Suggestions:**
-- Verify the identifier is correct (PMID or DOI)
-- Check if publication exists in PubMed
-- Try using DOI if PMID failed, or vice versa
-- For non-PubMed papers, use read_full_publication() instead
-"""
+            raise ToolFailure.from_exception(e, what='fast_abstract_search did not finish') from e
 
     fast_abstract_search.metadata = {"categories": ["UTILITY"], "provenance": False}
     fast_abstract_search.tags = ["UTILITY"]
@@ -1959,15 +2118,6 @@ Could not retrieve abstract for: {identifier}
                     logger.info(
                         f"Successfully extracted webpage: {len(markdown_content)} chars"
                     )
-                    data_manager.log_tool_usage(
-                        tool_name="read_full_publication",
-                        parameters={
-                            "identifier": identifier,
-                            "prefer_webpage": prefer_webpage,
-                        },
-                        description=f"Publication read: {identifier} via webpage",
-                        agent=agent_name,
-                    )
                     return response
 
                 except Exception as webpage_error:
@@ -1988,6 +2138,12 @@ Could not retrieve abstract for: {identifier}
                 keywords=["methods", "materials", "analysis"],
                 max_paragraphs=100,
             )
+            if content_result.get("error"):
+                # Nothing to read: the reason and the service's next step
+                raise ToolFailure(
+                    "read_full_publication did not finish",
+                    f"{content_result['error']}. {content_result.get('suggestions', '')}".rstrip(". "),
+                )
 
             # Format response with extracted content
             content = content_result.get("content", "")
@@ -1995,6 +2151,11 @@ Could not retrieve abstract for: {identifier}
             tier_used = content_result.get("tier_used", "unknown")
             source_type = content_result.get("source_type", "unknown")
             metadata = content_result.get("metadata", {})
+            if not (content or methods_text):
+                raise ToolFailure(
+                    "read_full_publication did not finish",
+                    f"no text came back for {identifier}",
+                )
 
             response = f"""## Publication Overview ({tier_used.replace("_", " ").title()})
 
@@ -2014,43 +2175,15 @@ Could not retrieve abstract for: {identifier}
             logger.info(
                 f"Successfully extracted content via UnifiedContentService: {len(content)} chars"
             )
-            data_manager.log_tool_usage(
-                tool_name="read_full_publication",
-                parameters={"identifier": identifier, "prefer_webpage": prefer_webpage},
-                description=f"Publication read: {identifier} via {tier_used}",
-                agent=agent_name,
-            )
             return response
 
+        except ToolCallError:
+            raise
         except Exception as e:
             logger.error(f"Error getting publication overview: {e}")
-            error_msg = str(e)
-
-            # Check if it's a paywalled paper
-            if "not openly accessible" in error_msg or "paywalled" in error_msg.lower():
-                return f"""## Publication Access Issue
-
-{error_msg}
-
-**Suggestions:**
-1. Try fast_abstract_search("{identifier}") to get the abstract without full text
-2. Check if a preprint version exists on bioRxiv/medRxiv
-3. Search for author's institutional repository
-4. Contact corresponding author for access
-"""
-            else:
-                return f"""## Error Extracting Publication
-
-Could not extract content for: {identifier}
-
-**Error:** {error_msg}
-
-**Troubleshooting:**
-- Verify identifier is correct (PMID, DOI, or URL)
-- Try fast_abstract_search() for basic information
-- Check if paper is freely accessible
-- For webpage URLs, ensure they're not behind paywall
-"""
+            raise ToolFailure.from_exception(
+                e, what="read_full_publication did not finish"
+            ) from e
 
     read_full_publication.metadata = {"categories": ["UTILITY"], "provenance": False}
     read_full_publication.tags = ["UTILITY"]
@@ -2253,7 +2386,7 @@ Could not extract content for: {identifier}
             process_publication_entry("pub_queue_abc123", status_override="paywalled")
         """
         if not HAS_PUBLICATION_PROCESSING:
-            return "Publication processing requires a premium subscription. Visit https://omics-os.com/pricing"
+            raise _publication_service_missing("process a publication entry")
 
         from lobster.services.orchestration.publication_processing_service import (
             publication_queue_refused,
@@ -2287,7 +2420,7 @@ Could not extract content for: {identifier}
                 try:
                     entry = data_manager.publication_queue.get_entry(entry_id)
                 except Exception as e:
-                    return f"Error: Entry '{entry_id}' not found in publication queue: {str(e)}"
+                    raise ToolFailure.from_exception(e, what='process_publication_entry did not finish') from e
 
                 # Update status
                 old_status = str(entry.status)
@@ -2307,26 +2440,32 @@ Could not extract content for: {identifier}
                 )
 
                 # Log provenance (PROV-inspired; orchestration operation - no IR)
-                data_manager.log_tool_usage(
-                    tool_name="process_publication_entry",
-                    parameters={
-                        "entry_id": entry_id,
-                        "mode": "status_override",
-                        "old_status": old_status,
-                        "new_status": status_override.lower(),
-                        "error_message": (
-                            error_message
-                            if status_override.lower() == "failed"
-                            else None
-                        ),
-                        "title": entry.title or "N/A",
-                        "pmid": entry.pmid,
-                        "doi": entry.doi,
-                    },
-                    description=f"Updated publication status {entry_id}: {old_status} → {status_override.lower()}",
-                    ir=None,
-                    agent=agent_name,
-                )
+                record_params = {
+                    "entry_id": entry_id,
+                    "mode": "status_override",
+                    "old_status": old_status,
+                    "new_status": status_override.lower(),
+                    "error_message": (
+                        error_message
+                        if status_override.lower() == "failed"
+                        else None
+                    ),
+                    "title": entry.title or "N/A",
+                    "pmid": entry.pmid,
+                    "doi": entry.doi,
+                }
+                record_text = f"Updated publication status {entry_id}: {old_status} → {status_override.lower()}"
+                record = lookup_step("process_publication_entry", record_params, record_text)
+                if record is not None:  # None: no provenance tracker
+                    record_ir, record_outputs = record
+                    data_manager.log_tool_usage(
+                        tool_name="process_publication_entry",
+                        parameters=record_params,
+                        description=record_text,
+                        ir=record_ir,
+                        agent=agent_name,
+                        outputs=record_outputs,
+                    )
 
                 response = f"""## Publication Status Updated (Manual Override)
 
@@ -2346,7 +2485,7 @@ Could not extract content for: {identifier}
                 return MANAGED_EXPORT_MESSAGE
             except Exception as e:
                 logger.error(f"Failed to update publication status: {e}")
-                return f"Error updating publication status: {str(e)}"
+                raise ToolFailure.from_exception(e, what='process_publication_entry did not finish') from e
 
         # PROCESSING MODE: Full content extraction workflow
         # Resolve identifier: entry_id, PMID, or DOI → entry_id
@@ -2366,21 +2505,27 @@ Could not extract content for: {identifier}
 
         if entry_refused(outcome):
             return outcome.response_markdown  # refused: nothing processed or logged
-        data_manager.log_tool_usage(
-            tool_name="process_publication_entry",
-            parameters={
-                "entry_id": resolved_entry_id,
-                "extraction_tasks": extraction_tasks,
-            },
-            description=f"Publication processed: {resolved_entry_id}",
-            ir=None,
-            agent=agent_name,
-        )
+        record_params = {
+            "entry_id": resolved_entry_id,
+            "extraction_tasks": extraction_tasks,
+        }
+        record_text = f"Publication processed: {resolved_entry_id}"
+        record = lookup_step("process_publication_entry", record_params, record_text)
+        if record is not None:  # None: no provenance tracker
+            record_ir, record_outputs = record
+            data_manager.log_tool_usage(
+                tool_name="process_publication_entry",
+                parameters=record_params,
+                description=record_text,
+                ir=record_ir,
+                agent=agent_name,
+                outputs=record_outputs,
+            )
         return outcome.response_markdown
 
     process_publication_entry.metadata = {
         "categories": ["UTILITY"],
-        "provenance": False,
+        "provenance": True,
     }
     process_publication_entry.tags = ["UTILITY"]
 
@@ -2442,14 +2587,18 @@ Could not extract content for: {identifier}
             process_publication_queue(force_reprocess=True, max_entries=0)
         """
         if not HAS_PUBLICATION_PROCESSING:
-            return "Publication processing requires a premium subscription. Visit https://omics-os.com/pricing"
+            raise _publication_service_missing("process the publication queue")
 
         if parallel_workers > 1:
             # Use parallel processing with Rich progress display
             try:
                 from lobster.core.schemas.publication_queue import PublicationStatus
-            except ImportError:
-                return "Publication queue schema requires a premium subscription."
+            except ImportError as e:
+                raise ToolFailure(
+                    "cannot process the publication queue in parallel",
+                    f"the queue schema did not load ({e}); an installation problem, "
+                    "not a subscription limit",
+                ) from e
 
             queue = data_manager.publication_queue
             status_enum = None
@@ -2482,35 +2631,61 @@ Could not extract content for: {identifier}
                 max_workers=parallel_workers,
                 show_progress=True,
             )
-            data_manager.log_tool_usage(
-                tool_name="process_publication_queue",
-                parameters={"status_filter": status_filter, "max_entries": max_entries},
-                description=f"Batch processing: {len(entry_ids)} entries (parallel)",
-                ir=None,
-                agent=agent_name,
-            )
+            # One batch record holding each entry's outcome (no per-entry records)
+            record_params = {
+                "status_filter": status_filter,
+                "max_entries": max_entries,
+                "entries": result.entry_records(entry_ids),
+            }
+            record_text = f"Batch processing: {len(entry_ids)} publication entries"
+            record = lookup_step("process_publication_queue", record_params, record_text)
+            if record is not None:  # None: no provenance tracker
+                record_ir, record_outputs = record
+                data_manager.log_tool_usage(
+                    tool_name="process_publication_queue",
+                    parameters=record_params,
+                    description=record_text,
+                    ir=record_ir,
+                    agent=agent_name,
+                    outputs=record_outputs,
+                )
             return result.to_summary_string()
         else:
             # Sequential processing
             # Force reprocess mode: pass None to process all entries
             final_status_filter = None if force_reprocess else status_filter
+            entries = []
             result = publication_processing_service.process_queue_entries(
                 status_filter=final_status_filter,
                 max_entries=max_entries,
                 extraction_tasks=extraction_tasks,
+                entry_records=entries,
             )
-            data_manager.log_tool_usage(
-                tool_name="process_publication_queue",
-                parameters={"status_filter": status_filter, "max_entries": max_entries},
-                description=f"Batch processing: sequential (status={final_status_filter})",
-                ir=None,
-                agent=agent_name,
-            )
+            if not entries:  # nothing processed: no record, as in the parallel path
+                return result
+            # The same batch record as the parallel path
+            record_params = {
+                "status_filter": status_filter,
+                "max_entries": max_entries,
+                "entries": entries,
+            }
+            record_text = f"Batch processing: {len(entries)} publication entries"
+            record = lookup_step("process_publication_queue", record_params, record_text)
+            if record is not None:  # None: no provenance tracker
+                record_ir, record_outputs = record
+                data_manager.log_tool_usage(
+                    tool_name="process_publication_queue",
+                    parameters=record_params,
+                    description=record_text,
+                    ir=record_ir,
+                    agent=agent_name,
+                    outputs=record_outputs,
+                )
             return result
 
     process_publication_queue.metadata = {
         "categories": ["UTILITY"],
-        "provenance": False,
+        "provenance": True,
     }
     process_publication_queue.tags = ["UTILITY"]
 
@@ -2564,11 +2739,15 @@ Could not extract content for: {identifier}
         elif db_lower in providers_map:
             selected = [(db_lower, providers_map[db_lower])]
         else:
-            return (
-                f"Unknown database '{database}'. Use: dbaasp, iedb, peptipedia, or all"
+            raise ToolRefusal(
+                f"search_peptide_databases cannot search '{database}'",
+                "it is not a peptide database this tool knows",
+                "Pass one of the valid values as database.",
+                valid_values=["dbaasp", "iedb", "peptipedia", "all"],
             )
 
         all_results = []
+        failures = []
         for db_name, provider_cls in selected:
             try:
                 provider = provider_cls()
@@ -2578,8 +2757,13 @@ Could not extract content for: {identifier}
                     all_results.append(formatted)
             except Exception as e:
                 logger.warning(f"Peptide search failed for {db_name}: {e}")
+                failures.append(f"{db_name}: {e}")
                 all_results.append(f"## {db_name.upper()}\nSearch failed: {e}\n")
 
+        if len(failures) == len(selected):
+            raise ToolFailure(
+                "search_peptide_databases did not finish", "; ".join(failures)
+            )
         if not all_results:
             return f"No peptide results found for query: {query}"
 
@@ -2619,19 +2803,21 @@ Could not extract content for: {identifier}
         # Total: 14 tools (3 discovery + 4 content + 2 pub queue + 2 workspace + 2 system + 1 peptide)
     ]
 
-    tools = base_tools
-
-    # Get system prompt from prompts module
-    system_prompt = create_research_agent_prompt()
-
-    # Add delegation tools if provided
-    if delegation_tools:
-        tools = tools + delegation_tools
-
-    return create_react_agent(
-        model=llm,
-        tools=tools,
-        prompt=system_prompt,
-        name=agent_name,
+    return build_expert(
+        AGENT_CONFIG.name,
+        data_manager,
+        base_tools,
+        create_research_agent_prompt(),
+        agent_name=agent_name,
         state_schema=ResearchAgentState,
+        callback_handler=callback_handler,
+        delegation_tools=delegation_tools,
+        workspace_path=workspace_path,
+        provider_override=provider_override,
+        model_override=model_override,
+        inference_context=inference_context,
+        model_factory=model_factory,
+        capture_binding=True,
+        # External text must never reach custom code.
+        code_tool=False,
     )

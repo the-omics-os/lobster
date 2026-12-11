@@ -142,10 +142,10 @@ promise that every QC intermediate was saved. Before a later query, explicitly
 load the needed saved file in that query and inspect its metadata/representation.
 The formula tool's argument is named `pseudobulk_modality`; supplying a registered
 bulk-count modality does not itself aggregate cells or create biological replicates.
-`run_bulk_de_direct` still applies marker-style out-group filtering by
-default; prefer `run_de_with_formula` for bulk designs. A `DE refused: no genes
-remain after filtering.` reply is not a zero-DE biological result. Keep approved
-comparison labels free of `/` to avoid the saved-result pointer limitation.
+Bulk DE paths do not apply marker-style out-group filters. A
+`DE refused: no gene was tested.` reply means no gene passed the expression
+pre-filter in at least 2 samples; it is not a zero-DE biological result. Keep
+approved comparison labels free of `/` to avoid the saved-result pointer limitation.
 More complex or multi-factor designs require a separately agreed workflow; follow
 the [design-question rule](../SKILL.md#scientific-workflow-rules), not this shortcut.
 

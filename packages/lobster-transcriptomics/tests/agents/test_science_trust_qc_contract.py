@@ -410,16 +410,17 @@ def test_supported_normalization_preserves_existing_scanpy_algorithm(counts, met
 
     source = counts[:16, :12].copy()
     expected = source.copy()
-    sc.pp.normalize_total(expected, target_sum=10000)
-    sc.pp.log1p(expected)
     if method == "sctransform_like":
-        sc.pp.scale(expected, max_value=10)
+        sc.experimental.pp.normalize_pearson_residuals(expected)
+    else:
+        sc.pp.normalize_total(expected, target_sum=10000)
+        sc.pp.log1p(expected)
     actual = source.copy()
     stats = PreprocessingService()._normalize_expression_data(actual, method, 10000)
     np.testing.assert_allclose(dense(actual.X), dense(expected.X))
     np.testing.assert_array_equal(dense(actual.raw.X), dense(source.X))
     assert stats["normalization_method"] == method
-    assert stats["target_sum"] == 10000
+    assert stats["target_sum"] == (None if method == "sctransform_like" else 10000)
 
 
 @pytest.mark.parametrize("method", ["cpm", "tpm"])

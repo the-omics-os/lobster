@@ -6,13 +6,16 @@ Metabolomics analysis for LC-MS, GC-MS, and NMR untargeted metabolomics workflow
 
 ```bash
 pip install lobster-metabolomics
+
+# ComBat batch correction needs scanpy
+pip install 'lobster-metabolomics[batch]'
 ```
 
 ## Agents
 
 | Agent | Description |
 |-------|-------------|
-| `metabolomics_expert` | Full metabolomics workflow orchestration with auto-detection of platform type (LC-MS, GC-MS, NMR) and appropriate preprocessing. |
+| `metabolomics_expert` | Imports feature tables (LC-MS, GC-MS, NMR) and runs QC, preprocessing, statistics, multivariate analysis and annotation; each tool takes its defaults from its own arguments. |
 
 ## Services
 
@@ -25,13 +28,13 @@ pip install lobster-metabolomics
 
 ## Features
 
-- Auto-detection of platform type from data characteristics (LC-MS, GC-MS, NMR)
-- Platform-specific defaults for QC thresholds, normalization, and imputation
+- Feature table import with samples or features as rows, and an optional sample sheet
+- Guards that refuse a call the data does not support (no QC rows, one batch, too few rows per group)
 - Multiple normalization methods including PQN (gold standard for metabolomics)
 - Supervised multivariate analysis (PLS-DA, OPLS-DA) with permutation testing
 - VIP score calculation for biomarker discovery
 - Metabolite annotation with MSI confidence levels (1-4)
-- Lipid class classification from m/z ranges
+- Lipid class classification from annotation evidence; unannotated features stay unclassified
 
 ## Platform Support
 

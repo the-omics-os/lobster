@@ -18,6 +18,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from lobster.core.tool_contract.protocol import parse_tool_error
+
 # Skip entire module if vector-search deps not installed
 try:
     from lobster.vector.backends.base import BaseVectorBackend
@@ -244,7 +246,7 @@ class TestSemanticAnnotationBasic:
                 "lobster.agents.transcriptomics.annotation_expert.AnnotationTemplateService",
             ),
             patch(
-                "lobster.agents.transcriptomics.annotation_expert.create_react_agent",
+                "lobster.agents.expert_builder.create_react_agent",
             ) as mock_create,
         ):
             from lobster.agents.transcriptomics.annotation_expert import (
@@ -337,7 +339,7 @@ class TestSemanticToolDirect:
                 "lobster.agents.transcriptomics.annotation_expert.AnnotationTemplateService",
             ),
             patch(
-                "lobster.agents.transcriptomics.annotation_expert.create_react_agent",
+                "lobster.agents.expert_builder.create_react_agent",
             ) as mock_create,
         ):
             from lobster.agents.transcriptomics.annotation_expert import (
@@ -558,8 +560,9 @@ class TestSemanticToolDirect:
             mock_vector_service,
             tool_kwargs={"cluster_key": "nonexistent_clustering"},
         )
-        assert "not found" in result.lower()
-        assert "Available columns" in result
+        refusal = parse_tool_error(result)
+        assert refusal.refused and "not found" in refusal.why.lower()
+        assert refusal.valid_values == ("leiden",), result
 
     def test_save_result_false(
         self,
@@ -635,7 +638,7 @@ class TestConditionalRegistration:
                 "lobster.agents.transcriptomics.annotation_expert.AnnotationTemplateService",
             ),
             patch(
-                "lobster.agents.transcriptomics.annotation_expert.create_react_agent",
+                "lobster.agents.expert_builder.create_react_agent",
             ) as mock_create,
         ):
             from lobster.agents.transcriptomics.annotation_expert import (

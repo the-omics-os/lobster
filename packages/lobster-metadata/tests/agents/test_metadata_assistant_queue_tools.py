@@ -10,8 +10,6 @@ These tools enable metadata_assistant to process publication queue entries,
 apply filtering criteria, and aggregate results for CSV export.
 """
 
-import json
-from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
@@ -203,9 +201,9 @@ class TestProcessMetadataEntry:
     @patch(
         "lobster.services.data_access.workspace_content_service.WorkspaceContentService"
     )
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -243,7 +241,7 @@ class TestProcessMetadataEntry:
         mock_ws_class.return_value = mock_ws_instance
 
         # Create agent
-        agent = metadata_assistant(data_manager=mock_data_manager)
+        metadata_assistant(data_manager=mock_data_manager)
 
         # Extract process_metadata_entry tool
         tools = mock_create_agent.call_args[1]["tools"]
@@ -280,9 +278,9 @@ class TestProcessMetadataEntry:
     @patch(
         "lobster.services.data_access.workspace_content_service.WorkspaceContentService"
     )
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -323,7 +321,7 @@ class TestProcessMetadataEntry:
         real_queue.add_entry(entry)
 
         # Create agent
-        agent = metadata_assistant(data_manager=mock_data_manager)
+        metadata_assistant(data_manager=mock_data_manager)
 
         # Extract tool
         tools = mock_create_agent.call_args[1]["tools"]
@@ -344,9 +342,9 @@ class TestProcessMetadataQueue:
     @patch(
         "lobster.services.data_access.workspace_content_service.WorkspaceContentService"
     )
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -398,7 +396,7 @@ class TestProcessMetadataQueue:
             real_queue.add_entry(entry)
 
         # Create agent
-        agent = metadata_assistant(data_manager=mock_data_manager)
+        metadata_assistant(data_manager=mock_data_manager)
 
         # Extract tool
         tools = mock_create_agent.call_args[1]["tools"]
@@ -425,9 +423,9 @@ class TestProcessMetadataQueue:
     @patch(
         "lobster.services.data_access.workspace_content_service.WorkspaceContentService"
     )
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -478,7 +476,7 @@ class TestProcessMetadataQueue:
             real_queue.add_entry(entry)
 
         # Create agent
-        agent = metadata_assistant(data_manager=mock_data_manager)
+        metadata_assistant(data_manager=mock_data_manager)
 
         # Extract tool
         tools = mock_create_agent.call_args[1]["tools"]
@@ -505,9 +503,9 @@ class TestProcessMetadataQueue:
     @patch(
         "lobster.services.data_access.workspace_content_service.WorkspaceContentService"
     )
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -548,7 +546,7 @@ class TestProcessMetadataQueue:
         mock_ws_class.return_value = mock_ws_instance
 
         # Create agent
-        agent = metadata_assistant(data_manager=mock_data_manager)
+        metadata_assistant(data_manager=mock_data_manager)
 
         # Extract tool
         tools = mock_create_agent.call_args[1]["tools"]
@@ -558,7 +556,7 @@ class TestProcessMetadataQueue:
 
         # Call tool (no filter - test metadata_store storage)
         output_key = "aggregated_filtered_samples"
-        result = process_queue_tool.func(
+        process_queue_tool.func(
             status_filter="handoff_ready",
             filter_criteria=None,  # No filter for this test
             output_key=output_key,
@@ -575,9 +573,9 @@ class TestProcessMetadataQueue:
 class TestUpdateMetadataStatus:
     """Test update_metadata_status tool."""
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -615,7 +613,7 @@ class TestUpdateMetadataStatus:
         )
 
         # Create agent
-        agent = metadata_assistant(data_manager=mock_data_manager)
+        metadata_assistant(data_manager=mock_data_manager)
 
         # Extract tool
         tools = mock_create_agent.call_args[1]["tools"]
@@ -636,9 +634,9 @@ class TestUpdateMetadataStatus:
         entry = mock_data_manager.publication_queue.get_entry("test_entry_001")
         assert entry.handoff_status == HandoffStatus.METADATA_COMPLETE
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -669,7 +667,7 @@ class TestUpdateMetadataStatus:
         mock_create_agent.return_value = mock_agent
 
         # Create agent
-        agent = metadata_assistant(data_manager=mock_data_manager)
+        metadata_assistant(data_manager=mock_data_manager)
 
         # Extract tool
         tools = mock_create_agent.call_args[1]["tools"]
@@ -679,7 +677,7 @@ class TestUpdateMetadataStatus:
 
         # Call tool with error message
         error_msg = "Filtering failed: no samples matched criteria"
-        result = update_status_tool.func(
+        update_status_tool.func(
             entry_id="test_entry_001", error_message=error_msg
         )
 
@@ -692,9 +690,9 @@ class TestUpdateMetadataStatus:
 class TestSharedWorkspaceToolsInAgent:
     """Test that shared workspace tools are available in metadata_assistant."""
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -724,7 +722,7 @@ class TestSharedWorkspaceToolsInAgent:
         mock_create_agent.return_value = mock_agent
 
         # Create agent
-        agent = metadata_assistant(data_manager=mock_data_manager)
+        metadata_assistant(data_manager=mock_data_manager)
 
         # Verify write_to_workspace in tools
         tools = mock_create_agent.call_args[1]["tools"]
@@ -733,9 +731,9 @@ class TestSharedWorkspaceToolsInAgent:
         assert "write_to_workspace" in tool_names
         assert "get_content_from_workspace" in tool_names
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -765,7 +763,7 @@ class TestSharedWorkspaceToolsInAgent:
         mock_create_agent.return_value = mock_agent
 
         # Create agent
-        agent = metadata_assistant(data_manager=mock_data_manager)
+        metadata_assistant(data_manager=mock_data_manager)
 
         # Extract tools
         tools = mock_create_agent.call_args[1]["tools"]

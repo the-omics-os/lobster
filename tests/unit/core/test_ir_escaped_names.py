@@ -15,9 +15,10 @@ from tests.unit.core.test_ir_template_fidelity import _replay
 def annotation_tools(monkeypatch):
     """Construct real tool closures without creating an LLM or agent loop."""
     module = importlib.import_module("lobster.agents.transcriptomics.annotation_expert")
-    monkeypatch.setattr(module, "get_settings", lambda: Mock())
-    monkeypatch.setattr(module, "create_llm", lambda *args, **kwargs: Mock())
-    monkeypatch.setattr(module, "create_react_agent", lambda **kwargs: kwargs["tools"])
+    builder = importlib.import_module("lobster.agents.expert_builder")
+    monkeypatch.setattr(builder, "get_settings", lambda: Mock())
+    monkeypatch.setattr(builder, "create_llm", lambda *args, **kwargs: Mock())
+    monkeypatch.setattr(builder, "create_react_agent", lambda **kwargs: kwargs["tools"])
     monkeypatch.setattr(module.component_registry, "get_service", lambda name: None)
     manager = Mock()
     manager.list_modalities.return_value = ["synthetic"]

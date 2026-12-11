@@ -80,23 +80,31 @@ def mock_agent_runtime():
 
     with (
         patch(
-            "lobster.agents.transcriptomics.transcriptomics_expert.create_llm",
+            "lobster.agents.expert_builder.create_llm",
             return_value=MagicMock(name="mock_transcriptomics_llm"),
         ),
         patch(
-            "lobster.agents.transcriptomics.transcriptomics_expert.create_react_agent",
+            "lobster.agents.expert_builder.create_react_agent",
             side_effect=fake_create_react_agent,
         ),
         patch(
-            "lobster.agents.machine_learning.machine_learning_expert.create_llm",
+            "lobster.agents.expert_builder.create_llm",
             return_value=MagicMock(name="mock_ml_llm"),
         ),
         patch(
-            "lobster.agents.machine_learning.machine_learning_expert.create_react_agent",
+            "lobster.agents.expert_builder.create_react_agent",
             side_effect=fake_create_react_agent,
         ),
     ):
         yield
+
+
+def test_patch_targets_exist():
+    """The patched names exist where build_expert looks them up at call time."""
+    import lobster.agents.expert_builder as expert_builder
+
+    for name in ("create_llm", "create_react_agent"):
+        assert hasattr(expert_builder, name), name
 
 
 class TestScviHandoffWorkflow:

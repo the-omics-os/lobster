@@ -1,0 +1,148 @@
+{
+ "create_llm_names": [
+  "transcriptomics_expert"
+ ],
+ "graph_name": "transcriptomics_expert",
+ "graph_nodes": [
+  "agent",
+  "tools"
+ ],
+ "prompt_sha256_normalized": "96f237abdafe685da9c5d7b384123f3dbbc9ea30df659ddcca065af20c1e7884",
+ "state_class": "lobster.agents.transcriptomics.state.TranscriptomicsExpertState",
+ "tool_names": [
+  "check_data_status",
+  "assess_data_quality",
+  "filter_and_normalize",
+  "select_variable_features",
+  "create_analysis_summary",
+  "run_pca",
+  "compute_neighbors_and_embed",
+  "cluster_cells",
+  "subcluster_cells",
+  "evaluate_clustering_quality",
+  "find_marker_genes",
+  "detect_doublets",
+  "integrate_batches",
+  "compute_trajectory",
+  "import_bulk_counts",
+  "merge_sample_metadata",
+  "assess_bulk_sample_quality",
+  "filter_bulk_genes",
+  "normalize_bulk_counts",
+  "detect_batch_effects",
+  "convert_gene_identifiers",
+  "prepare_bulk_for_de"
+ ],
+ "tools": [
+  {
+   "args_schema_sha256": "411fe97f4ec0140c83f2bd0526004ac285433d2bedb1a0cac625371bdd7cd6dc",
+   "description_sha256": "950ee4a4ac28b0ff9051b6ece7192eac4177d4a5b80fe416a901851b00d70954",
+   "name": "check_data_status"
+  },
+  {
+   "args_schema_sha256": "c21b81a257ed41c9dff5398f0312108404c8f2467af3126209d75095fa3b441a",
+   "description_sha256": "b0eeb28cc113da1fc4236586708ab2ee467d0f0180c9bc826239d56501f29b15",
+   "name": "assess_data_quality"
+  },
+  {
+   "args_schema_sha256": "ca50587d998b05efb2c6ebd43c56c312a02bbd1d57060c328e3e79e2a3fadb8b",
+   "description_sha256": "0fe49e88b3d855f369d5472263a2ce555f824ffa1c312d40f8b323be1049ca52",
+   "name": "filter_and_normalize"
+  },
+  {
+   "args_schema_sha256": "b29567848c7736d97a44d9928fa6efa14204d1d1377b9a8d188f773e2e774bbd",
+   "description_sha256": "4f4c1a77eb62aea0e41369a9704e552e99cce96c0db9149c74897bac9b8042a5",
+   "name": "select_variable_features"
+  },
+  {
+   "args_schema_sha256": "8584742319ef41b7f54b7a01b802532548761ce3cc2b27f694f470f5ce71d5b0",
+   "description_sha256": "18d58e5f835dee56de8edff3c65b31f11227962142fbe7db516192f86a2440bc",
+   "name": "create_analysis_summary"
+  },
+  {
+   "args_schema_sha256": "2d3a5033ce6fdbaebb22486057f0632fcd08147fc8bf213d9ba8d7a3f4f6bf06",
+   "description_sha256": "bf9c9d1fe1da00fdb3d5f466cd75bab37457048b5f9557a2ccf667875d71930d",
+   "name": "run_pca"
+  },
+  {
+   "args_schema_sha256": "08e6a9082795c439447449cb0aada0106b001f11d18d57c7ce1152b2e236f4f7",
+   "description_sha256": "9195de3508e6c6532589f5e3eb001463d2b244b1c818030fe37b9325da5cd82f",
+   "name": "compute_neighbors_and_embed"
+  },
+  {
+   "args_schema_sha256": "5f5b11203f8ad7c0efc2b1056482e94fae355f27a37e84160ee12eb3e92a1452",
+   "description_sha256": "677106cdb3daa722108a91ff9ae59416c96545016ae98aecdd2338825d43ebf7",
+   "name": "cluster_cells"
+  },
+  {
+   "args_schema_sha256": "ce5c88d818ea8a7bac9816f8ae922548eb33a92d3e85e49bde353ae8f64600c5",
+   "description_sha256": "ee7cbd8f6b17cba2d5dbb465e391aee3e0d7efc1e540f36a2f92a42970eeb010",
+   "name": "subcluster_cells"
+  },
+  {
+   "args_schema_sha256": "3b408e5739874eec3138e1f521b9395a60e201d4a478fb245d80b14962068f5b",
+   "description_sha256": "764c5d040012472be9070952a5617320981a64583b8a8e332299cc86782f1c2b",
+   "name": "evaluate_clustering_quality"
+  },
+  {
+   "args_schema_sha256": "245081f79a4f2a9707520bd3ea4c7faffaeb9e76bf64cbc8359ed0d645fb71b8",
+   "description_sha256": "fe0b63b242cf541aba07e9efbf499b900de99574d8c4c812f4b1a8cf6db18c9e",
+   "name": "find_marker_genes"
+  },
+  {
+   "args_schema_sha256": "ac7a91beca404ceb348054e0919d74296f0f4d95b3e9c4cd5fa0040956a10e99",
+   "description_sha256": "2fcb28576a0aa6314c560211e0923a5e7f15468234b94c9a336ef0034a19b476",
+   "name": "detect_doublets"
+  },
+  {
+   "args_schema_sha256": "69ed86194b469f58edbb0811f6bfdf599e29601d472575ae28171005ea0e414b",
+   "description_sha256": "08b8799276885bf6843c635eb392492a86ad2b209404e69ba74f8cb7a90bc472",
+   "name": "integrate_batches"
+  },
+  {
+   "args_schema_sha256": "fed068393755339e1ea4f30ad68edc6ca6789ce178af69eba5af9b8bbf7de0af",
+   "description_sha256": "05e5a2eee17aceddccb6838b3f1bf96c859883f601232841774dfa1a4240f356",
+   "name": "compute_trajectory"
+  },
+  {
+   "args_schema_sha256": "d01b818e8267137ff281f6d6c94456deda7ba0aa43b3341d58712707f56d30c5",
+   "description_sha256": "c768a270294ec70316d345fa7693050d23ca63d4495397863b2e98488d9598db",
+   "name": "import_bulk_counts"
+  },
+  {
+   "args_schema_sha256": "e5a1bcacf90ea2d270f2f30d79066a5d5b8cbf8836a1931f9dd4d3a012b4de31",
+   "description_sha256": "90128aab520ea82993c7652706b7e734370dbdaea865d729a74c5aa4575451b2",
+   "name": "merge_sample_metadata"
+  },
+  {
+   "args_schema_sha256": "c087ef8e3380849545787126b66cc9323f5d492b855cacf8fb646ba31e8d1600",
+   "description_sha256": "9cfdb7e047fa0d1e9206010efa2a1412314f2936b9a38291049e295aea23ce3f",
+   "name": "assess_bulk_sample_quality"
+  },
+  {
+   "args_schema_sha256": "f72856ab010d2ec720f7c89a7768998f0dd71edf504d34d708c96d0972bb92bd",
+   "description_sha256": "caf524ba079a850463afbd5d8f972e9839995d1d5336a741ede460bdbf77fde0",
+   "name": "filter_bulk_genes"
+  },
+  {
+   "args_schema_sha256": "0eb6f024dc215a06a869dcafb42ad854f9a27eeedbf23f00c4bcdcdde7e64b69",
+   "description_sha256": "7b871f0538388d227d1a11b31f42f80d5d62576d4b547f5db0cc22a87a23d5f1",
+   "name": "normalize_bulk_counts"
+  },
+  {
+   "args_schema_sha256": "16085bea17fc8c404f124059149f9d353371bff41096f99061bf8e97b9f03b21",
+   "description_sha256": "0997f24b86d272f3708bd1bb771cef322a630bed54e73ee38d285197d60ab53d",
+   "name": "detect_batch_effects"
+  },
+  {
+   "args_schema_sha256": "fd1457085d29a550c69e536406b3abe8b8390549eba16991ff59ec5097569574",
+   "description_sha256": "4e4dbf810bb9bb6f218ae6b9f120b2addf23a40bd60241969fdfa5e2a0ad95bd",
+   "name": "convert_gene_identifiers"
+  },
+  {
+   "args_schema_sha256": "d000092d8adab614465da7e5490bcd8496117c127d9ff0b6ddac0a9c9c687a89",
+   "description_sha256": "76d33fbb96ffa2744be704c80aab8f80e928a6cc8c049b0bdbbe55744b0451a0",
+   "name": "prepare_bulk_for_de"
+  }
+ ]
+}

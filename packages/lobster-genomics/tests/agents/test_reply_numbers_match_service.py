@@ -16,6 +16,7 @@ pytest.importorskip("sgkit")
 from lobster.core.runtime.data_manager import DataManagerV2  # noqa: E402
 
 agent_module = importlib.import_module("lobster.agents.genomics.genomics_expert")
+builder_module = importlib.import_module("lobster.agents.expert_builder")
 gwas_module = importlib.import_module("lobster.services.analysis.gwas_service")
 
 
@@ -42,8 +43,10 @@ class Recorder:
 @pytest.fixture
 def context(tmp_path, monkeypatch):
     dm = DataManagerV2(workspace_path=tmp_path / "workspace")
-    monkeypatch.setattr(agent_module, "create_llm", lambda *a, **k: object())
-    monkeypatch.setattr(agent_module, "create_react_agent", lambda **kw: kw)
+    assert hasattr(builder_module, "create_llm")
+    assert hasattr(builder_module, "create_react_agent")
+    monkeypatch.setattr(builder_module, "create_llm", lambda *a, **k: object())
+    monkeypatch.setattr(builder_module, "create_react_agent", lambda **kw: kw)
     switch = importlib.import_module("lobster.tools.code_tool_switch")
     monkeypatch.setattr(switch, "attach_code_tool", lambda tools, *a, **k: tools)
     graph = agent_module.genomics_expert(dm)
@@ -101,8 +104,11 @@ def test_compute_kinship_reply_matches_the_service(context, monkeypatch):
     assert not reply.startswith("Unexpected error"), reply
     assert stats["n_related_pairs"] > 0
     assert f"- Samples: {stats['n_samples']:,}" in reply
-    assert f"- Related pairs (kinship > 0.125): {stats['n_related_pairs']:,}" in reply
-    assert f"- Mean kinship: {stats['mean_kinship']:.4f}" in reply
+    assert (
+        f"- Related pairs (GRM > 0.125, kinship phi > 0.0625): {stats['n_related_pairs']:,}"
+        in reply
+    )
+    assert f"- Mean kinship (phi = GRM / 2): {stats['mean_kinship']:.4f}" in reply
     # the pair list the service returns on the modality is shown, with its own values
     first = rec.returned[-1][0].uns["related_pairs"][0]
     assert f"{first['sample_i']} <-> {first['sample_j']}" in reply

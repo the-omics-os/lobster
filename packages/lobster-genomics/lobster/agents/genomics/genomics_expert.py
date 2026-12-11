@@ -18,7 +18,7 @@ AGENT_CONFIG = AgentRegistryConfig(
     description="WGS and SNP array analysis: VCF/PLINK loading, QC (call rate, MAF, HWE), GWAS, LD pruning, kinship, variant annotation",
     factory_function="lobster.agents.genomics.genomics_expert.genomics_expert",
     handoff_tool_name="handoff_to_genomics_expert",
-    handoff_tool_description="Assign genomics analysis tasks: WGS/SNP array QC, GWAS, LD pruning, kinship matrix, clumping, variant annotation. Can hand off to variant_analysis_expert for clinical interpretation.",
+    handoff_tool_description="Assign genomics analysis tasks: WGS/SNP array QC, GWAS, LD pruning, kinship matrix, clumping, variant annotation, Ensembl sequence retrieval. Can hand off to variant_analysis_expert for clinical interpretation.",
     supervisor_accessible=True,
     tier_requirement="free",  # All agents free — commercial value in Omics-OS Cloud
     child_agents=["variant_analysis_expert"],  # Clinical variant interpretation child
@@ -28,25 +28,29 @@ AGENT_CONFIG = AgentRegistryConfig(
 from pathlib import Path
 from typing import Optional
 
+import pandas as pd
 from langchain_core.tools import tool
-from langgraph.prebuilt import create_react_agent
 
 from lobster.agents.genomics.prompts import create_genomics_expert_prompt
+from lobster.agents.expert_builder import build_expert
+from lobster.agents.genomics.state import GenomicsExpertState
+from lobster.agents.genomics.shared_tools import guarded_modality_summary
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,
-    validate_inference_binding,
 )
-from lobster.config.llm_factory import create_llm
-from lobster.config.settings import get_settings
 from lobster.core import session_inputs
 from lobster.core.adapters.genomics.plink_adapter import PLINKAdapter
 from lobster.core.adapters.genomics.vcf_adapter import VCFAdapter
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.core.runtime.data_manager import DataManagerV2
-from lobster.services.analysis.gwas_service import GWASService
-from lobster.services.analysis.variant_annotation_service import (
-    VariantAnnotationService,
+from lobster.core.tool_contract.apply import apply_tool_contract
+from lobster.core.tool_contract.errors import ToolRefusal, require_modality
+from lobster.services.analysis.gwas_service import (
+    GWASService,
+    UncalledGenotypesError,
+    looks_plink_coded,
+    recode_plink_phenotype,
 )
 from lobster.services.quality.genomics_quality_service import GenomicsQualityService
 from lobster.tools.knowledgebase_tools import (
@@ -55,18 +59,6 @@ from lobster.tools.knowledgebase_tools import (
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
-
-
-class GenomicsAgentError(Exception):
-    """Base exception for genomics agent operations."""
-
-    pass
-
-
-class ModalityNotFoundError(GenomicsAgentError):
-    """Raised when requested modality doesn't exist."""
-
-    pass
 
 
 def genomics_expert(
@@ -96,37 +88,27 @@ def genomics_expert(
     Returns:
         Configured ReAct agent with genomics analysis capabilities
     """
-    strict_binding = validate_inference_binding(inference_context, model_factory)
-    model_params = {}
-    if not strict_binding:
-        settings = get_settings()
-        model_params = settings.get_agent_llm_params("genomics_expert")
-    llm = create_llm(
-        "genomics_expert",
-        model_params,
-        provider_override=provider_override,
-        model_override=model_override,
-        workspace_path=workspace_path,
-        **(
-            {"inference_context": inference_context, "model_factory": model_factory}
-            if strict_binding
-            else {}
-        ),
-    )
-
-    # Normalize callbacks to a flat list
-    if callback_handler and hasattr(llm, "with_config"):
-        callbacks = (
-            callback_handler
-            if isinstance(callback_handler, list)
-            else [callback_handler]
-        )
-        llm = llm.with_config(callbacks=callbacks)
 
     # Initialize services
     qc_service = GenomicsQualityService()
     gwas_service = GWASService()
-    annotation_service = VariantAnnotationService()
+
+    def read_genotypes(adapter, file_path: str, **kwargs):
+        """Load with ``adapter``; a missing file or reader library is a refusal."""
+        try:
+            return adapter.from_source(source=file_path, **kwargs)
+        except FileNotFoundError as error:
+            raise ToolRefusal(
+                f"cannot read '{file_path}'",
+                str(error),
+                "Check the path; PLINK needs the .bed, .bim and .fam files together.",
+            ) from error
+        except ImportError as error:
+            raise ToolRefusal(
+                f"cannot read '{file_path}'",
+                str(error),
+                "Install the named package, then call the tool again.",
+            ) from error
 
     # =========================================================================
     # DATA LOADING TOOLS
@@ -158,47 +140,48 @@ def genomics_expert(
         Example:
             load_vcf("/data/ukbb.vcf.gz", "ukbb_chr1", filter_pass=True, max_variants=50000)
         """
-        try:
-            logger.info(f"Loading VCF file: {file_path} as '{modality_name}'")
+        file_path = session_inputs.resolve(data_manager, file_path)
+        logger.info(f"Loading VCF file: {file_path} as '{modality_name}'")
 
-            # Parse samples if provided
-            sample_list = None
-            if samples:
-                sample_list = [s.strip() for s in samples.split(",")]
+        # Parse samples if provided
+        sample_list = None
+        if samples:
+            sample_list = [s.strip() for s in samples.split(",")]
 
-            # Initialize VCF adapter
-            adapter = VCFAdapter(strict_validation=False)
+        # Initialize VCF adapter
+        adapter = VCFAdapter(strict_validation=False)
 
-            # Load VCF with optional filtering
-            adata = adapter.from_source(
-                source=file_path,
-                region=region,
-                samples=sample_list,
-                filter_pass=filter_pass,
-                max_variants=max_variants,
-            )
-            # An export never overwrites the file this read.
-            read_files = session_inputs.note_import(data_manager, file_path)
+        # Load VCF with optional filtering
+        adata = read_genotypes(
+            adapter,
+            file_path,
+            region=region,
+            samples=sample_list,
+            filter_pass=filter_pass,
+            max_variants=max_variants,
+        )
+        # An export never overwrites the file this read.
+        read_files = session_inputs.note_import(data_manager, file_path)
 
-            # Store in data manager
-            n_samples = adata.n_obs
-            n_variants = adata.n_vars
-            data_manager.store_modality(
-                name=modality_name,
-                adata=adata,
-                step_summary=f"Loaded VCF: {n_samples} samples x {n_variants} variants",
-            )
+        # Store in data manager
+        n_samples = adata.n_obs
+        n_variants = adata.n_vars
+        data_manager.store_modality(
+            name=modality_name,
+            adata=adata,
+            step_summary=f"Loaded VCF: {n_samples} samples x {n_variants} variants",
+        )
 
-            # Get basic stats
-            has_gt = "GT" in adata.layers
+        # Get basic stats
+        has_gt = "GT" in adata.layers
 
-            # Create provenance IR for notebook export
-            ir = AnalysisStep(
-                operation="cyvcf2.VCF.load",
-                tool_name="load_vcf",
-                description=f"Load VCF file: {n_samples} samples x {n_variants} variants",
-                library="cyvcf2",
-                code_template="""# Load VCF file
+        # Create provenance IR for notebook export
+        ir = AnalysisStep(
+            operation="cyvcf2.VCF.load",
+            tool_name="load_vcf",
+            description=f"Load VCF file: {n_samples} samples x {n_variants} variants",
+            library="cyvcf2",
+            code_template="""# Load VCF file
 import cyvcf2
 import anndata as ad
 import numpy as np
@@ -212,57 +195,72 @@ adata = adapter.from_source(
     filter_pass={{ filter_pass }},
     max_variants={{ max_variants }},
 )""",
-                imports=["import cyvcf2", "import anndata as ad", "import numpy as np"],
-                parameters={
-                    "file_path": file_path,
-                    "region": region,
-                    "samples": sample_list,
-                    "filter_pass": filter_pass,
-                    "max_variants": max_variants,
-                },
-                parameter_schema={
-                    "file_path": ParameterSpec(
-                        param_type="str",
-                        papermill_injectable=True,
-                        default_value=file_path,
-                        required=True,
-                        description="Path to VCF file",
-                    ),
-                    "modality_name": ParameterSpec(
-                        param_type="str",
-                        papermill_injectable=True,
-                        default_value=modality_name,
-                        required=True,
-                        description="Modality name",
-                    ),
-                },
-                input_entities=[],
-                output_entities=["adata"],
+            imports=["import cyvcf2", "import anndata as ad", "import numpy as np"],
+            parameters={
+                "file_path": file_path,
+                "region": region,
+                "samples": sample_list,
+                "filter_pass": filter_pass,
+                "max_variants": max_variants,
+            },
+            parameter_schema={
+                "file_path": ParameterSpec(
+                    param_type="str",
+                    papermill_injectable=True,
+                    default_value=file_path,
+                    required=True,
+                    description="Path to VCF file",
+                ),
+                "modality_name": ParameterSpec(
+                    param_type="str",
+                    papermill_injectable=True,
+                    default_value=modality_name,
+                    required=True,
+                    description="Modality name",
+                ),
+            },
+            input_entities=[],
+            output_entities=["adata"],
+        )
+
+        # Log operation with IR
+        data_manager.log_tool_usage(
+            tool_name="load_vcf",
+            parameters={
+                "file_path": file_path,
+                "modality_name": modality_name,
+                "region": region,
+                "samples": sample_list,
+                "filter_pass": filter_pass,
+                "max_variants": max_variants,
+                "read_files": read_files,
+            },
+            description=f"Loaded VCF file: {n_samples} samples x {n_variants} variants",
+            ir=ir,
+            agent=agent_name,
+        )
+
+        truncation_note = ""
+        if adata.uns.get("truncated"):
+            truncation_note = (
+                f"\n- TRUNCATED: stopped at {max_variants:,} records; the file has more. "
+                "Reload with a larger max_variants or by region before calling results "
+                "genome-wide."
             )
-
-            # Log operation with IR
-            data_manager.log_tool_usage(
-                tool_name="load_vcf",
-                parameters={
-                    "file_path": file_path,
-                    "modality_name": modality_name,
-                    "region": region,
-                    "samples": sample_list,
-                    "filter_pass": filter_pass,
-                    "max_variants": max_variants,
-                    "read_files": read_files,
-                },
-                description=f"Loaded VCF file: {n_samples} samples x {n_variants} variants",
-                ir=ir,
-                agent=agent_name,
+        split = adata.uns.get("multiallelic", {})
+        if split.get("sites"):
+            truncation_note += (
+                f"\n- {split['sites']:,} multiallelic sites split into "
+                f"{split['rows']:,} biallelic rows (one row per ALT allele)"
             )
+        build = adata.uns.get("genome_build")
+        truncation_note += (
+            f"\n- Genome build (from the VCF header): {build}"
+            if build
+            else "\n- Genome build: not stated in the VCF header"
+        )
 
-            # Check if variants were truncated
-            truncation_note = ""
-            if max_variants is not None:
-                truncation_note = f"\n- Max variants limit: {max_variants:,} (variants may be truncated)"
-
-            response = f"""Successfully loaded VCF file: '{modality_name}'
+        response = f"""Successfully loaded VCF file: '{modality_name}'
 
 **Data Summary:**
 - Samples: {n_samples:,}
@@ -280,14 +278,7 @@ adata = adapter.from_source(
 
 **Next steps**: Run assess_quality("{modality_name}") to calculate QC metrics
 """
-            return response
-
-        except FileNotFoundError as e:
-            logger.error(f"VCF file not found: {e}")
-            return f"Error: VCF file not found at {file_path}. Please check the path."
-        except Exception as e:
-            logger.error(f"Error loading VCF: {e}")
-            return f"Error loading VCF file: {str(e)}"
+        return response
 
     load_vcf.metadata = {"categories": ["IMPORT"], "provenance": True}
     load_vcf.tags = ["IMPORT"]
@@ -312,47 +303,47 @@ adata = adapter.from_source(
         Example:
             load_plink("/data/gwas.bed", "gwas_diabetes", maf_min=0.01)
         """
-        try:
-            logger.info(f"Loading PLINK file: {file_path} as '{modality_name}'")
+        # A prefix names the same .bed file the adapter reads.
+        file_path = session_inputs.resolve(
+            data_manager, str(Path(file_path).with_suffix(".bed"))
+        )
+        logger.info(f"Loading PLINK file: {file_path} as '{modality_name}'")
 
-            # Initialize PLINK adapter
-            adapter = PLINKAdapter(strict_validation=False)
+        # Initialize PLINK adapter
+        adapter = PLINKAdapter(strict_validation=False)
 
-            # Load PLINK with optional MAF filtering
-            adata = adapter.from_source(
-                source=file_path,
-                maf_min=maf_min,
-            )
-            # An export never overwrites the files this read.
-            bed = adapter._resolve_plink_path(file_path)
-            read_files = session_inputs.note_import(
-                data_manager, bed, bed.with_suffix(".bim"), bed.with_suffix(".fam")
-            )
+        # Load PLINK with optional MAF filtering
+        adata = read_genotypes(adapter, file_path, maf_min=maf_min)
+        # An export never overwrites the files this read.
+        bed = adapter._resolve_plink_path(file_path)
+        read_files = session_inputs.note_import(
+            data_manager, bed, bed.with_suffix(".bim"), bed.with_suffix(".fam")
+        )
 
-            # Store in data manager
-            n_individuals = adata.n_obs
-            n_snps = adata.n_vars
-            data_manager.store_modality(
-                name=modality_name,
-                adata=adata,
-                step_summary=f"Loaded PLINK: {n_individuals} individuals x {n_snps} SNPs",
-            )
+        # Store in data manager
+        n_individuals = adata.n_obs
+        n_snps = adata.n_vars
+        data_manager.store_modality(
+            name=modality_name,
+            adata=adata,
+            step_summary=f"Loaded PLINK: {n_individuals} individuals x {n_snps} SNPs",
+        )
 
-            # Get basic stats
-            has_gt = "GT" in adata.layers
+        # Get basic stats
+        has_gt = "GT" in adata.layers
 
-            # Calculate mean MAF if available
-            mean_maf = None
-            if "maf" in adata.var.columns:
-                mean_maf = adata.var["maf"].mean()
+        # Calculate mean MAF if available
+        mean_maf = None
+        if "maf" in adata.var.columns:
+            mean_maf = adata.var["maf"].mean()
 
-            # Create provenance IR for notebook export
-            ir = AnalysisStep(
-                operation="bed_reader.open_bed",
-                tool_name="load_plink",
-                description=f"Load PLINK file: {n_individuals} individuals x {n_snps} SNPs",
-                library="bed-reader",
-                code_template="""# Load PLINK file
+        # Create provenance IR for notebook export
+        ir = AnalysisStep(
+            operation="bed_reader.open_bed",
+            tool_name="load_plink",
+            description=f"Load PLINK file: {n_individuals} individuals x {n_snps} SNPs",
+            library="bed-reader",
+            code_template="""# Load PLINK file
 from lobster.core.adapters.genomics.plink_adapter import PLINKAdapter
 
 adapter = PLINKAdapter(strict_validation=False)
@@ -360,48 +351,48 @@ adata = adapter.from_source(
     source={{ file_path | repr }},
     maf_min={{ maf_min | repr }},
 )""",
-                imports=[
-                    "from lobster.core.adapters.genomics.plink_adapter import PLINKAdapter"
-                ],
-                parameters={
-                    "file_path": file_path,
-                    "maf_min": maf_min,
-                },
-                parameter_schema={
-                    "file_path": ParameterSpec(
-                        param_type="str",
-                        papermill_injectable=True,
-                        default_value=file_path,
-                        required=True,
-                        description="Path to PLINK .bed file",
-                    ),
-                    "modality_name": ParameterSpec(
-                        param_type="str",
-                        papermill_injectable=True,
-                        default_value=modality_name,
-                        required=True,
-                        description="Modality name",
-                    ),
-                },
-                input_entities=[],
-                output_entities=["adata"],
-            )
+            imports=[
+                "from lobster.core.adapters.genomics.plink_adapter import PLINKAdapter"
+            ],
+            parameters={
+                "file_path": file_path,
+                "maf_min": maf_min,
+            },
+            parameter_schema={
+                "file_path": ParameterSpec(
+                    param_type="str",
+                    papermill_injectable=True,
+                    default_value=file_path,
+                    required=True,
+                    description="Path to PLINK .bed file",
+                ),
+                "modality_name": ParameterSpec(
+                    param_type="str",
+                    papermill_injectable=True,
+                    default_value=modality_name,
+                    required=True,
+                    description="Modality name",
+                ),
+            },
+            input_entities=[],
+            output_entities=["adata"],
+        )
 
-            # Log operation with IR
-            data_manager.log_tool_usage(
-                tool_name="load_plink",
-                parameters={
-                    "file_path": file_path,
-                    "modality_name": modality_name,
-                    "maf_min": maf_min,
-                    "read_files": read_files,
-                },
-                description=f"Loaded PLINK file: {n_individuals} individuals x {n_snps} SNPs",
-                ir=ir,
-                agent=agent_name,
-            )
+        # Log operation with IR
+        data_manager.log_tool_usage(
+            tool_name="load_plink",
+            parameters={
+                "file_path": file_path,
+                "modality_name": modality_name,
+                "maf_min": maf_min,
+                "read_files": read_files,
+            },
+            description=f"Loaded PLINK file: {n_individuals} individuals x {n_snps} SNPs",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            response = f"""Successfully loaded PLINK file: '{modality_name}'
+        response = f"""Successfully loaded PLINK file: '{modality_name}'
 
 **Data Summary:**
 - Individuals: {n_individuals:,}
@@ -419,14 +410,12 @@ adata = adapter.from_source(
 
 **Next steps**: Run assess_quality("{modality_name}") to calculate QC metrics
 """
-            return response
-
-        except FileNotFoundError as e:
-            logger.error(f"PLINK files not found: {e}")
-            return f"Error: PLINK files not found at {file_path}. Ensure .bed, .bim, and .fam files exist."
-        except Exception as e:
-            logger.error(f"Error loading PLINK: {e}")
-            return f"Error loading PLINK file: {str(e)}"
+        if "phenotype" in adata.obs and looks_plink_coded(adata.obs["phenotype"]):
+            response += (
+                "\nNote: the .fam phenotype uses PLINK case/control codes (1=control, "
+                '2=case; -9 read as missing). Pass phenotype_coding="plink" to run_gwas.\n'
+            )
+        return response
 
     load_plink.metadata = {"categories": ["IMPORT"], "provenance": True}
     load_plink.tags = ["IMPORT"]
@@ -463,52 +452,44 @@ adata = adapter.from_source(
         Example:
             assess_quality("wgs_study1", min_call_rate=0.95, min_maf=0.01, hwe_pvalue=1e-10)
         """
-        try:
-            # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
-                )
+        adata = require_modality(data_manager, modality_name)
+        logger.info(
+            f"Assessing quality for '{modality_name}': {adata.shape[0]} samples x {adata.shape[1]} variants"
+        )
 
-            # Get modality
-            adata = data_manager.get_modality(modality_name)
-            logger.info(
-                f"Assessing quality for '{modality_name}': {adata.shape[0]} samples x {adata.shape[1]} variants"
-            )
+        # Run QC assessment
+        adata_qc, stats, ir = qc_service.assess_quality(
+            adata=adata,
+            min_call_rate=min_call_rate,
+            min_maf=min_maf,
+            hwe_pvalue=hwe_pvalue,
+        )
 
-            # Run QC assessment
-            adata_qc, stats, ir = qc_service.assess_quality(
-                adata=adata,
-                min_call_rate=min_call_rate,
-                min_maf=min_maf,
-                hwe_pvalue=hwe_pvalue,
-            )
+        # Save as new modality
+        qc_modality_name = f"{modality_name}_qc"
+        data_manager.store_modality(
+            name=qc_modality_name,
+            adata=adata_qc,
+            parent_name=modality_name,
+            step_summary=f"QC assessed: {stats['n_variants_pass_qc']}/{stats['n_variants']} variants pass",
+        )
 
-            # Save as new modality
-            qc_modality_name = f"{modality_name}_qc"
-            data_manager.store_modality(
-                name=qc_modality_name,
-                adata=adata_qc,
-                parent_name=modality_name,
-                step_summary=f"QC assessed: {stats['n_variants_pass_qc']}/{stats['n_variants']} variants pass",
-            )
+        # Log operation with IR
+        data_manager.log_tool_usage(
+            tool_name="assess_quality",
+            parameters={
+                "modality_name": modality_name,
+                "min_call_rate": min_call_rate,
+                "min_maf": min_maf,
+                "hwe_pvalue": hwe_pvalue,
+            },
+            description=f"Quality assessment: {stats['n_variants_pass_qc']}/{stats['n_variants']} variants pass QC",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            # Log operation with IR
-            data_manager.log_tool_usage(
-                tool_name="assess_quality",
-                parameters={
-                    "modality_name": modality_name,
-                    "min_call_rate": min_call_rate,
-                    "min_maf": min_maf,
-                    "hwe_pvalue": hwe_pvalue,
-                },
-                description=f"Quality assessment: {stats['n_variants_pass_qc']}/{stats['n_variants']} variants pass QC",
-                ir=ir,
-                agent=agent_name,
-            )
-
-            # Format response
-            response = f"""Quality assessment completed: '{qc_modality_name}'
+        # Format response
+        response = f"""Quality assessment completed: '{qc_modality_name}'
 
 **Overall Statistics:**
 - Samples: {stats["n_samples"]:,}
@@ -543,14 +524,7 @@ adata = adapter.from_source(
 1. Filter samples: filter_samples("{qc_modality_name}")
 2. Then filter variants: filter_variants("{qc_modality_name}_samples_filtered")
 """
-            return response
-
-        except ModalityNotFoundError as e:
-            logger.error(f"Error in quality assessment: {e}")
-            return f"Error: {str(e)}"
-        except Exception as e:
-            logger.error(f"Unexpected error in quality assessment: {e}")
-            return f"Unexpected error: {str(e)}"
+        return response
 
     assess_quality.metadata = {"categories": ["QUALITY"], "provenance": True}
     assess_quality.tags = ["QUALITY"]
@@ -579,48 +553,40 @@ adata = adapter.from_source(
         Example:
             filter_samples("wgs_study1_qc", min_call_rate=0.95, het_sd_threshold=3.0)
         """
-        try:
-            # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
-                )
+        adata = require_modality(data_manager, modality_name)
+        logger.info(f"Filtering samples in '{modality_name}'")
 
-            # Get modality
-            adata = data_manager.get_modality(modality_name)
-            logger.info(f"Filtering samples in '{modality_name}'")
+        # Run sample filtering
+        adata_filtered, stats, ir = qc_service.filter_samples(
+            adata=adata,
+            min_call_rate=min_call_rate,
+            het_sd_threshold=het_sd_threshold,
+        )
 
-            # Run sample filtering
-            adata_filtered, stats, ir = qc_service.filter_samples(
-                adata=adata,
-                min_call_rate=min_call_rate,
-                het_sd_threshold=het_sd_threshold,
-            )
+        # Save as new modality
+        filtered_modality_name = f"{modality_name}_samples_filtered"
+        data_manager.store_modality(
+            name=filtered_modality_name,
+            adata=adata_filtered,
+            parent_name=modality_name,
+            step_summary=f"Filtered samples: {stats['samples_after']}/{stats['samples_before']} retained",
+        )
 
-            # Save as new modality
-            filtered_modality_name = f"{modality_name}_samples_filtered"
-            data_manager.store_modality(
-                name=filtered_modality_name,
-                adata=adata_filtered,
-                parent_name=modality_name,
-                step_summary=f"Filtered samples: {stats['samples_after']}/{stats['samples_before']} retained",
-            )
+        # Log operation with IR
+        data_manager.log_tool_usage(
+            tool_name="filter_samples",
+            parameters={
+                "modality_name": modality_name,
+                "min_call_rate": min_call_rate,
+                "het_sd_threshold": het_sd_threshold,
+            },
+            description=f"Sample filtering: {stats['samples_after']}/{stats['samples_before']} samples retained",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            # Log operation with IR
-            data_manager.log_tool_usage(
-                tool_name="filter_samples",
-                parameters={
-                    "modality_name": modality_name,
-                    "min_call_rate": min_call_rate,
-                    "het_sd_threshold": het_sd_threshold,
-                },
-                description=f"Sample filtering: {stats['samples_after']}/{stats['samples_before']} samples retained",
-                ir=ir,
-                agent=agent_name,
-            )
-
-            # Format response
-            response = f"""Sample filtering completed: '{filtered_modality_name}'
+        # Format response
+        response = f"""Sample filtering completed: '{filtered_modality_name}'
 
 **Filtering Results:**
 - Samples before: {stats["samples_before"]:,}
@@ -639,14 +605,7 @@ adata = adapter.from_source(
 **New modality created**: '{filtered_modality_name}'
 **Next steps**: Filter variants with filter_variants("{filtered_modality_name}")
 """
-            return response
-
-        except ModalityNotFoundError as e:
-            logger.error(f"Error in sample filtering: {e}")
-            return f"Error: {str(e)}"
-        except Exception as e:
-            logger.error(f"Unexpected error in sample filtering: {e}")
-            return f"Unexpected error: {str(e)}"
+        return response
 
     filter_samples.metadata = {"categories": ["FILTER"], "provenance": True}
     filter_samples.tags = ["FILTER"]
@@ -654,9 +613,9 @@ adata = adapter.from_source(
     @tool
     def filter_variants(
         modality_name: str,
-        min_call_rate: float = 0.99,
-        min_maf: float = 0.01,
-        min_hwe_p: float = 1e-10,
+        min_call_rate: Optional[float] = None,
+        min_maf: Optional[float] = None,
+        min_hwe_p: Optional[float] = None,
     ) -> str:
         """
         Filter variants based on QC metrics.
@@ -668,9 +627,10 @@ adata = adapter.from_source(
 
         Args:
             modality_name: Name of modality with QC metrics
-            min_call_rate: Minimum call rate threshold (default: 0.99)
-            min_maf: Minimum MAF threshold (default: 0.01)
-            min_hwe_p: Minimum HWE p-value (default: 1e-10 for WGS, 1e-6 for SNP arrays)
+            min_call_rate: Minimum call rate; omit to keep the assess_quality value (else 0.99)
+            min_maf: Minimum MAF; omit to keep the assess_quality value (else 0.01)
+            min_hwe_p: Minimum HWE p-value; omit to keep the assess_quality value (else 1e-10)
+            With no threshold given, the qc_pass flag of assess_quality decides.
 
         Returns:
             str: Filtering summary with removal statistics
@@ -678,50 +638,42 @@ adata = adapter.from_source(
         Example:
             filter_variants("wgs_study1_qc_samples_filtered", min_call_rate=0.99, min_maf=0.01)
         """
-        try:
-            # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
-                )
+        adata = require_modality(data_manager, modality_name)
+        logger.info(f"Filtering variants in '{modality_name}'")
 
-            # Get modality
-            adata = data_manager.get_modality(modality_name)
-            logger.info(f"Filtering variants in '{modality_name}'")
+        # Run variant filtering
+        adata_filtered, stats, ir = qc_service.filter_variants(
+            adata=adata,
+            min_call_rate=min_call_rate,
+            min_maf=min_maf,
+            min_hwe_p=min_hwe_p,
+        )
 
-            # Run variant filtering
-            adata_filtered, stats, ir = qc_service.filter_variants(
-                adata=adata,
-                min_call_rate=min_call_rate,
-                min_maf=min_maf,
-                min_hwe_p=min_hwe_p,
-            )
+        # Save as new modality
+        filtered_modality_name = f"{modality_name}_variants_filtered"
+        data_manager.store_modality(
+            name=filtered_modality_name,
+            adata=adata_filtered,
+            parent_name=modality_name,
+            step_summary=f"Filtered variants: {stats['variants_after']}/{stats['variants_before']} retained",
+        )
 
-            # Save as new modality
-            filtered_modality_name = f"{modality_name}_variants_filtered"
-            data_manager.store_modality(
-                name=filtered_modality_name,
-                adata=adata_filtered,
-                parent_name=modality_name,
-                step_summary=f"Filtered variants: {stats['variants_after']}/{stats['variants_before']} retained",
-            )
+        # Log operation with IR
+        data_manager.log_tool_usage(
+            tool_name="filter_variants",
+            parameters={
+                "modality_name": modality_name,
+                "min_call_rate": min_call_rate,
+                "min_maf": min_maf,
+                "min_hwe_p": min_hwe_p,
+            },
+            description=f"Variant filtering: {stats['variants_after']}/{stats['variants_before']} variants retained",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            # Log operation with IR
-            data_manager.log_tool_usage(
-                tool_name="filter_variants",
-                parameters={
-                    "modality_name": modality_name,
-                    "min_call_rate": min_call_rate,
-                    "min_maf": min_maf,
-                    "min_hwe_p": min_hwe_p,
-                },
-                description=f"Variant filtering: {stats['variants_after']}/{stats['variants_before']} variants retained",
-                ir=ir,
-                agent=agent_name,
-            )
-
-            # Format response
-            response = f"""Variant filtering completed: '{filtered_modality_name}'
+        # Format response
+        response = f"""Variant filtering completed: '{filtered_modality_name}'
 
 **Filtering Results:**
 - Variants before: {stats["variants_before"]:,}
@@ -744,14 +696,7 @@ adata = adapter.from_source(
 **Quality-controlled genomics data is ready!**
 This dataset can now be used for downstream analysis (GWAS, annotation - coming in Phase 2).
 """
-            return response
-
-        except ModalityNotFoundError as e:
-            logger.error(f"Error in variant filtering: {e}")
-            return f"Error: {str(e)}"
-        except Exception as e:
-            logger.error(f"Unexpected error in variant filtering: {e}")
-            return f"Unexpected error: {str(e)}"
+        return response
 
     filter_variants.metadata = {"categories": ["FILTER"], "provenance": True}
     filter_variants.tags = ["FILTER"]
@@ -767,19 +712,23 @@ This dataset can now be used for downstream analysis (GWAS, annotation - coming 
         covariates: Optional[str] = None,
         model: str = "linear",
         pvalue_threshold: float = 5e-8,
+        phenotype_coding: Optional[str] = None,
     ) -> str:
         """
         Run genome-wide association study (GWAS).
 
-        Tests association between genotypes and a phenotype using linear or logistic regression.
-        Requires QC-filtered data with phenotype and covariates in adata.obs.
+        Tests association between genotypes and a phenotype per variant: linear (OLS) or
+        logistic (Logit, log-odds and odds ratio). Samples missing the phenotype or a
+        covariate are left out; missing genotype calls are left out per variant.
 
         Args:
             modality_name: Name of QC-filtered modality
             phenotype: Column name in adata.obs containing phenotype values
             covariates: Comma-separated covariate column names (e.g., "age,sex,PC1,PC2")
-            model: "linear" (continuous phenotype) or "logistic" (binary phenotype)
+            model: "linear" (continuous phenotype) or "logistic" (0/1 phenotype)
             pvalue_threshold: Significance threshold (default: 5e-8 genome-wide)
+            phenotype_coding: "plink" for PLINK case/control codes (1=control, 2=case,
+                0/-9=missing); "numeric" to use the values as they are
 
         Returns:
             str: GWAS summary with significant hits and Lambda GC
@@ -787,64 +736,126 @@ This dataset can now be used for downstream analysis (GWAS, annotation - coming 
         Example:
             run_gwas("wgs_study1_qc_filtered", "height", covariates="age,sex", model="linear")
         """
-        try:
-            # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
+        adata = require_modality(data_manager, modality_name)
+        logger.info(
+            f"Running GWAS on '{modality_name}': phenotype={phenotype}, model={model}"
+        )
+
+        covariate_list = (
+            [c.strip() for c in covariates.split(",") if c.strip()]
+            if covariates
+            else []
+        )
+        numeric_columns = [
+            c for c in adata.obs.columns if pd.api.types.is_numeric_dtype(adata.obs[c])
+        ]
+        unknown = [
+            c for c in [phenotype, *covariate_list] if c not in adata.obs.columns
+        ]
+        if unknown:
+            raise ToolRefusal(
+                f"columns {unknown} are not in '{modality_name}'.obs",
+                "the phenotype and every covariate must be sample columns.",
+                "Call run_gwas again with existing columns; run calculate_pca first "
+                "for PC1..PCk.",
+                valid_values=numeric_columns,
+            )
+        if model not in ("linear", "logistic"):
+            raise ToolRefusal(
+                f"unknown model '{model}'",
+                "run_gwas fits a linear or a logistic regression.",
+                "Call run_gwas again with one of the valid models.",
+                valid_values=["linear", "logistic"],
+            )
+        if phenotype_coding not in (None, "plink", "numeric"):
+            raise ToolRefusal(
+                f"unknown phenotype_coding '{phenotype_coding}'",
+                "the coding says how to read the phenotype values.",
+                "Call run_gwas again with one of the valid codings.",
+                valid_values=["plink", "numeric"],
+            )
+        if phenotype_coding is None and looks_plink_coded(adata.obs[phenotype]):
+            raise ToolRefusal(
+                f"phenotype '{phenotype}' uses PLINK codes 1/2 (0/-9 missing)",
+                "the codes would enter the regression as numbers.",
+                'Pass phenotype_coding="plink" to recode 1->0, 2->1, 0/-9->missing, '
+                'or phenotype_coding="numeric" if the values are a measured trait.',
+                valid_values=["plink", "numeric"],
+            )
+        trait = (
+            recode_plink_phenotype(adata.obs[phenotype])
+            if phenotype_coding == "plink"
+            else pd.to_numeric(adata.obs[phenotype], errors="coerce")
+        )
+        if model == "logistic":
+            observed = set(trait.dropna().unique())
+            if not observed <= {0.0, 1.0}:
+                raise ToolRefusal(
+                    f"model=\"logistic\" on '{phenotype}' with values other than 0/1",
+                    f"logistic regression needs a binary outcome; found "
+                    f"{sorted(observed)[:10]}.",
+                    'Use model="linear" for a measured trait, or recode the trait to 0/1.',
+                    valid_values=["linear", "logistic"],
                 )
-
-            # Get modality
-            adata = data_manager.get_modality(modality_name)
-            logger.info(
-                f"Running GWAS on '{modality_name}': phenotype={phenotype}, model={model}"
+        complete = trait.notna()
+        for c in covariate_list:
+            complete &= pd.to_numeric(adata.obs[c], errors="coerce").notna()
+        if not complete.any():
+            columns = [phenotype, *covariate_list]
+            raise ToolRefusal(
+                f"no sample has a value for every column {columns}",
+                "samples missing the phenotype or a covariate are left out, which "
+                "leaves none.",
+                "Fill or drop the missing values in those columns, or use other "
+                "covariates.",
+                valid_values=[c for c in numeric_columns if adata.obs[c].notna().all()],
             )
 
-            # Parse covariates
-            covariate_list = None
-            if covariates:
-                covariate_list = [c.strip() for c in covariates.split(",")]
+        adata_gwas, stats, ir = gwas_service.run_gwas(
+            adata=adata,
+            phenotype=phenotype,
+            covariates=covariate_list,
+            model=model,
+            pvalue_threshold=pvalue_threshold,
+            phenotype_coding=phenotype_coding,
+        )
 
-            # Run GWAS
-            adata_gwas, stats, ir = gwas_service.run_gwas(
-                adata=adata,
-                phenotype=phenotype,
-                covariates=covariate_list,
-                model=model,
-                pvalue_threshold=pvalue_threshold,
-            )
+        # Save as new modality
+        gwas_modality_name = f"{modality_name}_gwas"
+        data_manager.store_modality(
+            name=gwas_modality_name,
+            adata=adata_gwas,
+            parent_name=modality_name,
+            step_summary=f"GWAS: {stats['n_variants_significant']} significant hits",
+        )
 
-            # Save as new modality
-            gwas_modality_name = f"{modality_name}_gwas"
-            data_manager.store_modality(
-                name=gwas_modality_name,
-                adata=adata_gwas,
-                parent_name=modality_name,
-                step_summary=f"GWAS: {stats['n_variants_significant']} significant hits",
-            )
+        data_manager.log_tool_usage(
+            tool_name="run_gwas",
+            parameters={
+                "modality_name": modality_name,
+                "phenotype": phenotype,
+                "covariates": covariate_list,
+                "model": model,
+                "pvalue_threshold": pvalue_threshold,
+                "phenotype_coding": phenotype_coding,
+            },
+            description=f"GWAS: {stats['n_variants_significant']}/{stats['n_variants_tested']} significant variants",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            # Log operation with IR
-            data_manager.log_tool_usage(
-                tool_name="run_gwas",
-                parameters={
-                    "modality_name": modality_name,
-                    "phenotype": phenotype,
-                    "covariates": covariate_list,
-                    "model": model,
-                    "pvalue_threshold": pvalue_threshold,
-                },
-                description=f"GWAS: {stats['n_variants_significant']}/{stats['n_variants_tested']} significant variants",
-                ir=ir,
-                agent=agent_name,
-            )
-
-            # Format response
-            response = f"""GWAS completed: '{gwas_modality_name}'
+        effect = (
+            "log-odds (gwas_beta) and odds ratio (gwas_or)"
+            if model == "logistic"
+            else "beta"
+        )
+        response = f"""GWAS completed: '{gwas_modality_name}'
 
 **GWAS Summary:**
 - Phenotype: {stats["phenotype"]}
-- Model: {stats["model"]}
+- Model: {stats["model"]} ({effect}, standard error in gwas_se)
 - Covariates: {", ".join(stats["covariates"]) if stats["covariates"] else "None"}
+- Samples used: {stats["n_samples_used"]:,} ({stats["n_samples_dropped"]:,} left out for a missing phenotype or covariate)
 - Variants tested: {stats["n_variants_tested"]:,}
 - Significant variants (p < {stats["pvalue_threshold"]}): {stats["n_variants_significant"]:,}
 
@@ -852,29 +863,36 @@ This dataset can now be used for downstream analysis (GWAS, annotation - coming 
 - Lambda GC: {stats["lambda_gc"]:.3f}
 - Interpretation: {stats["lambda_gc_interpretation"]}"""
 
-            # Add warning if high Lambda GC
-            if stats["lambda_gc"] > 1.1:
-                response += f"""
+        if model == "logistic":
+            minority = min(stats["case_fraction"], 1 - stats["case_fraction"])
+            if minority < 1 / 11 or stats["n_variants_mac_below_20"]:
+                response += (
+                    f"\n\nWarning: case fraction {stats['case_fraction']:.1%}; "
+                    f"{stats['n_variants_mac_below_20']:,} variants with minor allele count "
+                    "< 20. Logistic p-values are unreliable for imbalanced traits and rare "
+                    "variants; use Firth or saddlepoint tests (regenie, SAIGE) outside Lobster."
+                )
+        if adata.uns.get("truncated"):
+            response += (
+                "\n\nWarning: this modality was loaded with a max_variants limit and the "
+                "file has more variants. Do not call these results genome-wide; reload "
+                "with a larger max_variants or by region."
+            )
+
+        if stats["lambda_gc"] > 1.1:
+            response += f"""
 
 Warning: **Population Stratification Detected**
 Lambda GC > 1.1 suggests uncorrected population structure.
-**Recommendation**: Run calculate_pca("{modality_name}") and re-run GWAS with PC1-PC10 as covariates."""
+**Recommendation**: Run calculate_pca("{modality_name}") and re-run GWAS on its output with PC1..PCk among the covariates."""
 
-            # Add top hits if any
-            if stats["n_variants_significant"] > 0 and stats.get("top_variants"):
-                response += "\n\n**Top Significant Variants:**\n"
-                for i, var in enumerate(stats["top_variants"][:5], 1):
-                    response += f"\n{i}. {var['variant_id']}: beta={var['beta']:.4f}, p={var['pvalue']:.2e}"
+        if stats["n_variants_significant"] > 0 and stats.get("top_variants"):
+            response += "\n\n**Top Significant Variants:**\n"
+            for i, var in enumerate(stats["top_variants"][:5], 1):
+                response += f"\n{i}. {var['variant_id']}: beta={var['beta']:.4f}, p={var['pvalue']:.2e}"
 
-            response += f"\n\n**New modality created**: '{gwas_modality_name}'"
-            return response
-
-        except ModalityNotFoundError as e:
-            logger.error(f"Error in GWAS: {e}")
-            return f"Error: {str(e)}"
-        except Exception as e:
-            logger.error(f"Unexpected error in GWAS: {e}")
-            return f"Unexpected error: {str(e)}"
+        response += f"\n\n**New modality created**: '{gwas_modality_name}'"
+        return response
 
     run_gwas.metadata = {"categories": ["ANALYZE"], "provenance": True}
     run_gwas.tags = ["ANALYZE"]
@@ -891,9 +909,8 @@ Lambda GC > 1.1 suggests uncorrected population structure.
         PCA identifies population stratification in genetic data. Use PC1-PC10 as
         covariates in GWAS to correct for population structure.
 
-        Note: LD pruning is available but currently disabled by default due to sgkit
-        configuration complexity. PCA without LD pruning is effective for detecting
-        broad population structure (ancestry-level stratification).
+        With ld_prune=True, variants in LD (r^2 > 0.2, 500-variant windows) are pruned
+        before PCA. PC1..PCk are written to adata.obs of the new modality.
 
         Args:
             modality_name: Name of QC-filtered modality
@@ -906,64 +923,67 @@ Lambda GC > 1.1 suggests uncorrected population structure.
         Example:
             calculate_pca("wgs_study1_qc_filtered", n_components=10, ld_prune=False)
         """
+        adata = require_modality(data_manager, modality_name)
+        logger.info(
+            f"Calculating PCA on '{modality_name}': n_components={n_components}"
+        )
+
+        # Run PCA
         try:
-            # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
-                )
-
-            # Get modality
-            adata = data_manager.get_modality(modality_name)
-            logger.info(
-                f"Calculating PCA on '{modality_name}': n_components={n_components}"
-            )
-
-            # Run PCA
             adata_pca, stats, ir = gwas_service.calculate_pca(
                 adata=adata,
                 n_components=n_components,
                 ld_prune=ld_prune,
             )
+        except UncalledGenotypesError as error:
+            raise ToolRefusal(
+                f"'{modality_name}' has {error.n_uncalled:,} uncalled genotypes "
+                f"in {error.n_variants:,} variants",
+                "PCA needs every genotype of the variants it uses called; it does not fill them in.",
+                f"Pass a fully called modality, or filter '{modality_name}' with a "
+                "preprocessing step you choose (filter_variants with min_call_rate=1.0 "
+                "keeps only fully called variants but can remove most of them), then "
+                "call calculate_pca again; PCA also needs enough variants for n_components.",
+            ) from error
 
-            # Save as new modality
-            pca_modality_name = f"{modality_name}_pca"
-            data_manager.store_modality(
-                name=pca_modality_name,
-                adata=adata_pca,
-                parent_name=modality_name,
-                step_summary=f"PCA: {n_components} components computed",
-            )
+        # Save as new modality
+        pca_modality_name = f"{modality_name}_pca"
+        data_manager.store_modality(
+            name=pca_modality_name,
+            adata=adata_pca,
+            parent_name=modality_name,
+            step_summary=f"PCA: {n_components} components computed",
+        )
 
-            # Log operation with IR
-            data_manager.log_tool_usage(
-                tool_name="calculate_pca",
-                parameters={
-                    "modality_name": modality_name,
-                    "n_components": n_components,
-                    "ld_prune": ld_prune,
-                },
-                description=f"PCA: {n_components} components, PC1 explains {stats['variance_explained_pc1']:.1%}",
-                ir=ir,
-                agent=agent_name,
-            )
+        # Log operation with IR
+        data_manager.log_tool_usage(
+            tool_name="calculate_pca",
+            parameters={
+                "modality_name": modality_name,
+                "n_components": n_components,
+                "ld_prune": ld_prune,
+            },
+            description=f"PCA: {n_components} components, PC1 explains {stats['variance_explained_pc1']:.1%}",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            # Format response
-            response = f"""PCA completed: '{pca_modality_name}'
+        # Format response
+        response = f"""PCA completed: '{pca_modality_name}'
 
 **PCA Summary:**
 - Components computed: {stats["n_components"]}
 - Samples: {stats["n_samples"]:,}
 - Variants used: {stats["n_variants_used"]:,}"""
 
-            if stats["ld_pruned"]:
-                response += (
-                    f"\n- Variants before LD pruning: {stats['n_variants_original']:,}"
-                )
-            else:
-                response += "\n- LD pruning: Not performed"
+        if stats["ld_pruned"]:
+            response += (
+                f"\n- Variants before LD pruning: {stats['n_variants_original']:,}"
+            )
+        else:
+            response += "\n- LD pruning: Not performed"
 
-            response += f"""
+        response += f"""
 
 **Variance Explained:**
 - PC1: {stats["variance_explained_pc1"]:.2%}
@@ -971,120 +991,17 @@ Lambda GC > 1.1 suggests uncorrected population structure.
 - All {n_components} PCs: {sum(stats["variance_explained_per_pc"]):.2%}
 
 **Next Steps:**
-1. Re-run GWAS with PCs as covariates:
-   run_gwas("{modality_name}", "phenotype", covariates="age,sex,PC1,PC2,PC3,PC4,PC5")
+1. Run GWAS on '{pca_modality_name}' with PCs among the covariates, for example:
+   run_gwas("{pca_modality_name}", "<phenotype>", covariates="{",".join(stats["pc_columns"][:5])}")
 2. This corrects for population stratification (reduces Lambda GC)
 
 **New modality created**: '{pca_modality_name}'
-**PCA results stored in**: adata.obsm['X_pca']"""
+**PCA results stored in**: adata.obsm['X_pca'] and adata.obs columns {", ".join(stats["pc_columns"])}"""
 
-            return response
-
-        except ModalityNotFoundError as e:
-            logger.error(f"Error in PCA: {e}")
-            return f"Error: {str(e)}"
-        except Exception as e:
-            logger.error(f"Unexpected error in PCA: {e}")
-            return f"Unexpected error: {str(e)}"
+        return response
 
     calculate_pca.metadata = {"categories": ["ANALYZE"], "provenance": True}
     calculate_pca.tags = ["ANALYZE"]
-
-    @tool
-    def annotate_variants(
-        modality_name: str,
-        annotation_source: str = "ensembl_vep",
-        genome_build: str = "GRCh38",
-    ) -> str:
-        """
-        Annotate variants with gene names and functional consequences.
-
-        Adds gene annotations (gene_symbol, gene_id, consequence, biotype) to adata.var.
-        Useful for interpreting GWAS results.
-
-        Args:
-            modality_name: Name of modality with GWAS results
-            annotation_source: "ensembl_vep" (Ensembl VEP REST API) or "genebe" (if installed)
-            genome_build: "GRCh38" or "GRCh37"
-
-        Returns:
-            str: Annotation summary with gene coverage
-
-        Example:
-            annotate_variants("wgs_study1_qc_filtered_gwas", annotation_source="ensembl")
-        """
-        try:
-            # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
-                )
-
-            # Get modality
-            adata = data_manager.get_modality(modality_name)
-            logger.info(
-                f"Annotating variants in '{modality_name}': source={annotation_source}"
-            )
-
-            # Run annotation
-            adata_annotated, stats, ir = annotation_service.annotate_variants(
-                adata=adata,
-                annotation_source=annotation_source,
-                genome_build=genome_build,
-            )
-
-            # Save as new modality
-            annotated_modality_name = f"{modality_name}_annotated"
-            data_manager.store_modality(
-                name=annotated_modality_name,
-                adata=adata_annotated,
-                parent_name=modality_name,
-                step_summary=f"Annotated: {stats['n_variants_annotated']}/{stats['n_variants']} variants",
-            )
-
-            # Log operation with IR
-            data_manager.log_tool_usage(
-                tool_name="annotate_variants",
-                parameters={
-                    "modality_name": modality_name,
-                    "annotation_source": annotation_source,
-                    "genome_build": genome_build,
-                },
-                description=f"Annotation: {stats['n_variants_annotated']}/{stats['n_variants']} variants annotated",
-                ir=ir,
-                agent=agent_name,
-            )
-
-            # Format response
-            response = f"""Variant annotation completed: '{annotated_modality_name}'
-
-**Annotation Summary:**
-- Annotation source: {stats["annotation_source"]}
-- Genome build: {stats["genome_build"]}
-- Variants: {stats["n_variants"]:,}
-- Variants annotated: {stats["n_variants_annotated"]:,} ({stats["n_variants_annotated"] / stats["n_variants"]:.1%})
-
-**Annotations Added to adata.var:**
-- gene_symbol: Gene name (e.g., BRCA1)
-- gene_id: Ensembl ID (e.g., ENSG00000012048)
-- consequence: Variant effect (e.g., missense_variant)
-- biotype: Gene type (e.g., protein_coding)
-
-**New modality created**: '{annotated_modality_name}'
-
-**Next Steps**: Filter significant variants by gene of interest or functional consequence."""
-
-            return response
-
-        except ModalityNotFoundError as e:
-            logger.error(f"Error in annotation: {e}")
-            return f"Error: {str(e)}"
-        except Exception as e:
-            logger.error(f"Unexpected error in annotation: {e}")
-            return f"Unexpected error: {str(e)}"
-
-    annotate_variants.metadata = {"categories": ["ANNOTATE"], "provenance": True}
-    annotate_variants.tags = ["ANNOTATE"]
 
     # =========================================================================
     # GWAS PIPELINE TOOLS (NEW)
@@ -1115,56 +1032,49 @@ Lambda GC > 1.1 suggests uncorrected population structure.
         Example:
             ld_prune("wgs_study1_filtered", threshold=0.2, window_size=500)
         """
-        try:
-            # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
-                )
+        adata = require_modality(data_manager, modality_name)
+        logger.info(
+            f"LD pruning '{modality_name}': threshold={threshold}, window={window_size}"
+        )
 
-            adata = data_manager.get_modality(modality_name)
-            logger.info(
-                f"LD pruning '{modality_name}': threshold={threshold}, window={window_size}"
-            )
+        # Run LD pruning
+        adata_pruned, stats, ir = gwas_service.ld_prune_variants(
+            adata=adata,
+            threshold=threshold,
+            window_size=window_size,
+            genotype_layer=genotype_layer,
+        )
 
-            # Run LD pruning
-            adata_pruned, stats, ir = gwas_service.ld_prune_variants(
-                adata=adata,
-                threshold=threshold,
-                window_size=window_size,
-                genotype_layer=genotype_layer,
-            )
+        # Save as new modality
+        pruned_modality_name = f"{modality_name}_ld_pruned"
+        data_manager.store_modality(
+            name=pruned_modality_name,
+            adata=adata_pruned,
+            parent_name=modality_name,
+            step_summary=f"LD pruned: {stats['n_variants_after']}/{stats['n_variants_before']} variants retained",
+        )
 
-            # Save as new modality
-            pruned_modality_name = f"{modality_name}_ld_pruned"
-            data_manager.store_modality(
-                name=pruned_modality_name,
-                adata=adata_pruned,
-                parent_name=modality_name,
-                step_summary=f"LD pruned: {stats['n_variants_after']}/{stats['n_variants_before']} variants retained",
-            )
+        # Log operation with IR
+        data_manager.log_tool_usage(
+            tool_name="ld_prune",
+            parameters={
+                "modality_name": modality_name,
+                "threshold": threshold,
+                "window_size": window_size,
+                "genotype_layer": genotype_layer,
+            },
+            description=f"LD pruning: {stats['n_variants_after']}/{stats['n_variants_before']} variants retained (r²>{threshold})",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            # Log operation with IR
-            data_manager.log_tool_usage(
-                tool_name="ld_prune",
-                parameters={
-                    "modality_name": modality_name,
-                    "threshold": threshold,
-                    "window_size": window_size,
-                    "genotype_layer": genotype_layer,
-                },
-                description=f"LD pruning: {stats['n_variants_after']}/{stats['n_variants_before']} variants retained (r²>{threshold})",
-                ir=ir,
-                agent=agent_name,
-            )
-
-            response = f"""LD pruning completed: '{pruned_modality_name}'
+        response = f"""LD pruning completed: '{pruned_modality_name}'
 
 **Pruning Summary:**
-- Variants before: {stats['n_variants_before']:,}
-- Variants after: {stats['n_variants_after']:,}
-- Variants removed: {stats['n_variants_removed']:,}
-- Retention rate: {stats['n_variants_after'] / stats['n_variants_before']:.1%}
+- Variants before: {stats["n_variants_before"]:,}
+- Variants after: {stats["n_variants_after"]:,}
+- Variants removed: {stats["n_variants_removed"]:,}
+- Retention rate: {stats["n_variants_after"] / stats["n_variants_before"]:.1%}
 
 **Parameters:**
 - r² threshold: {threshold}
@@ -1174,14 +1084,7 @@ Lambda GC > 1.1 suggests uncorrected population structure.
 **New modality created**: '{pruned_modality_name}'
 **Next steps**: Use this LD-pruned data for PCA (calculate_pca) or kinship analysis (compute_kinship).
 """
-            return response
-
-        except ModalityNotFoundError as e:
-            logger.error(f"Error in LD pruning: {e}")
-            return f"Error: {str(e)}"
-        except Exception as e:
-            logger.error(f"Unexpected error in LD pruning: {e}")
-            return f"Unexpected error: {str(e)}"
+        return response
 
     ld_prune.metadata = {"categories": ["FILTER"], "provenance": True}
     ld_prune.tags = ["FILTER"]
@@ -1196,92 +1099,78 @@ Lambda GC > 1.1 suggests uncorrected population structure.
         Compute pairwise kinship matrix to detect related individuals.
 
         Uses VanRaden's GRM (Genomic Relationship Matrix) method. Flags pairs
-        with kinship coefficient above threshold (0.125 = 3rd degree relatives).
+        whose GRM value is above the threshold; kinship phi = GRM / 2.
         Related individuals should be removed before GWAS to avoid inflated statistics.
 
         Args:
             modality_name: Name of QC-filtered modality
-            kinship_threshold: Kinship coefficient threshold for related pairs (default 0.125)
+            kinship_threshold: Cut on the GRM value for related pairs (default 0.125, phi 0.0625)
             genotype_layer: Layer containing genotypes (default "GT")
 
         Returns:
             Summary with kinship statistics and related pair count
         """
-        try:
-            # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
-                )
+        adata = require_modality(data_manager, modality_name)
+        logger.info(
+            f"Computing kinship for '{modality_name}': threshold={kinship_threshold}"
+        )
 
-            adata = data_manager.get_modality(modality_name)
-            logger.info(
-                f"Computing kinship for '{modality_name}': threshold={kinship_threshold}"
-            )
+        # Run kinship computation
+        adata_kinship, stats, ir = gwas_service.compute_kinship(
+            adata=adata,
+            kinship_threshold=kinship_threshold,
+            genotype_layer=genotype_layer,
+        )
 
-            # Run kinship computation
-            adata_kinship, stats, ir = gwas_service.compute_kinship(
-                adata=adata,
-                kinship_threshold=kinship_threshold,
-                genotype_layer=genotype_layer,
-            )
+        # Save as new modality
+        kinship_modality_name = f"{modality_name}_kinship"
+        data_manager.store_modality(
+            name=kinship_modality_name,
+            adata=adata_kinship,
+            parent_name=modality_name,
+            step_summary=f"Kinship: {stats['n_related_pairs']} related pairs found",
+        )
 
-            # Save as new modality
-            kinship_modality_name = f"{modality_name}_kinship"
-            data_manager.store_modality(
-                name=kinship_modality_name,
-                adata=adata_kinship,
-                parent_name=modality_name,
-                step_summary=f"Kinship: {stats['n_related_pairs']} related pairs found",
-            )
+        # Log operation with IR
+        data_manager.log_tool_usage(
+            tool_name="compute_kinship",
+            parameters={
+                "modality_name": modality_name,
+                "kinship_threshold": kinship_threshold,
+                "genotype_layer": genotype_layer,
+            },
+            description=f"Kinship analysis: {stats['n_related_pairs']} related pairs (threshold={kinship_threshold})",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            # Log operation with IR
-            data_manager.log_tool_usage(
-                tool_name="compute_kinship",
-                parameters={
-                    "modality_name": modality_name,
-                    "kinship_threshold": kinship_threshold,
-                    "genotype_layer": genotype_layer,
-                },
-                description=f"Kinship analysis: {stats['n_related_pairs']} related pairs (threshold={kinship_threshold})",
-                ir=ir,
-                agent=agent_name,
-            )
+        # Format related pairs info
+        # The pair list is returned on the new modality, not in the stats
+        related_pairs = adata_kinship.uns["related_pairs"]
+        related_info = ""
+        if len(related_pairs) > 0:
+            related_info = "\n**Related Pairs (above threshold):**\n"
+            for i, pair in enumerate(related_pairs[:10], 1):
+                related_info += f"  {i}. {pair['sample_i']} <-> {pair['sample_j']}: GRM={pair['grm']:.4f}, kinship={pair['kinship_coeff']:.4f}\n"
+            if len(related_pairs) > 10:
+                related_info += f"  ... and {len(related_pairs) - 10} more pairs\n"
 
-            # Format related pairs info
-            # The pair list is returned on the new modality, not in the stats
-            related_pairs = adata_kinship.uns["related_pairs"]
-            related_info = ""
-            if len(related_pairs) > 0:
-                related_info = "\n**Related Pairs (above threshold):**\n"
-                for i, pair in enumerate(related_pairs[:10], 1):
-                    related_info += f"  {i}. {pair['sample_i']} <-> {pair['sample_j']}: kinship={pair['kinship_coeff']:.4f}\n"
-                if len(related_pairs) > 10:
-                    related_info += f"  ... and {len(related_pairs) - 10} more pairs\n"
-
-            response = f"""Kinship analysis completed: '{kinship_modality_name}'
+        response = f"""Kinship analysis completed: '{kinship_modality_name}'
 
 **Kinship Summary:**
-- Samples: {stats['n_samples']:,}
-- Related pairs (kinship > {kinship_threshold}): {stats['n_related_pairs']:,}
-- Mean kinship: {stats['mean_kinship']:.4f}
-- Max kinship: {stats['max_kinship']:.4f}
+- Samples: {stats["n_samples"]:,}
+- Related pairs (GRM > {kinship_threshold}, kinship phi > {kinship_threshold / 2:g}): {stats["n_related_pairs"]:,}
+- Mean kinship (phi = GRM / 2): {stats["mean_kinship"]:.4f}
+- Max kinship (phi = GRM / 2): {stats["max_kinship"]:.4f}
 {related_info}
-**Kinship matrix stored in**: adata.obsm['kinship']
+**GRM ({stats["estimator"]}) stored in**: adata.obsm['kinship_matrix']
 **New modality created**: '{kinship_modality_name}'
 
 **Next steps**:
 - If related pairs found, consider removing one from each pair before GWAS
 - Proceed to GWAS: run_gwas("{modality_name}", "phenotype")
 """
-            return response
-
-        except ModalityNotFoundError as e:
-            logger.error(f"Error in kinship computation: {e}")
-            return f"Error: {str(e)}"
-        except Exception as e:
-            logger.error(f"Unexpected error in kinship computation: {e}")
-            return f"Unexpected error: {str(e)}"
+        return response
 
     compute_kinship.metadata = {"categories": ["ANALYZE"], "provenance": True}
     compute_kinship.tags = ["ANALYZE"]
@@ -1312,89 +1201,81 @@ Lambda GC > 1.1 suggests uncorrected population structure.
         Example:
             clump_results("wgs_filtered_gwas", pvalue_threshold=5e-8, clump_kb=250)
         """
-        try:
-            # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
+        adata = require_modality(data_manager, modality_name)
+        logger.info(
+            f"Clumping GWAS results in '{modality_name}': p<{pvalue_threshold}, window={clump_kb}kb"
+        )
+
+        # Run clumping
+        adata_clumped, stats, ir = gwas_service.clump_gwas_results(
+            adata=adata,
+            pvalue_threshold=pvalue_threshold,
+            clump_kb=clump_kb,
+            pvalue_col=pvalue_col,
+        )
+
+        # Save as new modality
+        clumped_modality_name = f"{modality_name}_clumped"
+        data_manager.store_modality(
+            name=clumped_modality_name,
+            adata=adata_clumped,
+            parent_name=modality_name,
+            step_summary=f"Clumped: {stats['n_clumps']} independent loci from {stats['n_significant']} significant variants",
+        )
+
+        # Log operation with IR
+        data_manager.log_tool_usage(
+            tool_name="clump_results",
+            parameters={
+                "modality_name": modality_name,
+                "pvalue_threshold": pvalue_threshold,
+                "clump_kb": clump_kb,
+                "pvalue_col": pvalue_col,
+            },
+            description=f"GWAS clumping: {stats['n_clumps']} loci from {stats['n_significant']} significant variants",
+            ir=ir,
+            agent=agent_name,
+        )
+
+        # Format top clumps
+        clump_info = ""
+        if stats.get("clumps") and len(stats["clumps"]) > 0:
+            clump_info = "\n**Top Clumped Loci (index variants):**\n"
+            for i, clump in enumerate(stats["clumps"][:10], 1):
+                clump_info += (
+                    f"  {i}. {clump['index_variant']}: "
+                    f"p={clump['index_pvalue']:.2e}, "
+                    f"{clump['n_members']} member variant(s)\n"
                 )
+            if len(stats["clumps"]) > 10:
+                clump_info += f"  ... and {len(stats['clumps']) - 10} more loci\n"
 
-            adata = data_manager.get_modality(modality_name)
-            logger.info(
-                f"Clumping GWAS results in '{modality_name}': p<{pvalue_threshold}, window={clump_kb}kb"
-            )
-
-            # Run clumping
-            adata_clumped, stats, ir = gwas_service.clump_gwas_results(
-                adata=adata,
-                pvalue_threshold=pvalue_threshold,
-                clump_kb=clump_kb,
-                pvalue_col=pvalue_col,
-            )
-
-            # Save as new modality
-            clumped_modality_name = f"{modality_name}_clumped"
-            data_manager.store_modality(
-                name=clumped_modality_name,
-                adata=adata_clumped,
-                parent_name=modality_name,
-                step_summary=f"Clumped: {stats['n_clumps']} independent loci from {stats['n_significant']} significant variants",
-            )
-
-            # Log operation with IR
-            data_manager.log_tool_usage(
-                tool_name="clump_results",
-                parameters={
-                    "modality_name": modality_name,
-                    "pvalue_threshold": pvalue_threshold,
-                    "clump_kb": clump_kb,
-                    "pvalue_col": pvalue_col,
-                },
-                description=f"GWAS clumping: {stats['n_clumps']} loci from {stats['n_significant']} significant variants",
-                ir=ir,
-                agent=agent_name,
-            )
-
-            # Format top clumps
-            clump_info = ""
-            if stats.get("clumps") and len(stats["clumps"]) > 0:
-                clump_info = "\n**Top Clumped Loci (index variants):**\n"
-                for i, clump in enumerate(stats["clumps"][:10], 1):
-                    clump_info += (
-                        f"  {i}. {clump['index_variant']}: "
-                        f"p={clump['index_pvalue']:.2e}, "
-                        f"{clump['n_members']} member variant(s)\n"
-                    )
-                if len(stats["clumps"]) > 10:
-                    clump_info += f"  ... and {len(stats['clumps']) - 10} more loci\n"
-
-            # Suggest handoff for clinical interpretation
-            handoff_note = ""
-            if stats["n_clumps"] > 0:
-                handoff_note = """
+        # Suggest handoff for clinical interpretation
+        handoff_note = ""
+        if stats["n_clumps"] > 0:
+            handoff_note = """
 **Clinical Interpretation**: For clinical variant interpretation (VEP consequences,
 gnomAD population frequencies, ClinVar pathogenicity), consider handing off to
 variant_analysis_expert."""
 
-            response = f"""GWAS clumping completed: '{clumped_modality_name}'
+        response = f"""GWAS clumping completed: '{clumped_modality_name}'
 
 **Clumping Summary:**
-- Significant variants (p < {pvalue_threshold}): {stats['n_significant']:,}
-- Independent loci (clumps): {stats['n_clumps']:,}
-- Clumping window: {clump_kb} kb
+- Significant variants (p < {pvalue_threshold}): {stats["n_significant"]:,}
+- Independent loci (clumps): {stats["n_clumps"]:,}
+- Clumping window: {clump_kb} kb (distance-based: no LD is used)
 - P-value column: {pvalue_col}
 {clump_info}
 **Clump assignments stored in**: adata.var['clump_id'], adata.var['is_index_variant']
 **New modality created**: '{clumped_modality_name}'
 {handoff_note}"""
-            return response
-
-        except ModalityNotFoundError as e:
-            logger.error(f"Error in clumping: {e}")
-            return f"Error: {str(e)}"
-        except Exception as e:
-            logger.error(f"Unexpected error in clumping: {e}")
-            return f"Unexpected error: {str(e)}"
+        if adata.uns.get("truncated"):
+            response += (
+                "\n\nWarning: this modality was loaded with a max_variants limit and the "
+                "file has more variants. These loci are not genome-wide; reload with a "
+                "larger max_variants or by region."
+            )
+        return response
 
     clump_results.metadata = {"categories": ["ANALYZE"], "provenance": True}
     clump_results.tags = ["ANALYZE"]
@@ -1404,7 +1285,9 @@ variant_analysis_expert."""
     # =========================================================================
 
     # Shared helper tool (merges list_modalities + get_modality_info)
-    summarize_modality = create_summarize_modality_tool(data_manager)
+    summarize_modality = guarded_modality_summary(
+        create_summarize_modality_tool(data_manager), data_manager
+    )
     summarize_modality.metadata = {"categories": ["UTILITY"], "provenance": False}
     summarize_modality.tags = ["UTILITY"]
 
@@ -1424,32 +1307,25 @@ variant_analysis_expert."""
         calculate_pca,
         clump_results,
         # Annotation
-        annotate_variants,
         # Helpers
         summarize_modality,
     ]
+    for t in genomics_tools:
+        apply_tool_contract(t)
 
-    # Add delegation tools if provided (not used in Phase 1)
-    tools = genomics_tools
-    if delegation_tools:
-        tools = tools + delegation_tools
-
-    # Create system prompt
-    system_prompt = create_genomics_expert_prompt()
-
-    from lobster.tools.code_tool_switch import attach_code_tool
-
-    tools = attach_code_tool(
-        tools,
-        data_manager,
+    return build_expert(
         AGENT_CONFIG.name,
-        default=AGENT_CONFIG.code_tool_default,
-        tool_agent_name=agent_name,
-    )
-
-    return create_react_agent(
-        model=llm,
-        tools=tools,
-        prompt=system_prompt,
-        name=agent_name,
+        data_manager,
+        genomics_tools,
+        create_genomics_expert_prompt(),
+        agent_name=agent_name,
+        state_schema=GenomicsExpertState,
+        callback_handler=callback_handler,
+        delegation_tools=delegation_tools,
+        workspace_path=workspace_path,
+        provider_override=provider_override,
+        model_override=model_override,
+        inference_context=inference_context,
+        model_factory=model_factory,
+        code_tool_default=AGENT_CONFIG.code_tool_default,
     )

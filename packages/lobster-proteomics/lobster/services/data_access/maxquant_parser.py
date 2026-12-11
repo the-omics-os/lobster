@@ -279,6 +279,8 @@ class MaxQuantParser(ProteomicsParser):
                 "n_only_site": 0,
                 "n_low_peptides": 0,
                 "n_low_unique_peptides": 0,
+                # IDs each default filter removed, so the reply can name them
+                "removed_ids": {},
             }
 
             # Apply filters
@@ -286,6 +288,9 @@ class MaxQuantParser(ProteomicsParser):
                 mask = ~adata.var["is_contaminant"]
                 n_removed = (~mask).sum()
                 filter_stats["n_contaminants"] = int(n_removed)
+                filter_stats["removed_ids"]["contaminants"] = adata.var_names[
+                    ~mask.values
+                ].tolist()
                 adata = adata[:, mask].copy()
                 logger.info(f"Removed {n_removed} contaminants")
 
@@ -293,6 +298,9 @@ class MaxQuantParser(ProteomicsParser):
                 mask = ~adata.var["is_reverse"]
                 n_removed = (~mask).sum()
                 filter_stats["n_reverse"] = int(n_removed)
+                filter_stats["removed_ids"]["reverse"] = adata.var_names[
+                    ~mask.values
+                ].tolist()
                 adata = adata[:, mask].copy()
                 logger.info(f"Removed {n_removed} reverse hits")
 
@@ -300,6 +308,9 @@ class MaxQuantParser(ProteomicsParser):
                 mask = ~adata.var["only_identified_by_site"]
                 n_removed = (~mask).sum()
                 filter_stats["n_only_site"] = int(n_removed)
+                filter_stats["removed_ids"]["only_identified_by_site"] = (
+                    adata.var_names[~mask.values].tolist()
+                )
                 adata = adata[:, mask].copy()
                 logger.info(f"Removed {n_removed} only-by-site proteins")
 

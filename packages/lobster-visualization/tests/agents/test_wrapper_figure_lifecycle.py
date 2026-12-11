@@ -128,13 +128,14 @@ def harness(tmp_path, monkeypatch):
 
         setattr(service, name, draw)
     monkeypatch.setattr(module, "SingleCellVisualizationService", lambda: service)
-    monkeypatch.setattr(
-        module,
-        "get_settings",
-        lambda: SimpleNamespace(get_agent_llm_params=lambda name: {}),
-    )
-    monkeypatch.setattr(module, "create_llm", lambda *args, **kwargs: object())
-    monkeypatch.setattr(module, "create_react_agent", lambda **kwargs: kwargs)
+    builder = importlib.import_module("lobster.agents.expert_builder")
+    for name, double in (
+        ("get_settings", lambda: SimpleNamespace(get_agent_llm_params=lambda name: {})),
+        ("create_llm", lambda *args, **kwargs: object()),
+        ("create_react_agent", lambda **kwargs: kwargs),
+    ):
+        if hasattr(builder, name):  # the names moved to the expert builder
+            monkeypatch.setattr(builder, name, double)
     execution = importlib.import_module(
         "lobster.services.execution.custom_code_execution_service"
     )
@@ -279,8 +280,8 @@ def test_qc_requires_assessed_metrics_before_drawing(harness, save, numeric_colu
 
     reply = invoke(harness, "create_qc_plots", save=save)
 
-    assert "STATUS: FAILED" in reply
-    assert "modality_name=cells" in reply
+    assert reply.startswith("Tool error (refused)")  # a guard, not a failure
+    assert "'cells'" in reply
     assert "assess_data_quality" in reply
     assert "QC-assessed" in reply
     assert "unexpected_error" not in reply
@@ -311,9 +312,9 @@ def test_qc_requires_every_stored_assessment_metric(harness, missing_metric):
 
     reply = invoke(harness, "create_qc_plots")
 
-    assert "STATUS: FAILED" in reply
-    assert "modality_name=cells" in reply
-    assert "assess_data_quality" in reply
+    assert reply.startswith("Tool error (refused)")
+    assert "'cells'" in reply and "assess_data_quality" in reply
+    assert f"missing metrics: {missing_metric}" in reply
     assert harness.events == []
     assert harness.store.list().items == []
     assert_no_history(harness)

@@ -804,10 +804,18 @@ def test_what_an_import_did_not_load_reaches_the_summary_and_the_provenance(
     )
     message = executor.download_dataset("GSE1", adapter="transcriptomics_single_cell")
     assert "Not loaded: GSM2_B: the files could not be read" in message
-    logged = [
+    # The caller's single download activity records the list (see the data
+    # expert's queue tool); the executor keeps it on the stored and saved modality.
+    assert not [
         a for a in manager.provenance.activities if "not_loaded" in a["parameters"]
     ]
-    assert logged and logged[-1]["parameters"]["not_loaded"] == statement
+    (name,) = manager.list_modalities()
+    stored = manager.get_modality(name).uns["geo_import"]["not_loaded"]
+    assert list(stored) == statement
+    import anndata
+
+    saved = anndata.read_h5ad(manager.data_dir / f"{name}_raw.h5ad")
+    assert list(saved.uns["geo_import"]["not_loaded"]) == statement
 
 
 @needs_kernel

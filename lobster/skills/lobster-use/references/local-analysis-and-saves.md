@@ -56,8 +56,8 @@ the next query.
 changes made later in the query. `assess_data_quality` creates a QC-assessed
 modality in memory without saving it. `run_de_with_formula(..., save_results=True)`
 can write its result table and H5AD modality. `run_bulk_de_direct(..., save_result=True)`
-also has a native save option, but its default marker-style out-group filter can
-remove most or all bulk genes; prefer the formula tool for an approved bulk design.
+also has a native save option; neither bulk path applies marker-style out-group
+filters. Use the formula tool when the approved design has covariates.
 `export_de_results` separately writes a table. These saves do not promise every
 intermediate or every analysis tool's output was written.
 

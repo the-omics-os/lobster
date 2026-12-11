@@ -351,7 +351,7 @@ class GEODownloadService(IDownloadService):
         modality_name = self._find_stored_modality(geo_id)
         if modality_name is None:
             raise RuntimeError(
-                f"GEOService claimed success but no modality found for {geo_id}. "
+                f"GEO download for {geo_id} finished without storing a modality. "
                 f"Available modalities: {self.data_manager.list_modalities()}"
             )
 

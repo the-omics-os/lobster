@@ -22,22 +22,25 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from langchain_core.tools import tool
-from langgraph.prebuilt import create_react_agent
 
+from lobster.agents.expert_builder import CODE_TOOL, build_expert
+from lobster.agents.metadata_assistant import AGENT_CONFIG
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,
-    validate_inference_binding,
 )
-from lobster.config.inference_runtime import capture_inference_binding
-from lobster.config.llm_factory import create_llm
-from lobster.config.settings import get_settings
 from lobster.core.exceptions import InferenceRefused
 from lobster.core.figures.errors import ManagedPathError
 from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
 from lobster.core.interfaces.validator import ValidationResult
 from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.tool_contract.errors import (
+    ToolCallError,
+    ToolFailure,
+    ToolRefusal,
+    require_modality,
+)
 
 # Graceful fallback: Import premium DiseaseOntologyService if available
 # Public version (lobster-local) will use hardcoded fallback
@@ -73,7 +76,6 @@ from lobster.services.metadata.metadata_standardization_service import (
 
 # Sample mapping service
 from lobster.services.metadata.sample_mapping_service import SampleMappingService
-from lobster.tools.code_tool_switch import attach_code_tool
 from lobster.tools.custom_code_tool import metadata_store_post_processor
 from lobster.tools.knowledgebase_tools import create_cross_database_id_mapping_tool
 from lobster.utils.logger import get_logger
@@ -249,7 +251,6 @@ def metadata_assistant(
     Returns:
         Compiled LangGraph agent with metadata tools
     """
-    strict_binding = validate_inference_binding(inference_context, model_factory)
     binding_kwargs = {
         name: value
         for name, value in (
@@ -258,34 +259,8 @@ def metadata_assistant(
         )
         if value is not None
     }
-    capture_inference_binding(
-        data_manager, inference_context, model_factory, inherit=False
-    )
-    model_params = {}
-    if not strict_binding:
-        settings = get_settings()
-        model_params = settings.get_agent_llm_params("metadata_assistant")
-    llm = create_llm(
-        "metadata_assistant",
-        model_params,
-        provider_override=provider_override,
-        model_override=model_override,
-        workspace_path=workspace_path,
-        **(
-            {"inference_context": inference_context, "model_factory": model_factory}
-            if strict_binding
-            else {}
-        ),
-    )
-
-    # Normalize callbacks to a flat list (fix double-nesting bug)
-    if callback_handler and hasattr(llm, "with_config"):
-        callbacks = (
-            callback_handler
-            if isinstance(callback_handler, list)
-            else [callback_handler]
-        )
-        llm = llm.with_config(callbacks=callbacks)
+    # The model build_expert creates; enrich_samples_with_disease reads it at call time.
+    llm = None
 
     # Initialize services (Phase 3: new services)
     sample_mapping_service = SampleMappingService(data_manager=data_manager)
@@ -310,19 +285,6 @@ def metadata_assistant(
     else:
         logger.debug("Microbiome features not available (optional)")
 
-    # Shared execute_custom_code tool for sample-level operations, switchable per agent
-    # (lobster.tools.code_tool_switch). AGENT_CONFIG lives in the package __init__.
-    from lobster.agents.metadata_assistant import AGENT_CONFIG
-
-    code_tools = attach_code_tool(
-        [],
-        data_manager,
-        AGENT_CONFIG.name,
-        default=AGENT_CONFIG.code_tool_default,
-        tool_agent_name="metadata_assistant",
-        post_processor=metadata_store_post_processor,
-    )
-
     # Cross-database ID mapping tool (UniProt + Ensembl)
     map_cross_database_ids = create_cross_database_id_mapping_tool(data_manager)
 
@@ -333,6 +295,29 @@ def metadata_assistant(
 
     # Import pandas at factory function level for type hints in helper functions
     import pandas as pd
+
+    def lookup_step(tool_name, parameters, description):
+        """The IR of a lookup read by run records, without exporting notebook code.
+
+        Each tool passes it to `log_tool_usage` in its own body, where the
+        provenance contract check reads it.
+        """
+        return AnalysisStep(
+            operation=f"metadata.{tool_name}",
+            tool_name=tool_name,
+            description=description,
+            library="lobster",
+            code_template="# Metadata lookup; not included in notebook export",
+            imports=[],
+            parameters=parameters,
+            parameter_schema={},
+            input_entities=[],
+            output_entities=[],
+            execution_context={},
+            validates_on_export=False,
+            requires_validation=False,
+            exportable=False,
+        )
 
     # =========================================================================
     # Tool 1: Sample ID Mapping
@@ -383,6 +368,10 @@ def metadata_assistant(
             map_samples_by_id(source="geo_gse1", target="geo_gse2",
                             source_type="modality", target_type="metadata_store")
         """
+        if source_type == "modality":
+            require_modality(data_manager, source)
+        if target_type == "modality":
+            require_modality(data_manager, target)
         try:
             logger.info(
                 f"Mapping samples: {source} → {target} "
@@ -415,10 +404,6 @@ def metadata_assistant(
 
             def get_samples(identifier: str, id_type: str) -> pd.DataFrame:
                 if id_type == "modality":
-                    if identifier not in data_manager.list_modalities():
-                        raise ValueError(
-                            f"Modality '{identifier}' not found. Available: {', '.join(data_manager.list_modalities())}"
-                        )
                     adata = data_manager.get_modality(identifier)
                     return adata.obs  # Returns sample metadata DataFrame
 
@@ -446,31 +431,36 @@ def metadata_assistant(
                         raise ValueError(f"No sample metadata in '{identifier}'")
                     return pd.DataFrame.from_dict(samples_dict, orient="index")
 
-            # Get samples from both sources
-            get_samples(source, source_type)
-            get_samples(target, target_type)
+            # Resolve both sources to sample tables (a DataFrame for either
+            # type), so the mapping also works on metadata_store keys
+            source_samples = get_samples(source, source_type)
+            target_samples = get_samples(target, target_type)
 
-            # Call mapping service (updated to work with DataFrames directly)
             result = sample_mapping_service.map_samples_by_id(
                 source_identifier=source,
                 target_identifier=target,
                 strategies=strategy_list,
+                source_samples=source_samples,
+                target_samples=target_samples,
             )
 
             # Log provenance
+            record_params = {
+                "source": source,
+                "target": target,
+                "source_type": source_type,
+                "target_type": target_type,
+                "min_confidence": min_confidence,
+                "strategies": strategies,
+            }
+            record_text = f"Mapped {result.summary['exact_matches']} exact, {result.summary['fuzzy_matches']} fuzzy, {result.summary['unmapped']} unmapped ({result.summary['mapping_rate']:.1%} rate)"
             data_manager.log_tool_usage(
                 tool_name="map_samples_by_id",
-                parameters={
-                    "source": source,
-                    "target": target,
-                    "source_type": source_type,
-                    "target_type": target_type,
-                    "min_confidence": min_confidence,
-                    "strategies": strategies,
-                },
-                description=f"Mapped {result.summary['exact_matches']} exact, {result.summary['fuzzy_matches']} fuzzy, {result.summary['unmapped']} unmapped ({result.summary['mapping_rate']:.1%} rate)",
-                ir=None,
+                parameters=record_params,
+                description=record_text,
+                ir=lookup_step("map_samples_by_id", record_params, record_text),
                 agent=agent_name,
+                outputs=[],
             )
 
             # Format report
@@ -484,12 +474,14 @@ def metadata_assistant(
         except ValueError as e:
             logger.error(f"Mapping error: {e}")
             return f"❌ Mapping failed: {str(e)}"
+        except ToolCallError:
+            raise
         except Exception as e:
             logger.error(f"Unexpected mapping error: {e}", exc_info=True)
-            return f"❌ Unexpected error during mapping: {str(e)}"
+            raise ToolFailure.from_exception(e, what='map_samples_by_id did not finish') from e
 
     # Read-only: builds a mapping report and stores nothing, so it is a UTILITY.
-    map_samples_by_id.metadata = {"categories": ["UTILITY"], "provenance": False}
+    map_samples_by_id.metadata = {"categories": ["UTILITY"], "provenance": True}
     map_samples_by_id.tags = ["UTILITY"]
 
     # =========================================================================
@@ -529,6 +521,8 @@ def metadata_assistant(
             # Read from cached metadata (pre-download)
             read_sample_metadata(source="geo_gse180759", source_type="metadata_store")
         """
+        if source_type == "modality":
+            require_modality(data_manager, source)
         try:
             logger.info(
                 f"Reading metadata for {source} (source_type={source_type}, format: {return_format})"
@@ -547,8 +541,6 @@ def metadata_assistant(
             import pandas as pd
 
             if source_type == "modality":
-                if source not in data_manager.list_modalities():
-                    return f"❌ Error: Modality '{source}' not found. Available: {', '.join(data_manager.list_modalities())}"
                 adata = data_manager.get_modality(source)
                 sample_df = adata.obs
             elif source_type == "metadata_store":
@@ -621,16 +613,20 @@ def metadata_assistant(
                 sample_df = sample_df[field_list]
 
             # Log provenance
+            record_params = {
+                "source": source,
+                "source_type": source_type,
+                "fields": fields,
+                "return_format": return_format,
+            }
+            record_text = f"Read {len(sample_df)} samples in {return_format} format"
             data_manager.log_tool_usage(
                 tool_name="read_sample_metadata",
-                parameters={
-                    "source": source,
-                    "source_type": source_type,
-                    "fields": fields,
-                    "return_format": return_format,
-                },
-                description=f"Read {len(sample_df)} samples in {return_format} format",
+                parameters=record_params,
+                description=record_text,
+                ir=lookup_step("read_sample_metadata", record_params, record_text),
                 agent=agent_name,
+                outputs=[],
             )
 
             # Format output based on return_format
@@ -675,11 +671,13 @@ def metadata_assistant(
         except ValueError as e:
             logger.error(f"Metadata read error: {e}")
             return f"❌ Failed to read metadata: {str(e)}"
+        except ToolCallError:
+            raise
         except Exception as e:
             logger.error(f"Unexpected metadata read error: {e}", exc_info=True)
-            return f"❌ Unexpected error reading metadata: {str(e)}"
+            raise ToolFailure.from_exception(e, what='read_sample_metadata did not finish') from e
 
-    read_sample_metadata.metadata = {"categories": ["UTILITY"], "provenance": False}
+    read_sample_metadata.metadata = {"categories": ["UTILITY"], "provenance": True}
     read_sample_metadata.tags = ["UTILITY"]
 
     # =========================================================================
@@ -720,6 +718,8 @@ def metadata_assistant(
             standardize_sample_metadata(source="geo_gse12345", source_type="metadata_store",
                                        target_schema="transcriptomics")
         """
+        if source_type == "modality":
+            require_modality(data_manager, source)
         try:
             logger.info(
                 f"Standardizing metadata for {source} (source_type={source_type}) with {target_schema} schema"
@@ -806,9 +806,11 @@ def metadata_assistant(
         except ValueError as e:
             logger.error(f"Standardization error: {e}")
             return f"❌ Standardization failed: {str(e)}"
+        except ToolCallError:
+            raise
         except Exception as e:
             logger.error(f"Unexpected standardization error: {e}", exc_info=True)
-            return f"❌ Unexpected error during standardization: {str(e)}"
+            raise ToolFailure.from_exception(e, what='standardize_sample_metadata did not finish') from e
 
     standardize_sample_metadata.metadata = {
         "categories": ["ANNOTATE"],
@@ -859,6 +861,8 @@ def metadata_assistant(
             # Pre-download validation (before loading dataset)
             validate_dataset_content(source="geo_gse180759", source_type="metadata_store")
         """
+        if source_type == "modality":
+            require_modality(data_manager, source)
         try:
             logger.info(
                 f"Validating dataset content for {source} (source_type={source_type})"
@@ -878,12 +882,6 @@ def metadata_assistant(
             # Branch based on source_type
             if source_type == "modality":
                 # EXISTING BEHAVIOR: Validate from loaded modality
-                if source not in data_manager.list_modalities():
-                    return (
-                        f"❌ Error: Modality '{source}' not found in DataManager. "
-                        f"Available modalities: {', '.join(data_manager.list_modalities())}"
-                    )
-
                 # Call validation service
                 result, stats, ir = (
                     metadata_standardization_service.validate_dataset_content(
@@ -926,35 +924,18 @@ def metadata_assistant(
 
                 sample_df = pd.DataFrame.from_dict(samples_dict, orient="index")
 
-                # Perform validation using MetadataValidationService
-                # Note: We need to import and use the validation service directly here
-                from lobster.services.metadata.metadata_validation_service import (
-                    MetadataValidationService,
+                result, stats, ir = (
+                    metadata_standardization_service.validate_dataset_content(
+                        identifier=source,
+                        sample_df=sample_df,
+                        expected_samples=expected_samples,
+                        required_conditions=required_condition_list,
+                        check_controls=check_controls,
+                        check_duplicates=check_duplicates,
+                    )
                 )
 
-                validation_service = MetadataValidationService(
-                    data_manager=data_manager,
-                    **binding_kwargs,
-                )
-
-                result = validation_service.validate_sample_metadata(
-                    sample_df=sample_df,
-                    expected_samples=expected_samples,
-                    required_conditions=required_condition_list,
-                    check_controls=check_controls,
-                    check_duplicates=check_duplicates,
-                )
-
-                # For metadata_store, we don't have IR (no provenance tracking for cached metadata)
-                ir = None
-                {
-                    "total_samples": len(sample_df),
-                    "validation_passed": result.has_required_samples
-                    and result.platform_consistency
-                    and not result.duplicate_ids,
-                }
-
-            # Log provenance with IR (only for modality source_type)
+            # Both sources use the same checks and non-exportable metadata IR.
             data_manager.log_tool_usage(
                 tool_name="validate_dataset_content",
                 parameters={
@@ -966,8 +947,9 @@ def metadata_assistant(
                     "check_duplicates": check_duplicates,
                 },
                 description=f"Validated: samples={'✓' if result.has_required_samples else '✗'}, platform={'✓' if result.platform_consistency else '✗'}, {len(result.duplicate_ids)} duplicates, {len(result.warnings)} warnings",
-                ir=ir,  # Pass IR for provenance tracking (None for metadata_store)
+                ir=ir,
                 agent=agent_name,
+                outputs=[],
             )
 
             # Format report
@@ -1039,9 +1021,11 @@ def metadata_assistant(
         except ValueError as e:
             logger.error(f"Validation error: {e}")
             return f"❌ Validation failed: {str(e)}"
+        except ToolCallError:
+            raise
         except Exception as e:
             logger.error(f"Unexpected validation error: {e}", exc_info=True)
-            return f"❌ Unexpected error during validation: {str(e)}"
+            raise ToolFailure.from_exception(e, what='validate_dataset_content did not finish') from e
 
     validate_dataset_content.metadata = {"categories": ["QUALITY"], "provenance": True}
     validate_dataset_content.tags = ["QUALITY"]
@@ -1513,12 +1497,14 @@ Which approach would you prefer?"""
         except ValueError as e:
             logger.error(f"Filtering error: {e}")
             return f"❌ Filtering failed: {str(e)}"
+        except ToolCallError:
+            raise
         except Exception as e:
             logger.error(f"Unexpected filtering error: {e}", exc_info=True)
-            return f"❌ Unexpected error during filtering: {str(e)}"
+            raise ToolFailure.from_exception(e, what='filter_samples_by did not finish') from e
 
-    filter_samples_by.metadata = {"categories": ["FILTER"], "provenance": True}
-    filter_samples_by.tags = ["FILTER"]
+    filter_samples_by.metadata = {"categories": ["UTILITY"], "provenance": True}
+    filter_samples_by.tags = ["UTILITY"]
 
     # =========================================================================
     # Phase 4c NEW TOOLS: Publication Queue Processing (3 tools)
@@ -1776,9 +1762,11 @@ Which approach would you prefer?"""
                         shown_count += 1
 
             return response
+        except ToolCallError:
+            raise
         except Exception as e:
             logger.error(f"Error processing entry {entry_id}: {e}")
-            return f"❌ Error processing entry: {str(e)}"
+            raise ToolFailure.from_exception(e, what='process_metadata_entry did not finish') from e
 
     process_metadata_entry.metadata = {"categories": ["UTILITY"], "provenance": False}
     process_metadata_entry.tags = ["UTILITY"]
@@ -2714,9 +2702,11 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
             return response
         except ManagedPathError:
             return _queue_refusal(dispatched)
+        except ToolCallError:
+            raise
         except Exception as e:
             logger.error(f"Error processing queue: {e}")
-            return f"❌ Error processing queue: {str(e)}"
+            raise ToolFailure.from_exception(e, what='process_metadata_queue did not finish') from e
 
     process_metadata_queue.metadata = {"categories": ["UTILITY"], "provenance": False}
     process_metadata_queue.tags = ["UTILITY"]
@@ -2756,9 +2746,11 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
             return (
                 f"✓ Updated {entry_id}: handoff_status={handoff_status or 'unchanged'}"
             )
+        except ToolCallError:
+            raise
         except Exception as e:
             logger.error(f"Error updating status: {e}")
-            return f"❌ Error updating status: {str(e)}"
+            raise ToolFailure.from_exception(e, what='update_metadata_status did not finish') from e
 
     update_metadata_status.metadata = {"categories": ["UTILITY"], "provenance": False}
     update_metadata_status.tags = ["UTILITY"]
@@ -3240,12 +3232,8 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
                 output_entities=[],
             )
 
-        # Combine code templates
         combined_code = "\n\n".join(
-            [
-                f"# Step {i + 1}: {ir.description}\n{ir.code_template}"
-                for i, ir in enumerate(irs)
-            ]
+            f"# Step {i + 1}\n{ir.render()}" for i, ir in enumerate(irs)
         )
 
         # Combine imports (deduplicate)
@@ -3258,13 +3246,15 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
         combined_params = {}
         for i, ir in enumerate(irs):
             combined_params[f"step_{i + 1}"] = ir.parameters
+        combined_params["rendered_code"] = combined_code
 
         return AnalysisStep(
             operation=operation,
             tool_name="filter_samples_by",
             description=description,
             library="lobster.agents.metadata_assistant",
-            code_template=combined_code,
+            # Insert child code as data; never re-render template-like sample text.
+            code_template="{{ rendered_code }}",
             imports=combined_imports,
             parameters=combined_params,
             parameter_schema={},
@@ -3408,7 +3398,15 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
             Formatted string with ranked Uberon ontology matches and confidence scores
         """
         try:
-            matches = _get_vector_service().match_ontology(term, "uberon", k=k)
+            vector_service = _get_vector_service()
+        except ImportError as e:
+            raise ToolRefusal(
+                "tissue term matching needs the vector-search extra",
+                f"{e}",
+                "Install lobster-metadata[vector-search]; then call again.",
+            ) from e
+        try:
+            matches = vector_service.match_ontology(term, "uberon", k=k)
 
             # Filter by confidence threshold
             filtered = [m for m in matches if m.score >= min_confidence]
@@ -3463,8 +3461,12 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
                 )
             return "\n".join(lines)
 
+        except ToolCallError:
+            raise
         except Exception as e:
-            return f"Error standardizing tissue term '{term}': {e}"
+            raise ToolFailure.from_exception(
+                e, what=f"cannot standardize tissue term '{term}'"
+            )
 
     standardize_tissue_term.metadata = {"categories": ["ANNOTATE"], "provenance": True}
     standardize_tissue_term.tags = ["ANNOTATE"]
@@ -3494,12 +3496,15 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
             Formatted string with ranked MONDO ontology matches and confidence scores
         """
         if not HAS_ONTOLOGY_SERVICE:
-            return "DiseaseOntologyService not available. Install lobster-metadata package."
+            raise ToolRefusal(
+                "disease term standardization is not available",
+                "the DiseaseOntologyService of lobster-metadata did not load",
+                "Report an incomplete installation to the supervisor.",
+            )
+        service = DiseaseOntologyService.get_instance()
 
         try:
-            matches = DiseaseOntologyService.get_instance().match_disease(
-                term, k=k, min_confidence=min_confidence
-            )
+            matches = service.match_disease(term, k=k, min_confidence=min_confidence)
 
             # Build stats dict
             match_dicts = [
@@ -3507,6 +3512,7 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
                     "disease_id": m.disease_id,
                     "name": m.name,
                     "confidence": m.confidence,
+                    "mondo_id": (m.metadata or {}).get("mondo_id"),
                 }
                 for m in matches
             ]
@@ -3535,25 +3541,39 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
                 parameter_schema={},
             )
 
-            # Log with mandatory IR
+            # Log with mandatory IR, under this agent's name
             data_manager.log_tool_usage(
-                "standardize_disease_term", {"term": term, "k": k}, stats, ir=ir
+                "standardize_disease_term",
+                {"term": term, "k": k, "min_confidence": min_confidence, **stats},
+                description=f"Standardized disease term '{term}': {len(matches)} match(es)",
+                ir=ir,
+                agent=agent_name,
             )
 
+            matcher = getattr(service, "matcher_name", "keyword")
+            n_diseases = getattr(service, "n_diseases", 0)
+            scope = f" (the matcher: {matcher}; the list covers {n_diseases} diseases)"
             if not matches:
                 return (
-                    f"No matches found above confidence {min_confidence} for '{term}'."
+                    f"No matches found above confidence {min_confidence} for '{term}'"
+                    f"{scope}."
                 )
 
-            lines = [f"Disease standardization for '{term}':"]
+            lines = [f"Disease standardization for '{term}'{scope}:"]
             for i, m in enumerate(matches, 1):
+                mondo = (m.metadata or {}).get("mondo_id")
                 lines.append(
-                    f"  {i}. {m.name} ({m.disease_id}) - confidence: {m.confidence:.4f}"
+                    f"  {i}. {m.name} ({m.disease_id}"
+                    f"{', ' + mondo if mondo else ''}) - confidence: {m.confidence:.4f}"
                 )
             return "\n".join(lines)
 
+        except ToolCallError:
+            raise
         except Exception as e:
-            return f"Error standardizing disease term '{term}': {e}"
+            raise ToolFailure.from_exception(
+                e, what=f"cannot standardize disease term '{term}'"
+            )
 
     standardize_disease_term.metadata = {"categories": ["ANNOTATE"], "provenance": True}
     standardize_disease_term.tags = ["ANNOTATE"]
@@ -3576,7 +3596,7 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
         get_content_from_workspace,
         write_to_workspace,
         # Custom code execution for sample-level operations
-        *code_tools,
+        CODE_TOOL,
         # Cross-database ID mapping (UniProt + Ensembl)
         map_cross_database_ids,
     ]
@@ -3600,15 +3620,26 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
 
     from lobster.agents.metadata_assistant.state import MetadataAssistantState
 
-    # Add delegation tools if provided
-    if delegation_tools:
-        tools = tools + delegation_tools
+    def bind_model(model):
+        nonlocal llm
+        llm = model
+        return tools
 
-    # Create LangGraph agent
-    return create_react_agent(
-        model=llm,
-        tools=tools,
-        prompt=formatted_prompt,
-        name=agent_name,
+    return build_expert(
+        AGENT_CONFIG.name,
+        data_manager,
+        bind_model,
+        formatted_prompt,
+        agent_name=agent_name,
         state_schema=MetadataAssistantState,
+        callback_handler=callback_handler,
+        delegation_tools=delegation_tools,
+        workspace_path=workspace_path,
+        provider_override=provider_override,
+        model_override=model_override,
+        inference_context=inference_context,
+        model_factory=model_factory,
+        capture_binding=True,
+        code_tool_default=AGENT_CONFIG.code_tool_default,
+        code_tool_post_processor=metadata_store_post_processor,
     )

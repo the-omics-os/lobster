@@ -11,8 +11,10 @@ See: https://docs.langchain.com/oss/langchain/multi-agent#tool-calling
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import inspect
+import re
 import threading
 from dataclasses import dataclass, field
 from datetime import date
@@ -25,6 +27,7 @@ if TYPE_CHECKING:
     from lobster.config.workspace_agent_config import WorkspaceAgentConfig
 
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.errors import GraphBubbleUp, GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import create_react_agent
 from langgraph.store.memory import InMemoryStore
@@ -37,7 +40,11 @@ from lobster.agents.artifact_manifest import (
 )
 from lobster.agents.state import OverallState
 from lobster.agents.supervisor import create_supervisor_prompt
-from lobster.config.agent_registry import import_agent_factory
+from lobster.config.agent_registry import (
+    canonical_agent_names,
+    import_agent_factory,
+    is_supervisor_accessible,
+)
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,
@@ -50,6 +57,9 @@ from lobster.config.settings import get_settings
 from lobster.config.supervisor_config import SupervisorConfig
 from lobster.core.data_manager_v2 import DataManagerV2
 from lobster.core.exceptions import InferenceRefused, reraise_inference_refusal
+from lobster.core.tool_contract.apply import apply_tool_contract
+from lobster.core.tool_contract.errors import ToolFailure
+from lobster.i18n import t as _t
 from lobster.tools.code_tool_switch import (
     SUPERVISOR_CODE_TOOL_DEFAULT,
     attach_code_tool,
@@ -134,10 +144,26 @@ def _refusal(name: str) -> Optional[str]:
     return PLAN_REFUSAL
 
 
+# Attribute naming the tool an exception came from, read by the handoff result.
+_FAILED_TOOL = "lobster_failed_tool"
+
+
+def _name_failed_tool(error: Exception, name: str) -> None:
+    """Record on ``error`` the tool that raised it; the innermost tool wins."""
+    if getattr(error, _FAILED_TOOL, None) is None:
+        with contextlib.suppress(AttributeError, TypeError):
+            setattr(error, _FAILED_TOOL, name)
+
+
+# The plan gate wraps every tool, so it also records which tool raised.
 def _plan_first(name, func):
     @functools.wraps(func)
     def run(*args, **kwargs):
-        return _refusal(name) or func(*args, **kwargs)
+        try:
+            return _refusal(name) or func(*args, **kwargs)
+        except Exception as error:
+            _name_failed_tool(error, name)
+            raise
 
     run.plan_first = True
     return run
@@ -146,10 +172,21 @@ def _plan_first(name, func):
 def _plan_first_async(name, coroutine):
     @functools.wraps(coroutine)
     async def run(*args, **kwargs):
-        return _refusal(name) or await coroutine(*args, **kwargs)
+        try:
+            return _refusal(name) or await coroutine(*args, **kwargs)
+        except Exception as error:
+            _name_failed_tool(error, name)
+            raise
 
     run.plan_first = True
     return run
+
+
+def _tools_of(agent) -> Dict[str, Any]:
+    """The tools of a compiled agent by name: its tool node's ``tools_by_name``."""
+    graph = getattr(agent, "bound", agent)
+    node = getattr(graph, "nodes", {}).get("tools")
+    return getattr(getattr(node, "bound", None), "tools_by_name", None) or {}
 
 
 def _one_tool_at_a_time(agent) -> None:
@@ -160,9 +197,13 @@ def _one_tool_at_a_time(agent) -> None:
     for its own tools. Tools with a coroutine stay outside too: they wait on
     I/O or a subprocess, and taking the lock on the event loop would block it.
     """
-    graph = getattr(agent, "bound", agent)
-    node = getattr(graph, "nodes", {}).get("tools")
-    for t in getattr(getattr(node, "bound", None), "tools_by_name", {}).values():
+    tools = _tools_of(agent)
+    if not tools:
+        name = getattr(getattr(agent, "bound", agent), "name", None)
+        logger.warning(
+            f"No tools found on agent {name!r}: no tool lock and no plan gate apply to it"
+        )
+    for t in tools.values():
         func = getattr(t, "func", None)
         coroutine = getattr(t, "coroutine", None)
         categories = (t.metadata or {}).get("categories") or []
@@ -177,6 +218,7 @@ def _one_tool_at_a_time(agent) -> None:
             t.func = _plan_first(t.name, func)
         if coroutine is not None and not getattr(coroutine, "plan_first", False):
             t.coroutine = _plan_first_async(t.name, coroutine)
+        apply_tool_contract(t)
 
 
 # =============================================================================
@@ -232,6 +274,8 @@ class GraphMetadata:
     filtered_out_agents: List[str] = field(default_factory=list)
     # The config's experts when none of them is installed (the session has none).
     uninstalled_experts: List[str] = field(default_factory=list)
+    # Agent name -> one of the REASON_* values, for each agent left out of the graph.
+    failed_agents: Dict[str, str] = field(default_factory=dict)
 
     @property
     def agent_count(self) -> int:
@@ -250,6 +294,7 @@ class GraphMetadata:
             "available_agents": [a.to_dict() for a in self.available_agents],
             "supervisor_accessible_agents": self.supervisor_accessible_agents,
             "filtered_out_agents": self.filtered_out_agents,
+            "failed_agents": self.failed_agents,
             "agent_count": len(self.available_agents),
             "supervisor_accessible_count": len(self.supervisor_accessible_agents),
         }
@@ -278,31 +323,147 @@ def _get_parent_agent(agent_name: str, worker_agents: Dict) -> Optional[str]:
     return None
 
 
-async def _invoke_and_store(
+# The final message create_react_agent writes when a run reaches its step limit
+# with tool calls still pending (pinned by test_langgraph_assumptions).
+NEED_MORE_STEPS = "Sorry, need more steps to process this request."
+
+HANDOFF_STATUS_PREFIX = "Handoff status: "
+HANDOFF_OK = "ok"
+HANDOFF_FAILED = "failed"
+HANDOFF_OUT_OF_STEPS = "out_of_steps"
+HANDOFF_NO_TEXT = "no_text"
+
+# Bounds of the context packet a handoff carries.
+_PACKET_MODALITIES = 3
+_PACKET_STEPS = 8
+_PACKET_LINE_CHARS = 300
+
+
+@dataclass(frozen=True)
+class HandoffResult:
+    """How a handoff ended, set by core: ``status`` is one of ``HANDOFF_*``."""
+
+    status: str
+    text: str
+
+    def render(self) -> str:
+        """The reply the delegating agent reads: a reply that did not end ``ok``
+        starts with the ``Handoff status:`` line, in English for every language
+        because the supervisor prompt rule reads that line."""
+        if self.status == HANDOFF_OK:
+            return self.text
+        # English for every language: the supervisor prompt rule reads this line.
+        return f"{HANDOFF_STATUS_PREFIX}{self.status}\n{self.text}"
+
+
+def _named_modalities(names, task: str) -> List[str]:
+    """Loaded modality names the task mentions, in order, the longest name first
+    when one is part of another."""
+    found: List[Tuple[int, int, str]] = []
+    for name in sorted(set(names), key=len, reverse=True):
+        for match in re.finditer(rf"(?<!\w){re.escape(name)}(?!\w)", task):
+            if not any(s <= match.start() and match.end() <= e for s, e, _ in found):
+                found.append((match.start(), match.end(), name))
+                break
+    return [name for _, _, name in sorted(found)][:_PACKET_MODALITIES]
+
+
+def _steps_for(name: str, activities: List[Dict]) -> List[str]:
+    """The logged steps that stored ``name`` or one of its parents, or took one of
+    them as a parameter, oldest first."""
+    parents = {}
+    for activity in activities:
+        for entry in activity.get("stored_modalities") or []:
+            if entry.get("parent"):
+                parents[entry.get("name")] = entry["parent"]
+    names = {name}
+    while parents.get(name) and parents[name] not in names:
+        name = parents[name]
+        names.add(name)
+    lines = []
+    for activity in activities:
+        stored = {e.get("name") for e in activity.get("stored_modalities") or []}
+        params = activity.get("parameters") or {}
+        if stored & names or any(
+            isinstance(v, str) and v in names for v in params.values()
+        ):
+            args = ", ".join(f"{k}={v!r}" for k, v in params.items())
+            line = f"- {activity.get('type')}({args}) by {activity.get('agent')}"
+            if len(line) > _PACKET_LINE_CHARS:
+                line = line[: _PACKET_LINE_CHARS - 3] + "..."
+            lines.append(line)
+    return lines[-_PACKET_STEPS:]
+
+
+def _context_packet(data_manager, task: str) -> str:
+    """What Lobster knows of the modalities a task names: shape and the steps
+    already logged for each. Built from the data manager, never by a model, and
+    without loading any modality."""
+    try:
+        named = _named_modalities(data_manager.list_modalities(), task)
+        if not named:
+            return ""
+        records = {r["name"]: r for r in data_manager.list_modality_records()}
+        provenance = getattr(data_manager, "provenance", None)
+        activities = list(getattr(provenance, "activities", None) or [])
+    except Exception:
+        logger.debug("No context packet for this handoff", exc_info=True)
+        return ""
+    lines = ["<Context from Lobster>"]
+    for name in named:
+        record = records.get(name) or {}
+        if record.get("data_status") == "spilled":
+            lines.append(f"Modality '{name}': spilled to disk.")
+        elif record:
+            lines.append(
+                f"Modality '{name}': {record.get('n_obs', 0)} obs x "
+                f"{record.get('n_vars', 0)} vars."
+            )
+        else:
+            lines.append(f"Modality '{name}'.")
+        steps = _steps_for(name, activities)
+        if steps:
+            lines.append("Steps already logged for it, oldest first:")
+            lines.extend(steps)
+    lines.append("</Context from Lobster>")
+    return "\n".join(lines)
+
+
+def _step_limit_text(agent_name: str) -> str:
+    return _t("handoff.step_limit", agent=agent_name)
+
+
+def _ending(result, agent_name: str) -> HandoffResult:
+    messages = result.get("messages") if result else None
+    if not messages:
+        return HandoffResult(
+            HANDOFF_NO_TEXT, f"Agent {agent_name} returned no response."
+        )
+    content = extract_text_from_llm_response(messages[-1], allow_empty=True)
+    if not content:
+        return HandoffResult(
+            HANDOFF_NO_TEXT, f"Agent {agent_name} returned no text response."
+        )
+    if content.strip() == NEED_MORE_STEPS:
+        return HandoffResult(HANDOFF_OUT_OF_STEPS, _step_limit_text(agent_name))
+    return HandoffResult(HANDOFF_OK, content)
+
+
+async def _run_handoff(
     agent, agent_name: str, task_description: str, store, data_manager=None
-) -> str:
-    """Shared invoke pipeline for all delegation tools.
+) -> HandoffResult:
+    """Run one handoff and say how it ended.
 
-    Constructs config for callback attribution, invokes the agent, extracts
-    the final message, and optionally dual-writes the result to store.
+    The agent gets the date, a context packet for the modalities the task names,
+    and the task. An exception of the run becomes a ``failed`` result naming the
+    tool and the exception type; the step limit becomes ``out_of_steps``; a run
+    that ends without text becomes ``no_text``. Only an ``ok`` reply is written to
+    the store.
 
-    When handoff manifests are enabled (``LOBSTER_HANDOFF_MANIFEST``) and a
-    ``data_manager`` is supplied, a compact manifest of artifacts written during the
-    handoff is appended. This is the only path by which the supervisor can learn that a
-    specialist produced a modality or file: the message content alone is prose, and the
-    store dual-write below persists that same prose. See ``artifact_manifest`` for the
-    rationale. Manifests are enabled by default; set ``LOBSTER_HANDOFF_MANIFEST=0``
-    to disable them.
-
-    Args:
-        agent: The compiled agent (Pregel) to invoke
-        agent_name: Agent name for logging and callback attribution
-        task_description: Task to send to the agent
-        store: Optional InMemoryStore for dual-write result storage
-        data_manager: Optional DataManagerV2, required for artifact manifests
-
-    Returns:
-        Agent response content, with [store_key=...] appended if stored
+    When handoff manifests are enabled (``LOBSTER_HANDOFF_MANIFEST``, on by default)
+    and a ``data_manager`` is supplied, a compact manifest of the artifacts written
+    during the handoff is appended to every result. It is the only way the supervisor
+    learns that a specialist produced a modality or file; see ``artifact_manifest``.
     """
     # Config for proper callback attribution in nested LangGraph runs.
     # metadata propagates to all sub-calls via RunnableConfig.
@@ -320,30 +481,43 @@ async def _invoke_and_store(
 
     # The date is not in the expert's system prompt (it would change that
     # prompt every day), so it comes with the task.
-    result = await agent.ainvoke(
-        {
-            "messages": [
-                {
-                    "role": "user",
-                    "content": f"Today's date is {date.today()}.\n\n{task_description}",
-                }
-            ]
-        },
-        config=config,
+    parts = [f"Today's date is {date.today()}."]
+    packet = (
+        _context_packet(data_manager, task_description)
+        if data_manager is not None
+        else ""
     )
+    if packet:
+        parts.append(packet)
+    parts.append(task_description)
+    try:
+        result = await agent.ainvoke(
+            {"messages": [{"role": "user", "content": "\n\n".join(parts)}]},
+            config=config,
+        )
+    except GraphRecursionError:
+        handoff = HandoffResult(HANDOFF_OUT_OF_STEPS, _step_limit_text(agent_name))
+    except (GraphBubbleUp, RetiredModelError):
+        raise
+    except Exception as error:
+        reraise_inference_refusal(error)
+        tool_name = getattr(error, _FAILED_TOOL, None)
+        what = (
+            _t("handoff.failed_tool", agent=agent_name, tool=tool_name)
+            if tool_name
+            else _t("handoff.failed", agent=agent_name)
+        )
+        logger.warning(f"Handoff to {agent_name} failed: {what}: {error!r}")
+        handoff = HandoffResult(
+            HANDOFF_FAILED, ToolFailure.from_exception(error, what=what).text
+        )
+    else:
+        handoff = _ending(result, agent_name)
+    logger.debug(f"Agent {agent_name} ended: {handoff.status}")
 
-    # Extract the final message content
-    final_msg = result.get("messages", [])[-1] if result.get("messages") else None
-    if final_msg is None:
-        return f"Agent {agent_name} returned no response."
-
-    content = extract_text_from_llm_response(final_msg, allow_empty=True)
-    if not content:
-        return f"Agent {agent_name} returned no text response."
-    logger.debug(f"Agent {agent_name} completed. Response length: {len(content)}")
-
+    content = handoff.text
     # Dual-write: store full result for later retrieval
-    if store is not None:
+    if handoff.status == HANDOFF_OK and store is not None:
         from lobster.tools.store_tools import store_delegation_result
 
         store_key = store_delegation_result(store, agent_name, content)
@@ -358,7 +532,18 @@ async def _invoke_and_store(
             agent_name=agent_name,
         )
 
-    return content
+    return HandoffResult(handoff.status, content)
+
+
+async def _invoke_and_store(
+    agent, agent_name: str, task_description: str, store, data_manager=None
+) -> str:
+    """Shared invoke pipeline for all delegation tools: the rendered
+    :func:`_run_handoff` result."""
+    handoff = await _run_handoff(
+        agent, agent_name, task_description, store, data_manager
+    )
+    return handoff.render()
 
 
 class _SavingHandoff(BaseModel):
@@ -625,6 +810,62 @@ def uninstalled_experts_text(names: List[str]) -> str:
     ).format(names=", ".join(names))
 
 
+# Why an agent is missing from the graph (GraphMetadata.failed_agents).
+REASON_NOT_INSTALLED = "not installed"
+REASON_IMPORT_FAILED = "import failed"
+REASON_FACTORY_RAISED = "factory raised"
+REASON_TIER = "filtered by tier"
+REASON_NOT_IN_CONFIG = "not in config"
+
+
+_REASON_KEYS = {
+    REASON_NOT_INSTALLED: "not_installed",
+    REASON_IMPORT_FAILED: "import_failed",
+    REASON_FACTORY_RAISED: "factory_raised",
+    REASON_TIER: "tier",
+    REASON_NOT_IN_CONFIG: "not_in_config",
+}
+_AGENT_NAME = re.compile(r"[a-z0-9_]+")
+
+
+def failed_agents_notice(failed: Dict[str, str]) -> str:
+    """The first-reply notice for agents left out of the graph; "" when none.
+
+    Names come from a plain-name pattern and reasons from the fixed table, one
+    line per reason in table order, so every reply reads the same.
+    """
+    names_by_reason: Dict[str, List[str]] = {}
+    for name, reason in sorted(failed.items()):
+        if reason in _REASON_KEYS and _AGENT_NAME.fullmatch(name):
+            names_by_reason.setdefault(reason, []).append(name)
+    lines = [
+        f"- {_t('agents.reason.' + _REASON_KEYS[reason])}: {', '.join(names_by_reason[reason])}"
+        for reason in _REASON_KEYS
+        if reason in names_by_reason
+    ]
+    if not lines:
+        return ""
+    return _t("agents.failed_notice", agents="\n".join(lines))
+
+
+def _missing_agent_reasons(
+    requested: List[str],
+    all_agents: Dict,
+    worker_agents: Dict,
+    filtered_out_agents: List[str],
+) -> Dict[str, str]:
+    """Reasons for the agents left out before any factory runs."""
+    reasons = {
+        name: REASON_NOT_INSTALLED for name in requested if name not in all_agents
+    }
+    reasons.update({name: REASON_TIER for name in filtered_out_agents})
+    if requested:  # a config list is active; installed agents it omits
+        for name in all_agents:
+            if name not in requested and name not in worker_agents:
+                reasons.setdefault(name, REASON_NOT_IN_CONFIG)
+    return reasons
+
+
 def _uninstalled_experts(
     enabled_agents: Optional[List[str]],
     config: Optional["WorkspaceAgentConfig"],
@@ -678,7 +919,7 @@ def _resolve_worker_agents(
     # `is not None` (not truthiness) so enabled_agents=[] means "zero agents"
     # the config's agents use truthiness because [] is their default (= no preference)
     if enabled_agents is not None:
-        enabled_set = set(enabled_agents)
+        enabled_set = set(canonical_agent_names(enabled_agents))
         logger.debug(f"Using enabled_agents param: {enabled_set}")
     elif config and config.effective_agents():
         enabled_set = set(config.effective_agents())
@@ -772,6 +1013,7 @@ def _create_agents_single_pass(
     workspace_path: Optional[Path],
     inference_context: Optional[InferenceContext] = None,
     model_factory: Optional[BoundModelFactory] = None,
+    failures: Optional[Dict[str, str]] = None,
 ) -> Dict:
     """Create all agents in a single pass with lazy delegation tools.
 
@@ -781,6 +1023,7 @@ def _create_agents_single_pass(
 
     Args:
         worker_agents: Dict of agent configs to create (from _resolve_worker_agents)
+        failures: Optional dict, filled with a REASON_* value per failed agent
         created_agents: Empty dict to populate with compiled agents (mutated in-place)
         data_manager: DataManagerV2 for agent factories
         callback_handler: Callback for streaming
@@ -797,6 +1040,8 @@ def _create_agents_single_pass(
     failed_agents = set()
     # Installed agents that failed only because the Visual C++ runtime is missing.
     runtime_failed = set()
+    if failures is None:
+        failures = {}
 
     for agent_name, agent_config in worker_agents.items():
         try:
@@ -822,6 +1067,7 @@ def _create_agents_single_pass(
                     f"Skipping agent '{agent_name}': factory import failed: {reason or e}"
                 )
             failed_agents.add(agent_name)
+            failures[agent_name] = REASON_IMPORT_FAILED
             continue
 
         # Explicit parameters are required; catch-all kwargs may discard bindings.
@@ -841,7 +1087,8 @@ def _create_agents_single_pass(
                         _create_lazy_delegation_tool(
                             child_name,
                             created_agents,  # Dict reference — resolved at invocation
-                            child_config.description,
+                            child_config.handoff_tool_description
+                            or child_config.description,
                             store=store,
                             data_manager=data_manager,
                         )
@@ -895,6 +1142,7 @@ def _create_agents_single_pass(
                 f"Skipping agent '{agent_name}': factory execution failed: {e}"
             )
             failed_agents.add(agent_name)
+            failures[agent_name] = REASON_FACTORY_RAISED
             continue
 
         logger.debug(
@@ -969,15 +1217,7 @@ def _build_supervisor_tools(
     supervisor_accessible_names = []
 
     for agent_name, agent_config in worker_agents.items():
-        if not agent_config.handoff_tool_name:
-            continue
-
-        if agent_config.supervisor_accessible is None:
-            is_supervisor_accessible = agent_name not in child_agent_names
-        else:
-            is_supervisor_accessible = agent_config.supervisor_accessible
-
-        if is_supervisor_accessible:
+        if is_supervisor_accessible(agent_config, child_agent_names):
             desc = agent_config.handoff_tool_description or (
                 f"Delegate task to {agent_config.display_name}."
             )
@@ -1283,10 +1523,25 @@ def create_bioinformatics_graph(
     uninstalled = _uninstalled_experts(
         enabled_agents, config, worker_agents, filtered_out_agents, workspace_path
     )
+    from lobster.core.component_registry import component_registry
+
+    requested = (
+        canonical_agent_names(enabled_agents)
+        if enabled_agents is not None
+        else (config.effective_agents() if config else [])
+    )
+    failed_reasons = _missing_agent_reasons(
+        requested,
+        component_registry.list_agents(),
+        worker_agents,
+        filtered_out_agents,
+    )
 
     # Create all agents in a single pass with lazy delegation tools
     created_agents: Dict[str, Any] = {}
+    create_failures: Dict[str, str] = {}
     worker_agents = _create_agents_single_pass(
+        failures=create_failures,
         worker_agents=worker_agents,
         created_agents=created_agents,  # Mutated in-place (lazy tools capture by reference)
         data_manager=data_manager,
@@ -1326,6 +1581,9 @@ def create_bioinformatics_graph(
         active_agents=supervisor_accessible_names,
         interactive=interactive,
         tool_names=[t.name for t in all_supervisor_tools],
+        expert_tools={
+            name: list(_tools_of(agent)) for name, agent in created_agents.items()
+        },
     )
 
     # ==========================================================================
@@ -1406,6 +1664,7 @@ def create_bioinformatics_graph(
         subscription_tier=subscription_tier,
     )
     metadata.uninstalled_experts = uninstalled
+    metadata.failed_agents = {**failed_reasons, **create_failures}
 
     # ==========================================================================
     # AQUADIF Monitoring: build tool_metadata_map and wire monitor
@@ -1420,18 +1679,11 @@ def create_bioinformatics_graph(
             if hasattr(t, "metadata"):
                 tool_metadata_map[t.name] = t.metadata
 
-        # Collect from all child agent tools (PregelNode traversal)
-        for agent_name, agent in created_agents.items():
-            try:
-                tools_node = agent.nodes.get("tools")
-                if tools_node and hasattr(tools_node, "runnable"):
-                    for t in tools_node.runnable.tools or []:
-                        if hasattr(t, "metadata"):
-                            tool_metadata_map[t.name] = t.metadata
-            except (
-                Exception
-            ):  # nosec B110 # Optional tool metadata extraction is best effort, not access control.
-                pass  # Fail-open: skip agents whose tools can't be extracted
+        # Collect every expert's tools from its tool node
+        for agent in created_agents.values():
+            for t in _tools_of(agent).values():
+                if hasattr(t, "metadata"):
+                    tool_metadata_map[t.name] = t.metadata
 
         # Populate monitor's tool map (monitor already attached to callback by reference)
         aquadif_monitor._tool_metadata_map = tool_metadata_map

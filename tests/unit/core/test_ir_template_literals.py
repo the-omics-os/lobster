@@ -40,6 +40,10 @@ ALLOWED_QUOTED_LINES = {
         "lobster/services/execution/custom_code_execution_service.py",
         "QUOTED_WORKSPACE = \"Path('{{ workspace_path }}')\"",
     ): "the setup line 1.1.428 and earlier recorded: matched, never rendered",
+    (
+        "packages/lobster-metadata/lobster/agents/metadata_assistant/metadata_assistant.py",
+        'code_template="{{ rendered_code }}",',
+    ): "the steps' rendered cells are emitted as a value, never template source",
 }
 # Numeric settings in comments; a number cannot break out of a comment.
 NUMERIC_IN_COMMENTS = {

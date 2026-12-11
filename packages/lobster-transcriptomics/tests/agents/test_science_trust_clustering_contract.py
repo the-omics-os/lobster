@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import anndata as ad
 import numpy as np
+from lobster.core.tool_contract.protocol import parse_tool_error
 import pandas as pd
 import pytest
 import scanpy as sc
@@ -31,6 +32,7 @@ from lobster.testing.provenance_replay import replay_ir
 parent_module = importlib.import_module(
     "lobster.agents.transcriptomics.transcriptomics_expert"
 )
+builder_module = importlib.import_module("lobster.agents.expert_builder")
 
 
 def _normalized(csr=False):
@@ -74,9 +76,9 @@ def _tools(tmp_path, monkeypatch, source):
     dm = DataManagerV2(workspace_path=tmp_path / "workspace")
     dm.store_modality("prepared", source.copy(), step="reduced")
     settings = SimpleNamespace(get_agent_llm_params=lambda name: {})
-    monkeypatch.setattr(parent_module, "get_settings", lambda: settings)
-    monkeypatch.setattr(parent_module, "create_llm", lambda *args, **kwargs: object())
-    monkeypatch.setattr(parent_module, "create_react_agent", lambda **kwargs: kwargs)
+    monkeypatch.setattr(builder_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(builder_module, "create_llm", lambda *args, **kwargs: object())
+    monkeypatch.setattr(builder_module, "create_react_agent", lambda **kwargs: kwargs)
     switch = importlib.import_module("lobster.tools.code_tool_switch")
     monkeypatch.setattr(
         switch, "attach_code_tool", lambda tools, *args, **kwargs: tools
@@ -450,7 +452,8 @@ def test_parent_explicit_hvg_flavor_has_refusal_api(tmp_path, monkeypatch, prepa
             }
         )
         assert normalize.call_count == 0
-    assert response.startswith("Error") and "flavor" in response
+    refusal = parse_tool_error(response)
+    assert refusal.refused and "flavor" in refusal.why, response
     assert "prepared_clustered" not in dm.list_modalities()
     assert not any(a["type"] == "cluster_cells" for a in dm.provenance.activities)
 

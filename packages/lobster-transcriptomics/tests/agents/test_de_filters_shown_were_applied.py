@@ -110,6 +110,7 @@ def _enrichment_reply(tmp_path, monkeypatch, padj, lfc=1.0, genes=None):
             "n_terms_total": 0,
             "n_significant_terms": 0,
             "top_terms": [],
+            "failed_gene_set_libraries": [],
         }
         ir = AnalysisStep(
             operation="enrichment",
@@ -210,6 +211,7 @@ def test_enrichment_of_a_given_gene_list_names_no_de_threshold(tmp_path, monkeyp
         "n_terms_total": 0,
         "n_significant_terms": 0,
         "top_terms": [],
+        "failed_gene_set_libraries": [],
     }
     monkeypatch.setattr(
         BulkRNASeqService,

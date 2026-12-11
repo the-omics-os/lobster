@@ -190,10 +190,18 @@ class PeptideLibraryService:
     ) -> Tuple[ad.AnnData, Dict[str, Any], AnalysisStep]:
         """Keep peptides inside the length, charge, GRAVY and activity bounds.
 
-        A bound applies only when its column is present in ``adata.obs``.
+        A bound at its default (or wider) applies only when its column is
+        present in ``adata.obs``.
+
+        Raises:
+            ValueError: When a bound narrower than its default has no column to
+                apply to (length/sequence, ``peptide_charge``, ``peptide_gravy``,
+                or ``activity_column``), so a requested filter never passes
+                silently.
         """
         obs = adata.obs
         mask = pd.Series(True, index=obs.index)
+        missing = []
 
         if "length" in obs.columns or "peptide_length" in obs.columns:
             len_col = "peptide_length" if "peptide_length" in obs.columns else "length"
@@ -202,18 +210,34 @@ class PeptideLibraryService:
         elif "sequence" in obs.columns:
             lengths = obs["sequence"].str.len()
             mask = mask & (lengths >= min_length) & (lengths <= max_length)
+        elif min_length > 0 or max_length < 100:
+            missing.append("length (or sequence) for min_length/max_length")
 
         if "peptide_charge" in obs.columns:
             charges = obs["peptide_charge"].astype(float)
             mask = mask & (charges >= min_charge) & (charges <= max_charge)
+        elif min_charge > -100 or max_charge < 100:
+            missing.append("peptide_charge for min_charge/max_charge")
 
         if "peptide_gravy" in obs.columns:
             gravy = obs["peptide_gravy"].astype(float)
             mask = mask & (gravy >= min_hydrophobicity) & (gravy <= max_hydrophobicity)
+        elif min_hydrophobicity > -10 or max_hydrophobicity < 10:
+            missing.append("peptide_gravy for min_hydrophobicity/max_hydrophobicity")
 
         if activity_column and activity_column in obs.columns:
             scores = obs[activity_column].astype(float)
             mask = mask & (scores >= min_activity_score)
+        elif activity_column:
+            missing.append(f"{activity_column} for activity_column")
+        elif min_activity_score > 0.0:
+            missing.append("an activity_column for min_activity_score")
+
+        if missing:
+            raise ValueError(
+                "no column to apply the requested bound(s): missing "
+                + "; ".join(missing)
+            )
 
         adata_filtered = adata[mask.values].copy()
         params = {
@@ -246,6 +270,95 @@ class PeptideLibraryService:
             parameters=params,
         )
         return adata_filtered, stats, ir
+
+    # ------------------------------------------------------------------
+    # Reports
+    # ------------------------------------------------------------------
+
+    def render_report(
+        self, adata: ad.AnnData, modality_name: str
+    ) -> Tuple[str, AnalysisStep]:
+        """Markdown summary of a peptide library: property statistics, activity
+        label counts and the first 20 peptides."""
+        obs = adata.obs
+        lines = [
+            f"# Peptide Analysis Report: {modality_name}",
+            f"\n**Peptides**: {adata.n_obs}",
+            f"**Columns**: {', '.join(obs.columns[:20])}",
+            "",
+        ]
+
+        prop_cols = [c for c in obs.columns if c.startswith("peptide_")]
+        if prop_cols:
+            lines.append("## Property Summary\n")
+            lines.append("| Property | Mean | Std | Min | Max |")
+            lines.append("|----------|------|-----|-----|-----|")
+            for col in prop_cols:
+                vals = pd.to_numeric(obs[col], errors="coerce").dropna()
+                if len(vals) > 0:
+                    lines.append(
+                        f"| {col.replace('peptide_', '')} | "
+                        f"{vals.mean():.3f} | {vals.std():.3f} | "
+                        f"{vals.min():.3f} | {vals.max():.3f} |"
+                    )
+            lines.append("")
+
+        act_cols = [c for c in obs.columns if "_score" in c or "_label" in c]
+        if act_cols:
+            lines.append("## Activity Predictions\n")
+            for col in act_cols:
+                if "_label" in col:
+                    lines.append(f"**{col}**: {obs[col].value_counts().to_dict()}")
+            lines.append("")
+
+        if "sequence" in obs.columns:
+            lines.append("## Top Peptides (first 20)\n")
+            show_cols = ["sequence", "length"] + prop_cols[:3] + act_cols[:2]
+            show_cols = [c for c in show_cols if c in obs.columns]
+            lines.append("| " + " | ".join(show_cols) + " |")
+            lines.append("| " + " | ".join(["---"] * len(show_cols)) + " |")
+            for idx in range(min(20, adata.n_obs)):
+                row_vals = []
+                for col in show_cols:
+                    val = obs[col].iloc[idx]
+                    row_vals.append(
+                        f"{val:.3f}" if isinstance(val, float) else str(val)[:30]
+                    )
+                lines.append("| " + " | ".join(row_vals) + " |")
+
+        ir = _service_call_ir(
+            operation="peptidomics.render_report",
+            tool_name="export_peptide_report",
+            description=f"Markdown report for {adata.n_obs} peptides",
+            call=(
+                "report, _ = PeptideLibraryService().render_report(\n"
+                "    adata,\n"
+                "{args})\n"
+                "print(report)"
+            ),
+            parameters={"modality_name": modality_name},
+            output_entities=["report"],
+        )
+        return "\n".join(lines), ir
+
+    def export_report_csv(
+        self, adata: ad.AnnData, path: Path
+    ) -> Tuple[Dict[str, Any], AnalysisStep]:
+        """Write the peptide table (``adata.obs``) to ``path`` as CSV."""
+        adata.obs.to_csv(path)
+        ir = _service_call_ir(
+            operation="peptidomics.export_report_csv",
+            tool_name="export_peptide_report",
+            description=f"Peptide table ({adata.n_obs} rows) written to {Path(path).name}",
+            call=(
+                "PeptideLibraryService().export_report_csv(\n"
+                "    adata,\n"
+                "{args})"
+            ),
+            parameters={"path": str(path)},
+            output_entities=[],
+        )
+        return {"rows": int(adata.n_obs), "path": str(path)}, ir
 
     # ------------------------------------------------------------------
     # Variant generation
@@ -482,15 +595,18 @@ class PeptideLibraryService:
         # outcome (also when a provider fails), so the sequence-keyed record
         # in the IR reproduces every row.
         label_by_sequence: Dict[str, str] = {}
+        n_lookups = n_failed = 0
         for seq in dict.fromkeys(sequences):
             found_activities: List[str] = []
             for provider_cls in provider_classes:
+                n_lookups += 1
                 try:
                     provider = provider_cls()
                     for r in provider.search_sequences(seq[:20], max_results=3):
                         if r.sequence == seq and r.activities:
                             found_activities.extend(r.activities)
-                except Exception as e:
+                except Exception as e:  # one failed lookup must not end the batch; counted below
+                    n_failed += 1
                     logger.warning(f"Annotation lookup failed: {e}")
             label_by_sequence[seq] = (
                 ", ".join(sorted(set(found_activities)))
@@ -511,6 +627,8 @@ class PeptideLibraryService:
             "database": database,
             "n_queried": len(sequences),
             "n_annotated": sum(1 for a in annotations if a != "unknown"),
+            "n_lookups": n_lookups,
+            "n_failed_lookups": n_failed,
         }
         ir = AnalysisStep(
             operation="peptidomics.annotate_known_activity",

@@ -34,24 +34,18 @@ Expected Tool Count: 11 tools
 11. run_pathway_enrichment_analysis
 """
 
-from typing import Dict
 from unittest.mock import Mock, patch
 
 import anndata as ad
 import numpy as np
-import pandas as pd
 import pytest
 
 from lobster.agents.transcriptomics.de_analysis_expert import (
-    DEAnalysisError,
     InsufficientReplicatesError,
-    ModalityNotFoundError,
     de_analysis_expert,
 )
 from lobster.core.data_manager_v2 import DataManagerV2
 from lobster.core.provenance.analysis_ir import AnalysisStep
-from tests.mock_data.base import SMALL_DATASET_CONFIG
-from tests.mock_data.factories import SingleCellDataFactory
 
 # ==============================================================================
 # Test Fixtures
@@ -259,7 +253,7 @@ class TestPseudobulkTools:
 
         with (
             patch(f"{module}.PseudobulkService") as service_class,
-            patch(f"{module}.create_react_agent") as build_agent,
+            patch("lobster.agents.expert_builder.create_react_agent") as build_agent,
         ):
             service = service_class.return_value
             # Keep returned stats distinct to detect changing the response's source.
@@ -398,15 +392,6 @@ class TestDEAnalysisTools:
     def test_de_uses_raw_counts(self, MockBulkService, mock_data_manager):
         """Test that DE analysis uses raw counts from adata.raw.X (DESeq2 requirement)."""
         mock_service = MockBulkService.return_value
-
-        # Mock DE results
-        de_results = pd.DataFrame(
-            {
-                "gene": ["GENE1", "GENE2", "GENE3"],
-                "log2FoldChange": [2.5, -1.8, 3.2],
-                "padj": [0.001, 0.01, 0.0001],
-            }
-        )
 
         mock_service.run_differential_expression.return_value = (
             Mock(),

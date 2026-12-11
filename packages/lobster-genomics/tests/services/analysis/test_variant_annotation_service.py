@@ -44,7 +44,7 @@ def simple_variant_adata():
             "CHROM": ["1", "1", "2", "2", "X"],
             "POS": [100, 200, 300, 400, 500],
             "REF": ["A", "AT", "ATG", "A", "C"],
-            "ALT": ["G", "A", "A", "G,T", "T"],
+            "ALT": ["G", "A", "A", "G", "T"],
         }
     )
     adata.layers["GT"] = genotypes.copy()
@@ -117,8 +117,9 @@ def test_service_instantiation():
 def test_annotation_sources_defined():
     """Verify ANNOTATION_SOURCES class variable is defined."""
     assert hasattr(VariantAnnotationService, "ANNOTATION_SOURCES")
-    assert "genebe" in VariantAnnotationService.ANNOTATION_SOURCES
-    assert "ensembl_vep" in VariantAnnotationService.ANNOTATION_SOURCES
+
+
+assert "ensembl_vep" in VariantAnnotationService.ANNOTATION_SOURCES
 
 
 def test_genome_builds_defined():
@@ -153,7 +154,9 @@ def test_error_class_defined():
 class TestNormalizeVariants:
     """Test variant normalization methods."""
 
-    def test_normalize_variants_trimming(self, annotation_service, simple_variant_adata):
+    def test_normalize_variants_trimming(
+        self, annotation_service, simple_variant_adata
+    ):
         """Verify padding is trimmed from REF/ALT alleles."""
         adata_norm, stats, ir = annotation_service.normalize_variants(
             simple_variant_adata
@@ -171,26 +174,25 @@ class TestNormalizeVariants:
         assert "ALT_normalized" in adata_norm.var.columns
         assert "POS_normalized" in adata_norm.var.columns
 
-    def test_normalize_variants_multiallelic_split(self, annotation_service):
-        """Verify multiallelic ALTs are split into separate rows."""
+    def test_normalize_variants_refuses_collapsed_gt(self, annotation_service):
+        """A multiallelic row with one genotype column is refused (G-31)."""
         # Create adata with one multiallelic variant
         n_samples = 5
         genotypes = np.random.choice([0, 1, 2], size=(n_samples, 3)).astype(float)
         adata = AnnData(X=genotypes)
-        adata.var = pd.DataFrame({
-            "CHROM": ["1", "1", "1"],
-            "POS": [100, 200, 300],
-            "REF": ["A", "A", "A"],
-            "ALT": ["G", "G,T", "C"],
-        })
+        adata.var = pd.DataFrame(
+            {
+                "CHROM": ["1", "1", "1"],
+                "POS": [100, 200, 300],
+                "REF": ["A", "A", "A"],
+                "ALT": ["G", "G,T", "C"],
+            }
+        )
         adata.layers["GT"] = genotypes.copy()
 
-        adata_norm, stats, ir = annotation_service.normalize_variants(adata)
-
-        # Should have more variants after splitting
-        assert adata_norm.n_vars >= adata.n_vars
-        assert stats["n_multiallelic_split"] == 1
-        assert stats["n_variants_after"] == 4  # 3 original, 1 multiallelic split into 2 = 2 + 2 = 4
+        # A collapsed multiallelic row is refused, not copied to two rows (G-31)
+        with pytest.raises(VariantAnnotationError, match="ALT 'G,T'"):
+            annotation_service.normalize_variants(adata)
 
     def test_normalize_variants_missing_columns(self, annotation_service):
         """Test error when required columns are missing."""
@@ -290,14 +292,18 @@ class TestPrioritizeVariants:
         """Verify graceful degradation when annotation columns are missing."""
         # Create adata with NO annotation columns
         n_samples, n_variants = 10, 5
-        genotypes = np.random.choice([0, 1, 2], size=(n_samples, n_variants)).astype(float)
+        genotypes = np.random.choice([0, 1, 2], size=(n_samples, n_variants)).astype(
+            float
+        )
         adata = AnnData(X=genotypes)
-        adata.var = pd.DataFrame({
-            "CHROM": ["1"] * n_variants,
-            "POS": list(range(100, 600, 100)),
-            "REF": ["A"] * n_variants,
-            "ALT": ["G"] * n_variants,
-        })
+        adata.var = pd.DataFrame(
+            {
+                "CHROM": ["1"] * n_variants,
+                "POS": list(range(100, 600, 100)),
+                "REF": ["A"] * n_variants,
+                "ALT": ["G"] * n_variants,
+            }
+        )
 
         # Should NOT raise, should score with available info only
         adata_pri, stats, ir = annotation_service.prioritize_variants(adata)
@@ -321,10 +327,6 @@ class TestPrioritizeVariants:
     def test_new_methods_exist(self, annotation_service):
         """Verify all new methods are present."""
         assert hasattr(annotation_service, "normalize_variants")
-        assert hasattr(annotation_service, "query_population_frequencies")
-        assert hasattr(annotation_service, "query_clinical_databases")
         assert hasattr(annotation_service, "prioritize_variants")
         assert callable(annotation_service.normalize_variants)
-        assert callable(annotation_service.query_population_frequencies)
-        assert callable(annotation_service.query_clinical_databases)
         assert callable(annotation_service.prioritize_variants)

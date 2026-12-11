@@ -21,6 +21,7 @@ from lobster.agents.transcriptomics.transcriptomics_expert import (
     transcriptomics_expert,
 )
 from lobster.core.notebooks.written_templates import outdated_tool, template_hash
+from lobster.core.tool_contract.protocol import parse_tool_error
 from lobster.testing.provenance_replay import RecordingDataManager, factory_tools
 
 MODULE = "lobster.agents.transcriptomics.transcriptomics_expert"
@@ -76,7 +77,10 @@ def test_an_unknown_id_type_is_refused_before_anything_is_stored(
         {"modality_name": "bulk", **arguments}
     )
 
-    assert answer == reply, answer
+    refusal = parse_tool_error(answer)
+    assert refusal.refused, answer
+    assert refusal.why == " ".join(reply.split()), answer
+    assert "Call the tool again" in refusal.next_step
     assert dm.calls == []
     assert dm.modalities["bulk"] is before
 

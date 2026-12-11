@@ -15,6 +15,7 @@ import os
 import subprocess
 import types
 from pathlib import Path
+from unittest.mock import Mock
 
 import anndata as ad
 import numpy as np
@@ -24,6 +25,8 @@ import pytest
 from lobster.core.figures.errors import ManagedPathError
 from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.tool_contract.apply import apply_tool_contract
+from lobster.core.tool_contract.protocol import FAILED, parse_tool_error
 from lobster.testing.provenance_replay import factory_tools
 from tests.unit.export_guard_fixtures import alias, saved_revision, workspace_tree
 
@@ -164,10 +167,18 @@ def test_regression_pathway_timeout_text_is_unchanged(session, monkeypatch):
 
     monkeypatch.setattr(requests, "post", post)
     s.dm.modalities["m"] = _selected_adata()
-    response = _pathway_tool(s.dm).invoke({"modality_name": "m"})
-    assert response == (
-        "Error: INDRA API timeout - try again later or reduce gene list size"
+    pathway_tool = apply_tool_contract(_pathway_tool(s.dm))
+    message = pathway_tool.invoke(
+        {
+            "type": "tool_call",
+            "id": "call_1",
+            "name": pathway_tool.name,
+            "args": {"modality_name": "m"},
+        }
     )
+    reply = parse_tool_error(message.content)
+    assert reply.kind == FAILED
+    assert "INDRA API timeout - try again later or reduce gene list size" in reply.why
     assert not (s.ws / "m_pathway_enrichment.csv").exists()
 
 
@@ -209,8 +220,27 @@ def pymol(session, monkeypatch):
     structure = session.ws / "structures" / f"{PDB}.cif"
     structure.parent.mkdir(parents=True, exist_ok=True)
     structure.write_text("data_1ABC\n")
-    session.dm.modalities[f"structure_{PDB}"] = {"file_path": str(structure)}
+    # Structures are stored as AnnData (ProteinStructureAdapter); the file path
+    # lives in uns.
+    from lobster.core.adapters.protein_structure_adapter import (
+        ProteinStructureAdapter,
+    )
+
+    stored = ProteinStructureAdapter().add_provenance(
+        ad.AnnData(X=np.zeros((0, 0))), {"file": str(structure)}, {}
+    )
+    stored.uns["structure_file"] = str(structure)
+    session.dm.modalities[f"structure_{PDB}"] = stored
     return fake
+
+
+def _text(response) -> str:
+    """The reply text of a tool answer (ToolMessage or plain string)."""
+    return getattr(response, "content", response)
+
+
+def _refused(response) -> bool:
+    return _text(response).startswith("Tool error")
 
 
 def _pymol_tool(dm):
@@ -259,7 +289,12 @@ def test_pymol_refuses_a_managed_destination_before_anything(session, pymol, cas
     args = {"pdb_id": PDB, "mode": "batch", **_pymol_case(s, case)}
     before = workspace_tree(s.ws)
     response = _pymol_tool(s.dm).invoke(args)
-    assert response == MANAGED_EXPORT_MESSAGE
+    if case in ("style", "color_by"):
+        # An unknown style or colour is refused first; the managed path is not echoed.
+        assert _refused(response)
+        assert str(s.rev.directory) not in _text(response)
+    else:
+        assert _text(response) == MANAGED_EXPORT_MESSAGE
     assert pymol.calls == []
     assert _viz(s.dm) == []
     _assert_nothing_changed(s, before)
@@ -272,7 +307,7 @@ def test_pymol_refuses_an_image_retargeted_before_launch(session, pymol):
         image, s.rev.directory / "new.png"
     )
     response = _pymol_tool(s.dm).invoke({"pdb_id": PDB, "mode": "batch"})
-    assert response == MANAGED_EXPORT_MESSAGE
+    assert _text(response) == MANAGED_EXPORT_MESSAGE
     assert pymol.calls and _launches(pymol) == []  # probed, never launched
     assert not (s.rev.directory / "new.png").exists()
     assert s.rev.unchanged() and _viz(s.dm) == [] and s.logged == []
@@ -283,8 +318,8 @@ def test_pymol_ordinary_names_and_script_are_unchanged(session, pymol):
     response = _pymol_tool(s.dm).invoke({"pdb_id": PDB, "execute": False})
     script = _visualizations(s) / f"{PDB}_cartoon_chain_commands.pml"
     assert script.is_file()
-    assert str(script) in response
-    assert _viz(s.dm) == [f"viz_{PDB}_cartoon_chain"]
+    assert str(script) in _text(response)
+    assert _viz(s.dm) == []  # results live in the stored structure, not a pseudo-modality
     assert [k["tool_name"] for k in s.logged] == ["visualize_with_pymol"]
     assert _launches(pymol) == []  # the reply only probes the installation
     assert s.rev.unchanged()
@@ -294,7 +329,7 @@ def test_pymol_ordinary_batch_run_launches_once(session, pymol):
     s = session
     response = _pymol_tool(s.dm).invoke({"pdb_id": PDB, "mode": "batch"})
     script = _visualizations(s) / f"{PDB}_cartoon_chain_commands.pml"
-    assert script.is_file() and str(script) in response
+    assert script.is_file() and str(script) in _text(response)
     assert _launches(pymol) == [["pymol", "-c", str(script)]]
 
 
@@ -307,8 +342,9 @@ def test_regression_pymol_traversal_outside_the_managed_folder_is_not_refused(
     response = _pymol_tool(s.dm).invoke(
         {"pdb_id": PDB, "style": "a/../../elsewhere", "execute": False}
     )
-    assert response != MANAGED_EXPORT_MESSAGE
-    assert (s.ws / "structures" / "elsewhere_chain_commands.pml").is_file()
+    # A style is one of the known styles; a path is refused as an unknown style.
+    assert _refused(response) and "Valid values: cartoon" in _text(response)
+    assert not (s.ws / "structures" / "elsewhere_chain_commands.pml").exists()
     assert s.rev.unchanged()
 
 
@@ -687,6 +723,18 @@ def _chem_tools(dm):
     return {t.name: t for t in tools}
 
 
+@pytest.fixture
+def fake_chemistry_dependency(monkeypatch):
+    """Injected computation doubles need no optional chemistry installation."""
+    dependency_probe = Mock(return_value=None)
+    monkeypatch.setattr(
+        "lobster.agents.drug_discovery.cheminformatics_tools.require_extra",
+        dependency_probe,
+    )
+    yield
+    dependency_probe.assert_called_once_with("rdkit", "chemistry")
+
+
 def _sdf(s) -> Path:
     import hashlib
 
@@ -694,6 +742,7 @@ def _sdf(s) -> Path:
     return s.ws / "data" / f"molecule_{digest}.sdf"
 
 
+@pytest.mark.usefixtures("fake_chemistry_dependency")
 def test_chem_sdf_alias_is_skipped_with_the_fixed_note(session):
     from lobster.core.figures.export_guard import MANAGED_EXPORT_REASON
 
@@ -706,6 +755,7 @@ def test_chem_sdf_alias_is_skipped_with_the_fixed_note(session):
     assert workspace_tree(s.ws) == before and s.rev.unchanged()
 
 
+@pytest.mark.usefixtures("fake_chemistry_dependency")
 def test_chem_ordinary_sdf_is_unchanged(session):
     s = session
     response = _chem_tools(s.dm)["prepare_molecule_3d"].invoke({"smiles": SMILES})
@@ -713,6 +763,7 @@ def test_chem_ordinary_sdf_is_unchanged(session):
     assert _sdf(s).read_text() == MOL_BLOCK
 
 
+@pytest.mark.usefixtures("fake_chemistry_dependency")
 def test_chem_similarity_into_an_aliased_metadata_folder_is_refused(session):
     s = session
     alias(s.ws / "metadata", s.rev.directory)
@@ -725,6 +776,7 @@ def test_chem_similarity_into_an_aliased_metadata_folder_is_refused(session):
     _assert_nothing_changed(s, before)
 
 
+@pytest.mark.usefixtures("fake_chemistry_dependency")
 def test_chem_ordinary_similarity_is_unchanged(session):
     s = session
     response = _chem_tools(s.dm)["fingerprint_similarity"].invoke(
@@ -836,8 +888,8 @@ def test_b2_pymol_refuses_an_injected_command_before_anything(session, pymol, fi
     response = _pymol_tool(s.dm).invoke(
         {"pdb_id": PDB, "mode": "batch", **_injections(s)[field]}
     )
-    assert response.startswith("Error creating visualization: "), response
-    assert str(s.rev.directory) not in response  # the value is not echoed
+    assert _refused(response)  # refused; the contract carries the reason
+    assert str(s.rev.directory) not in _text(response)  # the value is not echoed
     assert not (s.rev.directory / "rogue.png").exists()
     assert pymol.calls == []  # not probed, never launched
     assert _viz(s.dm) == []
@@ -924,7 +976,8 @@ def test_b2_pymol_refusal_logs_no_caller_path(session, pymol, caplog):
         response = _pymol_tool(s.dm).invoke(
             {"pdb_id": PDB, "mode": "batch", "style": up}
         )
-    assert response == MANAGED_EXPORT_MESSAGE
+    # An unknown style is refused first; the managed path is not echoed.
+    assert _refused(response)
     assert not [r for r in caplog.records if "plots" in r.getMessage()]
 
 
@@ -1162,16 +1215,18 @@ def test_b3_pymol_rejected_highlight_value_is_not_logged(session, pymol, field, 
     with caplog.at_level(logging.DEBUG):
         response = _pymol_tool(s.dm).invoke({"pdb_id": PDB, "execute": False, **args})
     _no_record_names(caplog, fig, rev)
-    assert fig not in response and rev not in response
+    text = _text(response)
+    assert fig not in text and rev not in text
     if field == "highlight_residues":  # refused before anything (the fixed text)
-        assert response.startswith("Error creating visualization: "), response
-        assert "Invalid highlight residues" in response
+        assert _refused(response)
+        assert "Invalid highlight residues" in text
         assert pymol.calls == []
     else:  # the malformed group is skipped with a fixed warning, as before
         assert "Skipped a highlight group" in caplog.text
     assert s.rev.unchanged()
 
 
+@pytest.mark.usefixtures("fake_chemistry_dependency")
 def test_b3_chem_refusal_logs_no_workspace_path(session, caplog):
     import logging
 

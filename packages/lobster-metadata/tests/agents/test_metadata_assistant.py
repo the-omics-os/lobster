@@ -21,6 +21,7 @@ All test classes have clear boundaries (not tightly coupled). Split would improv
 
 import json
 from datetime import date
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pandas as pd
@@ -39,6 +40,16 @@ from lobster.services.metadata.sample_mapping_service import (
 )
 
 
+def _error_reply(tool, **args):
+    """Call ``tool`` as the graph does and return the text of its error reply."""
+    from lobster.core.tool_contract.apply import apply_tool_contract
+
+    out = apply_tool_contract(tool).invoke(
+        {"type": "tool_call", "id": "c", "name": tool.name, "args": args}
+    )
+    return out.content
+
+
 @pytest.fixture
 def mock_data_manager(mock_provider_config, tmp_path):
     """Create mock DataManagerV2 for testing.
@@ -50,7 +61,9 @@ def mock_data_manager(mock_provider_config, tmp_path):
     mock_dm = Mock(spec=DataManagerV2)
     mock_dm.log_tool_usage = Mock()
     mock_dm.workspace_path = tmp_path / "test_workspace"
-    mock_dm.list_modalities = Mock(return_value=[])
+    mock_dm.list_modalities = Mock(
+        return_value=["dataset", "dataset1", "dataset2", "geo_gse12345"]
+    )
     mock_dm.get_modality = Mock()
     return mock_dm
 
@@ -86,9 +99,9 @@ def mock_agent():
 class TestMetadataAssistantInit:
     """Test metadata_assistant agent initialization."""
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -105,7 +118,9 @@ class TestMetadataAssistantInit:
         mock_agent,
     ):
         """Test agent initialization without callback handler."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -150,9 +165,9 @@ class TestMetadataAssistantInit:
 
         assert agent == mock_agent
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -169,7 +184,9 @@ class TestMetadataAssistantInit:
         mock_agent,
     ):
         """Test agent initialization with callback handler."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -190,9 +207,9 @@ class TestMetadataAssistantInit:
 
         assert agent == mock_agent
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -209,7 +226,9 @@ class TestMetadataAssistantInit:
         mock_agent,
     ):
         """Test agent initialization with delegation tools."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -240,9 +259,9 @@ class TestMetadataAssistantInit:
 class TestMapSamplesByID:
     """Test map_samples_by_id tool."""
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -260,7 +279,9 @@ class TestMapSamplesByID:
         mock_agent,
     ):
         """Test successful sample mapping."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -341,6 +362,8 @@ class TestMapSamplesByID:
             source_identifier="geo_gse12345",
             target_identifier="geo_gse67890",
             strategies=None,  # "all" maps to None
+            source_samples=mock_adata_source.obs,
+            target_samples=mock_adata_target.obs,
         )
 
         # Verify provenance logging
@@ -363,9 +386,9 @@ class TestMapSamplesByID:
         assert "Sample Mapping Report" in result
         assert "Success!" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -383,7 +406,9 @@ class TestMapSamplesByID:
         mock_agent,
     ):
         """Test sample mapping with specific strategies."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -447,9 +472,9 @@ class TestMapSamplesByID:
 
         assert "No matches found" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -467,7 +492,9 @@ class TestMapSamplesByID:
         mock_agent,
     ):
         """Test sample mapping with invalid strategy."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -507,9 +534,9 @@ class TestMapSamplesByID:
         assert "❌ Invalid strategies" in result
         assert "invalid_strategy" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -527,7 +554,9 @@ class TestMapSamplesByID:
         mock_agent,
     ):
         """Test sample mapping with ValueError from service."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -572,9 +601,9 @@ class TestMapSamplesByID:
 class TestReadSampleMetadata:
     """Test read_sample_metadata tool."""
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -592,7 +621,9 @@ class TestReadSampleMetadata:
         mock_agent,
     ):
         """Test reading metadata in summary format."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -639,9 +670,9 @@ class TestReadSampleMetadata:
         assert "sample_id" in result
         assert "condition" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -659,7 +690,9 @@ class TestReadSampleMetadata:
         mock_agent,
     ):
         """Test reading metadata in detailed format (JSON)."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -698,9 +731,9 @@ class TestReadSampleMetadata:
         assert parsed[1]["sample_id"] == "S2"
         assert parsed[1]["condition"] == "Treatment"
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -718,7 +751,9 @@ class TestReadSampleMetadata:
         mock_agent,
     ):
         """Test reading metadata in schema format (DataFrame markdown)."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -757,9 +792,9 @@ class TestReadSampleMetadata:
         assert "S1" in result
         assert "S2" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -777,7 +812,9 @@ class TestReadSampleMetadata:
         mock_agent,
     ):
         """Test reading metadata with specific fields."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -818,9 +855,9 @@ class TestReadSampleMetadata:
         # sample_id should NOT appear in filtered output
         assert "Field Coverage" in result or "condition" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -838,7 +875,9 @@ class TestReadSampleMetadata:
         mock_agent,
     ):
         """Test reading metadata with ValueError from data_manager."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -849,9 +888,7 @@ class TestReadSampleMetadata:
         mock_standardization_class.return_value = mock_metadata_standardization_service
 
         # Configure data_manager to NOT include the requested modality
-        mock_data_manager.list_modalities.return_value = (
-            []
-        )  # Empty list - modality doesn't exist
+        mock_data_manager.list_modalities.return_value = []  # Empty list - modality doesn't exist
         mock_data_manager.metadata_store = {}
 
         # Create agent
@@ -862,18 +899,19 @@ class TestReadSampleMetadata:
         read_tool = next(t for t in tools if t.name == "read_sample_metadata")
 
         # Call the tool with non-existent modality
-        result = read_tool.func(source="nonexistent", source_type="modality")
+        result = _error_reply(read_tool, source="nonexistent", source_type="modality")
 
-        # Verify error message (tool checks list_modalities() before accessing modality)
-        assert "❌ Error: Modality 'nonexistent' not found" in result
+        assert "Tool error (refused):" in result
+        assert "no modality named 'nonexistent' is loaded" in result
+        assert "Load or import the data first" in result
 
 
 class TestStandardizeSampleMetadata:
     """Test standardize_sample_metadata tool."""
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -891,7 +929,9 @@ class TestStandardizeSampleMetadata:
         mock_agent,
     ):
         """Test successful metadata standardization."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -970,9 +1010,9 @@ class TestStandardizeSampleMetadata:
         assert "condition: 100.0%" in result
         assert "## Warnings" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -990,7 +1030,9 @@ class TestStandardizeSampleMetadata:
         mock_agent,
     ):
         """Test standardization with controlled vocabularies."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -1042,9 +1084,9 @@ class TestStandardizeSampleMetadata:
 
         assert "# Metadata Standardization Report" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1062,7 +1104,9 @@ class TestStandardizeSampleMetadata:
         mock_agent,
     ):
         """Test standardization with invalid JSON for controlled vocabularies."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -1095,9 +1139,9 @@ class TestStandardizeSampleMetadata:
         # Verify error message
         assert "❌ Invalid controlled_vocabularies JSON" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1115,7 +1159,9 @@ class TestStandardizeSampleMetadata:
         mock_agent,
     ):
         """Test standardization with ValueError from service."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -1154,9 +1200,9 @@ class TestStandardizeSampleMetadata:
 class TestValidateDatasetContent:
     """Test validate_dataset_content tool."""
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1174,7 +1220,9 @@ class TestValidateDatasetContent:
         mock_agent,
     ):
         """Test validation of dataset passing all checks."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -1236,7 +1284,7 @@ class TestValidateDatasetContent:
         assert log_call[1]["tool_name"] == "validate_dataset_content"
         # Verify description string (refactored from result_summary dict)
         assert "description" in log_call[1]
-        description = log_call[1]["description"]
+        log_call[1]["description"]
         # Description contains validation status (samples, platform, duplicates, warnings)
 
         # Verify report formatting
@@ -1246,9 +1294,9 @@ class TestValidateDatasetContent:
         assert "✅ No Duplicate IDs" in result
         assert "✅ **Dataset passes validation**" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1266,7 +1314,9 @@ class TestValidateDatasetContent:
         mock_agent,
     ):
         """Test validation of dataset with issues."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -1324,9 +1374,9 @@ class TestValidateDatasetContent:
         assert "## Warnings" in result
         assert "⚠️ **Dataset has issues**" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1344,7 +1394,9 @@ class TestValidateDatasetContent:
         mock_agent,
     ):
         """Test validation with required conditions."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -1396,9 +1448,9 @@ class TestValidateDatasetContent:
 
         assert "# Dataset Validation Report" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1416,7 +1468,9 @@ class TestValidateDatasetContent:
         mock_agent,
     ):
         """Test validation with ValueError from service."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -1453,9 +1507,9 @@ class TestValidateDatasetContent:
 class TestSystemPrompt:
     """Test system prompt configuration."""
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1472,7 +1526,9 @@ class TestSystemPrompt:
         mock_agent,
     ):
         """Test that system prompt includes current date."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -1504,9 +1560,9 @@ class TestSystemPrompt:
 class TestUnexpectedErrors:
     """Test handling of unexpected errors (not ValueError)."""
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1524,7 +1580,9 @@ class TestUnexpectedErrors:
         mock_agent,
     ):
         """Test map_samples_by_id with unexpected error."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -1557,7 +1615,8 @@ class TestUnexpectedErrors:
         map_tool = next(t for t in tools if t.name == "map_samples_by_id")
 
         # Call the tool
-        result = map_tool.func(
+        result = _error_reply(
+            map_tool,
             source="dataset1",
             target="dataset2",
             source_type="modality",
@@ -1565,12 +1624,12 @@ class TestUnexpectedErrors:
         )
 
         # Verify error message
-        assert "❌ Unexpected error during mapping" in result
+        assert "Tool error (failed): map_samples_by_id did not finish" in result
         assert "Unexpected error" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1588,7 +1647,9 @@ class TestUnexpectedErrors:
         mock_agent,
     ):
         """Test read_sample_metadata with unexpected error."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -1608,6 +1669,9 @@ class TestUnexpectedErrors:
         mock_metadata_standardization_service.read_sample_metadata.side_effect = (
             RuntimeError("Unexpected error")
         )
+        # No cached metadata; reading the loaded modality raises the error
+        mock_data_manager.metadata_store = {}
+        mock_data_manager.get_modality.side_effect = RuntimeError("Unexpected error")
 
         # Create agent
         metadata_assistant(data_manager=mock_data_manager)
@@ -1617,15 +1681,15 @@ class TestUnexpectedErrors:
         read_tool = next(t for t in tools if t.name == "read_sample_metadata")
 
         # Call the tool
-        result = read_tool.func(source="dataset", source_type="modality")
+        result = _error_reply(read_tool, source="dataset", source_type="modality")
 
         # Verify error message
-        assert "❌ Unexpected error reading metadata" in result
+        assert "Tool error (failed): read_sample_metadata did not finish" in result
         assert "Unexpected error" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1643,7 +1707,9 @@ class TestUnexpectedErrors:
         mock_agent,
     ):
         """Test standardize_sample_metadata with unexpected error."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -1668,17 +1734,22 @@ class TestUnexpectedErrors:
         )
 
         # Call the tool
-        result = standardize_tool.func(
-            source="dataset", source_type="modality", target_schema="transcriptomics"
+        result = _error_reply(
+            standardize_tool,
+            source="dataset",
+            source_type="modality",
+            target_schema="transcriptomics",
         )
 
         # Verify error message
-        assert "❌ Unexpected error during standardization" in result
+        assert (
+            "Tool error (failed): standardize_sample_metadata did not finish" in result
+        )
         assert "Unexpected error" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1696,7 +1767,9 @@ class TestUnexpectedErrors:
         mock_agent,
     ):
         """Test validate_dataset_content with unexpected error."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -1725,10 +1798,10 @@ class TestUnexpectedErrors:
         validate_tool = next(t for t in tools if t.name == "validate_dataset_content")
 
         # Call the tool
-        result = validate_tool.func(source="dataset", source_type="modality")
+        result = _error_reply(validate_tool, source="dataset", source_type="modality")
 
         # Verify error message
-        assert "❌ Unexpected error during validation" in result
+        assert "Tool error (failed): validate_dataset_content did not finish" in result
         assert "Unexpected error" in result
 
 
@@ -1740,9 +1813,9 @@ class TestUnexpectedErrors:
 class TestToolRouting:
     """Test agent's ability to route queries to correct tools."""
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1765,7 +1838,9 @@ class TestToolRouting:
         - Query: "Map samples between dataset1 and dataset2"
         - Expected: Agent chooses map_samples_by_id tool
         """
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -1834,9 +1909,9 @@ class TestToolRouting:
     @pytest.mark.integration
     @pytest.mark.slow
     @pytest.mark.real_api
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1866,7 +1941,9 @@ class TestToolRouting:
         """
         import time
 
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Rate limiting
         time.sleep(1.0)
@@ -1940,7 +2017,7 @@ class TestToolRouting:
             min_confidence=0.75,
             strategies="all",
         )
-        elapsed = time.time() - start_time
+        time.time() - start_time
 
         # Verify response format
         assert "Sample Mapping Report" in result
@@ -1953,14 +2030,16 @@ class TestToolRouting:
             source_identifier="geo_gse12345",
             target_identifier="geo_gse67890",
             strategies=None,  # "all" → None in tool logic
+            source_samples=mock_adata.obs,
+            target_samples=mock_adata.obs,
         )
 
         # Verify provenance logged
         mock_data_manager.log_tool_usage.assert_called()
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1984,7 +2063,9 @@ class TestToolRouting:
         - Missing required parameters
         - Malformed inputs
         """
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -2013,9 +2094,9 @@ class TestToolRouting:
         assert "❌ Invalid strategies" in result
         assert "invalid_strategy" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -2042,7 +2123,9 @@ class TestToolRouting:
 
         Verifies agent can chain tool calls with intermediate results.
         """
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -2142,9 +2225,9 @@ class TestToolRouting:
 class TestHandoffCoordination:
     """Test metadata_assistant handoff coordination with research_agent."""
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -2173,7 +2256,9 @@ class TestHandoffCoordination:
         Use exact and pattern matching strategies. Return mapping report with
         confidence scores and unmapped samples."
         """
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -2227,8 +2312,6 @@ class TestHandoffCoordination:
         map_tool = next(t for t in tools if t.name == "map_samples_by_id")
 
         # Simulate receiving handoff instruction
-        handoff_instruction = """Map samples between geo_gse180759 and pxd034567.
-        Use exact and pattern strategies. Return mapping report."""
 
         # Agent parses instruction and calls tool
         result = map_tool.func(
@@ -2242,9 +2325,9 @@ class TestHandoffCoordination:
         assert "✅ Sample Mapping Complete" in result
         assert "Mapping Rate" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -2268,7 +2351,9 @@ class TestHandoffCoordination:
         - Quantitative metrics (mapping rate, confidence scores)
         - Actionable recommendation
         """
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -2348,9 +2433,9 @@ class TestHandoffCoordination:
         assert "95%" in result or "0.95" in result  # Mapping rate value
         assert "Recommendation" in result  # Actionable recommendation
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -2378,7 +2463,9 @@ class TestHandoffCoordination:
 
         Report format complies with metadata_assistant system prompt requirements.
         """
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+        from lobster.agents.metadata_assistant.metadata_assistant import (
+            metadata_assistant,
+        )
 
         # Setup mocks
         mock_settings_instance = Mock()
@@ -2427,9 +2514,7 @@ class TestHandoffCoordination:
         )
 
         # Verify report structure for handback to research_agent
-        assert (
-            "✅" in result or "⚠️" in result or "❌" in result
-        )  # Status icon required
+        assert "✅" in result or "⚠️" in result or "❌" in result  # Status icon required
         assert (
             "Dataset Validation Report" in result or "## " in result
         )  # Structured markdown
@@ -2450,404 +2535,121 @@ class TestHandoffCoordination:
 
 
 class TestFilterSamplesBy:
-    """Test filter_samples_by tool (multi-criteria microbiome filtering)."""
+    """Execute filtering against real workspace files and metadata services."""
 
-    @pytest.mark.skip(
-        reason="Requires workspace infrastructure not yet compatible with unit test mocking - needs production code investigation"
-    )
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
-    @patch(
-        "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
-    )
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.SampleMappingService")
-    @patch(
-        "lobster.agents.metadata_assistant.metadata_assistant.MicrobiomeFilteringService"
-    )
-    @patch(
-        "lobster.agents.metadata_assistant.metadata_assistant.DiseaseStandardizationService"
-    )
-    def test_filter_samples_by_basic(
-        self,
-        mock_disease_service_class,
-        mock_microbiome_service_class,
-        mock_mapping_class,
-        mock_standardization_class,
-        mock_settings,
-        mock_create_llm,
-        mock_create_agent,
-        mock_data_manager,
-        mock_llm,
-        mock_agent,
-    ):
-        """Test basic filtering with single criterion (16S amplicon)."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
-        from lobster.core.provenance.analysis_ir import AnalysisStep
-
-        # Setup mocks
-        mock_settings_instance = Mock()
-        mock_settings_instance.get_agent_llm_params.return_value = {}
-        mock_settings.return_value = mock_settings_instance
-        mock_create_llm.return_value = mock_llm
-        mock_create_agent.return_value = mock_agent
-
-        # Mock microbiome filtering service
-        mock_microbiome_service = Mock()
-        mock_microbiome_service_class.return_value = mock_microbiome_service
-
-        # Mock 16S validation (2 out of 3 samples pass)
-        def validate_16s_side_effect(metadata, strict=True):
-            platform = metadata.get("platform", "").lower()
-            if "illumina" in platform or "miseq" in platform:
-                return (
-                    metadata,  # Non-empty dict = valid
-                    {
-                        "is_valid": True,
-                        "reason": "16S detected",
-                        "matched_field": "platform",
-                    },
-                    AnalysisStep(
-                        operation="validate_16s",
-                        tool_name="test",
-                        description="test",
-                        library="test",
-                        code_template="",
-                        imports=[],
-                        parameters={},
-                        parameter_schema={},
-                        input_entities=[],
-                        output_entities=[],
-                    ),
-                )
-            else:
-                return (
-                    {},  # Empty dict = invalid
-                    {"is_valid": False, "reason": "No 16S indicators"},
-                    AnalysisStep(
-                        operation="validate_16s",
-                        tool_name="test",
-                        description="test",
-                        library="test",
-                        code_template="",
-                        imports=[],
-                        parameters={},
-                        parameter_schema={},
-                        input_entities=[],
-                        output_entities=[],
-                    ),
-                )
-
-        mock_microbiome_service.validate_16s_amplicon.side_effect = (
-            validate_16s_side_effect
+    @pytest.fixture
+    def filter_workspace(self, tmp_path, monkeypatch):
+        from lobster.services.data_access.workspace_content_service import (
+            ContentType,
+            MetadataContent,
+            WorkspaceContentService,
         )
 
-        # Mock workspace data - MUST be set up BEFORE creating agent
-        workspace_data = {
-            "metadata": {
-                "samples": {
-                    "sample1": {
-                        "platform": "Illumina MiSeq",
-                        "organism": "Homo sapiens",
-                    },
-                    "sample2": {
-                        "platform": "Illumina HiSeq",
-                        "organism": "Homo sapiens",
-                    },
-                    "sample3": {
-                        "platform": "PacBio",
-                        "organism": "Homo sapiens",
-                    },  # Should be filtered out
-                }
+        monkeypatch.syspath_prepend(str(Path(__file__).parent))
+        from metadata_agent_tools import agent_tools
+
+        dm = DataManagerV2(workspace_path=tmp_path)
+        records = [
+            {
+                "run_accession": f"SRR123456{i}",
+                "assay_type": "16s sequencing" if i < 3 else "rna-seq",
+                "platform": "Illumina MiSeq" if i < 3 else "Oxford Nanopore",
+                "organism": "Homo sapiens",
+                "sample_type": "fecal" if i < 3 else "biopsy",
             }
-        }
-        # Fix: Add workspace mock attribute BEFORE agent creation
-        mock_workspace = Mock()
-
-        # Mock read_content to accept workspace_key parameter and return workspace_data
-        def mock_read_content(workspace_key=None):
-            return workspace_data
-
-        mock_workspace.read_content = Mock(side_effect=mock_read_content)
-        mock_data_manager.workspace = mock_workspace
-
-        # Create agent
-        metadata_assistant(data_manager=mock_data_manager)
-
-        # Extract tool
-        tools = mock_create_agent.call_args[1]["tools"]
-        filter_tool = next(t for t in tools if t.name == "filter_samples_by")
-
-        # Run filtering
-        result = filter_tool.func(
-            workspace_key="test_workspace", filter_criteria="16S", strict=False
+            for i in (1, 2, 3)
+        ]
+        WorkspaceContentService(dm).write_content(
+            MetadataContent(
+                identifier="test_workspace",
+                content_type="samples",
+                data={"samples": records},
+                source="contract_fixture",
+                cached_at="2026-12-01T00:00:00",
+            ),
+            ContentType.METADATA,
         )
+        with agent_tools(dm) as tools:
+            yield dm, tools["filter_samples_by"]
 
-        # Verify results
-        assert "✅" in result or "⚠️" in result  # Success/warning icon
-        assert "Original Samples: 3" in result
-        assert "Filtered Samples: 2" in result
+    def test_filter_samples_by_basic(self, filter_workspace):
+        from metadata_agent_tools import call
+
+        dm, tool = filter_workspace
+        result, status = call(
+            tool, workspace_key="test_workspace", filter_criteria="16S", strict=False
+        )
+        assert status == "success", result
+        assert "✅" in result or "⚠️" in result
+        assert "**Original Samples**: 3" in result
+        assert "**Filtered Samples**: 2" in result
         assert "Retention Rate" in result
         assert "16S amplicon detection" in result
         assert "Recommendation" in result
+        assert len(dm.provenance.activities) == 1
+        assert dm.provenance.activities[0]["type"] == "filter_samples_by"
+        assert dm.provenance.activities[0]["ir"] is not None
 
-        # Verify provenance logged
-        mock_data_manager.log_tool_usage.assert_called()
-        call_args = mock_data_manager.log_tool_usage.call_args
-        assert call_args[1]["tool_name"] == "filter_samples_by"
+    def test_filter_samples_by_multi_criteria(self, filter_workspace):
+        from metadata_agent_tools import call
 
-    @pytest.mark.skip(
-        reason="Requires workspace infrastructure not yet compatible with unit test mocking - needs production code investigation"
-    )
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
-    @patch(
-        "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
-    )
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.SampleMappingService")
-    @patch(
-        "lobster.agents.metadata_assistant.metadata_assistant.MicrobiomeFilteringService"
-    )
-    @patch(
-        "lobster.agents.metadata_assistant.metadata_assistant.DiseaseStandardizationService"
-    )
-    def test_filter_samples_by_multi_criteria(
-        self,
-        mock_disease_service_class,
-        mock_microbiome_service_class,
-        mock_mapping_class,
-        mock_standardization_class,
-        mock_settings,
-        mock_create_llm,
-        mock_create_agent,
-        mock_data_manager,
-        mock_llm,
-        mock_agent,
-    ):
-        """Test multi-criteria filtering (16S + human + fecal)."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
-        from lobster.core.provenance.analysis_ir import AnalysisStep
-
-        # Setup mocks
-        mock_settings_instance = Mock()
-        mock_settings_instance.get_agent_llm_params.return_value = {}
-        mock_settings.return_value = mock_settings_instance
-        mock_create_llm.return_value = mock_llm
-        mock_create_agent.return_value = mock_agent
-
-        # Mock services
-        mock_microbiome_service = Mock()
-        mock_microbiome_service_class.return_value = mock_microbiome_service
-        mock_disease_service = Mock()
-        mock_disease_service_class.return_value = mock_disease_service
-
-        # Mock 16S validation (all pass)
-        mock_microbiome_service.validate_16s_amplicon.return_value = (
-            {"platform": "test"},
-            {"is_valid": True, "reason": "16S detected"},
-            AnalysisStep(
-                operation="validate_16s",
-                tool_name="test",
-                description="test",
-                library="test",
-                code_template="",
-                imports=[],
-                parameters={},
-                parameter_schema={},
-                input_entities=[],
-                output_entities=[],
-            ),
-        )
-
-        # Mock host organism validation (all pass)
-        mock_microbiome_service.validate_host_organism.return_value = (
-            {"organism": "Homo sapiens"},
-            {"is_valid": True, "reason": "Host matched", "matched_host": "Human"},
-            AnalysisStep(
-                operation="validate_host",
-                tool_name="test",
-                description="test",
-                library="test",
-                code_template="",
-                imports=[],
-                parameters={},
-                parameter_schema={},
-                input_entities=[],
-                output_entities=[],
-            ),
-        )
-
-        # Mock sample type filtering (2 out of 3 pass)
-        def filter_by_sample_type_side_effect(metadata_df, sample_types):
-            # Keep samples with fecal in sample_type
-            filtered = metadata_df[
-                metadata_df["sample_type"].str.lower().str.contains("fecal")
-            ]
-            return (
-                filtered,
-                {
-                    "original_samples": len(metadata_df),
-                    "filtered_samples": len(filtered),
-                    "retention_rate": len(filtered) / len(metadata_df) * 100,
-                },
-                AnalysisStep(
-                    operation="filter_sample_type",
-                    tool_name="test",
-                    description="test",
-                    library="test",
-                    code_template="",
-                    imports=[],
-                    parameters={},
-                    parameter_schema={},
-                    input_entities=[],
-                    output_entities=[],
-                ),
-            )
-
-        mock_disease_service.filter_by_sample_type.side_effect = (
-            filter_by_sample_type_side_effect
-        )
-
-        # Mock workspace data - MUST be set up BEFORE creating agent
-        workspace_data = {
-            "metadata": {
-                "samples": {
-                    "sample1": {
-                        "platform": "Illumina MiSeq",
-                        "organism": "Homo sapiens",
-                        "sample_type": "fecal",
-                    },
-                    "sample2": {
-                        "platform": "Illumina HiSeq",
-                        "organism": "Homo sapiens",
-                        "sample_type": "fecal",
-                    },
-                    "sample3": {
-                        "platform": "Illumina NextSeq",
-                        "organism": "Homo sapiens",
-                        "sample_type": "biopsy",
-                    },
-                }
-            }
-        }
-        # Fix: Add workspace mock attribute BEFORE agent creation
-        mock_workspace = Mock()
-
-        # Mock read_content to accept workspace_key parameter and return workspace_data
-        def mock_read_content(workspace_key=None):
-            return workspace_data
-
-        mock_workspace.read_content = Mock(side_effect=mock_read_content)
-        mock_data_manager.workspace = mock_workspace
-
-        # Create agent
-        metadata_assistant(data_manager=mock_data_manager)
-
-        # Extract tool
-        tools = mock_create_agent.call_args[1]["tools"]
-        filter_tool = next(t for t in tools if t.name == "filter_samples_by")
-
-        # Run filtering
-        result = filter_tool.func(
+        _, tool = filter_workspace
+        result, status = call(
+            tool,
             workspace_key="test_workspace",
             filter_criteria="16S human fecal",
             strict=False,
         )
-
-        # Verify results
+        assert status == "success", result
         assert "✅" in result or "⚠️" in result
-        assert "Original Samples: 3" in result
-        assert "Filtered Samples: 2" in result
+        assert "**Original Samples**: 3" in result
+        assert "**Filtered Samples**: 2" in result
         assert "16S amplicon detection" in result
         assert "Host organism: Human" in result
         assert "Sample type: fecal" in result
 
-    @pytest.mark.skip(
-        reason="Requires workspace infrastructure not yet compatible with unit test mocking - needs production code investigation"
-    )
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
-    @patch(
-        "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
-    )
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.SampleMappingService")
-    @patch(
-        "lobster.agents.metadata_assistant.metadata_assistant.MicrobiomeFilteringService"
-    )
-    @patch(
-        "lobster.agents.metadata_assistant.metadata_assistant.DiseaseStandardizationService"
-    )
-    def test_filter_samples_by_natural_language(
-        self,
-        mock_disease_service_class,
-        mock_microbiome_service_class,
-        mock_mapping_class,
-        mock_standardization_class,
-        mock_settings,
-        mock_create_llm,
-        mock_create_agent,
-        mock_data_manager,
-        mock_llm,
-        mock_agent,
-    ):
-        """Test natural language criteria parsing."""
-        from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+    def test_filter_samples_by_natural_language(self, filter_workspace):
+        from metadata_agent_tools import call
 
-        # Setup mocks
-        mock_settings_instance = Mock()
-        mock_settings_instance.get_agent_llm_params.return_value = {}
-        mock_settings.return_value = mock_settings_instance
-        mock_create_llm.return_value = mock_llm
-        mock_create_agent.return_value = mock_agent
-
-        # Mock empty workspace to test parsing only - MUST be set up BEFORE creating agent
-        workspace_data = {"metadata": {"samples": {}}}
-        # Fix: Add workspace mock attribute BEFORE agent creation
-        mock_workspace = Mock()
-
-        # Mock read_content to accept workspace_key parameter and return workspace_data
-        def mock_read_content(workspace_key=None):
-            return workspace_data
-
-        mock_workspace.read_content = Mock(side_effect=mock_read_content)
-        mock_data_manager.workspace = mock_workspace
-
-        # Create agent
-        metadata_assistant(data_manager=mock_data_manager)
-
-        # Extract tool
-        tools = mock_create_agent.call_args[1]["tools"]
-        filter_tool = next(t for t in tools if t.name == "filter_samples_by")
-
-        # Test various natural language criteria
+        _, tool = filter_workspace
         test_cases = [
-            ("16S human fecal", True, ["Human"], ["fecal"], False),
-            ("mouse gut CRC", False, ["Mouse"], ["gut"], True),
-            ("amplicon human stool healthy", True, ["Human"], ["fecal"], True),
-            ("16S Homo sapiens tissue", True, ["Human"], ["gut"], False),
+            ("16S human fecal", True, ["Human"], ["fecal"], 2),
+            (
+                "mouse gut_mucosal_biopsy CRC",
+                False,
+                ["Mouse"],
+                ["gut_mucosal_biopsy"],
+                0,
+            ),
+            ("amplicon human stool healthy", True, ["Human"], ["fecal"], 2),
+            (
+                "16S Homo sapiens gut_mucosal_biopsy",
+                True,
+                ["Human"],
+                ["gut_mucosal_biopsy"],
+                0,
+            ),
         ]
-
         for (
             criteria,
             expect_16s,
             expect_hosts,
             expect_types,
-            expect_disease,
+            expected_count,
         ) in test_cases:
-            result = filter_tool.func(
-                workspace_key="test_workspace", filter_criteria=criteria, strict=False
+            result, status = call(
+                tool,
+                workspace_key="test_workspace",
+                filter_criteria=criteria,
+                strict=False,
             )
-
-            # Verify criteria was parsed (even if no samples, should show filters applied)
+            assert status == "success", result
+            assert "**Original Samples**: 3" in result
+            assert f"**Filtered Samples**: {expected_count}" in result
             if expect_16s:
                 assert "16S amplicon detection" in result
-            if expect_hosts:
-                for host in expect_hosts:
-                    assert host in result
-            if expect_types:
-                for sample_type in expect_types:
-                    assert sample_type in result
-            if expect_disease:
-                assert "Disease standardization" in result
+            for host in expect_hosts:
+                assert host in result
+            for sample_type in expect_types:
+                assert sample_type in result
+            assert "Disease standardization" in result

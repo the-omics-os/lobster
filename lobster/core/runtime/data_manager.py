@@ -4150,6 +4150,8 @@ class DataManagerV2:
         description: str = None,
         ir: Optional["AnalysisStep"] = None,
         agent: Optional[str] = None,
+        *,
+        outputs: Optional[List[str]] = None,
     ) -> Optional[Dict[str, Any]]:
         """
         Log tool usage for reproducibility tracking via the PROV-inspired provenance system.
@@ -4162,6 +4164,8 @@ class DataManagerV2:
             agent: Name of the agent that executed the tool (e.g.
                 ``"transcriptomics_expert"``). Optional, and **defaults to the historical
                 ``"data_manager"`` literal** — see the note below.
+            outputs: Optional list of entity ids the activity produced. Passed by keyword
+                only. Without it the record is exactly what it is today (no outputs).
 
         Returns:
             Optional[Dict[str, Any]]: The created activity record, or None if no provenance
@@ -4201,6 +4205,7 @@ class DataManagerV2:
                 parameters=parameters,
                 description=description or f"{tool_name} operation",
                 ir=ir,
+                **({"outputs": outputs} if outputs is not None else {}),
                 **({"stored_modalities": stored} if stored else {}),
                 saved_during_step=during_step,
             )
@@ -6806,12 +6811,13 @@ https://github.com/the-omics-os/lobster
         else:
             raise ValueError(f"Unsupported cache format: {format}")
 
-        # Log to provenance
+        # The cached file is an entity, not a new analysis step.
         if self.provenance:
-            self.log_tool_usage(
-                tool_name="cache_publication_content",
-                parameters={"identifier": identifier, "format": format},
-                description=f"Cached publication content for {identifier}",
+            self.provenance.create_entity(
+                entity_type="saved_file",
+                uri=cache_file,
+                format=format,
+                metadata={"identifier": identifier, "format": format},
             )
 
         return cache_file

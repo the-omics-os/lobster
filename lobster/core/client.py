@@ -26,8 +26,9 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.store.memory import InMemoryStore
 
-from lobster.agents.graph import create_bioinformatics_graph
-from lobster.core.session_identity import bind_client_session
+from lobster.agents.graph import create_bioinformatics_graph, failed_agents_notice
+from lobster.core.export_scope import assert_inside_workspace
+from lobster.core.session_identity import bind_client_session, validate_session_id
 
 # ---------------------------------------------------------------------------
 # Stream speaker tracking
@@ -216,8 +217,10 @@ class AgentClient(BaseClient):
         self._inference_run_consumed = False
 
         # Set up session
-        self.session_id = (
-            session_id or f"session_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        self.session_id = validate_session_id(
+            f"session_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+            if session_id is None
+            else session_id
         )
         self.enable_reasoning = enable_reasoning
         self.interactive = interactive
@@ -236,6 +239,8 @@ class AgentClient(BaseClient):
         self._session_dir = (
             self.workspace_path / ".lobster" / "sessions" / self.session_id
         )
+        # Pre-use path check, before either provenance mkdir or attachment.
+        assert_inside_workspace(self.workspace_path, self._session_dir)
 
         # Initialize DataManagerV2
         if data_manager is None:
@@ -328,6 +333,20 @@ class AgentClient(BaseClient):
         self.aquadif_monitor = AquadifMonitor(tool_metadata_map={})
         self.token_tracker.aquadif_monitor = self.aquadif_monitor
 
+        # Tool-call log in this session's folder (opt-in, fail-open).
+        self.tool_call_recorder = None
+        if os.getenv("LOBSTER_TOOL_CALL_LOG") == "1":
+            from lobster.testing.tool_call_recorder import open_tool_call_log
+
+            try:
+                self.tool_call_recorder = open_tool_call_log(
+                    self.workspace_path, self.session_id, monitor=self.aquadif_monitor
+                )
+            except Exception as exc:  # noqa: BLE001 - the log never stops a session
+                logger.warning(f"tool-call log not started: {exc}")
+            else:
+                self.callbacks.append(self.tool_call_recorder)
+
         # Routing telemetry records the ordered tool sequence and splits code
         # execution into pre- vs post-handoff, so the escalation claim can be checked on
         # real sessions instead of assumed. Observational and fail-open, attached at the
@@ -414,6 +433,8 @@ class AgentClient(BaseClient):
             ),
         )
 
+        self._note_graph_loaded(self.graph_metadata)
+
         # Conversation state
         self.messages: List[BaseMessage] = []
         # Hash of the last <Session context> block sent in this thread; None
@@ -462,6 +483,7 @@ class AgentClient(BaseClient):
                 model_factory=model_factory,
             )
             self.graph, self.graph_metadata = graph, metadata
+            self._note_graph_loaded(metadata)
             self._inference_context = inference_context
             self._model_factory = model_factory
             self.provider_override = provider
@@ -639,6 +661,19 @@ class AgentClient(BaseClient):
             self._publication_queue_ref = pq
         return self._publication_queue_ref
 
+    def _note_graph_loaded(self, metadata: Any) -> None:
+        """Queue the notice for agents left out of this graph; once per load."""
+        failed = getattr(metadata, "failed_agents", None)
+        self._pending_agent_notice = (
+            failed_agents_notice(failed) if isinstance(failed, dict) else ""
+        )
+
+    def _take_agent_notice(self) -> str:
+        """The queued notice, cleared so later replies do not repeat it."""
+        notice = getattr(self, "_pending_agent_notice", "")
+        self._pending_agent_notice = ""
+        return notice
+
     def _run_query(self, graph_input: Dict, config: Dict) -> Dict[str, Any]:
         """Run a query and return the complete response."""
         try:
@@ -753,6 +788,12 @@ class AgentClient(BaseClient):
                     "last_agent": last_agent,
                     "token_usage": token_cost,
                 }
+            # The notice is shown text only; the history keeps the answer as it was.
+            notice = self._take_agent_notice()
+            if notice:
+                for key in ("response", "text"):
+                    if key in response_data:
+                        response_data[key] = f"{notice}\n\n{response_data[key] or ''}"
             return response_data
 
         except Exception as e:
@@ -799,6 +840,18 @@ class AgentClient(BaseClient):
             start_time = datetime.now()
             last_agent = None
             accumulated_text = ""
+            # The notice opens the visible text once; the history keeps the answer only.
+            notice_prefix = ""
+            notice = self._take_agent_notice()
+            if notice:
+                notice_prefix = f"{notice}\n\n"
+                accumulated_text = notice_prefix
+                yield {
+                    "type": "content_delta",
+                    "delta": notice_prefix,
+                    "source": "supervisor",
+                    "timestamp": datetime.now().isoformat(),
+                }
             last_text_message_id = None
             seen_message_ids: set = set()
             seen_content_hashes: set = set()
@@ -1104,8 +1157,9 @@ class AgentClient(BaseClient):
 
             # Persist assistant response for multi-turn context (parity with _run_query).
             # Without this, streaming chat mode loses conversation history.
-            if accumulated_text:
-                self.messages.append(AIMessage(content=accumulated_text))
+            answer = accumulated_text[len(notice_prefix) :]
+            if answer:
+                self.messages.append(AIMessage(content=answer))
                 self._save_session_json()
 
             # Final completion event with metadata
@@ -3182,6 +3236,7 @@ class AgentClient(BaseClient):
         """
         options = {**self._graph_options, **changes}
         self.graph, self.graph_metadata = create_bioinformatics_graph(**options)
+        self._note_graph_loaded(self.graph_metadata)
         self._graph_options = options
 
     def switch_provider(self, provider_name: str) -> Dict[str, Any]:

@@ -9,15 +9,12 @@ This module tests:
 Test coverage target: 85%+ with meaningful tests for structure operations.
 """
 
-import tempfile
 from pathlib import Path
-from unittest.mock import MagicMock, Mock, mock_open, patch
+from unittest.mock import Mock, patch
 
 import anndata as ad
 import numpy as np
-import pandas as pd
 import pytest
-from Bio import PDB
 
 from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.services.analysis.structure_analysis_service import (
@@ -33,7 +30,6 @@ from lobster.services.visualization.chimerax_visualization_service_ALPHA import 
     ChimeraXVisualizationService,
 )
 from lobster.services.visualization.pymol_visualization_service import (
-    PyMOLVisualizationError,
     PyMOLVisualizationService,
 )
 from lobster.tools.providers.pdb_provider import PDBStructureMetadata
@@ -210,8 +206,8 @@ class TestProteinStructureFetchService:
         # Setup mock
         mock_provider = Mock()
         mock_search_result = Mock()
-        mock_search_result.uid = "1AKE"
-        mock_provider.search_publications.return_value = [mock_search_result]
+        mock_search_result.pdb_id = "1AKE"
+        mock_provider.search_structures.return_value = [mock_search_result]
         mock_provider_class.return_value = mock_provider
 
         # Test linking
@@ -223,6 +219,8 @@ class TestProteinStructureFetchService:
         assert "pdb_structures" in adata_linked.var.columns
         assert "has_structure" in adata_linked.var.columns
         assert stats["genes_searched"] > 0
+        assert stats["genes_with_structures"] == stats["genes_searched"]
+        assert set(adata_linked.var["pdb_structures"]) == {"1AKE"}
         assert isinstance(ir, AnalysisStep)
         assert ir.operation == "pdb.link_genes_to_structures"
 
@@ -703,15 +701,13 @@ class TestStructureAnalysisService:
     def test_analyze_structure_secondary_structure(
         self, analysis_service, mock_structure_file
     ):
-        """Test secondary structure analysis (without DSSP)."""
-        analysis_results, stats, ir = analysis_service.analyze_structure(
-            structure_file=mock_structure_file, analysis_type="secondary_structure"
-        )
-
-        # Will use simplified method without DSSP
-        assert "method" in analysis_results
-        assert stats["analysis_type"] == "secondary_structure"
-        assert isinstance(ir, AnalysisStep)
+        """Without DSSP, secondary structure is refused, never estimated."""
+        with patch("shutil.which", return_value=None):
+            with pytest.raises(StructureAnalysisError, match="mkdssp"):
+                analysis_service.analyze_structure(
+                    structure_file=mock_structure_file,
+                    analysis_type="secondary_structure",
+                )
 
     def test_analyze_structure_residue_contacts(
         self, analysis_service, mock_structure_file
