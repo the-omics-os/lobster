@@ -42,21 +42,17 @@ from typing import List, Optional
 
 import pandas as pd
 from langchain_core.tools import tool
-from langgraph.prebuilt import create_react_agent
 
 # Agent-specific imports (new modular structure)
 from lobster.agents.data_expert.prompts import create_data_expert_prompt
 from lobster.agents.data_expert.state import DataExpertState
+from lobster.agents.expert_builder import CODE_TOOL, build_expert
 
 # Core Lobster imports
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,
-    validate_inference_binding,
 )
-from lobster.config.inference_runtime import capture_inference_binding
-from lobster.config.llm_factory import create_llm
-from lobster.config.settings import get_settings
 from lobster.core.exceptions import HdfReadRefusal, reraise_inference_refusal
 
 # A queue write refused in the managed figure folder (fixed reason and message)
@@ -80,7 +76,6 @@ from lobster.services.execution.registry import (
 )
 
 # Tool imports
-from lobster.tools.code_tool_switch import attach_code_tool
 from lobster.tools.download_orchestrator import DownloadOrchestrator
 from lobster.tools.filesystem_tools import create_filesystem_tools
 from lobster.tools.workspace_tool import create_list_modalities_tool
@@ -177,52 +172,12 @@ def data_expert(
         Configured ReAct agent with comprehensive data management capabilities
     """
 
-    strict_binding = validate_inference_binding(inference_context, model_factory)
-    capture_inference_binding(
-        data_manager, inference_context, model_factory, inherit=False
-    )
-    model_params = {}
-    if not strict_binding:
-        settings = get_settings()
-        model_params = settings.get_agent_llm_params("data_expert_agent")
-    llm = create_llm(
-        "data_expert_agent",
-        model_params,
-        provider_override=provider_override,
-        model_override=model_override,
-        workspace_path=workspace_path,
-        **(
-            {"inference_context": inference_context, "model_factory": model_factory}
-            if strict_binding
-            else {}
-        ),
-    )
-
-    # Normalize callbacks to a flat list (fix double-nesting bug)
-    if callback_handler and hasattr(llm, "with_config"):
-        callbacks = (
-            callback_handler
-            if isinstance(callback_handler, list)
-            else [callback_handler]
-        )
-        llm = llm.with_config(callbacks=callbacks)
-
     # Initialize modality management service
     from lobster.services.data_management.modality_management_service import (
         ModalityManagementService,
     )
 
     modality_service = ModalityManagementService(data_manager)
-
-    # Shared execute_custom_code tool, switchable per agent (lobster.tools.code_tool_switch).
-    # Its code activities keep recording the agent as "data_expert".
-    code_tools = attach_code_tool(
-        [],
-        data_manager,
-        AGENT_CONFIG.name,
-        default=AGENT_CONFIG.code_tool_default,
-        tool_agent_name="data_expert",
-    )
 
     # Try to initialize SDK delegation service (may fail if SDK not available)
     # SDKDelegationService may be None in open-core distribution
@@ -1317,25 +1272,26 @@ To save, run again with save_to_file=True"""
         # HELPER
         get_adapter_info,
         # ADVANCED (Execution & Reasoning)
-        *code_tools,
+        CODE_TOOL,
         # delegate_complex_reasoning, #TODO needs further security validation
         # FILESYSTEM (DeepAgent-inspired file-level tools)
         *filesystem_tools,
     ]
 
-    tools = base_tools
-
-    # Use prompt from prompts.py (extracted for modularity)
-    system_prompt = create_data_expert_prompt()
-
-    # Add delegation tools if provided
-    if delegation_tools:
-        tools = tools + delegation_tools
-
-    return create_react_agent(
-        model=llm,
-        tools=tools,
-        prompt=system_prompt,
-        name=agent_name,
+    return build_expert(
+        AGENT_CONFIG.name,
+        data_manager,
+        base_tools,
+        create_data_expert_prompt(),
+        agent_name=agent_name,
         state_schema=DataExpertState,
+        callback_handler=callback_handler,
+        delegation_tools=delegation_tools,
+        workspace_path=workspace_path,
+        provider_override=provider_override,
+        model_override=model_override,
+        inference_context=inference_context,
+        model_factory=model_factory,
+        capture_binding=True,
+        code_tool_default=AGENT_CONFIG.code_tool_default,
     )

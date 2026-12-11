@@ -25,22 +25,18 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Union
 
 from langchain_core.tools import tool
-from langgraph.prebuilt import create_react_agent
 
 from lobster.agents.research.config import (
     ESSENTIAL_FIELDS,
     STANDARD_FIELDS,
 )
 from lobster.agents.research.prompts import create_research_agent_prompt
+from lobster.agents.expert_builder import build_expert
 from lobster.agents.research.state import ResearchAgentState
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,
-    validate_inference_binding,
 )
-from lobster.config.inference_runtime import capture_inference_binding
-from lobster.config.llm_factory import create_llm
-from lobster.config.settings import get_settings
 
 # Premium feature - graceful fallback if unavailable
 from lobster.core.component_registry import component_registry
@@ -128,7 +124,6 @@ def research_agent(
                 filtered_delegation_tools.append(delegation_tool)
         delegation_tools = filtered_delegation_tools
 
-    strict_binding = validate_inference_binding(inference_context, model_factory)
     binding_kwargs = {
         name: value
         for name, value in (
@@ -137,34 +132,6 @@ def research_agent(
         )
         if value is not None
     }
-    capture_inference_binding(
-        data_manager, inference_context, model_factory, inherit=False
-    )
-    model_params = {}
-    if not strict_binding:
-        settings = get_settings()
-        model_params = settings.get_agent_llm_params("research_agent")
-    llm = create_llm(
-        "research_agent",
-        model_params,
-        provider_override=provider_override,
-        model_override=model_override,
-        workspace_path=workspace_path,
-        **(
-            {"inference_context": inference_context, "model_factory": model_factory}
-            if strict_binding
-            else {}
-        ),
-    )
-
-    # Normalize callbacks to a flat list (fix double-nesting bug)
-    if callback_handler and hasattr(llm, "with_config"):
-        callbacks = (
-            callback_handler
-            if isinstance(callback_handler, list)
-            else [callback_handler]
-        )
-        llm = llm.with_config(callbacks=callbacks)
 
     # ============================================================
     # Lazy Service Loaders (1.2s import speedup)
@@ -2619,19 +2586,21 @@ Could not extract content for: {identifier}
         # Total: 14 tools (3 discovery + 4 content + 2 pub queue + 2 workspace + 2 system + 1 peptide)
     ]
 
-    tools = base_tools
-
-    # Get system prompt from prompts module
-    system_prompt = create_research_agent_prompt()
-
-    # Add delegation tools if provided
-    if delegation_tools:
-        tools = tools + delegation_tools
-
-    return create_react_agent(
-        model=llm,
-        tools=tools,
-        prompt=system_prompt,
-        name=agent_name,
+    return build_expert(
+        AGENT_CONFIG.name,
+        data_manager,
+        base_tools,
+        create_research_agent_prompt(),
+        agent_name=agent_name,
         state_schema=ResearchAgentState,
+        callback_handler=callback_handler,
+        delegation_tools=delegation_tools,
+        workspace_path=workspace_path,
+        provider_override=provider_override,
+        model_override=model_override,
+        inference_context=inference_context,
+        model_factory=model_factory,
+        capture_binding=True,
+        # External text must never reach custom code.
+        code_tool=False,
     )

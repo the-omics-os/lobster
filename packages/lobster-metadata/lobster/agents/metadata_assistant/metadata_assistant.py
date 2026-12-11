@@ -22,16 +22,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from langchain_core.tools import tool
-from langgraph.prebuilt import create_react_agent
 
+from lobster.agents.expert_builder import CODE_TOOL, build_expert
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,
-    validate_inference_binding,
 )
-from lobster.config.inference_runtime import capture_inference_binding
-from lobster.config.llm_factory import create_llm
-from lobster.config.settings import get_settings
 from lobster.core.exceptions import InferenceRefused
 from lobster.core.figures.errors import ManagedPathError
 from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
@@ -73,7 +69,6 @@ from lobster.services.metadata.metadata_standardization_service import (
 
 # Sample mapping service
 from lobster.services.metadata.sample_mapping_service import SampleMappingService
-from lobster.tools.code_tool_switch import attach_code_tool
 from lobster.tools.custom_code_tool import metadata_store_post_processor
 from lobster.tools.knowledgebase_tools import create_cross_database_id_mapping_tool
 from lobster.utils.logger import get_logger
@@ -249,7 +244,6 @@ def metadata_assistant(
     Returns:
         Compiled LangGraph agent with metadata tools
     """
-    strict_binding = validate_inference_binding(inference_context, model_factory)
     binding_kwargs = {
         name: value
         for name, value in (
@@ -258,34 +252,8 @@ def metadata_assistant(
         )
         if value is not None
     }
-    capture_inference_binding(
-        data_manager, inference_context, model_factory, inherit=False
-    )
-    model_params = {}
-    if not strict_binding:
-        settings = get_settings()
-        model_params = settings.get_agent_llm_params("metadata_assistant")
-    llm = create_llm(
-        "metadata_assistant",
-        model_params,
-        provider_override=provider_override,
-        model_override=model_override,
-        workspace_path=workspace_path,
-        **(
-            {"inference_context": inference_context, "model_factory": model_factory}
-            if strict_binding
-            else {}
-        ),
-    )
-
-    # Normalize callbacks to a flat list (fix double-nesting bug)
-    if callback_handler and hasattr(llm, "with_config"):
-        callbacks = (
-            callback_handler
-            if isinstance(callback_handler, list)
-            else [callback_handler]
-        )
-        llm = llm.with_config(callbacks=callbacks)
+    # The model build_expert creates; enrich_samples_with_disease reads it at call time.
+    llm = None
 
     # Initialize services (Phase 3: new services)
     sample_mapping_service = SampleMappingService(data_manager=data_manager)
@@ -310,18 +278,8 @@ def metadata_assistant(
     else:
         logger.debug("Microbiome features not available (optional)")
 
-    # Shared execute_custom_code tool for sample-level operations, switchable per agent
-    # (lobster.tools.code_tool_switch). AGENT_CONFIG lives in the package __init__.
+    # AGENT_CONFIG lives in the package __init__.
     from lobster.agents.metadata_assistant import AGENT_CONFIG
-
-    code_tools = attach_code_tool(
-        [],
-        data_manager,
-        AGENT_CONFIG.name,
-        default=AGENT_CONFIG.code_tool_default,
-        tool_agent_name="metadata_assistant",
-        post_processor=metadata_store_post_processor,
-    )
 
     # Cross-database ID mapping tool (UniProt + Ensembl)
     map_cross_database_ids = create_cross_database_id_mapping_tool(data_manager)
@@ -3576,7 +3534,7 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
         get_content_from_workspace,
         write_to_workspace,
         # Custom code execution for sample-level operations
-        *code_tools,
+        CODE_TOOL,
         # Cross-database ID mapping (UniProt + Ensembl)
         map_cross_database_ids,
     ]
@@ -3600,15 +3558,26 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
 
     from lobster.agents.metadata_assistant.state import MetadataAssistantState
 
-    # Add delegation tools if provided
-    if delegation_tools:
-        tools = tools + delegation_tools
+    def bind_model(model):
+        nonlocal llm
+        llm = model
+        return tools
 
-    # Create LangGraph agent
-    return create_react_agent(
-        model=llm,
-        tools=tools,
-        prompt=formatted_prompt,
-        name=agent_name,
+    return build_expert(
+        AGENT_CONFIG.name,
+        data_manager,
+        bind_model,
+        formatted_prompt,
+        agent_name=agent_name,
         state_schema=MetadataAssistantState,
+        callback_handler=callback_handler,
+        delegation_tools=delegation_tools,
+        workspace_path=workspace_path,
+        provider_override=provider_override,
+        model_override=model_override,
+        inference_context=inference_context,
+        model_factory=model_factory,
+        capture_binding=True,
+        code_tool_default=AGENT_CONFIG.code_tool_default,
+        code_tool_post_processor=metadata_store_post_processor,
     )
