@@ -321,6 +321,12 @@ def de_analysis_expert(
         # Initialize min_group before the conditional block
         min_group = None
 
+        require_obs_column(
+            adata_copy,
+            group_column,
+            what=f"group column '{group_column}' not found in '{modality_name}'",
+        )
+
         # M5 FIX: Sample size warning
         if group_column in adata_copy.obs.columns:
             group_counts = adata_copy.obs[group_column].value_counts()
