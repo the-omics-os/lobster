@@ -40,15 +40,12 @@ AGENT_CONFIG = AgentRegistryConfig(
 from pathlib import Path
 from typing import Optional
 
-from langgraph.prebuilt import create_react_agent
+from lobster.agents.expert_builder import build_expert
 
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,
-    validate_inference_binding,
 )
-from lobster.config.llm_factory import create_llm
-from lobster.config.settings import get_settings
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.utils.logger import get_logger
 
@@ -92,34 +89,6 @@ def pharmacogenomics_expert(
     )
     from lobster.agents.drug_discovery.state import PharmacogenomicsExpertState
 
-    # LLM creation
-    strict_binding = validate_inference_binding(inference_context, model_factory)
-    model_params = {}
-    if not strict_binding:
-        settings = get_settings()
-        model_params = settings.get_agent_llm_params("pharmacogenomics_expert")
-    llm = create_llm(
-        "pharmacogenomics_expert",
-        model_params,
-        provider_override=provider_override,
-        model_override=model_override,
-        workspace_path=workspace_path,
-        **(
-            {"inference_context": inference_context, "model_factory": model_factory}
-            if strict_binding
-            else {}
-        ),
-    )
-
-    # Normalize callbacks to a flat list
-    if callback_handler and hasattr(llm, "with_config"):
-        callbacks = (
-            callback_handler
-            if isinstance(callback_handler, list)
-            else [callback_handler]
-        )
-        llm = llm.with_config(callbacks=callbacks)
-
     # Initialize stateless services
     from lobster.services.drug_discovery.chembl_service import ChEMBLService
     from lobster.services.drug_discovery.opentargets_service import (
@@ -143,20 +112,18 @@ def pharmacogenomics_expert(
     # Build prompt and create agent
     system_prompt = create_pharmacogenomics_expert_prompt()
 
-    from lobster.tools.code_tool_switch import attach_code_tool
-
-    tools = attach_code_tool(
-        tools,
-        data_manager,
-        AGENT_CONFIG.name,
-        default=AGENT_CONFIG.code_tool_default,
-        tool_agent_name=agent_name,
-    )
-
-    return create_react_agent(
-        model=llm,
+    return build_expert(
+        registry_name=AGENT_CONFIG.name,
+        data_manager=data_manager,
         tools=tools,
         prompt=system_prompt,
-        name=agent_name,
+        agent_name=agent_name,
         state_schema=PharmacogenomicsExpertState,
+        callback_handler=callback_handler,
+        workspace_path=workspace_path,
+        provider_override=provider_override,
+        model_override=model_override,
+        inference_context=inference_context,
+        model_factory=model_factory,
+        code_tool_default=AGENT_CONFIG.code_tool_default,
     )

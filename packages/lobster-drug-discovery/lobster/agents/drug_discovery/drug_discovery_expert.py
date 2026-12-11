@@ -45,17 +45,13 @@ AGENT_CONFIG = AgentRegistryConfig(
 from pathlib import Path
 from typing import Optional
 
-from langgraph.prebuilt import create_react_agent
-
+from lobster.agents.expert_builder import build_expert
 from lobster.agents.drug_discovery.shared_tools import create_shared_tools
 from lobster.agents.drug_discovery.state import DrugDiscoveryExpertState
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,
-    validate_inference_binding,
 )
-from lobster.config.llm_factory import create_llm
-from lobster.config.settings import get_settings
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.services.drug_discovery.chembl_service import ChEMBLService
 from lobster.services.drug_discovery.opentargets_service import OpenTargetsService
@@ -110,34 +106,6 @@ def drug_discovery_expert(
         create_drug_discovery_expert_prompt,
     )
 
-    # Create LLM
-    strict_binding = validate_inference_binding(inference_context, model_factory)
-    model_params = {}
-    if not strict_binding:
-        settings = get_settings()
-        model_params = settings.get_agent_llm_params("drug_discovery_expert")
-    llm = create_llm(
-        "drug_discovery_expert",
-        model_params,
-        provider_override=provider_override,
-        model_override=model_override,
-        workspace_path=workspace_path,
-        **(
-            {"inference_context": inference_context, "model_factory": model_factory}
-            if strict_binding
-            else {}
-        ),
-    )
-
-    # Normalize callbacks to a flat list (fix double-nesting bug)
-    if callback_handler and hasattr(llm, "with_config"):
-        callbacks = (
-            callback_handler
-            if isinstance(callback_handler, list)
-            else [callback_handler]
-        )
-        llm = llm.with_config(callbacks=callbacks)
-
     # Initialize stateless services
     chembl_service = ChEMBLService()
     opentargets_service = OpenTargetsService()
@@ -172,20 +140,18 @@ def drug_discovery_expert(
     # Create system prompt
     system_prompt = create_drug_discovery_expert_prompt()
 
-    from lobster.tools.code_tool_switch import attach_code_tool
-
-    all_tools = attach_code_tool(
-        all_tools,
-        data_manager,
-        AGENT_CONFIG.name,
-        default=AGENT_CONFIG.code_tool_default,
-        tool_agent_name=agent_name,
-    )
-
-    return create_react_agent(
-        model=llm,
+    return build_expert(
+        registry_name=AGENT_CONFIG.name,
+        data_manager=data_manager,
         tools=all_tools,
         prompt=system_prompt,
-        name=agent_name,
+        agent_name=agent_name,
         state_schema=DrugDiscoveryExpertState,
+        callback_handler=callback_handler,
+        workspace_path=workspace_path,
+        provider_override=provider_override,
+        model_override=model_override,
+        inference_context=inference_context,
+        model_factory=model_factory,
+        code_tool_default=AGENT_CONFIG.code_tool_default,
     )
