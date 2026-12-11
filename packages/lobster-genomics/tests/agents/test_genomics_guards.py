@@ -133,7 +133,7 @@ def test_pca_refuses_uncalled_genotypes_with_next_step(tools):
     assert reply.startswith(REFUSED), reply
     assert "'gm' has 1 uncalled genotypes in 1 variants" in reply, reply
     assert "Why: " in reply and "Next step: " in reply
-    assert "filter_variants" in reply and "min_call_rate=1.0" in reply
+    assert "fully called modality" in reply and "can remove most of them" in reply
     assert "gm_pca" not in dm.list_modalities()
     np.testing.assert_array_equal(dm.get_modality("gm").layers["GT"], before)
 

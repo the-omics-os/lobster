@@ -935,8 +935,10 @@ Lambda GC > 1.1 suggests uncorrected population structure.
                 f"'{modality_name}' has {error.n_uncalled:,} uncalled genotypes "
                 f"in {error.n_variants:,} variants",
                 "PCA needs every genotype of the variants it uses called; it does not fill them in.",
-                f"Call filter_variants on '{modality_name}' with min_call_rate=1.0, "
-                "then call calculate_pca on the filtered modality.",
+                f"Pass a fully called modality, or filter '{modality_name}' with a "
+                "preprocessing step you choose (filter_variants with min_call_rate=1.0 "
+                "keeps only fully called variants but can remove most of them), then "
+                "call calculate_pca again; PCA also needs enough variants for n_components.",
             ) from error
 
         # Save as new modality
