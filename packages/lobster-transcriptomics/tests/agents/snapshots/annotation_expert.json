@@ -7,7 +7,7 @@
   "agent",
   "tools"
  ],
- "prompt_sha256_normalized": "07b52598a58b92e914415364572b81aaef29c692021d950f0f9af9a8e3888520",
+ "prompt_sha256_normalized": "0903ce4990ebbebb40be4209fc5c871378e408b27099dfad9851f5f5dfb54376",
  "state_class": "lobster.agents.state.SingleCellExpertState",
  "tool_names": [
   "annotate_cell_types_auto",
@@ -24,33 +24,33 @@
  ],
  "tools": [
   {
-   "args_schema_sha256": "79573145ce66db81745405c5bc53780ff8a2adb9b1e126b6a9741579aa0be811",
-   "description_sha256": "6600bd33ce0583c96ebd589b18cf5f71c1932245074e2c12941313dbd7808b0a",
+   "args_schema_sha256": "3fe64e1380e63dda199daa4b0fa33025b64811bfbe1f3db402b8f74298be7938",
+   "description_sha256": "8c6a6e0ac26d3f12a6c4be9091b6c4fd97321210ff592de712c05172abfd3e26",
    "name": "annotate_cell_types_auto"
   },
   {
-   "args_schema_sha256": "b335f5f07853ca7716f0d8e175e8ea8e7e63d1fad75e66e3fc271ea86d47ad4c",
-   "description_sha256": "95676defb7258ebd257a8caf5892fc42268585c46f2e1df85bf1a8dc663aa7f8",
+   "args_schema_sha256": "53517e96312d3c4a309789663c474dfd22f91b6b4c6e41654abfc88147341f48",
+   "description_sha256": "0140b416472b6c1346b11924fc080d4b9685ab5374f86bd268f77669d3871e0c",
    "name": "score_gene_set"
   },
   {
-   "args_schema_sha256": "d301ae3fe9457f0663b6a6dfee07ed5217c813d65ff4df5e68c842c1d4a4beeb",
-   "description_sha256": "0e8b74defb263da734f129d2d9c69fe21c57154f9e1561452b825d4f11db86bf",
+   "args_schema_sha256": "f645bdbecdd83cfce25d7fed6cf6db68d21448141e227f4a37edef078f7e0a57",
+   "description_sha256": "7ea32c38026545daae04a501c7cea4b5bea8822511e683d650b7b63d66db1aac",
    "name": "manually_annotate_clusters"
   },
   {
-   "args_schema_sha256": "8e0c7a135b3c40e44237b9c125996c91f7451a5853c5d4217127da8168cbef32",
-   "description_sha256": "e7ddd1d9e3875a8dc71ac2dde57be687a8973dad9acf806b61c8e8e4b5deacfe",
+   "args_schema_sha256": "ca07df24e87a3ef12d7ae104eb51a91e8b6c17f0642ff900eeecb232d397f000",
+   "description_sha256": "6b7da5d2cc3e06bf4459a9af70c08b039ee42336bdadeda2c1efb4fbe824c06c",
    "name": "collapse_clusters_to_celltype"
   },
   {
-   "args_schema_sha256": "3cd8c6e0ae24d786a3d0c39b28de47ae687119397c7ebcba40b3dfc50df63591",
-   "description_sha256": "e51aec5b8e9c55fdfe3961493dbcab518e796db560dc9174c122604ba6e51e50",
+   "args_schema_sha256": "7ea8591b3dbbaaf455f29391d987aeb97f9022ffe5093e154c0b9bef59b974c6",
+   "description_sha256": "86c034b0f1edd03e338ddcdc7944c9534673131629d4962ce4867b372c54107e",
    "name": "mark_clusters_as_debris"
   },
   {
-   "args_schema_sha256": "8c38a98b37c2374419377a139dd0ff880d3602215e53c52a41ee3ebc63f8c8c9",
-   "description_sha256": "03498f6494baeb5c513770422a49d95451537dde9f17ff0f02e03731c5f5491a",
+   "args_schema_sha256": "2a4393943c0abcec97430afb3f1b39625d0d99030591ef8ba780b1cb6309f973",
+   "description_sha256": "ceb0683641a04f6fe7173013a7b4cd4a160ca44539fd9a083daf8fd35cce03a6",
    "name": "suggest_debris_clusters"
   },
   {
@@ -59,8 +59,8 @@
    "name": "review_annotation_assignments"
   },
   {
-   "args_schema_sha256": "b1d530b1dc03c2b112a791c99b420df146ff5efbebb1f0830ba1ff927f0f0794",
-   "description_sha256": "38eff904c574d9510ba43e28984d38d32fd0deab853a41f7e8261939f12c8dc1",
+   "args_schema_sha256": "ae6b308b6979dac483a754d0c84d4e111c25bda4f3e7940d7a8de710ac5d8493",
+   "description_sha256": "0c2a032c434d6fda061359ce37e0c95eeb68783a7137250aa770b6b78ba6376f",
    "name": "apply_annotation_template"
   },
   {
@@ -74,8 +74,8 @@
    "name": "import_annotation_mapping"
   },
   {
-   "args_schema_sha256": "aa12ada2e83219f9486658049a6ca3b11af4520101f528c6e2031de5108921bf",
-   "description_sha256": "32937ea47080e6a35748a5835dd85b3596205a9097253ab6906ab5d270d7c72f",
+   "args_schema_sha256": "80175b4c0040fc6b27492c3155526196aabccf33193f20b8a804d61373e47f09",
+   "description_sha256": "81d6de0dedee7f595396fb39f9d18debfee63961412ea4529fdfa64cc5261d23",
    "name": "annotate_cell_types_semantic"
   }
  ]

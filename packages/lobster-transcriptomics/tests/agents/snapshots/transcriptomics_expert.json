@@ -7,7 +7,7 @@
   "agent",
   "tools"
  ],
- "prompt_sha256_normalized": "cc36ceeef1e09f2efa9f28f201619d5c41d949263b6654d666a3cccd5db01127",
+ "prompt_sha256_normalized": "96f237abdafe685da9c5d7b384123f3dbbc9ea30df659ddcca065af20c1e7884",
  "state_class": "lobster.agents.transcriptomics.state.TranscriptomicsExpertState",
  "tool_names": [
   "check_data_status",
@@ -45,8 +45,8 @@
    "name": "assess_data_quality"
   },
   {
-   "args_schema_sha256": "21093d27326b96fa00c3d00b68c7dc938e8ee28664189c1cf5ace956f94e06ab",
-   "description_sha256": "23d88be1a6bfef19f66fc538ac197058ec143d23072971603b31f261d0cea8a9",
+   "args_schema_sha256": "ca50587d998b05efb2c6ebd43c56c312a02bbd1d57060c328e3e79e2a3fadb8b",
+   "description_sha256": "0fe49e88b3d855f369d5472263a2ce555f824ffa1c312d40f8b323be1049ca52",
    "name": "filter_and_normalize"
   },
   {
@@ -70,13 +70,13 @@
    "name": "compute_neighbors_and_embed"
   },
   {
-   "args_schema_sha256": "ea81662b1b8bc37d57da49781de60929970f3fa9ad0b89439a6522c946724c95",
-   "description_sha256": "06d08e589749efa2ac07525663e49e3f9000d6670e2255d2ce3633ede09155a1",
+   "args_schema_sha256": "5f5b11203f8ad7c0efc2b1056482e94fae355f27a37e84160ee12eb3e92a1452",
+   "description_sha256": "677106cdb3daa722108a91ff9ae59416c96545016ae98aecdd2338825d43ebf7",
    "name": "cluster_cells"
   },
   {
-   "args_schema_sha256": "c06d657efa82367e4fa05245398d3ba542246e8729a2f4799c2d0b9fcb125fb9",
-   "description_sha256": "703c6051f9d4539ca53699f905ab83c960e775e534afdd57e4e5db740166d183",
+   "args_schema_sha256": "ce5c88d818ea8a7bac9816f8ae922548eb33a92d3e85e49bde353ae8f64600c5",
+   "description_sha256": "ee7cbd8f6b17cba2d5dbb465e391aee3e0d7efc1e540f36a2f92a42970eeb010",
    "name": "subcluster_cells"
   },
   {
@@ -105,8 +105,8 @@
    "name": "compute_trajectory"
   },
   {
-   "args_schema_sha256": "86ebaa36319b32baef0b50620f196cfdeea814d476337d5c47cab4748fe24f38",
-   "description_sha256": "2e2a221b871b154048d34c45a70321626ca6f8eaec0945e2c747fa2092ea5a10",
+   "args_schema_sha256": "d01b818e8267137ff281f6d6c94456deda7ba0aa43b3341d58712707f56d30c5",
+   "description_sha256": "c768a270294ec70316d345fa7693050d23ca63d4495397863b2e98488d9598db",
    "name": "import_bulk_counts"
   },
   {
@@ -125,8 +125,8 @@
    "name": "filter_bulk_genes"
   },
   {
-   "args_schema_sha256": "9768f4bef1a60ed2fb8d80eab5500e370ce5ba2c29849bb4bfdcf6ef9ff348c0",
-   "description_sha256": "50481b47af9ba503b9671ad7dc28be7f8323a1f97dad64252c88426aaef3e3dd",
+   "args_schema_sha256": "0eb6f024dc215a06a869dcafb42ad854f9a27eeedbf23f00c4bcdcdde7e64b69",
+   "description_sha256": "7b871f0538388d227d1a11b31f42f80d5d62576d4b547f5db0cc22a87a23d5f1",
    "name": "normalize_bulk_counts"
   },
   {
@@ -135,8 +135,8 @@
    "name": "detect_batch_effects"
   },
   {
-   "args_schema_sha256": "e1f580b69e50ad3b9e1d5ddd23c1a7336bc7554e307c0e000bf84b18e861c859",
-   "description_sha256": "ac3f7cf25a567bb7423e75f6daf2ee88750531fe531b0b99f1bb981f6d631f98",
+   "args_schema_sha256": "fd1457085d29a550c69e536406b3abe8b8390549eba16991ff59ec5097569574",
+   "description_sha256": "4e4dbf810bb9bb6f218ae6b9f120b2addf23a40bd60241969fdfa5e2a0ad95bd",
    "name": "convert_gene_identifiers"
   },
   {

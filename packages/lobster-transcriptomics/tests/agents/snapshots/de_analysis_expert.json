@@ -7,7 +7,7 @@
   "agent",
   "tools"
  ],
- "prompt_sha256_normalized": "6c9908787e130191f7228b7159d30605ac30b5a656eb7724b3466668519bddc2",
+ "prompt_sha256_normalized": "0650bb1da62a0d20ca84da180621927a814610d3ede80335c945c94cc62db99c",
  "state_class": "lobster.agents.transcriptomics.state.DEAnalysisExpertState",
  "tool_names": [
   "create_pseudobulk_matrix",
@@ -92,8 +92,8 @@
    "name": "compare_de_iterations"
   },
   {
-   "args_schema_sha256": "60c89aee040659419b1e0c567b961af3748efc6355388de20a9f41f5ea8b96ee",
-   "description_sha256": "a1439980854660c7c69750a8f3cf3f603a10a11d012c090008094898e683d13c",
+   "args_schema_sha256": "92cd7d7bc4f5f2211ec50e446049186ab05b43b814d46846ce44ba934c903e53",
+   "description_sha256": "a0f651576ab1b9598523569e80c9680ef72229df93384385f2e4591e0551552a",
    "name": "run_pathway_enrichment"
   }
  ]
