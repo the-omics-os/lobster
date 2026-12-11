@@ -108,6 +108,12 @@ def graph_agents(monkeypatch):
             description="",
             factory_function=f"{__name__}.raising_factory",
         ),
+        "drug_discovery_expert": AgentRegistryConfig(
+            name="drug_discovery_expert",
+            display_name="Drug Discovery",
+            description="",
+            factory_function=f"{__name__}.raising_factory",
+        ),
         "raising_expert": AgentRegistryConfig(
             name="raising_expert",
             display_name="Raising",
@@ -159,16 +165,18 @@ def test_an_import_failure_is_reported_in_the_graph_metadata(graph_agents, tmp_p
     assert metadata.failed_agents["import_broken_expert"] == graph.REASON_IMPORT_FAILED
 
 
-def test_a_retired_name_in_the_enabled_list_builds_its_owner(graph_agents, tmp_path):
-    metadata = _build(
-        tmp_path, enabled_agents=["research_agent", "feature_selection_expert"]
-    )
+@pytest.mark.parametrize("retired", sorted(RETIRED_AGENT_NAMES))
+def test_a_retired_name_in_the_enabled_list_builds_its_owner(
+    retired, graph_agents, tmp_path
+):
+    """A stored session's agent list reaches the graph through enabled_agents."""
+    metadata = _build(tmp_path, enabled_agents=["research_agent", retired])
     # The owner runs in place of the retired name; its factory raises here,
     # so the owner shows as failed and the retired name does not appear.
-    assert metadata.failed_agents["machine_learning_expert"] == (
+    assert metadata.failed_agents[RETIRED_AGENT_NAMES[retired]] == (
         graph.REASON_FACTORY_RAISED
     )
-    assert "feature_selection_expert" not in metadata.failed_agents
+    assert retired not in metadata.failed_agents
 
 
 def test_tier_and_config_omissions_carry_distinct_labels(graph_agents, tmp_path):
