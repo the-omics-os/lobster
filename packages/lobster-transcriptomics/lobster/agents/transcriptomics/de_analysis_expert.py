@@ -75,7 +75,10 @@ from lobster.services.analysis.bulk_rnaseq_service import (
 from lobster.services.analysis.differential_formula_service import (
     DifferentialFormulaService,
 )
-from lobster.services.analysis.pseudobulk_service import PseudobulkService
+from lobster.services.analysis.pseudobulk_service import (
+    PseudobulkService,
+    RawCountsRequiredError,
+)
 from lobster.agents.transcriptomics.refusals import (
     managed_path_refusal,
     outside_workspace_refusal,
@@ -1269,6 +1272,9 @@ def de_analysis_expert(
                     "result_modality_name": pseudobulk_modality_name,
                     "sample_col": sample_col,
                     "celltype_col": celltype_col,
+                    "layer": pseudobulk_adata.uns.get("pseudobulk_params", {}).get(
+                        "layer", layer
+                    ),
                     "aggregation_method": aggregation_method,
                     "min_cells": min_cells,
                 },
@@ -1302,6 +1308,13 @@ def de_analysis_expert(
             analysis_results["details"]["pseudobulk_aggregation"] = response
             return response
 
+        except RawCountsRequiredError as e:
+            raise ToolRefusal(
+                "cannot run create_pseudobulk_matrix",
+                str(e),
+                "Rebuild from the counts modality, or choose an integer count layer with layer=.",
+                valid_values=e.valid_layers,
+            ) from e
         except (PseudobulkError, AggregationError, InsufficientCellsError) as e:
             raise ToolRefusal(
                 "cannot run create_pseudobulk_matrix",

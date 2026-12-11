@@ -27,6 +27,16 @@ from lobster.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
+class RawCountsRequiredError(AggregationError):
+    """The selected matrix is not a count source."""
+
+    def __init__(self, source: str, valid_layers: List[str]):
+        super().__init__(
+            f"Raw counts required: {source} must contain finite non-negative whole numbers."
+        )
+        self.valid_layers = valid_layers
+
+
 class PseudobulkService:
     """
     Service for pseudobulk aggregation of single-cell data.
@@ -75,7 +85,7 @@ class PseudobulkService:
             adata: Single-cell AnnData object
             sample_col: Column in obs containing sample identifiers
             celltype_col: Column in obs containing cell type identifiers
-            layer: Layer to use for aggregation (default: X)
+            layer: Count layer to aggregate (default: 'counts' when present, otherwise X)
             min_cells: Minimum cells per sample-celltype combination
             aggregation_method: Method for aggregation ('sum', 'mean', 'median')
             min_genes: Minimum genes detected per pseudobulk sample
@@ -104,6 +114,11 @@ class PseudobulkService:
                 adata, sample_col, celltype_col, aggregation_method
             )
 
+            if layer is None and "counts" in adata.layers:
+                layer = "counts"
+            # Resolve and validate before recording any aggregation activity.
+            X = self._get_expression_matrix(adata, layer)
+
             # Create activity for provenance tracking
             activity_id = self._start_aggregation_activity(
                 adata, sample_col, celltype_col, aggregation_method, min_cells
@@ -119,9 +134,6 @@ class PseudobulkService:
                     "celltype_col": celltype_col,
                 },
             )
-
-            # Get expression matrix
-            X = self._get_expression_matrix(adata, layer)
 
             # Filter genes if subset provided
             if gene_subset is not None:
@@ -338,17 +350,38 @@ class PseudobulkService:
         except Exception as e:
             raise ProvenanceError(f"Failed to create aggregation activity: {e}")
 
+    @staticmethod
+    def _is_count_matrix(matrix) -> bool:
+        values = matrix.data if sparse.issparse(matrix) else np.asarray(matrix)
+        return bool(
+            np.issubdtype(values.dtype, np.number)
+            and not np.iscomplexobj(values)
+            and np.isfinite(values).all()
+            and (values >= 0).all()
+            and (values == np.floor(values)).all()
+        )
+
     def _get_expression_matrix(
         self, adata: anndata.AnnData, layer: Optional[str]
     ) -> Union[np.ndarray, sparse.spmatrix]:
-        """Get expression matrix from AnnData."""
-
+        """Get a validated count matrix without falling back from an invalid layer."""
         if layer is None:
-            return adata.X
-        elif layer in adata.layers:
-            return adata.layers[layer]
-        else:
+            layer = "counts" if "counts" in adata.layers else None
+        if layer is not None and layer not in adata.layers:
             raise AggregationError(f"Layer '{layer}' not found in AnnData")
+        matrix = adata.X if layer is None else adata.layers[layer]
+        if (layer is None and "log1p" in adata.uns) or not self._is_count_matrix(
+            matrix
+        ):
+            raise RawCountsRequiredError(
+                "X" if layer is None else f"layer '{layer}'",
+                sorted(
+                    name
+                    for name, value in adata.layers.items()
+                    if self._is_count_matrix(value)
+                ),
+            )
+        return matrix
 
     def _filter_genes(
         self,
@@ -761,7 +794,7 @@ print(f"Pseudobulk matrix: {adata.n_obs} samples x {adata.n_vars} genes")
                 },
                 "layer": {
                     "type": "string",
-                    "description": "Layer aggregated (None: X)",
+                    "description": "Count layer aggregated (None: counts when present, otherwise X)",
                     "default": None,
                 },
                 "min_genes": {
