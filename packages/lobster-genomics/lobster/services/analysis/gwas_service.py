@@ -1453,30 +1453,16 @@ print(f"PCA on {pca_stats['n_variants_used']} variants: "
             ),
         }
 
-        code_template = """# LD pruning to remove correlated variants
-import sgkit as sg
-import xarray as xr
-import numpy as np
+        code_template = """# LD pruning to remove correlated variants, windowed by chromosome
+from lobster.services.analysis.gwas_service import GWASService
 
-# Convert AnnData to sgkit Dataset and compute dosage
-# ... (genotype conversion as in GWAS code template)
-
-# Add variant_contig for windowing
-chroms = adata.var['CHROM'].astype(str).to_numpy()
-unique_chroms = np.unique(chroms)
-chrom_to_idx = {c: i for i, c in enumerate(unique_chroms)}
-ds['variant_contig'] = ('variants', np.array([chrom_to_idx[c] for c in chroms], dtype=int))
-
-# Window then prune
-ds = sg.window_by_variant(ds, size={{ window_size }})
-ds_pruned = sg.ld_prune(ds, threshold={{ threshold }})
-
-# Subset AnnData to pruned variants
-pruned_ids = set(ds_pruned['variant_id'].values)
-keep_mask = np.isin(adata.var.index.values, list(pruned_ids))
-adata = adata[:, keep_mask].copy()
-
-print(f"LD pruning: {keep_mask.sum()}/{len(keep_mask)} variants retained")
+adata, ld_stats, _ = GWASService().ld_prune_variants(
+    adata,
+    threshold={{ threshold }},
+    window_size={{ window_size }},
+    genotype_layer={{ genotype_layer | repr }},
+)
+print(f"LD pruning: {ld_stats['n_variants_after']}/{ld_stats['n_variants_before']} variants retained")
 """
 
         return AnalysisStep(
@@ -1537,28 +1523,16 @@ print(f"LD pruning: {keep_mask.sum()}/{len(keep_mask)} variants retained")
             ),
         }
 
-        code_template = """# Compute kinship matrix (GRM)
-import sgkit as sg
-import numpy as np
+        code_template = """# Kinship matrix (GRM) and related pairs above the threshold
+from lobster.services.analysis.gwas_service import GWASService
 
-# Compute dosage and GRM
-ds['call_dosage'] = ds['call_genotype'].sum(dim='ploidy').transpose('variants', 'samples')
-ds = sg.genomic_relationship(ds, estimator={{ estimator | repr }})
-grm = ds['stat_genomic_relationship'].values
-
-# Store in AnnData
-adata.obsm['kinship_matrix'] = grm
-
-# Find related pairs
-related_pairs = []
-for i in range(grm.shape[0]):
-    for j in range(i + 1, grm.shape[1]):
-        if grm[i, j] > {{ kinship_threshold }}:
-            related_pairs.append((adata.obs.index[i], adata.obs.index[j], float(grm[i, j])))
-
-adata.uns['related_pairs'] = related_pairs
-adata.uns['kinship_threshold'] = {{ kinship_threshold }}
-print(f"Kinship: {len(related_pairs)} related pairs (threshold={ {{ kinship_threshold | repr }} })")
+adata, kinship_stats, _ = GWASService().compute_kinship(
+    adata,
+    kinship_threshold={{ kinship_threshold }},
+    genotype_layer={{ genotype_layer | repr }},
+    estimator={{ estimator | repr }},
+)
+print(f"Kinship: {kinship_stats['n_related_pairs']} related pairs (threshold={{ kinship_threshold }})")
 """
 
         return AnalysisStep(
