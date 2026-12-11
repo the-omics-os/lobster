@@ -1896,6 +1896,18 @@ def transcriptomics_expert(
 
         adata = data_manager.get_modality(modality_name)
 
+        # A normalised matrix is not normalised again: its X is already
+        # scaled and the raw counts are in layers['counts'].
+        if "counts" in adata.layers and not np.allclose(
+            np.asarray(adata.X, dtype=float), np.asarray(adata.layers["counts"])
+        ):
+            raise ToolRefusal(
+                f"cannot normalize '{modality_name}'",
+                "the matrix is already normalized and keeps its raw counts in "
+                "layers['counts'].",
+                "normalise from layers['counts'] in a new call on the raw modality",
+            )
+
         # Call service
         result, stats, ir = bulk_preprocessing_service.normalize_counts(
             adata, method=method
