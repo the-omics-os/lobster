@@ -90,22 +90,19 @@ def test_detect_doublets_reply_matches_the_service(context, monkeypatch):
     dm, tools = context
     dm.store_modality("sc", single_cell())
     rec = Recorder(monkeypatch, EnhancedSingleCellService, "detect_doublets")
-    reply = tools["detect_doublets"].invoke({"modality_name": "sc"})
+    # An explicit cut-off: Scrublet chooses none for this fixture, so the tool
+    # needs the threshold argument to produce calls.
+    reply = tools["detect_doublets"].invoke({"modality_name": "sc", "threshold": 0.5})
     stats = rec.stats
-    # Without scrublet installed the service takes its percentile fallback, and that is the
-    # path this test runs; with scrublet installed the same assertions run on the scrublet
-    # path (it may find 0 on synthetic data, so only the fallback carries the "> 0" check).
-    if stats["detection_method"] != "scrublet":
-        # the fallback cuts at a percentile, so it always finds some; a zero here
-        # would make the test vacuous
-        assert stats["n_doublets_detected"] > 0
+    # The real Scrublet path ran (no fallback), so the numbers are Scrublet's.
+    assert stats["detection_method"] == "scrublet"
+    assert stats["threshold"] == 0.5
     assert (
         f"**Doublets detected**: {stats['n_doublets_detected']} / 300 cells "
         f"({stats['actual_doublet_rate'] * 100:.1f}%)" in reply
     )
     assert f"**Method**: {stats['detection_method']}" in reply
-    shown = "auto" if stats["threshold"] is None else stats["threshold"]
-    assert f"**Threshold**: {shown}" in reply
+    assert "**Threshold**: 0.5" in reply
     summary = dm.get_modality("sc_doublets_detected")
     assert int(summary.obs["predicted_doublet"].sum()) == stats["n_doublets_detected"]
 
@@ -266,7 +263,7 @@ def test_a_missing_stats_key_raises_instead_of_reading_zero(context, monkeypatch
         return adata, stats, ir
 
     monkeypatch.setattr(EnhancedSingleCellService, "detect_doublets", without_rate)
-    reply = tools["detect_doublets"].invoke({"modality_name": "sc"})
+    reply = tools["detect_doublets"].invoke({"modality_name": "sc", "threshold": 0.5})
     failure = parse_tool_error(reply)
     assert not failure.refused and "actual_doublet_rate" in failure.why, reply
     assert "Doublets detected" not in reply
