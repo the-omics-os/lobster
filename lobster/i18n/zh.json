@@ -85,5 +85,8 @@
   "tui.complete.read": "查看文件内容",
   "tui.complete.files": "列出工作区文件",
   "config.model_retired": "{model} 已停用（{vendor}，停止日期 {date}）。请改用 {replacement}：lobster chat --model {replacement}。要长期使用，请在对话中运行 /config model {replacement} --save；如果是为单个智能体设置的模型，请运行 lobster config models。",
-  "config.model_retired_no_region": "替代模型是 global. 配置文件，不固定在某个区域：切换前请先确认你的数据驻留要求。"
+  "config.model_retired_no_region": "替代模型是 global. 配置文件，不固定在某个区域：切换前请先确认你的数据驻留要求。",
+  "config.bedrock_credentials_unknown": "{var} 的值 Lobster 不认识。唯一可用的值是 {value}。如果要改用 AWS_BEDROCK_ACCESS_KEY 和 AWS_BEDROCK_SECRET_ACCESS_KEY，请删除 {var}。",
+  "config.bedrock_credentials_keys_set": "{var}={value} 使用 AWS 默认凭证链，但同时还设置了这些静态密钥：{names}。请删除这些密钥，或者删除 {var}。",
+  "config.bedrock_credentials_none": "已设置 {var}={value}，但 AWS 默认凭证链里没有凭证。请给这个进程一个 AWS 角色或凭证，或者删除 {var}，再设置 AWS_BEDROCK_ACCESS_KEY 和 AWS_BEDROCK_SECRET_ACCESS_KEY。"
 }
