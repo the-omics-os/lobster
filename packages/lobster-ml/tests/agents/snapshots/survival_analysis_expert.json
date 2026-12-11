@@ -14,8 +14,7 @@
     "optimize_risk_threshold",
     "run_kaplan_meier",
     "check_survival_data",
-    "get_hazard_ratios",
-    "check_survival_availability"
+    "get_hazard_ratios"
   ],
   "tools": [
     {
@@ -42,11 +41,6 @@
       "args_schema_sha256": "040f3b0ea611f724addf25e8e67d87ff5c3220d4f3c74052251c8101bc9b2c48",
       "description_sha256": "bd8c3d34f896985c0e9439f7df92b3facf3520a35c5e15358b491549981b5c80",
       "name": "get_hazard_ratios"
-    },
-    {
-      "args_schema_sha256": "6ae6fee8528e6f306a0c1711898a87157bc1a35c0d94cace1015d55f5e773758",
-      "description_sha256": "c46b689914c88778a1af09c6a04b571ae2448015a2a7d8d7ce4f55c4fa3b1217",
-      "name": "check_survival_availability"
     }
   ]
 }

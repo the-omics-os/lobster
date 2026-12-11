@@ -14,7 +14,6 @@
     "run_lasso_selection",
     "run_variance_filter",
     "enrich_pathways_for_selected_features",
-    "list_available_modalities",
     "get_feature_selection_results"
   ],
   "tools": [
@@ -37,11 +36,6 @@
       "args_schema_sha256": "c45d2f10b5c5dd2719ac88fb533ee08938afbb0caa99b64b9a6ec2aad963ed45",
       "description_sha256": "b8c072fe24a5df91d0003f33d4b19bde92d113ec6b4a7b9253457c6b65c3ec32",
       "name": "enrich_pathways_for_selected_features"
-    },
-    {
-      "args_schema_sha256": "fb8aedaa93254ac4d0c9ff561d1c0dc11897540344847d2fb9a1c7a9964a18b7",
-      "description_sha256": "2afbc5299f62a4f50501f46ba802d5822ad27df2aa1a7c27dc97ec4672fc0238",
-      "name": "list_available_modalities"
     },
     {
       "args_schema_sha256": "6a97c530ae583cd49151cff516597e279ee218b1516b2d587741150aeceb9676",
