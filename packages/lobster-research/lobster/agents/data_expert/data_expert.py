@@ -848,6 +848,7 @@ You can now analyze this dataset using the appropriate analysis tools.
                     "file_path": resolved_file_path,
                     "adapter": adapter,
                     "dataset_type": dataset_type,
+                    **adapter_kwargs,
                 },
                 description=f"Loaded modality {stats['modality_name']}: {stats['shape']['n_obs']} obs x {stats['shape']['n_vars']} vars via {stats['adapter']}",
                 ir=ir,

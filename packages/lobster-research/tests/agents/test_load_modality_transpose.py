@@ -37,9 +37,13 @@ def test_transpose_reaches_the_adapter_only_when_given(tmp_path, transpose):
 
     assert status == "success", text
     [kwargs] = seen
+    [activity] = [a for a in dm.provenance.activities if a["type"] == "load_modality"]
     if transpose is None:
         assert "transpose" not in kwargs
+        assert "transpose" not in activity["parameters"]
     else:
         assert kwargs["transpose"] is transpose
+        # The existing HDF-safe activity serializer stores booleans as text.
+        assert activity["parameters"]["transpose"] == str(transpose)
         expected = (3, 2) if transpose else (2, 3)
         assert dm.modalities["counts"].shape == expected
