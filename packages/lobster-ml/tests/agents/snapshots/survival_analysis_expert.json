@@ -1,0 +1,52 @@
+{
+  "create_llm_names": [
+    "survival_analysis_expert"
+  ],
+  "graph_name": "survival_analysis_expert",
+  "graph_nodes": [
+    "agent",
+    "tools"
+  ],
+  "prompt_sha256_normalized": "a305eb94efc8c9901231d5fe5c44549d3934ae0bfe3bb5dc465d6a18a3d67782",
+  "state_class": "lobster.agents.machine_learning.state.SurvivalAnalysisExpertState",
+  "tool_names": [
+    "train_cox_model",
+    "optimize_risk_threshold",
+    "run_kaplan_meier",
+    "check_survival_data",
+    "get_hazard_ratios",
+    "check_survival_availability"
+  ],
+  "tools": [
+    {
+      "args_schema_sha256": "95d347c67f6e225acb5ffb425391e022439c71186cc7e363467d8e8bd1dc6b0c",
+      "description_sha256": "781a1caa04884cc4e18517b91ea742fa4f408ef91a38bb7ea984142a30166627",
+      "name": "train_cox_model"
+    },
+    {
+      "args_schema_sha256": "7cb98763ae00cf3652d6ddf1bf5f6c7c0ed8ee7e4224d3a5a184342388fe1f5f",
+      "description_sha256": "0cfc3f6935fdb5f58797a2cf6f2003827d295b60818650eaa7b701d2bfdcd190",
+      "name": "optimize_risk_threshold"
+    },
+    {
+      "args_schema_sha256": "51122219b6d42ddc3e3d568582c860d8d768fbbebd801e6624edb1b6ca2ba1a9",
+      "description_sha256": "c5faa9bf1804505bf9e7a547a351b587794791d3ca2533b18eaee03313531b93",
+      "name": "run_kaplan_meier"
+    },
+    {
+      "args_schema_sha256": "1d37b00448e1cca2bb609ef9a56ec8964c9a40ae258264dd107766395df36045",
+      "description_sha256": "f8ff5c6406499e825b59cb4630363cd267495e1370cc6dcc5594e5f9feaacc0e",
+      "name": "check_survival_data"
+    },
+    {
+      "args_schema_sha256": "040f3b0ea611f724addf25e8e67d87ff5c3220d4f3c74052251c8101bc9b2c48",
+      "description_sha256": "bd8c3d34f896985c0e9439f7df92b3facf3520a35c5e15358b491549981b5c80",
+      "name": "get_hazard_ratios"
+    },
+    {
+      "args_schema_sha256": "6ae6fee8528e6f306a0c1711898a87157bc1a35c0d94cace1015d55f5e773758",
+      "description_sha256": "c46b689914c88778a1af09c6a04b571ae2448015a2a7d8d7ce4f55c4fa3b1217",
+      "name": "check_survival_availability"
+    }
+  ]
+}

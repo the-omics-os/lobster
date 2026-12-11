@@ -1,0 +1,58 @@
+{
+  "create_llm_names": [
+    "machine_learning_expert"
+  ],
+  "graph_name": "machine_learning_expert",
+  "graph_nodes": [
+    "agent",
+    "tools"
+  ],
+  "prompt_sha256_normalized": "d11376bd1bc35bb8e79cba11c0c60b5129daeaf1fcbf8b4f11016a30021fb871",
+  "state_class": "lobster.agents.machine_learning.state.MachineLearningExpertState",
+  "tool_names": [
+    "check_ml_ready_modalities",
+    "prepare_ml_features",
+    "create_ml_splits",
+    "export_for_ml_framework",
+    "create_ml_analysis_summary",
+    "check_scvi_availability",
+    "train_scvi_embedding"
+  ],
+  "tools": [
+    {
+      "args_schema_sha256": "b38546e6648cc948a3392c9ec88a310dd52feb6fc6eb75c2510cc34ba116dcf7",
+      "description_sha256": "ebe707474f2731f746c30d2cb35093a12570ccf8ddf1367db9c711192c0ac248",
+      "name": "check_ml_ready_modalities"
+    },
+    {
+      "args_schema_sha256": "577fc7aa0a4c3743cdef2b09857feb5cb8032e0fa5f5eecdfb3ded13da3b4319",
+      "description_sha256": "1c0eaa0600dd9a1af1800d97c0a85aa61c01cf2c26a3064ed5d0b992369acee3",
+      "name": "prepare_ml_features"
+    },
+    {
+      "args_schema_sha256": "b7dca4b447b7f84713540348bb34e11319532596a0dc365c380d08551379aad8",
+      "description_sha256": "b3f237bc0026a528c45f7e32f5884daaeabbfb7a8157db589ba20479dcb9fd79",
+      "name": "create_ml_splits"
+    },
+    {
+      "args_schema_sha256": "3e0b97c8ca49b35f6a24ae03ac2d05abffcea4f3bb094dbae61cbdc524a54f26",
+      "description_sha256": "c23724a5cbb6330767c76b47b3cf341f28bea3e037460f3271990b59bdda9c0c",
+      "name": "export_for_ml_framework"
+    },
+    {
+      "args_schema_sha256": "a6e0c2600653b55341355e699b9f516d7fe15170781c962ff09026cbb4f6e13d",
+      "description_sha256": "6a1f1e6dc90bf62b42260a88a45b68fac124cc1bfa2fa7463f465f6de8a4b290",
+      "name": "create_ml_analysis_summary"
+    },
+    {
+      "args_schema_sha256": "7b574e2980a711942abffaae8f5f255f89c8e3e637515d8089c516ddeca23074",
+      "description_sha256": "630efa23d4fe7caf268bd229aeef8a02a3f63197e8c4368f05d485ee4d17ce60",
+      "name": "check_scvi_availability"
+    },
+    {
+      "args_schema_sha256": "65d7b4f8885977abf230b6ec0c0334e523769e7c96e08c8f1d4cc13e084d94d3",
+      "description_sha256": "85c0feb8cac88d545207d2b27f38f5ee3f810fffac90a4a299dfdd393ff0aa0f",
+      "name": "train_scvi_embedding"
+    }
+  ]
+}
