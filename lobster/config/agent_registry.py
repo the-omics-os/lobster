@@ -10,7 +10,7 @@ discovery. Core agents are registered as entry points in pyproject.toml.
 """
 
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, Iterable, List, Optional
 
 
 @dataclass
@@ -91,6 +91,23 @@ def get_agent_registry_config(agent_name: str) -> Optional[AgentRegistryConfig]:
     return component_registry.get_agent(agent_name)
 
 
+def is_supervisor_accessible(
+    config: AgentRegistryConfig, child_names: Iterable[str]
+) -> bool:
+    """Whether the supervisor hands off to this agent directly.
+
+    It must have a handoff tool, and be flagged accessible or, when unflagged
+    (``supervisor_accessible=None``), be no other agent's child. The graph's
+    handoff tools, the supervisor prompt and :func:`get_valid_handoffs` all use
+    this one rule.
+    """
+    if not config.handoff_tool_name:
+        return False
+    if config.supervisor_accessible is None:
+        return config.name not in child_names
+    return bool(config.supervisor_accessible)
+
+
 def get_valid_handoffs() -> Dict[str, set]:
     """
     Build a map of valid agent handoffs from the registry.
@@ -113,24 +130,14 @@ def get_valid_handoffs() -> Dict[str, set]:
     valid_handoffs: Dict[str, set] = {}
 
     # Build supervisor's valid targets (all supervisor-accessible agents)
-    supervisor_targets = set()
-    for name, config in all_agents.items():
-        # Check explicit supervisor_accessible flag first
-        if config.supervisor_accessible is True:
-            supervisor_targets.add(name)
-        elif config.supervisor_accessible is False:
-            continue  # Explicitly not accessible
-        else:
-            # Infer: accessible if NOT a child of any other agent
-            is_child = False
-            for other_config in all_agents.values():
-                if other_config.child_agents and name in other_config.child_agents:
-                    is_child = True
-                    break
-            if not is_child:
-                supervisor_targets.add(name)
-
-    valid_handoffs["supervisor"] = supervisor_targets
+    child_names = {
+        child for config in all_agents.values() for child in config.child_agents or ()
+    }
+    valid_handoffs["supervisor"] = {
+        name
+        for name, config in all_agents.items()
+        if is_supervisor_accessible(config, child_names)
+    }
 
     # Build each agent's valid targets from child_agents
     for name, config in all_agents.items():
