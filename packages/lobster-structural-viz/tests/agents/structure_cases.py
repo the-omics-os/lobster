@@ -118,9 +118,23 @@ def metadata(pdb_id, **overrides) -> StructureMetadata:
     return StructureMetadata(**fields)
 
 
-def fake_rcsb(monkeypatch, files: Dict[str, Path], meta: Optional[Dict[str, Optional[StructureMetadata]]] = None):
-    """RCSB stand-in: ``files`` maps a PDB id to the local file the download copies."""
+def fake_rcsb(
+    monkeypatch,
+    files: Dict[str, Path],
+    meta: Optional[Dict[str, Optional[StructureMetadata]]] = None,
+    search: Optional[Dict[str, StructureMetadata]] = None,
+):
+    """RCSB stand-in.
+
+    ``files`` maps a PDB id to the local file the download copies; ``search``
+    maps the first word of a search query to its hit (no hit: no structure).
+    """
     meta = meta or {}
+    search = search or {}
+
+    def search_structures(self, query, max_results=10, **kwargs):
+        words = [w for w in query.split() if w in search]
+        return [search[w] for w in words[:max_results]]
 
     def download(self, structure_id, output_path, format="cif", **kwargs):
         shutil.copy(files[structure_id.upper()], output_path)
@@ -132,6 +146,7 @@ def fake_rcsb(monkeypatch, files: Dict[str, Path], meta: Optional[Dict[str, Opti
 
     monkeypatch.setattr(PDBProvider, "download_structure", download)
     monkeypatch.setattr(PDBProvider, "get_structure_metadata", get_metadata)
+    monkeypatch.setattr(PDBProvider, "search_structures", search_structures)
 
 
 def structure_tools(dm):
