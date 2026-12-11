@@ -91,7 +91,6 @@ Repository = "https://github.com/the-omics-os/lobster"
 # Agent entry points - discovered by ComponentRegistry
 [project.entry-points."lobster.agents"]
 machine_learning_expert = "lobster.agents.machine_learning.machine_learning_expert:AGENT_CONFIG"
-feature_selection_expert = "lobster.agents.machine_learning.feature_selection_expert:AGENT_CONFIG"
 survival_analysis_expert = "lobster.agents.machine_learning.survival_analysis_expert:AGENT_CONFIG"
 
 # State entry points
