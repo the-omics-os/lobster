@@ -510,16 +510,25 @@ def create_survival_analysis_tools(data_manager: DataManagerV2) -> List:
         event_column: str,
         time_horizon: Optional[float] = None,
         n_bootstrap: int = 100,
+        exclude_early_censored: bool = False,
+        random_state: int = 42,
     ) -> str:
         """
         Find optimal threshold for risk classification using MCC optimization.
+
+        The metrics are apparent: the cut is chosen and scored on the same rows.
+        When obs['ml_split'] holds train and test rows, the reply adds the metrics
+        of a cut chosen on the train rows and scored on the test rows.
 
         Args:
             modality_name: Name of modality with Cox risk scores
             time_column: Column with time-to-event
             event_column: Column with event indicator
             time_horizon: Time cutoff for binary outcome (default: median event time)
-            n_bootstrap: Number of bootstrap iterations
+            n_bootstrap: Number of subsampling iterations
+            exclude_early_censored: Leave out rows censored before the horizon
+                (their outcome is unknown); False counts them as "no event"
+            random_state: Seed of the subsampling; the same call gives the same cut
 
         Returns:
             Summary of threshold optimization
@@ -533,25 +542,48 @@ def create_survival_analysis_tools(data_manager: DataManagerV2) -> List:
                 event_column=event_column,
                 time_horizon=time_horizon,
                 n_iterations=n_bootstrap,
+                exclude_early_censored=exclude_early_censored,
+                random_state=random_state,
             )
 
         data_manager.modalities[modality_name] = adata_result
 
         data_manager.log_tool_usage(
             tool_name="optimize_risk_threshold",
-            parameters={"modality_name": modality_name},
+            parameters={
+                "modality_name": modality_name,
+                "exclude_early_censored": exclude_early_censored,
+                "random_state": random_state,
+            },
             description=stats,
             ir=ir,
         )
 
         cm = stats["confusion_matrix"]
+        held = stats["held_out"]
+        if held is None:
+            held_text = (
+                "\n\nNo held-out estimate: obs['ml_split'] has no train and test rows. "
+                "Run create_ml_splits and train the Cox model on the train rows for one."
+            )
+        else:
+            held_text = f"""
+
+**Held-out (cut chosen on {held["n_train"]} train rows, scored on {held["n_test"]} test rows)**:
+- MCC: {held["mcc"]:.3f}
+- Sensitivity: {held["sensitivity"]:.3f}
+- Specificity: {held["specificity"]:.3f}
+- Accuracy: {held["accuracy"]:.3f}
+This is held out only if the risk scores come from a model fitted on the train rows."""
+        warnings_text = "".join(f"\n\nWarning: {w}" for w in stats["warnings"])
 
         return f"""Risk threshold optimization complete!
 
 **Optimal Threshold**: {stats["best_threshold"]:.4f}
 **Time Horizon**: {stats["time_horizon"]:.1f}
+**Rows used**: {stats["n_samples_used"]}
 
-**Performance Metrics**:
+**Performance Metrics** (apparent: cut chosen and scored on the same rows):
 - MCC: {stats["mcc"]:.3f} (+/- {stats["mcc_std"]:.3f})
 - Sensitivity: {stats["sensitivity"]:.3f}
 - Specificity: {stats["specificity"]:.3f}
@@ -569,7 +601,7 @@ def create_survival_analysis_tools(data_manager: DataManagerV2) -> List:
 Actual Neg   {cm["tn"]:4d}   {cm["fp"]:4d}
    Pos   {cm["fn"]:4d}   {cm["tp"]:4d}
 
-Risk categories stored in obs['risk_category']"""
+Risk categories stored in obs['risk_category']{held_text}{warnings_text}"""
 
     optimize_risk_threshold.metadata = {"categories": ["ANALYZE"], "provenance": True}
     optimize_risk_threshold.tags = ["ANALYZE"]

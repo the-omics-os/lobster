@@ -451,6 +451,7 @@ print(f"\\nCox model complete: C-index={c_index:.3f}, {nonzero_features} feature
         subsample_fraction: float,
         quantile_clip: float,
         exclude_early_censored: bool,
+        random_state: Optional[int] = None,
     ) -> AnalysisStep:
         """
         Create Intermediate Representation for threshold optimization.
@@ -464,6 +465,7 @@ print(f"\\nCox model complete: C-index={c_index:.3f}, {nonzero_features} feature
             subsample_fraction: Fraction of data per subsample
             quantile_clip: Clip thresholds at this quantile
             exclude_early_censored: Exclude samples censored before time horizon
+            random_state: Seed of the subsampling
 
         Returns:
             AnalysisStep with threshold optimization pipeline code template
@@ -530,6 +532,13 @@ print(f"\\nCox model complete: C-index={c_index:.3f}, {nonzero_features} feature
                 required=False,
                 description="Exclude samples censored before time horizon (unknown outcome status)",
             ),
+            "random_state": ParameterSpec(
+                param_type="int",
+                papermill_injectable=True,
+                default_value=random_state,
+                required=False,
+                description="Seed of the subsampling (None = unseeded)",
+            ),
         }
 
         # 50+ line Jinja2 template
@@ -584,13 +593,14 @@ print(f"Testing {len(thresholds)} candidate thresholds")
 # 5. Subsampling threshold optimization
 # NOTE: This is subsampling (replace=False), NOT bootstrap (replace=True)
 print(f"Running { {{ n_iterations | repr }} } subsampling iterations...")
+rng = np.random.default_rng({{ random_state | repr }})
 all_mccs = []
 
 for i in range({{ n_iterations }}):
     # Subsample WITHOUT replacement (not bootstrap!)
     n_samples = len(risk_scores)
     n_subsample = int(n_samples * {{ subsample_fraction }})
-    indices = np.random.choice(n_samples, size=n_subsample, replace=False)
+    indices = rng.choice(n_samples, size=n_subsample, replace=False)
 
     subsample_scores = risk_scores[indices]
     subsample_outcome = binary_outcome[indices]
@@ -620,13 +630,14 @@ best_mcc_std = std_mccs[best_idx]
 print(f"\\nOptimal threshold: {best_threshold:.3f}")
 print(f"MCC: {best_mcc:.3f} ± {best_mcc_std:.3f}")
 
-# 7. Apply threshold to all data
+# 7. Apply threshold to all rows (excluded rows included)
+stored = (adata.obs[{{ risk_score_column | string | repr }}].values >= best_threshold).astype(int)
+adata.obs["risk_prediction"] = stored
+adata.obs["risk_category"] = np.where(stored == 1, "high_risk", "low_risk")
 predictions = (risk_scores >= best_threshold).astype(int)
-adata.obs["risk_prediction"] = predictions
-adata.obs["risk_category"] = np.where(predictions == 1, "high_risk", "low_risk")
 
-n_high_risk = predictions.sum()
-n_low_risk = len(predictions) - n_high_risk
+n_high_risk = stored.sum()
+n_low_risk = len(stored) - n_high_risk
 print(f"Risk stratification: {n_high_risk} high risk / {n_low_risk} low risk")
 
 # 8. Calculate final performance metrics
@@ -687,6 +698,7 @@ print(f"\\nThreshold optimization complete")
                 "subsample_fraction": subsample_fraction,
                 "quantile_clip": quantile_clip,
                 "exclude_early_censored": exclude_early_censored,
+                "random_state": random_state,
             },
             parameter_schema=parameter_schema,
             input_entities=["adata"],
@@ -1479,6 +1491,7 @@ print(f"\\nHazard ratio extraction complete")
         subsample_fraction: float = 0.5,
         quantile_clip: float = 0.95,
         exclude_early_censored: bool = False,
+        random_state: Optional[int] = 42,
     ) -> Tuple[AnnData, Dict[str, Any], AnalysisStep]:
         """
         Find optimal threshold for binary classification using MCC optimization.
@@ -1497,11 +1510,16 @@ print(f"\\nHazard ratio extraction complete")
             subsample_fraction: Fraction of data per subsample (renamed from bootstrap_fraction)
             quantile_clip: Clip thresholds at this quantile to avoid outliers
             exclude_early_censored: Exclude samples censored before time horizon (see SAV-05)
+            random_state: Seed of the subsampling; the same call gives the same cut
+
+        Metrics are apparent: the cut is chosen and scored on the same rows. When
+        ``obs['ml_split']`` holds train and test rows, ``stats['held_out']`` adds
+        the metrics of a cut chosen on the train rows and scored on the test rows.
 
         Returns:
             Tuple of (adata, stats, ir)
         """
-        from sklearn.metrics import confusion_matrix, matthews_corrcoef
+        from sklearn.metrics import confusion_matrix
 
         if risk_score_column not in adata.obs.columns:
             raise ValueError(
@@ -1535,43 +1553,14 @@ print(f"\\nHazard ratio extraction complete")
             times = times[valid_mask]
             events = events[valid_mask]
 
-        # Get unique thresholds, clipped to avoid outliers
-        thresholds = np.unique(risk_scores)
-        threshold_clip = np.quantile(risk_scores, quantile_clip)
-        thresholds = thresholds[thresholds <= threshold_clip]
-
-        logger.info(f"Optimizing threshold with {n_iterations} subsampling iterations")
-
-        # Subsampling for robust threshold selection
-        # NOTE: Uses replace=False (subsampling), NOT replace=True (bootstrap)
-        all_mccs = []
-        for _ in range(n_iterations):
-            # Subsample: sample WITHOUT replacement from fraction of data
-            n_samples = len(risk_scores)
-            n_subsample = int(n_samples * subsample_fraction)
-            indices = np.random.choice(n_samples, size=n_subsample, replace=False)
-
-            subsample_scores = risk_scores[indices]
-            subsample_outcome = binary_outcome[indices]
-
-            # Calculate MCC for each threshold
-            mccs = []
-            for threshold in thresholds:
-                predicted = (subsample_scores >= threshold).astype(int)
-                mcc = matthews_corrcoef(subsample_outcome, predicted)
-                mccs.append(mcc)
-
-            all_mccs.append(mccs)
-
-        # Find best threshold (max mean MCC)
-        all_mccs = np.array(all_mccs)
-        mean_mccs = np.mean(all_mccs, axis=0)
-        std_mccs = np.std(all_mccs, axis=0)
-
-        best_idx = np.argmax(mean_mccs)
-        best_threshold = thresholds[best_idx]
-        best_mcc = mean_mccs[best_idx]
-        best_mcc_std = std_mccs[best_idx]
+        best_threshold, best_mcc, best_mcc_std = self._choose_threshold(
+            risk_scores,
+            binary_outcome,
+            n_iterations,
+            subsample_fraction,
+            quantile_clip,
+            np.random.default_rng(random_state),
+        )
 
         # Apply threshold to all data
         predictions = (risk_scores >= best_threshold).astype(int)
@@ -1586,10 +1575,11 @@ print(f"\\nHazard ratio extraction complete")
         npv = tn / (tn + fn) if (tn + fn) > 0 else 0
         accuracy = (tp + tn) / (tp + tn + fp + fn)
 
-        # Store in adata
+        # Store in adata: every row gets a category, excluded rows included
+        stored = (adata.obs[risk_score_column].to_numpy() >= best_threshold).astype(int)
         adata = adata.copy()
-        adata.obs["risk_prediction"] = predictions
-        adata.obs["risk_category"] = np.where(predictions == 1, "high_risk", "low_risk")
+        adata.obs["risk_prediction"] = stored
+        adata.obs["risk_category"] = np.where(stored == 1, "high_risk", "low_risk")
 
         # Calculate censoring stats
         n_censored_before_horizon = int(
@@ -1623,14 +1613,26 @@ print(f"\\nHazard ratio extraction complete")
                 "fn": int(fn),
                 "tp": int(tp),
             },
-            "n_high_risk": int(predictions.sum()),
-            "n_low_risk": int(len(predictions) - predictions.sum()),
+            "n_high_risk": int(stored.sum()),
+            "n_low_risk": int(len(stored) - stored.sum()),
             "n_iterations": n_iterations,
             "subsample_fraction": subsample_fraction,
             "resampling_method": "subsampling",
             "exclude_early_censored": exclude_early_censored,
             "n_censored_before_horizon": n_censored_before_horizon,
             "n_samples_used": len(risk_scores),
+            "random_state": random_state,
+            "held_out": self._held_out_threshold(
+                adata.obs["ml_split"].to_numpy()[valid_mask]
+                if "ml_split" in adata.obs
+                else None,
+                risk_scores,
+                binary_outcome,
+                n_iterations,
+                subsample_fraction,
+                quantile_clip,
+                random_state,
+            ),
             "warnings": warnings,
         }
 
@@ -1643,6 +1645,7 @@ print(f"\\nHazard ratio extraction complete")
             subsample_fraction=subsample_fraction,
             quantile_clip=quantile_clip,
             exclude_early_censored=exclude_early_censored,
+            random_state=random_state,
         )
 
         logger.info(
@@ -1650,6 +1653,93 @@ print(f"\\nHazard ratio extraction complete")
         )
 
         return adata, stats, ir
+
+    def _choose_threshold(
+        self,
+        risk_scores: np.ndarray,
+        binary_outcome: np.ndarray,
+        n_iterations: int,
+        subsample_fraction: float,
+        quantile_clip: float,
+        rng: np.random.Generator,
+    ) -> Tuple[float, float, float]:
+        """Cut with the highest mean MCC over subsamples: (cut, mean MCC, SD of MCC)."""
+        from sklearn.metrics import matthews_corrcoef
+
+        # Get unique thresholds, clipped to avoid outliers
+        thresholds = np.unique(risk_scores)
+        threshold_clip = np.quantile(risk_scores, quantile_clip)
+        thresholds = thresholds[thresholds <= threshold_clip]
+
+        logger.info(f"Optimizing threshold with {n_iterations} subsampling iterations")
+
+        # Subsampling WITHOUT replacement (not bootstrap)
+        n_samples = len(risk_scores)
+        n_subsample = int(n_samples * subsample_fraction)
+        all_mccs = []
+        for _ in range(n_iterations):
+            indices = rng.choice(n_samples, size=n_subsample, replace=False)
+            subsample_scores = risk_scores[indices]
+            subsample_outcome = binary_outcome[indices]
+            all_mccs.append(
+                [
+                    matthews_corrcoef(
+                        subsample_outcome, (subsample_scores >= t).astype(int)
+                    )
+                    for t in thresholds
+                ]
+            )
+
+        all_mccs = np.array(all_mccs)
+        mean_mccs = np.mean(all_mccs, axis=0)
+        best_idx = np.argmax(mean_mccs)
+        return (
+            thresholds[best_idx],
+            mean_mccs[best_idx],
+            np.std(all_mccs, axis=0)[best_idx],
+        )
+
+    def _held_out_threshold(
+        self,
+        split: Optional[np.ndarray],
+        risk_scores: np.ndarray,
+        binary_outcome: np.ndarray,
+        n_iterations: int,
+        subsample_fraction: float,
+        quantile_clip: float,
+        random_state: Optional[int],
+    ) -> Optional[Dict[str, Any]]:
+        """Metrics of a cut chosen on the train rows and scored on the test rows.
+
+        ``None`` without an ``ml_split`` column holding both train and test rows.
+        """
+        from sklearn.metrics import confusion_matrix, matthews_corrcoef
+
+        if split is None:
+            return None
+        train, test = split == "train", split == "test"
+        if not train.any() or not test.any():
+            return None
+        cut, _, _ = self._choose_threshold(
+            risk_scores[train],
+            binary_outcome[train],
+            n_iterations,
+            subsample_fraction,
+            quantile_clip,
+            np.random.default_rng(random_state),
+        )
+        predicted = (risk_scores[test] >= cut).astype(int)
+        truth = binary_outcome[test].astype(int)
+        tn, fp, fn, tp = confusion_matrix(truth, predicted, labels=[0, 1]).ravel()
+        return {
+            "threshold": float(cut),
+            "n_train": int(train.sum()),
+            "n_test": int(test.sum()),
+            "mcc": float(matthews_corrcoef(truth, predicted)),
+            "sensitivity": float(tp / (tp + fn)) if (tp + fn) else 0.0,
+            "specificity": float(tn / (tn + fp)) if (tn + fp) else 0.0,
+            "accuracy": float((tp + tn) / len(truth)),
+        }
 
     def _calculate_median_survival(
         self,
