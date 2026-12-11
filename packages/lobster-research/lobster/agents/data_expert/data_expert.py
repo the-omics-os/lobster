@@ -951,6 +951,30 @@ You can now analyze this dataset using the appropriate analysis tools.
             if output_modality_name in data_manager.list_modalities():
                 return f"Modality '{output_modality_name}' already exists. Use remove_modality first or choose a different name."
 
+            # Genes before and after: an inner join can drop most of them when
+            # the samples use different gene identifiers
+            gene_sets = [
+                set(data_manager.get_modality(m).var_names) for m in sample_modalities
+            ]
+            union_genes = len(set().union(*gene_sets))
+            intersect_genes = len(gene_sets[0].intersection(*gene_sets[1:]))
+            kept_genes = intersect_genes if use_intersecting_genes_only else union_genes
+            dropped = union_genes - kept_genes
+            gene_line = (
+                f"{'inner' if use_intersecting_genes_only else 'outer'} join kept "
+                f"{kept_genes} of {union_genes} genes"
+            )
+            if dropped:
+                gene_line += f" ({dropped} dropped)"
+            gene_warning = ""
+            if union_genes and dropped > union_genes / 2:
+                gene_warning = (
+                    f"\n\n⚠️ Warning: more than half of the genes were dropped "
+                    f"({dropped} of {union_genes}). Check that the samples use the same "
+                    f"gene identifier type and version suffixes, or run again with "
+                    f"use_intersecting_genes_only=False to zero-fill the missing genes."
+                )
+
             # Use ConcatenationService for the actual concatenation
             concatenated_adata, statistics, ir = (
                 concat_service.concatenate_from_modalities(
@@ -1000,19 +1024,21 @@ You can now analyze this dataset using the appropriate analysis tools.
 Output modality: '{output_modality_name}'
 Shape: {statistics["final_shape"][0]} obs × {statistics["final_shape"][1]} vars
 Join type: {statistics["join_type"]}
+{gene_line}
 Strategy: {statistics["strategy_used"]}
 Processing time: {statistics.get("processing_time_seconds", 0):.2f}s
-Saved and stored as modality for analysis
+Saved and stored as modality for analysis{gene_warning}
 
 The concatenated dataset is now available as modality '{output_modality_name}' for analysis."""
             else:
-                return f"""Concatenation preview (not saved):
+                return f"""Concatenation preview: stored in this session as '{output_modality_name}', not written to a file.
 
 Shape: {statistics["final_shape"][0]} obs × {statistics["final_shape"][1]} vars
 Join type: {statistics["join_type"]}
-Strategy: {statistics["strategy_used"]}
+{gene_line}
+Strategy: {statistics["strategy_used"]}{gene_warning}
 
-To save, run again with save_to_file=True"""
+The modality is kept for analysis in this session. To write it to a file, call save_modality('{output_modality_name}', <file name>)."""
 
         except Exception as e:
             logger.error(f"Error concatenating samples: {e}", exc_info=True)
