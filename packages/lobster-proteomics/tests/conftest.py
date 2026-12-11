@@ -57,7 +57,7 @@ def agent_tools(tmp_path, monkeypatch):
     import importlib
     from unittest.mock import MagicMock
 
-    from lobster.config import llm_factory
+    from lobster.config.llm_factory import LLMFactory
     from lobster.core.runtime.data_manager import DataManagerV2
     from lobster.core.tool_contract.apply import apply_tool_contract
     from lobster.testing.contract_mixins import _extract_tools, _invoke
@@ -65,9 +65,10 @@ def agent_tools(tmp_path, monkeypatch):
     def build(agent, setup=None):
         module_path, name = _AGENT_FACTORIES[agent]
         module = importlib.import_module(module_path)
-        for target in (llm_factory, module, importlib.import_module("lobster.agents.expert_builder")):
-            if hasattr(target, "create_llm"):
-                monkeypatch.setattr(target, "create_llm", lambda *a, **k: MagicMock())
+        # Where every path to a model ends, as the kit patches it.
+        monkeypatch.setattr(LLMFactory, "create_llm", MagicMock(return_value=MagicMock()))
+        if hasattr(module, "create_llm"):
+            monkeypatch.setattr(module, "create_llm", lambda *a, **k: MagicMock())
         dm = DataManagerV2(workspace_path=tmp_path / f"{agent}_workspace")
         if setup is not None:
             setup(dm)

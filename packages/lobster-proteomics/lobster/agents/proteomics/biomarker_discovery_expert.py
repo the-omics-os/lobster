@@ -47,6 +47,7 @@ from lobster.config.llm_factory import create_llm
 from lobster.config.settings import get_settings
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.tool_contract.errors import require_modality
 from lobster.services.analysis.proteomics_network_service import WGCNALiteService
 from lobster.services.analysis.proteomics_survival_service import (
     DEFAULT_MIN_SAMPLES,
@@ -153,80 +154,70 @@ def biomarker_discovery_expert(
         Returns:
             str: Module identification results with counts, sizes, and colors
         """
-        try:
-            adata = data_manager.get_modality(modality_name)
-        except ValueError:
-            return (
-                f"Modality '{modality_name}' not found. "
-                f"Available: {data_manager.list_modalities()}"
-            )
+        adata = require_modality(data_manager, modality_name)
 
-        try:
-            adata_copy = adata.copy()
+        adata_copy = adata.copy()
 
-            result_adata, stats, ir = network_service.identify_modules(
-                adata_copy,
-                n_top_variable=n_top_variable,
-                soft_power=soft_power,
-                min_module_size=min_module_size,
-                merge_cut_height=merge_cut_height,
-            )
+        result_adata, stats, ir = network_service.identify_modules(
+            adata_copy,
+            n_top_variable=n_top_variable,
+            soft_power=soft_power,
+            min_module_size=min_module_size,
+            merge_cut_height=merge_cut_height,
+        )
 
-            # Store result as new modality
-            result_name = f"{modality_name}_modules"
-            data_manager.store_modality(
-                name=result_name,
-                adata=result_adata,
-                parent_name=modality_name,
-                step_summary=f"WGCNA module identification: {stats['n_modules']} modules",
-            )
+        # Store result as new modality
+        result_name = f"{modality_name}_modules"
+        data_manager.store_modality(
+            name=result_name,
+            adata=result_adata,
+            parent_name=modality_name,
+            step_summary=f"WGCNA module identification: {stats['n_modules']} modules",
+        )
 
-            # Log tool usage with provenance
-            data_manager.log_tool_usage(
-                tool_name="identify_coexpression_modules",
-                parameters={
-                    "modality_name": modality_name,
-                    "n_top_variable": n_top_variable,
-                    "soft_power": soft_power,
-                    "min_module_size": min_module_size,
-                    "merge_cut_height": merge_cut_height,
-                },
-                description=f"Identified {stats['n_modules']} co-expression modules",
-                ir=ir,
-                agent=agent_name,
-            )
+        # Log tool usage with provenance
+        data_manager.log_tool_usage(
+            tool_name="identify_coexpression_modules",
+            parameters={
+                "modality_name": modality_name,
+                "n_top_variable": n_top_variable,
+                "soft_power": soft_power,
+                "min_module_size": min_module_size,
+                "merge_cut_height": merge_cut_height,
+            },
+            description=f"Identified {stats['n_modules']} co-expression modules",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            # Format response
-            response = f"Successfully identified co-expression modules in '{modality_name}'!\n\n"
-            response += "**WGCNA-lite Module Identification Results:**\n"
-            response += f"- Modules found: {stats['n_modules']}\n"
-            response += f"- Proteins in modules: {stats['n_proteins_in_modules']}\n"
-            response += (
-                f"- Proteins unassigned (grey): {stats['n_proteins_unassigned']}\n"
-            )
-            response += f"- Proteins analyzed: {stats['n_proteins_analyzed']}\n"
-            response += f"- Correlation method: {stats['correlation_method']}\n"
+        # Format response
+        response = f"Successfully identified co-expression modules in '{modality_name}'!\n\n"
+        response += "**WGCNA-lite Module Identification Results:**\n"
+        response += f"- Modules found: {stats['n_modules']}\n"
+        response += f"- Proteins in modules: {stats['n_proteins_in_modules']}\n"
+        response += (
+            f"- Proteins unassigned (grey): {stats['n_proteins_unassigned']}\n"
+        )
+        response += f"- Proteins analyzed: {stats['n_proteins_analyzed']}\n"
+        response += f"- Correlation method: {stats['correlation_method']}\n"
 
-            if soft_power is not None:
-                response += f"- Soft power: {soft_power}\n"
+        if soft_power is not None:
+            response += f"- Soft power: {soft_power}\n"
 
-            response += "\n**Module Sizes:**\n"
-            module_sizes = stats.get("module_sizes", {})
-            for color, size in sorted(module_sizes.items(), key=lambda x: -x[1]):
-                response += f"- {color}: {size} proteins\n"
+        response += "\n**Module Sizes:**\n"
+        module_sizes = stats.get("module_sizes", {})
+        for color, size in sorted(module_sizes.items(), key=lambda x: -x[1]):
+            response += f"- {color}: {size} proteins\n"
 
-            response += "\n**Module Colors:**\n"
-            module_colors = stats.get("module_colors", [])
-            response += f"- {', '.join(module_colors)}\n"
+        response += "\n**Module Colors:**\n"
+        module_colors = stats.get("module_colors", [])
+        response += f"- {', '.join(module_colors)}\n"
 
-            response += f"\n**New modality created**: '{result_name}'"
-            response += "\n\n**Next steps**: correlate_modules_with_traits() to find trait associations"
+        response += f"\n**New modality created**: '{result_name}'"
+        response += "\n\n**Next steps**: correlate_modules_with_traits() to find trait associations"
 
-            return response
+        return response
 
-        except Exception as e:
-            logger.error(f"Error identifying co-expression modules: {e}")
-            return f"Error in module identification: {str(e)}"
 
     identify_coexpression_modules.metadata = {
         "categories": ["ANALYZE"],
@@ -258,81 +249,71 @@ def biomarker_discovery_expert(
         Returns:
             str: Module-trait correlation results with significant associations
         """
-        try:
-            adata = data_manager.get_modality(modality_name)
-        except ValueError:
-            return (
-                f"Modality '{modality_name}' not found. "
-                f"Available: {data_manager.list_modalities()}"
-            )
+        adata = require_modality(data_manager, modality_name)
 
-        try:
-            adata_copy = adata.copy()
+        adata_copy = adata.copy()
 
-            result_adata, stats, ir = network_service.correlate_modules_with_traits(
-                adata_copy,
-                traits=trait_columns,
-                correlation_method=correlation_method,
-            )
+        result_adata, stats, ir = network_service.correlate_modules_with_traits(
+            adata_copy,
+            traits=trait_columns,
+            correlation_method=correlation_method,
+        )
 
-            # Store result as new modality
-            result_name = f"{modality_name}_module_traits"
-            data_manager.store_modality(
-                name=result_name,
-                adata=result_adata,
-                parent_name=modality_name,
-                step_summary=f"Module-trait correlation: {stats['n_significant_correlations']} significant",
-            )
+        # Store result as new modality
+        result_name = f"{modality_name}_module_traits"
+        data_manager.store_modality(
+            name=result_name,
+            adata=result_adata,
+            parent_name=modality_name,
+            step_summary=f"Module-trait correlation: {stats['n_significant_correlations']} significant",
+        )
 
-            # Log tool usage with provenance
-            data_manager.log_tool_usage(
-                tool_name="correlate_modules_with_traits",
-                parameters={
-                    "modality_name": modality_name,
-                    "trait_columns": trait_columns,
-                    "correlation_method": correlation_method,
-                },
-                description=f"Correlated {stats['n_modules']} modules with {stats['n_traits']} traits",
-                ir=ir,
-                agent=agent_name,
-            )
+        # Log tool usage with provenance
+        data_manager.log_tool_usage(
+            tool_name="correlate_modules_with_traits",
+            parameters={
+                "modality_name": modality_name,
+                "trait_columns": trait_columns,
+                "correlation_method": correlation_method,
+            },
+            description=f"Correlated {stats['n_modules']} modules with {stats['n_traits']} traits",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            # Format response
-            response = (
-                f"Successfully correlated modules with traits in '{modality_name}'!\n\n"
-            )
-            response += "**Module-Trait Correlation Results:**\n"
-            response += f"- Modules analyzed: {stats['n_modules']}\n"
-            response += f"- Traits tested: {stats['n_traits']}\n"
-            response += f"- Total tests: {stats['n_tests']}\n"
-            response += f"- Significant correlations (FDR < 0.05): {stats['n_significant_correlations']}\n"
-            response += f"- Correlation method: {stats['correlation_method']}\n"
+        # Format response
+        response = (
+            f"Successfully correlated modules with traits in '{modality_name}'!\n\n"
+        )
+        response += "**Module-Trait Correlation Results:**\n"
+        response += f"- Modules analyzed: {stats['n_modules']}\n"
+        response += f"- Traits tested: {stats['n_traits']}\n"
+        response += f"- Total tests: {stats['n_tests']}\n"
+        response += f"- Significant correlations (FDR < 0.05): {stats['n_significant_correlations']}\n"
+        response += f"- Correlation method: {stats['correlation_method']}\n"
 
-            significant_pairs = stats.get("significant_pairs", [])
-            if significant_pairs:
-                response += "\n**Significant Module-Trait Associations:**\n"
-                for pair in significant_pairs:
-                    direction = "positive" if pair["correlation"] > 0 else "negative"
-                    response += (
-                        f"- Module **{pair['module']}** <-> **{pair['trait']}**: "
-                        f"r={pair['correlation']:.3f} ({direction})\n"
-                    )
-            else:
+        significant_pairs = stats.get("significant_pairs", [])
+        if significant_pairs:
+            response += "\n**Significant Module-Trait Associations:**\n"
+            for pair in significant_pairs:
+                direction = "positive" if pair["correlation"] > 0 else "negative"
                 response += (
-                    "\nNo significant module-trait correlations found at FDR < 0.05.\n"
+                    f"- Module **{pair['module']}** <-> **{pair['trait']}**: "
+                    f"r={pair['correlation']:.3f} ({direction})\n"
                 )
-                response += "Consider using more samples or relaxing the threshold.\n"
-
-            response += f"\n**New modality created**: '{result_name}'"
+        else:
             response += (
-                "\n\n**Next steps**: Examine hub proteins in significant modules"
+                "\nNo significant module-trait correlations found at FDR < 0.05.\n"
             )
+            response += "Consider using more samples or relaxing the threshold.\n"
 
-            return response
+        response += f"\n**New modality created**: '{result_name}'"
+        response += (
+            "\n\n**Next steps**: Examine hub proteins in significant modules"
+        )
 
-        except Exception as e:
-            logger.error(f"Error correlating modules with traits: {e}")
-            return f"Error in module-trait correlation: {str(e)}"
+        return response
+
 
     correlate_modules_with_traits.metadata = {
         "categories": ["ANALYZE"],
@@ -371,98 +352,88 @@ def biomarker_discovery_expert(
         Returns:
             str: Cox regression results with significant hazard ratios
         """
-        try:
-            adata = data_manager.get_modality(modality_name)
-        except ValueError:
-            return (
-                f"Modality '{modality_name}' not found. "
-                f"Available: {data_manager.list_modalities()}"
-            )
+        adata = require_modality(data_manager, modality_name)
 
-        try:
-            adata_copy = adata.copy()
+        adata_copy = adata.copy()
 
-            result_adata, stats, ir = survival_service.perform_cox_regression(
-                adata_copy,
-                duration_col=time_column,
-                event_col=event_column,
-                covariates=covariates,
-                fdr_threshold=fdr_threshold,
-                penalizer=penalizer,
-            )
+        result_adata, stats, ir = survival_service.perform_cox_regression(
+            adata_copy,
+            duration_col=time_column,
+            event_col=event_column,
+            covariates=covariates,
+            fdr_threshold=fdr_threshold,
+            penalizer=penalizer,
+        )
 
-            # Store result as new modality
-            result_name = f"{modality_name}_cox_survival"
-            data_manager.store_modality(
-                name=result_name,
-                adata=result_adata,
-                parent_name=modality_name,
-                step_summary=f"Cox regression: {stats['n_significant_proteins']} significant proteins",
-            )
+        # Store result as new modality
+        result_name = f"{modality_name}_cox_survival"
+        data_manager.store_modality(
+            name=result_name,
+            adata=result_adata,
+            parent_name=modality_name,
+            step_summary=f"Cox regression: {stats['n_significant_proteins']} significant proteins",
+        )
 
-            # Log tool usage with provenance
-            data_manager.log_tool_usage(
-                tool_name="perform_survival_analysis",
-                parameters={
-                    "modality_name": modality_name,
-                    "time_column": time_column,
-                    "event_column": event_column,
-                    "covariates": covariates,
-                    "fdr_threshold": fdr_threshold,
-                    "penalizer": penalizer,
-                },
-                description=f"Cox regression: {stats['n_significant_proteins']} significant at FDR < {fdr_threshold}",
-                ir=ir,
-                agent=agent_name,
-            )
+        # Log tool usage with provenance
+        data_manager.log_tool_usage(
+            tool_name="perform_survival_analysis",
+            parameters={
+                "modality_name": modality_name,
+                "time_column": time_column,
+                "event_column": event_column,
+                "covariates": covariates,
+                "fdr_threshold": fdr_threshold,
+                "penalizer": penalizer,
+            },
+            description=f"Cox regression: {stats['n_significant_proteins']} significant at FDR < {fdr_threshold}",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            # Format response
-            response = f"Successfully performed Cox survival analysis on '{modality_name}'!\n\n"
-            response += "**Cox Proportional Hazards Regression Results:**\n"
-            response += f"- Proteins tested: {stats['n_proteins_tested']}\n"
-            response += f"- Proteins converged: {stats['n_proteins_converged']}\n"
-            response += f"- Significant proteins (FDR < {fdr_threshold}): {stats['n_significant_proteins']}\n"
-            response += f"- Failed convergence: {stats['n_failed_convergence']}\n"
-            response += f"- Low variance skipped: {stats['n_low_variance_skipped']}\n"
-            response += f"- Valid samples: {stats['n_valid_samples']}\n"
-            response += f"- Total events: {stats['n_events']}\n"
-            response += f"- Median survival: {stats['median_survival_days']:.1f} days\n"
+        # Format response
+        response = f"Successfully performed Cox survival analysis on '{modality_name}'!\n\n"
+        response += "**Cox Proportional Hazards Regression Results:**\n"
+        response += f"- Proteins tested: {stats['n_proteins_tested']}\n"
+        response += f"- Proteins converged: {stats['n_proteins_converged']}\n"
+        response += f"- Significant proteins (FDR < {fdr_threshold}): {stats['n_significant_proteins']}\n"
+        response += f"- Failed convergence: {stats['n_failed_convergence']}\n"
+        response += f"- Low variance skipped: {stats['n_low_variance_skipped']}\n"
+        response += f"- Valid samples: {stats['n_valid_samples']}\n"
+        response += f"- Total events: {stats['n_events']}\n"
+        response += f"- Median survival: {stats['median_survival_days']:.1f} days\n"
 
-            top_hr = stats.get("top_hazard_ratios", [])
-            if top_hr:
-                response += "\n**Top Hazard Ratios (highest risk):**\n"
-                for entry in top_hr:
-                    response += (
-                        f"- **{entry['protein']}**: HR={entry['hr']:.3f}, "
-                        f"FDR={entry['fdr']:.4f}\n"
-                    )
-
-            significant_proteins = stats.get("significant_proteins", [])
-            if significant_proteins:
-                display_count = min(len(significant_proteins), 20)
+        top_hr = stats.get("top_hazard_ratios", [])
+        if top_hr:
+            response += "\n**Top Hazard Ratios (highest risk):**\n"
+            for entry in top_hr:
                 response += (
-                    f"\n**Significant Proteins** ({len(significant_proteins)} total):\n"
-                )
-                response += f"- {', '.join(significant_proteins[:display_count])}"
-                if len(significant_proteins) > display_count:
-                    response += (
-                        f"\n- ... and {len(significant_proteins) - display_count} more"
-                    )
-                response += "\n"
-            else:
-                response += "\nNo proteins reached significance at the specified FDR threshold.\n"
-                response += (
-                    "Consider relaxing the threshold or checking data quality.\n"
+                    f"- **{entry['protein']}**: HR={entry['hr']:.3f}, "
+                    f"FDR={entry['fdr']:.4f}\n"
                 )
 
-            response += f"\n**New modality created**: '{result_name}'"
-            response += "\n\n**Next steps**: find_survival_biomarkers() for Kaplan-Meier curves of top candidates"
+        significant_proteins = stats.get("significant_proteins", [])
+        if significant_proteins:
+            display_count = min(len(significant_proteins), 20)
+            response += (
+                f"\n**Significant Proteins** ({len(significant_proteins)} total):\n"
+            )
+            response += f"- {', '.join(significant_proteins[:display_count])}"
+            if len(significant_proteins) > display_count:
+                response += (
+                    f"\n- ... and {len(significant_proteins) - display_count} more"
+                )
+            response += "\n"
+        else:
+            response += "\nNo proteins reached significance at the specified FDR threshold.\n"
+            response += (
+                "Consider relaxing the threshold or checking data quality.\n"
+            )
 
-            return response
+        response += f"\n**New modality created**: '{result_name}'"
+        response += "\n\n**Next steps**: find_survival_biomarkers() for Kaplan-Meier curves of top candidates"
 
-        except Exception as e:
-            logger.error(f"Error in Cox survival analysis: {e}")
-            return f"Error in survival analysis: {str(e)}"
+        return response
+
 
     perform_survival_analysis.metadata = {"categories": ["ANALYZE"], "provenance": True}
     perform_survival_analysis.tags = ["ANALYZE"]
@@ -498,108 +469,98 @@ def biomarker_discovery_expert(
         Returns:
             str: Biomarker screening results with significant proteins
         """
-        try:
-            adata = data_manager.get_modality(modality_name)
-        except ValueError:
-            return (
-                f"Modality '{modality_name}' not found. "
-                f"Available: {data_manager.list_modalities()}"
-            )
+        adata = require_modality(data_manager, modality_name)
 
-        try:
-            adata_copy = adata.copy()
+        adata_copy = adata.copy()
 
-            result_adata, stats, ir = survival_service.batch_kaplan_meier(
-                adata_copy,
-                duration_col=time_column,
-                event_col=event_column,
-                proteins=proteins,
-                stratify_method=stratify_method,
-                fdr_threshold=fdr_threshold,
-            )
+        result_adata, stats, ir = survival_service.batch_kaplan_meier(
+            adata_copy,
+            duration_col=time_column,
+            event_col=event_column,
+            proteins=proteins,
+            stratify_method=stratify_method,
+            fdr_threshold=fdr_threshold,
+        )
 
-            # Store result as new modality
-            result_name = f"{modality_name}_km_biomarkers"
-            data_manager.store_modality(
-                name=result_name,
-                adata=result_adata,
-                parent_name=modality_name,
-                step_summary=f"KM biomarker screening: {stats['n_significant']} significant",
-            )
+        # Store result as new modality
+        result_name = f"{modality_name}_km_biomarkers"
+        data_manager.store_modality(
+            name=result_name,
+            adata=result_adata,
+            parent_name=modality_name,
+            step_summary=f"KM biomarker screening: {stats['n_significant']} significant",
+        )
 
-            # Log tool usage with provenance
-            data_manager.log_tool_usage(
-                tool_name="find_survival_biomarkers",
-                parameters={
-                    "modality_name": modality_name,
-                    "time_column": time_column,
-                    "event_column": event_column,
-                    "proteins": proteins,
-                    "stratify_method": stratify_method,
-                    "fdr_threshold": fdr_threshold,
-                },
-                description=f"KM biomarker screening: {stats['n_significant']} significant biomarkers",
-                ir=ir,
-                agent=agent_name,
-            )
+        # Log tool usage with provenance
+        data_manager.log_tool_usage(
+            tool_name="find_survival_biomarkers",
+            parameters={
+                "modality_name": modality_name,
+                "time_column": time_column,
+                "event_column": event_column,
+                "proteins": proteins,
+                "stratify_method": stratify_method,
+                "fdr_threshold": fdr_threshold,
+            },
+            description=f"KM biomarker screening: {stats['n_significant']} significant biomarkers",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            # Format response
-            response = (
-                f"Successfully screened survival biomarkers in '{modality_name}'!\n\n"
-            )
-            response += "**Batch Kaplan-Meier Biomarker Screening Results:**\n"
-            tested, total = stats["n_proteins_tested"], stats["proteins_processed"]
-            if tested == total:
-                response += f"- Proteins tested: {tested}\n"
-            else:
-                response += (
-                    f"- Proteins tested: {tested} of {total}; not tested: "
-                    f"{total - tested} (fewer than {DEFAULT_MIN_SAMPLES} samples with a value, or no "
-                    "p-value: more than half the samples share the highest value)\n"
-                )
-            if stats["proteins_not_found"]:
-                response += f"- Not found in the data: {', '.join(stats['proteins_not_found'])}\n"
-            response += f"- Significant biomarkers (FDR < {fdr_threshold}): {stats['n_significant']}\n"
-            response += f"- Stratification method: {stratify_method}\n"
-
-            significant_proteins = stats.get("significant_proteins", [])
-            if significant_proteins:
-                display_count = min(len(significant_proteins), 20)
-                response += f"\n**Significant Survival Biomarkers** ({len(significant_proteins)} total):\n"
-                response += f"- {', '.join(significant_proteins[:display_count])}"
-                if len(significant_proteins) > display_count:
-                    response += (
-                        f"\n- ... and {len(significant_proteins) - display_count} more"
-                    )
-                response += "\n"
-
-                response += "\n**Interpretation:**\n"
-                response += "- These proteins show significantly different survival curves between high/low expression groups\n"
-                response += (
-                    "- Higher log-rank statistic indicates stronger separation\n"
-                )
-                response += "- Validate top candidates with independent cohorts\n"
-            else:
-                response += (
-                    "\nNo proteins reached significance as survival biomarkers.\n"
-                )
-                response += "Consider:\n"
-                response += "- Increasing sample size\n"
-                response += (
-                    "- Using 'optimal' stratification for better cutpoint selection\n"
-                )
-                response += "- Relaxing the FDR threshold\n"
-
-            response += f"\n**New modality created**: '{result_name}'"
+        # Format response
+        response = (
+            f"Successfully screened survival biomarkers in '{modality_name}'!\n\n"
+        )
+        response += "**Batch Kaplan-Meier Biomarker Screening Results:**\n"
+        tested, total = stats["n_proteins_tested"], stats["proteins_processed"]
+        if tested == total:
+            response += f"- Proteins tested: {tested}\n"
+        else:
             response += (
-                "\n\n**Next steps**: Examine individual KM curves for top biomarkers"
+                f"- Proteins tested: {tested} of {total}; not tested: "
+                f"{total - tested} (fewer than {DEFAULT_MIN_SAMPLES} samples with a value, or no "
+                "p-value: more than half the samples share the highest value)\n"
             )
+        if stats["proteins_not_found"]:
+            response += f"- Not found in the data: {', '.join(stats['proteins_not_found'])}\n"
+        response += f"- Significant biomarkers (FDR < {fdr_threshold}): {stats['n_significant']}\n"
+        response += f"- Stratification method: {stratify_method}\n"
 
-            return response
+        significant_proteins = stats.get("significant_proteins", [])
+        if significant_proteins:
+            display_count = min(len(significant_proteins), 20)
+            response += f"\n**Significant Survival Biomarkers** ({len(significant_proteins)} total):\n"
+            response += f"- {', '.join(significant_proteins[:display_count])}"
+            if len(significant_proteins) > display_count:
+                response += (
+                    f"\n- ... and {len(significant_proteins) - display_count} more"
+                )
+            response += "\n"
 
-        except Exception as e:
-            logger.error(f"Error in survival biomarker screening: {e}")
-            return f"Error in biomarker screening: {str(e)}"
+            response += "\n**Interpretation:**\n"
+            response += "- These proteins show significantly different survival curves between high/low expression groups\n"
+            response += (
+                "- Higher log-rank statistic indicates stronger separation\n"
+            )
+            response += "- Validate top candidates with independent cohorts\n"
+        else:
+            response += (
+                "\nNo proteins reached significance as survival biomarkers.\n"
+            )
+            response += "Consider:\n"
+            response += "- Increasing sample size\n"
+            response += (
+                "- Using 'optimal' stratification for better cutpoint selection\n"
+            )
+            response += "- Relaxing the FDR threshold\n"
+
+        response += f"\n**New modality created**: '{result_name}'"
+        response += (
+            "\n\n**Next steps**: Examine individual KM curves for top biomarkers"
+        )
+
+        return response
+
 
     find_survival_biomarkers.metadata = {"categories": ["ANALYZE"], "provenance": True}
     find_survival_biomarkers.tags = ["ANALYZE"]
@@ -639,228 +600,221 @@ def biomarker_discovery_expert(
         from sklearn.linear_model import LassoCV
         from sklearn.preprocessing import LabelEncoder, StandardScaler
 
-        try:
-            adata = data_manager.get_modality(modality_name)
-        except ValueError:
+        adata = require_modality(data_manager, modality_name)
+
+        # Validate target column
+        if target_column not in adata.obs.columns:
             return (
-                f"Modality '{modality_name}' not found. "
-                f"Available: {data_manager.list_modalities()}"
+                f"Target column '{target_column}' not found in obs. "
+                f"Available columns: {list(adata.obs.columns)}"
             )
 
-        try:
-            # Validate target column
-            if target_column not in adata.obs.columns:
-                return (
-                    f"Target column '{target_column}' not found in obs. "
-                    f"Available columns: {list(adata.obs.columns)}"
+        adata_copy = adata.copy()
+        method_list = [m.strip().lower() for m in methods.split(",")]
+        rng = np.random.RandomState(random_state)
+
+        # Extract X matrix (handle sparse)
+        X = adata_copy.X
+        if hasattr(X, "toarray"):
+            X = X.toarray()
+        X = np.asarray(X, dtype=np.float64)
+
+        # Encode target labels — handle pandas Categorical dtype
+        import pandas as pd
+
+        # pandas 3 text columns have a string dtype numpy cannot interpret
+        y_raw = adata_copy.obs[target_column]
+        # A sample without a label belongs to no group: fit without it
+        labelled = y_raw.notna().to_numpy()
+        n_unlabelled = int((~labelled).sum())
+        X, y_raw = X[labelled], y_raw[labelled]
+        if pd.api.types.is_numeric_dtype(y_raw) and not pd.api.types.is_bool_dtype(
+            y_raw
+        ):
+            y = np.asarray(y_raw, dtype=np.float64)
+        else:
+            le = LabelEncoder()
+            y = le.fit_transform(y_raw.astype(str).to_numpy(dtype=object))
+
+        # Handle NaN in X (median imputation)
+        nan_mask = np.isnan(X)
+        if nan_mask.any():
+            col_medians = np.nanmedian(X, axis=0)
+            inds = np.where(nan_mask)
+            X[inds] = np.take(col_medians, inds[1])
+            # Drop all-NaN columns (proteins undetected across all samples)
+            all_nan_cols = np.isnan(col_medians)
+            if all_nan_cols.any():
+                keep_cols = ~all_nan_cols
+                X = X[:, keep_cols]
+                protein_names_arr = np.array(adata_copy.var_names.tolist())
+                dropped = protein_names_arr[all_nan_cols].tolist()
+                logger.warning(
+                    f"Dropped {len(dropped)} all-NaN features: {dropped[:5]}"
                 )
+                adata_copy = adata_copy[:, keep_cols].copy()
 
-            adata_copy = adata.copy()
-            method_list = [m.strip().lower() for m in methods.split(",")]
-            rng = np.random.RandomState(random_state)
+        # Scale features
+        scaler = StandardScaler()
+        X_scaled = scaler.fit_transform(X)
 
-            # Extract X matrix (handle sparse)
-            X = adata_copy.X
-            if hasattr(X, "toarray"):
-                X = X.toarray()
-            X = np.asarray(X, dtype=np.float64)
+        protein_names = adata_copy.var_names.tolist()
+        n_proteins = len(protein_names)
+        n_methods = len(method_list)
+        method_results = {}
 
-            # Encode target labels — handle pandas Categorical dtype
-            import pandas as pd
+        # --- LASSO selection ---
+        if "lasso" in method_list:
+            lasso = LassoCV(cv=5, random_state=random_state, max_iter=5000)
+            lasso.fit(X_scaled, y)
+            coefs = lasso.coef_.flatten() if lasso.coef_.ndim > 1 else lasso.coef_
+            lasso_selected = np.abs(coefs) > 0
+            adata_copy.var["lasso_selected"] = lasso_selected
+            adata_copy.var["lasso_coef"] = coefs
 
-            # pandas 3 text columns have a string dtype numpy cannot interpret
-            y_raw = adata_copy.obs[target_column]
-            # A sample without a label belongs to no group: fit without it
-            labelled = y_raw.notna().to_numpy()
-            n_unlabelled = int((~labelled).sum())
-            X, y_raw = X[labelled], y_raw[labelled]
-            if pd.api.types.is_numeric_dtype(y_raw) and not pd.api.types.is_bool_dtype(
-                y_raw
-            ):
-                y = np.asarray(y_raw, dtype=np.float64)
-            else:
-                le = LabelEncoder()
-                y = le.fit_transform(y_raw.astype(str).to_numpy(dtype=object))
+            n_lasso = int(lasso_selected.sum())
+            method_results["lasso"] = {
+                "n_selected": n_lasso,
+                "alpha": float(lasso.alpha_),
+            }
+            logger.info(
+                f"LASSO selected {n_lasso} proteins (alpha={lasso.alpha_:.4f})"
+            )
 
-            # Handle NaN in X (median imputation)
-            nan_mask = np.isnan(X)
-            if nan_mask.any():
-                col_medians = np.nanmedian(X, axis=0)
-                inds = np.where(nan_mask)
-                X[inds] = np.take(col_medians, inds[1])
-                # Drop all-NaN columns (proteins undetected across all samples)
-                all_nan_cols = np.isnan(col_medians)
-                if all_nan_cols.any():
-                    keep_cols = ~all_nan_cols
-                    X = X[:, keep_cols]
-                    protein_names_arr = np.array(adata_copy.var_names.tolist())
-                    dropped = protein_names_arr[all_nan_cols].tolist()
-                    logger.warning(
-                        f"Dropped {len(dropped)} all-NaN features: {dropped[:5]}"
+        # --- Stability selection ---
+        if "stability" in method_list:
+            selection_counts = np.zeros(n_proteins)
+            n_samples = X_scaled.shape[0]
+            subsample_size = int(0.8 * n_samples)
+
+            for i in range(n_iterations):
+                # Bootstrap subsample (80%)
+                idx = rng.choice(n_samples, size=subsample_size, replace=False)
+                X_sub = X_scaled[idx]
+                y_sub = y[idx]
+
+                # Fit LASSO on subsample
+                lasso_boot = LassoCV(cv=3, random_state=i, max_iter=5000)
+                try:
+                    lasso_boot.fit(X_sub, y_sub)
+                    boot_coefs = (
+                        lasso_boot.coef_.flatten()
+                        if lasso_boot.coef_.ndim > 1
+                        else lasso_boot.coef_
                     )
-                    adata_copy = adata_copy[:, keep_cols].copy()
+                    selection_counts += (np.abs(boot_coefs) > 0).astype(int)
+                except (
+                    Exception
+                ):  # nosec B112 # Failed bootstrap iterations are excluded, not authorization failures.
+                    continue  # Skip failed iterations
 
-            # Scale features
-            scaler = StandardScaler()
-            X_scaled = scaler.fit_transform(X)
+            stability_freq = selection_counts / n_iterations
+            stability_selected = stability_freq > 0.6
+            adata_copy.var["stability_selected"] = stability_selected
+            adata_copy.var["stability_frequency"] = stability_freq
 
-            protein_names = adata_copy.var_names.tolist()
-            n_proteins = len(protein_names)
-            n_methods = len(method_list)
-            method_results = {}
+            n_stability = int(stability_selected.sum())
+            method_results["stability"] = {"n_selected": n_stability}
+            logger.info(
+                f"Stability selection: {n_stability} proteins (>60% frequency)"
+            )
 
-            # --- LASSO selection ---
-            if "lasso" in method_list:
-                lasso = LassoCV(cv=5, random_state=random_state, max_iter=5000)
-                lasso.fit(X_scaled, y)
-                coefs = lasso.coef_.flatten() if lasso.coef_.ndim > 1 else lasso.coef_
-                lasso_selected = np.abs(coefs) > 0
-                adata_copy.var["lasso_selected"] = lasso_selected
-                adata_copy.var["lasso_coef"] = coefs
+        # --- Boruta (simplified) ---
+        if "boruta" in method_list:
+            from sklearn.ensemble import RandomForestClassifier
 
-                n_lasso = int(lasso_selected.sum())
-                method_results["lasso"] = {
-                    "n_selected": n_lasso,
-                    "alpha": float(lasso.alpha_),
-                }
-                logger.info(
-                    f"LASSO selected {n_lasso} proteins (alpha={lasso.alpha_:.4f})"
+            n_rounds = min(n_iterations, 50)
+            hit_counts = np.zeros(n_proteins)
+
+            for r in range(n_rounds):
+                # Create shadow features (permuted copies)
+                X_shadow = X_scaled.copy()
+                for col in range(X_shadow.shape[1]):
+                    rng.shuffle(X_shadow[:, col])
+                X_combined = np.hstack([X_scaled, X_shadow])
+
+                # Fit random forest
+                rf = RandomForestClassifier(
+                    n_estimators=100, random_state=r, n_jobs=-1
                 )
+                try:
+                    rf.fit(X_combined, y)
+                    importances = rf.feature_importances_
+                    real_importances = importances[:n_proteins]
+                    shadow_importances = importances[n_proteins:]
+                    shadow_max = shadow_importances.max()
 
-            # --- Stability selection ---
-            if "stability" in method_list:
-                selection_counts = np.zeros(n_proteins)
-                n_samples = X_scaled.shape[0]
-                subsample_size = int(0.8 * n_samples)
+                    # Count hits: real feature beats max shadow
+                    hit_counts += (real_importances > shadow_max).astype(int)
+                except (
+                    Exception
+                ):  # nosec B112 # Failed comparison iterations are excluded, not authorization failures.
+                    continue
 
-                for i in range(n_iterations):
-                    # Bootstrap subsample (80%)
-                    idx = rng.choice(n_samples, size=subsample_size, replace=False)
-                    X_sub = X_scaled[idx]
-                    y_sub = y[idx]
+            # Features that beat shadow in >50% of rounds are selected
+            boruta_selected = hit_counts > (n_rounds * 0.5)
+            adata_copy.var["boruta_selected"] = boruta_selected
 
-                    # Fit LASSO on subsample
-                    lasso_boot = LassoCV(cv=3, random_state=i, max_iter=5000)
-                    try:
-                        lasso_boot.fit(X_sub, y_sub)
-                        boot_coefs = (
-                            lasso_boot.coef_.flatten()
-                            if lasso_boot.coef_.ndim > 1
-                            else lasso_boot.coef_
-                        )
-                        selection_counts += (np.abs(boot_coefs) > 0).astype(int)
-                    except (
-                        Exception
-                    ):  # nosec B112 # Failed bootstrap iterations are excluded, not authorization failures.
-                        continue  # Skip failed iterations
+            n_boruta = int(boruta_selected.sum())
+            method_results["boruta"] = {
+                "n_selected": n_boruta,
+                "note": "experimental (simplified Boruta)",
+            }
+            logger.info(f"Boruta (simplified): {n_boruta} proteins selected")
 
-                stability_freq = selection_counts / n_iterations
-                stability_selected = stability_freq > 0.6
-                adata_copy.var["stability_selected"] = stability_selected
-                adata_copy.var["stability_frequency"] = stability_freq
+        # --- Consensus scoring ---
+        consensus_score = np.zeros(n_proteins)
+        for method_name in method_list:
+            col = f"{method_name}_selected"
+            if col in adata_copy.var.columns:
+                consensus_score += adata_copy.var[col].astype(float).values
+        consensus_score /= n_methods
+        adata_copy.var["panel_consensus_score"] = consensus_score
 
-                n_stability = int(stability_selected.sum())
-                method_results["stability"] = {"n_selected": n_stability}
-                logger.info(
-                    f"Stability selection: {n_stability} proteins (>60% frequency)"
-                )
+        # Final panel: top n_features by consensus, break ties by stability then lasso
+        sort_keys = consensus_score.copy()
+        # Add tiny tiebreakers from stability_frequency and lasso_coef
+        if "stability_frequency" in adata_copy.var.columns:
+            sort_keys += adata_copy.var["stability_frequency"].values * 1e-4
+        if "lasso_coef" in adata_copy.var.columns:
+            sort_keys += np.abs(adata_copy.var["lasso_coef"].values) * 1e-8
 
-            # --- Boruta (simplified) ---
-            if "boruta" in method_list:
-                from sklearn.ensemble import RandomForestClassifier
+        panel_idx = np.argsort(sort_keys)[-n_features:][::-1]
+        panel_proteins = [
+            protein_names[i] for i in panel_idx if consensus_score[i] > 0
+        ]
 
-                n_rounds = min(n_iterations, 50)
-                hit_counts = np.zeros(n_proteins)
-
-                for r in range(n_rounds):
-                    # Create shadow features (permuted copies)
-                    X_shadow = X_scaled.copy()
-                    for col in range(X_shadow.shape[1]):
-                        rng.shuffle(X_shadow[:, col])
-                    X_combined = np.hstack([X_scaled, X_shadow])
-
-                    # Fit random forest
-                    rf = RandomForestClassifier(
-                        n_estimators=100, random_state=r, n_jobs=-1
-                    )
-                    try:
-                        rf.fit(X_combined, y)
-                        importances = rf.feature_importances_
-                        real_importances = importances[:n_proteins]
-                        shadow_importances = importances[n_proteins:]
-                        shadow_max = shadow_importances.max()
-
-                        # Count hits: real feature beats max shadow
-                        hit_counts += (real_importances > shadow_max).astype(int)
-                    except (
-                        Exception
-                    ):  # nosec B112 # Failed comparison iterations are excluded, not authorization failures.
-                        continue
-
-                # Features that beat shadow in >50% of rounds are selected
-                boruta_selected = hit_counts > (n_rounds * 0.5)
-                adata_copy.var["boruta_selected"] = boruta_selected
-
-                n_boruta = int(boruta_selected.sum())
-                method_results["boruta"] = {
-                    "n_selected": n_boruta,
-                    "note": "experimental (simplified Boruta)",
-                }
-                logger.info(f"Boruta (simplified): {n_boruta} proteins selected")
-
-            # --- Consensus scoring ---
-            consensus_score = np.zeros(n_proteins)
-            for method_name in method_list:
-                col = f"{method_name}_selected"
-                if col in adata_copy.var.columns:
-                    consensus_score += adata_copy.var[col].astype(float).values
-            consensus_score /= n_methods
-            adata_copy.var["panel_consensus_score"] = consensus_score
-
-            # Final panel: top n_features by consensus, break ties by stability then lasso
-            sort_keys = consensus_score.copy()
-            # Add tiny tiebreakers from stability_frequency and lasso_coef
-            if "stability_frequency" in adata_copy.var.columns:
-                sort_keys += adata_copy.var["stability_frequency"].values * 1e-4
-            if "lasso_coef" in adata_copy.var.columns:
-                sort_keys += np.abs(adata_copy.var["lasso_coef"].values) * 1e-8
-
-            panel_idx = np.argsort(sort_keys)[-n_features:][::-1]
+        # Trim to only those with non-zero consensus
+        if not panel_proteins:
+            # Fallback: take top by any single method
             panel_proteins = [
-                protein_names[i] for i in panel_idx if consensus_score[i] > 0
+                protein_names[i] for i in np.argsort(sort_keys)[-n_features:][::-1]
             ]
 
-            # Trim to only those with non-zero consensus
-            if not panel_proteins:
-                # Fallback: take top by any single method
-                panel_proteins = [
-                    protein_names[i] for i in np.argsort(sort_keys)[-n_features:][::-1]
-                ]
+        adata_copy.uns["biomarker_panel"] = {
+            "method_results": method_results,
+            "final_panel": panel_proteins,
+            "n_features": len(panel_proteins),
+            "methods_used": method_list,
+            "target_column": target_column,
+        }
 
-            adata_copy.uns["biomarker_panel"] = {
-                "method_results": method_results,
-                "final_panel": panel_proteins,
-                "n_features": len(panel_proteins),
-                "methods_used": method_list,
-                "target_column": target_column,
-            }
+        # Store result
+        result_name = f"{modality_name}_panel_selected"
+        data_manager.store_modality(
+            name=result_name,
+            adata=adata_copy,
+            parent_name=modality_name,
+            step_summary=f"Biomarker panel selection: {len(panel_proteins)} proteins via {', '.join(method_list)}",
+        )
 
-            # Store result
-            result_name = f"{modality_name}_panel_selected"
-            data_manager.store_modality(
-                name=result_name,
-                adata=adata_copy,
-                parent_name=modality_name,
-                step_summary=f"Biomarker panel selection: {len(panel_proteins)} proteins via {', '.join(method_list)}",
-            )
-
-            # Log with IR
-            ir = AnalysisStep(
-                operation="proteomics.biomarker.panel_selection",
-                tool_name="select_biomarker_panel",
-                description=f"Multi-method biomarker panel selection ({', '.join(method_list)})",
-                library="sklearn",
-                code_template="""# Multi-method biomarker panel selection
+        # Log with IR
+        ir = AnalysisStep(
+            operation="proteomics.biomarker.panel_selection",
+            tool_name="select_biomarker_panel",
+            description=f"Multi-method biomarker panel selection ({', '.join(method_list)})",
+            library="sklearn",
+            code_template="""# Multi-method biomarker panel selection
 from sklearn.linear_model import LassoCV
 from sklearn.preprocessing import LabelEncoder, StandardScaler
 import numpy as np
@@ -885,110 +839,107 @@ for i in range({{ n_iterations }}):
     selection_counts += (np.abs(lasso_boot.coef_) > 0)
 stability_freq = selection_counts / {{ n_iterations }}
 stability_selected = stability_freq > 0.6""",
-                imports=[
-                    "from sklearn.linear_model import LassoCV",
-                    "from sklearn.preprocessing import LabelEncoder, StandardScaler",
-                    "import numpy as np",
-                ],
-                parameters={
-                    "target_column": target_column,
-                    "methods": methods,
-                    "n_features": n_features,
-                    "n_iterations": n_iterations,
-                    "random_state": random_state,
-                },
-                parameter_schema={
-                    "target_column": ParameterSpec(
-                        param_type="str",
-                        papermill_injectable=True,
-                        default_value=None,
-                        required=True,
-                        description="Column in obs with group labels",
-                    ),
-                    "n_features": ParameterSpec(
-                        param_type="int",
-                        papermill_injectable=True,
-                        default_value=20,
-                        required=False,
-                        description="Maximum features in final panel",
-                    ),
-                    "n_iterations": ParameterSpec(
-                        param_type="int",
-                        papermill_injectable=True,
-                        default_value=100,
-                        required=False,
-                        description="Bootstrap iterations for stability selection",
-                    ),
-                    "random_state": ParameterSpec(
-                        param_type="int",
-                        papermill_injectable=True,
-                        default_value=42,
-                        required=False,
-                        description="Random seed",
-                    ),
-                },
-                input_entities=["adata"],
-                output_entities=["adata_panel"],
-            )
+            imports=[
+                "from sklearn.linear_model import LassoCV",
+                "from sklearn.preprocessing import LabelEncoder, StandardScaler",
+                "import numpy as np",
+            ],
+            parameters={
+                "target_column": target_column,
+                "methods": methods,
+                "n_features": n_features,
+                "n_iterations": n_iterations,
+                "random_state": random_state,
+            },
+            parameter_schema={
+                "target_column": ParameterSpec(
+                    param_type="str",
+                    papermill_injectable=True,
+                    default_value=None,
+                    required=True,
+                    description="Column in obs with group labels",
+                ),
+                "n_features": ParameterSpec(
+                    param_type="int",
+                    papermill_injectable=True,
+                    default_value=20,
+                    required=False,
+                    description="Maximum features in final panel",
+                ),
+                "n_iterations": ParameterSpec(
+                    param_type="int",
+                    papermill_injectable=True,
+                    default_value=100,
+                    required=False,
+                    description="Bootstrap iterations for stability selection",
+                ),
+                "random_state": ParameterSpec(
+                    param_type="int",
+                    papermill_injectable=True,
+                    default_value=42,
+                    required=False,
+                    description="Random seed",
+                ),
+            },
+            input_entities=["adata"],
+            output_entities=["adata_panel"],
+        )
 
-            data_manager.log_tool_usage(
-                tool_name="select_biomarker_panel",
-                parameters={
-                    "modality_name": modality_name,
-                    "target_column": target_column,
-                    "methods": methods,
-                    "n_features": n_features,
-                    "n_iterations": n_iterations,
-                    "random_state": random_state,
-                },
-                description=f"Selected {len(panel_proteins)}-protein panel via {', '.join(method_list)}",
-                ir=ir,
-                agent=agent_name,
-            )
+        data_manager.log_tool_usage(
+            tool_name="select_biomarker_panel",
+            parameters={
+                "modality_name": modality_name,
+                "target_column": target_column,
+                "methods": methods,
+                "n_features": n_features,
+                "n_iterations": n_iterations,
+                "random_state": random_state,
+            },
+            description=f"Selected {len(panel_proteins)}-protein panel via {', '.join(method_list)}",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            # Format response
-            response = (
-                f"Successfully selected biomarker panel from '{modality_name}'!\n\n"
+        # Format response
+        response = (
+            f"Successfully selected biomarker panel from '{modality_name}'!\n\n"
+        )
+        response += "**Multi-Method Biomarker Panel Selection Results:**\n"
+        response += f"- Methods used: {', '.join(method_list)}\n"
+        response += f"- Target: {target_column}\n"
+        if n_unlabelled:
+            response += (
+                f"- {n_unlabelled} samples without a '{target_column}' label "
+                "were left out\n"
             )
-            response += "**Multi-Method Biomarker Panel Selection Results:**\n"
-            response += f"- Methods used: {', '.join(method_list)}\n"
-            response += f"- Target: {target_column}\n"
-            if n_unlabelled:
-                response += (
-                    f"- {n_unlabelled} samples without a '{target_column}' label "
-                    "were left out\n"
-                )
+        response += "\n"
+
+        for method_name, result in method_results.items():
+            response += f"**{method_name.upper()}**: {result['n_selected']} proteins selected"
+            if "alpha" in result:
+                response += f" (alpha={result['alpha']:.4f})"
+            if "note" in result:
+                response += f" [{result['note']}]"
             response += "\n"
 
-            for method_name, result in method_results.items():
-                response += f"**{method_name.upper()}**: {result['n_selected']} proteins selected"
-                if "alpha" in result:
-                    response += f" (alpha={result['alpha']:.4f})"
-                if "note" in result:
-                    response += f" [{result['note']}]"
-                response += "\n"
+        # Method overlap
+        if len(method_list) > 1:
+            response += f"\n**Consensus Panel** ({len(panel_proteins)} proteins):\n"
+            for p in panel_proteins[:20]:
+                score = float(adata_copy.var.loc[p, "panel_consensus_score"])
+                response += f"- {p} (consensus: {score:.2f})\n"
+            if len(panel_proteins) > 20:
+                response += f"- ... and {len(panel_proteins) - 20} more\n"
+        else:
+            response += f"\n**Selected Panel** ({len(panel_proteins)} proteins):\n"
+            for p in panel_proteins[:20]:
+                response += f"- {p}\n"
 
-            # Method overlap
-            if len(method_list) > 1:
-                response += f"\n**Consensus Panel** ({len(panel_proteins)} proteins):\n"
-                for p in panel_proteins[:20]:
-                    score = float(adata_copy.var.loc[p, "panel_consensus_score"])
-                    response += f"- {p} (consensus: {score:.2f})\n"
-                if len(panel_proteins) > 20:
-                    response += f"- ... and {len(panel_proteins) - 20} more\n"
-            else:
-                response += f"\n**Selected Panel** ({len(panel_proteins)} proteins):\n"
-                for p in panel_proteins[:20]:
-                    response += f"- {p}\n"
+        response += f"\n**New modality created**: '{result_name}'"
+        response += "\n\n**Next steps**: evaluate_biomarker_panel() for nested CV performance evaluation"
 
-            response += f"\n**New modality created**: '{result_name}'"
-            response += "\n\n**Next steps**: evaluate_biomarker_panel() for nested CV performance evaluation"
+        return response
 
-            return response
-
-        except Exception as e:
-            logger.error(f"Error in biomarker panel selection: {e}")
-            return f"Error in panel selection: {str(e)}"
 
     select_biomarker_panel.metadata = {"categories": ["ANALYZE"], "provenance": True}
     select_biomarker_panel.tags = ["ANALYZE"]
@@ -1030,211 +981,204 @@ stability_selected = stability_freq > 0.6""",
         from sklearn.model_selection import StratifiedKFold, cross_val_score
         from sklearn.preprocessing import LabelEncoder, StandardScaler
 
-        try:
-            adata = data_manager.get_modality(modality_name)
-        except ValueError:
+        adata = require_modality(data_manager, modality_name)
+
+        # Validate target column
+        if target_column not in adata.obs.columns:
             return (
-                f"Modality '{modality_name}' not found. "
-                f"Available: {data_manager.list_modalities()}"
+                f"Target column '{target_column}' not found in obs. "
+                f"Available columns: {list(adata.obs.columns)}"
             )
 
-        try:
-            # Validate target column
-            if target_column not in adata.obs.columns:
-                return (
-                    f"Target column '{target_column}' not found in obs. "
-                    f"Available columns: {list(adata.obs.columns)}"
-                )
+        adata_copy = adata.copy()
 
-            adata_copy = adata.copy()
+        # Determine panel proteins
+        if proteins is None:
+            panel_info = adata_copy.uns.get("biomarker_panel")
+            if panel_info is not None:
+                proteins = panel_info.get("final_panel")
+        if proteins is None:
+            return (
+                "No protein panel specified and no biomarker_panel found in uns. "
+                "Run select_biomarker_panel first or provide a protein list."
+            )
 
-            # Determine panel proteins
-            if proteins is None:
-                panel_info = adata_copy.uns.get("biomarker_panel")
-                if panel_info is not None:
-                    proteins = panel_info.get("final_panel")
-            if proteins is None:
-                return (
-                    "No protein panel specified and no biomarker_panel found in uns. "
-                    "Run select_biomarker_panel first or provide a protein list."
-                )
+        # Validate proteins exist in var
+        valid_proteins = [p for p in proteins if p in adata_copy.var_names]
+        if not valid_proteins:
+            return "None of the specified proteins found in the modality var_names."
+        if len(valid_proteins) < len(proteins):
+            logger.warning(
+                f"{len(proteins) - len(valid_proteins)} proteins not found, "
+                f"using {len(valid_proteins)} valid proteins"
+            )
 
-            # Validate proteins exist in var
-            valid_proteins = [p for p in proteins if p in adata_copy.var_names]
-            if not valid_proteins:
-                return "None of the specified proteins found in the modality var_names."
-            if len(valid_proteins) < len(proteins):
+        # Extract X (panel proteins only)
+        protein_mask = adata_copy.var_names.isin(valid_proteins)
+        X = adata_copy[:, protein_mask].X
+        if hasattr(X, "toarray"):
+            X = X.toarray()
+        X = np.asarray(X, dtype=np.float64)
+
+        # Encode target — handle pandas Categorical dtype
+        import pandas as pd
+
+        # pandas 3 text columns have a string dtype numpy cannot interpret
+        y_raw = adata_copy.obs[target_column]
+        # A sample without a label belongs to no group: fit without it
+        labelled = y_raw.notna().to_numpy()
+        n_unlabelled = int((~labelled).sum())
+        X, y_raw = X[labelled], y_raw[labelled]
+        if pd.api.types.is_numeric_dtype(y_raw) and not pd.api.types.is_bool_dtype(
+            y_raw
+        ):
+            y = np.asarray(y_raw, dtype=np.float64)
+        else:
+            le = LabelEncoder()
+            y = le.fit_transform(y_raw.astype(str).to_numpy(dtype=object))
+
+        # Handle NaN
+        nan_mask = np.isnan(X)
+        if nan_mask.any():
+            col_medians = np.nanmedian(X, axis=0)
+            inds = np.where(nan_mask)
+            X[inds] = np.take(col_medians, inds[1])
+            # Drop all-NaN columns
+            all_nan_cols = np.isnan(col_medians)
+            if all_nan_cols.any():
+                keep_cols = ~all_nan_cols
+                X = X[:, keep_cols]
+                valid_proteins = [
+                    p for p, keep in zip(valid_proteins, keep_cols) if keep
+                ]
                 logger.warning(
-                    f"{len(proteins) - len(valid_proteins)} proteins not found, "
-                    f"using {len(valid_proteins)} valid proteins"
+                    f"Dropped {int(all_nan_cols.sum())} all-NaN panel proteins"
                 )
 
-            # Extract X (panel proteins only)
-            protein_mask = adata_copy.var_names.isin(valid_proteins)
-            X = adata_copy[:, protein_mask].X
-            if hasattr(X, "toarray"):
-                X = X.toarray()
-            X = np.asarray(X, dtype=np.float64)
+        # Select classifier
+        if classifier == "logistic":
+            from sklearn.linear_model import LogisticRegression
 
-            # Encode target — handle pandas Categorical dtype
-            import pandas as pd
+            def make_clf():
+                return LogisticRegression(max_iter=1000, random_state=random_state)
 
-            # pandas 3 text columns have a string dtype numpy cannot interpret
-            y_raw = adata_copy.obs[target_column]
-            # A sample without a label belongs to no group: fit without it
-            labelled = y_raw.notna().to_numpy()
-            n_unlabelled = int((~labelled).sum())
-            X, y_raw = X[labelled], y_raw[labelled]
-            if pd.api.types.is_numeric_dtype(y_raw) and not pd.api.types.is_bool_dtype(
-                y_raw
-            ):
-                y = np.asarray(y_raw, dtype=np.float64)
+        elif classifier == "random_forest":
+            from sklearn.ensemble import RandomForestClassifier
+
+            def make_clf():
+                return RandomForestClassifier(
+                    n_estimators=100, random_state=random_state
+                )
+
+        else:
+            return f"Unknown classifier '{classifier}'. Use 'logistic' or 'random_forest'."
+
+        # Nested CV: outer loop for evaluation, inner loop for tuning
+        outer_cv = StratifiedKFold(
+            n_splits=n_outer_folds, shuffle=True, random_state=random_state
+        )
+        inner_cv = StratifiedKFold(
+            n_splits=n_inner_folds, shuffle=True, random_state=random_state
+        )
+
+        per_fold_results = []
+        scaler = StandardScaler()
+
+        for fold_idx, (train_idx, test_idx) in enumerate(outer_cv.split(X, y)):
+            X_train, X_test = X[train_idx], X[test_idx]
+            y_train, y_test = y[train_idx], y[test_idx]
+
+            # Scale within fold (no data leakage)
+            X_train_scaled = scaler.fit_transform(X_train)
+            X_test_scaled = scaler.transform(X_test)
+
+            # Inner CV for validation (optional tuning step)
+            clf = make_clf()
+            inner_scores = cross_val_score(
+                clf, X_train_scaled, y_train, cv=inner_cv, scoring="roc_auc"
+            )
+
+            # Refit on full training set
+            clf = make_clf()
+            clf.fit(X_train_scaled, y_train)
+
+            # Evaluate on outer test set
+            if hasattr(clf, "predict_proba"):
+                y_prob = clf.predict_proba(X_test_scaled)[:, 1]
             else:
-                le = LabelEncoder()
-                y = le.fit_transform(y_raw.astype(str).to_numpy(dtype=object))
+                y_prob = clf.decision_function(X_test_scaled)
 
-            # Handle NaN
-            nan_mask = np.isnan(X)
-            if nan_mask.any():
-                col_medians = np.nanmedian(X, axis=0)
-                inds = np.where(nan_mask)
-                X[inds] = np.take(col_medians, inds[1])
-                # Drop all-NaN columns
-                all_nan_cols = np.isnan(col_medians)
-                if all_nan_cols.any():
-                    keep_cols = ~all_nan_cols
-                    X = X[:, keep_cols]
-                    valid_proteins = [
-                        p for p, keep in zip(valid_proteins, keep_cols) if keep
-                    ]
-                    logger.warning(
-                        f"Dropped {int(all_nan_cols.sum())} all-NaN panel proteins"
-                    )
+            y_pred = clf.predict(X_test_scaled)
 
-            # Select classifier
-            if classifier == "logistic":
-                from sklearn.linear_model import LogisticRegression
+            # Metrics
+            try:
+                fold_auc = float(roc_auc_score(y_test, y_prob))
+            except ValueError:
+                fold_auc = 0.5  # Single class in fold
 
-                def make_clf():
-                    return LogisticRegression(max_iter=1000, random_state=random_state)
+            # Sensitivity and specificity
+            tp = int(((y_pred == 1) & (y_test == 1)).sum())
+            tn = int(((y_pred == 0) & (y_test == 0)).sum())
+            fp = int(((y_pred == 1) & (y_test == 0)).sum())
+            fn = int(((y_pred == 0) & (y_test == 1)).sum())
 
-            elif classifier == "random_forest":
-                from sklearn.ensemble import RandomForestClassifier
+            sensitivity = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+            specificity = tn / (tn + fp) if (tn + fp) > 0 else 0.0
 
-                def make_clf():
-                    return RandomForestClassifier(
-                        n_estimators=100, random_state=random_state
-                    )
-
-            else:
-                return f"Unknown classifier '{classifier}'. Use 'logistic' or 'random_forest'."
-
-            # Nested CV: outer loop for evaluation, inner loop for tuning
-            outer_cv = StratifiedKFold(
-                n_splits=n_outer_folds, shuffle=True, random_state=random_state
-            )
-            inner_cv = StratifiedKFold(
-                n_splits=n_inner_folds, shuffle=True, random_state=random_state
+            per_fold_results.append(
+                {
+                    "fold": fold_idx + 1,
+                    "auc": fold_auc,
+                    "sensitivity": float(sensitivity),
+                    "specificity": float(specificity),
+                    "inner_mean_auc": float(np.mean(inner_scores)),
+                    "n_train": len(train_idx),
+                    "n_test": len(test_idx),
+                }
             )
 
-            per_fold_results = []
-            scaler = StandardScaler()
+        # Aggregate
+        aucs = [r["auc"] for r in per_fold_results]
+        mean_auc = float(np.mean(aucs))
+        std_auc = float(np.std(aucs))
+        mean_sensitivity = float(
+            np.mean([r["sensitivity"] for r in per_fold_results])
+        )
+        mean_specificity = float(
+            np.mean([r["specificity"] for r in per_fold_results])
+        )
 
-            for fold_idx, (train_idx, test_idx) in enumerate(outer_cv.split(X, y)):
-                X_train, X_test = X[train_idx], X[test_idx]
-                y_train, y_test = y[train_idx], y[test_idx]
+        # Store evaluation results
+        adata_copy.uns["biomarker_evaluation"] = {
+            "mean_auc": mean_auc,
+            "std_auc": std_auc,
+            "per_fold_auc": aucs,
+            "sensitivity": mean_sensitivity,
+            "specificity": mean_specificity,
+            "n_features": len(valid_proteins),
+            "classifier": classifier,
+            "n_outer_folds": n_outer_folds,
+            "n_inner_folds": n_inner_folds,
+            "per_fold_results": per_fold_results,
+            "proteins_evaluated": valid_proteins,
+        }
 
-                # Scale within fold (no data leakage)
-                X_train_scaled = scaler.fit_transform(X_train)
-                X_test_scaled = scaler.transform(X_test)
+        # Store result
+        result_name = f"{modality_name}_panel_evaluated"
+        data_manager.store_modality(
+            name=result_name,
+            adata=adata_copy,
+            parent_name=modality_name,
+            step_summary=f"Panel evaluation: AUC={mean_auc:.3f}+/-{std_auc:.3f} ({classifier})",
+        )
 
-                # Inner CV for validation (optional tuning step)
-                clf = make_clf()
-                inner_scores = cross_val_score(
-                    clf, X_train_scaled, y_train, cv=inner_cv, scoring="roc_auc"
-                )
-
-                # Refit on full training set
-                clf = make_clf()
-                clf.fit(X_train_scaled, y_train)
-
-                # Evaluate on outer test set
-                if hasattr(clf, "predict_proba"):
-                    y_prob = clf.predict_proba(X_test_scaled)[:, 1]
-                else:
-                    y_prob = clf.decision_function(X_test_scaled)
-
-                y_pred = clf.predict(X_test_scaled)
-
-                # Metrics
-                try:
-                    fold_auc = float(roc_auc_score(y_test, y_prob))
-                except ValueError:
-                    fold_auc = 0.5  # Single class in fold
-
-                # Sensitivity and specificity
-                tp = int(((y_pred == 1) & (y_test == 1)).sum())
-                tn = int(((y_pred == 0) & (y_test == 0)).sum())
-                fp = int(((y_pred == 1) & (y_test == 0)).sum())
-                fn = int(((y_pred == 0) & (y_test == 1)).sum())
-
-                sensitivity = tp / (tp + fn) if (tp + fn) > 0 else 0.0
-                specificity = tn / (tn + fp) if (tn + fp) > 0 else 0.0
-
-                per_fold_results.append(
-                    {
-                        "fold": fold_idx + 1,
-                        "auc": fold_auc,
-                        "sensitivity": float(sensitivity),
-                        "specificity": float(specificity),
-                        "inner_mean_auc": float(np.mean(inner_scores)),
-                        "n_train": len(train_idx),
-                        "n_test": len(test_idx),
-                    }
-                )
-
-            # Aggregate
-            aucs = [r["auc"] for r in per_fold_results]
-            mean_auc = float(np.mean(aucs))
-            std_auc = float(np.std(aucs))
-            mean_sensitivity = float(
-                np.mean([r["sensitivity"] for r in per_fold_results])
-            )
-            mean_specificity = float(
-                np.mean([r["specificity"] for r in per_fold_results])
-            )
-
-            # Store evaluation results
-            adata_copy.uns["biomarker_evaluation"] = {
-                "mean_auc": mean_auc,
-                "std_auc": std_auc,
-                "per_fold_auc": aucs,
-                "sensitivity": mean_sensitivity,
-                "specificity": mean_specificity,
-                "n_features": len(valid_proteins),
-                "classifier": classifier,
-                "n_outer_folds": n_outer_folds,
-                "n_inner_folds": n_inner_folds,
-                "per_fold_results": per_fold_results,
-                "proteins_evaluated": valid_proteins,
-            }
-
-            # Store result
-            result_name = f"{modality_name}_panel_evaluated"
-            data_manager.store_modality(
-                name=result_name,
-                adata=adata_copy,
-                parent_name=modality_name,
-                step_summary=f"Panel evaluation: AUC={mean_auc:.3f}+/-{std_auc:.3f} ({classifier})",
-            )
-
-            # Log with IR
-            ir = AnalysisStep(
-                operation="proteomics.biomarker.panel_evaluation",
-                tool_name="evaluate_biomarker_panel",
-                description=f"Nested CV biomarker panel evaluation ({classifier})",
-                library="sklearn",
-                code_template="""# Nested cross-validation for biomarker panel evaluation
+        # Log with IR
+        ir = AnalysisStep(
+            operation="proteomics.biomarker.panel_evaluation",
+            tool_name="evaluate_biomarker_panel",
+            description=f"Nested CV biomarker panel evaluation ({classifier})",
+            library="sklearn",
+            code_template="""# Nested cross-validation for biomarker panel evaluation
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import StratifiedKFold, cross_val_score
 from sklearn.metrics import roc_auc_score
@@ -1263,108 +1207,105 @@ for train_idx, test_idx in outer_cv.split(X, y):
     aucs.append(roc_auc_score(y[test_idx], y_prob))
 
 print(f"AUC: {np.mean(aucs):.3f} +/- {np.std(aucs):.3f}")""",
-                imports=[
-                    "from sklearn.linear_model import LogisticRegression",
-                    "from sklearn.model_selection import StratifiedKFold, cross_val_score",
-                    "from sklearn.metrics import roc_auc_score",
-                    "from sklearn.preprocessing import StandardScaler, LabelEncoder",
-                    "import numpy as np",
-                ],
-                parameters={
-                    "target_column": target_column,
-                    "proteins": valid_proteins,
-                    "n_outer_folds": n_outer_folds,
-                    "n_inner_folds": n_inner_folds,
-                    "classifier": classifier,
-                    "random_state": random_state,
-                },
-                parameter_schema={
-                    "target_column": ParameterSpec(
-                        param_type="str",
-                        papermill_injectable=True,
-                        default_value=None,
-                        required=True,
-                        description="Column in obs with group labels",
-                    ),
-                    "n_outer_folds": ParameterSpec(
-                        param_type="int",
-                        papermill_injectable=True,
-                        default_value=5,
-                        required=False,
-                        description="Number of outer CV folds",
-                    ),
-                    "classifier": ParameterSpec(
-                        param_type="str",
-                        papermill_injectable=True,
-                        default_value="logistic",
-                        required=False,
-                        description="Classifier type",
-                    ),
-                },
-                input_entities=["adata"],
-                output_entities=["adata_evaluated"],
-            )
+            imports=[
+                "from sklearn.linear_model import LogisticRegression",
+                "from sklearn.model_selection import StratifiedKFold, cross_val_score",
+                "from sklearn.metrics import roc_auc_score",
+                "from sklearn.preprocessing import StandardScaler, LabelEncoder",
+                "import numpy as np",
+            ],
+            parameters={
+                "target_column": target_column,
+                "proteins": valid_proteins,
+                "n_outer_folds": n_outer_folds,
+                "n_inner_folds": n_inner_folds,
+                "classifier": classifier,
+                "random_state": random_state,
+            },
+            parameter_schema={
+                "target_column": ParameterSpec(
+                    param_type="str",
+                    papermill_injectable=True,
+                    default_value=None,
+                    required=True,
+                    description="Column in obs with group labels",
+                ),
+                "n_outer_folds": ParameterSpec(
+                    param_type="int",
+                    papermill_injectable=True,
+                    default_value=5,
+                    required=False,
+                    description="Number of outer CV folds",
+                ),
+                "classifier": ParameterSpec(
+                    param_type="str",
+                    papermill_injectable=True,
+                    default_value="logistic",
+                    required=False,
+                    description="Classifier type",
+                ),
+            },
+            input_entities=["adata"],
+            output_entities=["adata_evaluated"],
+        )
 
-            data_manager.log_tool_usage(
-                tool_name="evaluate_biomarker_panel",
-                parameters={
-                    "modality_name": modality_name,
-                    "target_column": target_column,
-                    "proteins": valid_proteins,
-                    "n_outer_folds": n_outer_folds,
-                    "n_inner_folds": n_inner_folds,
-                    "classifier": classifier,
-                },
-                description=f"Nested CV evaluation: AUC={mean_auc:.3f}+/-{std_auc:.3f}",
-                ir=ir,
-                agent=agent_name,
-            )
+        data_manager.log_tool_usage(
+            tool_name="evaluate_biomarker_panel",
+            parameters={
+                "modality_name": modality_name,
+                "target_column": target_column,
+                "proteins": valid_proteins,
+                "n_outer_folds": n_outer_folds,
+                "n_inner_folds": n_inner_folds,
+                "classifier": classifier,
+            },
+            description=f"Nested CV evaluation: AUC={mean_auc:.3f}+/-{std_auc:.3f}",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            # Format response
-            response = (
-                f"Successfully evaluated biomarker panel from '{modality_name}'!\n\n"
-            )
-            response += "**Nested Cross-Validation Results:**\n"
-            response += f"- Classifier: {classifier}\n"
-            response += f"- Panel size: {len(valid_proteins)} proteins\n"
-            if n_unlabelled:
-                response += (
-                    f"- {n_unlabelled} samples without a '{target_column}' label "
-                    "were left out\n"
-                )
+        # Format response
+        response = (
+            f"Successfully evaluated biomarker panel from '{modality_name}'!\n\n"
+        )
+        response += "**Nested Cross-Validation Results:**\n"
+        response += f"- Classifier: {classifier}\n"
+        response += f"- Panel size: {len(valid_proteins)} proteins\n"
+        if n_unlabelled:
             response += (
-                f"- Outer folds: {n_outer_folds}, Inner folds: {n_inner_folds}\n\n"
+                f"- {n_unlabelled} samples without a '{target_column}' label "
+                "were left out\n"
             )
-            response += "**Overall Performance:**\n"
-            response += f"- **AUC: {mean_auc:.3f} +/- {std_auc:.3f}**\n"
-            response += f"- Sensitivity: {mean_sensitivity:.3f}\n"
-            response += f"- Specificity: {mean_specificity:.3f}\n\n"
+        response += (
+            f"- Outer folds: {n_outer_folds}, Inner folds: {n_inner_folds}\n\n"
+        )
+        response += "**Overall Performance:**\n"
+        response += f"- **AUC: {mean_auc:.3f} +/- {std_auc:.3f}**\n"
+        response += f"- Sensitivity: {mean_sensitivity:.3f}\n"
+        response += f"- Specificity: {mean_specificity:.3f}\n\n"
 
-            response += "**Per-Fold Breakdown:**\n"
-            for r in per_fold_results:
-                response += (
-                    f"- Fold {r['fold']}: AUC={r['auc']:.3f}, "
-                    f"Sens={r['sensitivity']:.3f}, Spec={r['specificity']:.3f} "
-                    f"(train={r['n_train']}, test={r['n_test']})\n"
-                )
+        response += "**Per-Fold Breakdown:**\n"
+        for r in per_fold_results:
+            response += (
+                f"- Fold {r['fold']}: AUC={r['auc']:.3f}, "
+                f"Sens={r['sensitivity']:.3f}, Spec={r['specificity']:.3f} "
+                f"(train={r['n_train']}, test={r['n_test']})\n"
+            )
 
-            response += f"\n**New modality created**: '{result_name}'"
-            response += "\n\n**Interpretation:**\n"
-            if mean_auc >= 0.9:
-                response += "- Excellent discriminative performance (AUC >= 0.9)\n"
-            elif mean_auc >= 0.8:
-                response += "- Good discriminative performance (AUC >= 0.8)\n"
-            elif mean_auc >= 0.7:
-                response += "- Acceptable discriminative performance (AUC >= 0.7)\n"
-            else:
-                response += "- Limited discriminative performance (AUC < 0.7) -- consider different features or methods\n"
-            response += "- Validate with an independent cohort before clinical use"
+        response += f"\n**New modality created**: '{result_name}'"
+        response += "\n\n**Interpretation:**\n"
+        if mean_auc >= 0.9:
+            response += "- Excellent discriminative performance (AUC >= 0.9)\n"
+        elif mean_auc >= 0.8:
+            response += "- Good discriminative performance (AUC >= 0.8)\n"
+        elif mean_auc >= 0.7:
+            response += "- Acceptable discriminative performance (AUC >= 0.7)\n"
+        else:
+            response += "- Limited discriminative performance (AUC < 0.7) -- consider different features or methods\n"
+        response += "- Validate with an independent cohort before clinical use"
 
-            return response
+        return response
 
-        except Exception as e:
-            logger.error(f"Error in biomarker panel evaluation: {e}")
-            return f"Error in panel evaluation: {str(e)}"
 
     evaluate_biomarker_panel.metadata = {"categories": ["ANALYZE"], "provenance": True}
     evaluate_biomarker_panel.tags = ["ANALYZE"]
@@ -1397,110 +1338,103 @@ print(f"AUC: {np.mean(aucs):.3f} +/- {np.std(aucs):.3f}")""",
             str: Hub proteins per module with kME scores and suggested next steps
         """
 
-        try:
-            adata = data_manager.get_modality(modality_name)
-        except ValueError:
+        adata = require_modality(data_manager, modality_name)
+
+        # Validate WGCNA module assignments exist
+        if "module" not in adata.var.columns:
             return (
-                f"Modality '{modality_name}' not found. "
-                f"Available: {data_manager.list_modalities()}"
+                "No WGCNA module assignments found (var['module'] missing). "
+                "Run identify_coexpression_modules first."
             )
 
-        try:
-            # Validate WGCNA module assignments exist
-            if "module" not in adata.var.columns:
+        # Calculate module membership (kME) via the network service
+        adata_kme, kme_stats, _ = network_service.calculate_module_membership(adata)
+
+        # Determine target modules
+        all_modules = [m for m in adata_kme.var["module"].unique() if m != "grey"]
+        if module_colors is not None:
+            target_modules = [m for m in module_colors if m in all_modules]
+            if not target_modules:
                 return (
-                    "No WGCNA module assignments found (var['module'] missing). "
-                    "Run identify_coexpression_modules first."
+                    f"None of the specified modules found. "
+                    f"Available modules: {all_modules}"
                 )
+        else:
+            target_modules = all_modules
 
-            # Calculate module membership (kME) via the network service
-            adata_kme, kme_stats, _ = network_service.calculate_module_membership(adata)
+        # Check for trait correlations to highlight significant modules
+        trait_corr = adata_kme.uns.get("module_trait_correlation", {})
+        significant_modules = set()
+        if trait_corr:
+            for result in trait_corr.get("results", []):
+                if result.get("significant", False):
+                    significant_modules.add(result["module"])
 
-            # Determine target modules
-            all_modules = [m for m in adata_kme.var["module"].unique() if m != "grey"]
-            if module_colors is not None:
-                target_modules = [m for m in module_colors if m in all_modules]
-                if not target_modules:
-                    return (
-                        f"None of the specified modules found. "
-                        f"Available modules: {all_modules}"
-                    )
-            else:
-                target_modules = all_modules
+        # Extract hub proteins per module
+        hub_results = {}
+        total_hubs = 0
 
-            # Check for trait correlations to highlight significant modules
-            trait_corr = adata_kme.uns.get("module_trait_correlation", {})
-            significant_modules = set()
-            if trait_corr:
-                for result in trait_corr.get("results", []):
-                    if result.get("significant", False):
-                        significant_modules.add(result["module"])
-
-            # Extract hub proteins per module
-            hub_results = {}
-            total_hubs = 0
-
-            for module in target_modules:
-                kme_col = f"kME_{module}"
-                if kme_col not in adata_kme.var.columns:
-                    logger.warning(
-                        f"kME column '{kme_col}' not found, skipping module {module}"
-                    )
-                    continue
-
-                # Filter to proteins in this module
-                module_mask = adata_kme.var["module"] == module
-                module_proteins = adata_kme.var[module_mask].copy()
-
-                # Apply kME threshold
-                hub_mask = module_proteins[kme_col] >= kme_threshold
-                hub_proteins = module_proteins[hub_mask].sort_values(
-                    kme_col, ascending=False
+        for module in target_modules:
+            kme_col = f"kME_{module}"
+            if kme_col not in adata_kme.var.columns:
+                logger.warning(
+                    f"kME column '{kme_col}' not found, skipping module {module}"
                 )
+                continue
 
-                # Take top_n
-                hub_proteins = hub_proteins.head(top_n)
+            # Filter to proteins in this module
+            module_mask = adata_kme.var["module"] == module
+            module_proteins = adata_kme.var[module_mask].copy()
 
-                if len(hub_proteins) > 0:
-                    hub_list = []
-                    for protein_name, row in hub_proteins.iterrows():
-                        hub_list.append(
-                            {
-                                "protein": str(protein_name),
-                                "kME": float(row[kme_col]),
-                                "is_hub": bool(row.get("is_hub", False)),
-                            }
-                        )
-                    hub_results[module] = hub_list
-                    total_hubs += len(hub_list)
-
-            # Store results in adata
-            adata_kme.uns["hub_proteins"] = {
-                "per_module": {
-                    m: [h["protein"] for h in hubs] for m, hubs in hub_results.items()
-                },
-                "total_hubs": total_hubs,
-                "kme_threshold": kme_threshold,
-                "top_n": top_n,
-                "modules_analyzed": target_modules,
-            }
-
-            # Store result
-            result_name = f"{modality_name}_hubs"
-            data_manager.store_modality(
-                name=result_name,
-                adata=adata_kme,
-                parent_name=modality_name,
-                step_summary=f"Hub protein extraction: {total_hubs} hubs from {len(hub_results)} modules",
+            # Apply kME threshold
+            hub_mask = module_proteins[kme_col] >= kme_threshold
+            hub_proteins = module_proteins[hub_mask].sort_values(
+                kme_col, ascending=False
             )
 
-            # Log with IR
-            ir = AnalysisStep(
-                operation="proteomics.biomarker.hub_extraction",
-                tool_name="extract_hub_proteins",
-                description="Extract hub proteins from WGCNA modules via module membership (kME)",
-                library="lobster.services.analysis.proteomics_network_service",
-                code_template="""# Hub protein extraction from WGCNA modules
+            # Take top_n
+            hub_proteins = hub_proteins.head(top_n)
+
+            if len(hub_proteins) > 0:
+                hub_list = []
+                for protein_name, row in hub_proteins.iterrows():
+                    hub_list.append(
+                        {
+                            "protein": str(protein_name),
+                            "kME": float(row[kme_col]),
+                            "is_hub": bool(row.get("is_hub", False)),
+                        }
+                    )
+                hub_results[module] = hub_list
+                total_hubs += len(hub_list)
+
+        # Store results in adata
+        adata_kme.uns["hub_proteins"] = {
+            "per_module": {
+                m: [h["protein"] for h in hubs] for m, hubs in hub_results.items()
+            },
+            "total_hubs": total_hubs,
+            "kme_threshold": kme_threshold,
+            "top_n": top_n,
+            "modules_analyzed": target_modules,
+        }
+
+        # Store result
+        result_name = f"{modality_name}_hubs"
+        data_manager.store_modality(
+            name=result_name,
+            adata=adata_kme,
+            parent_name=modality_name,
+            step_summary=f"Hub protein extraction: {total_hubs} hubs from {len(hub_results)} modules",
+        )
+
+        # Log with IR
+        ir = AnalysisStep(
+            operation="proteomics.biomarker.hub_extraction",
+            tool_name="extract_hub_proteins",
+            description="Extract hub proteins from WGCNA modules via module membership (kME)",
+            library="lobster.services.analysis.proteomics_network_service",
+            code_template="""# Hub protein extraction from WGCNA modules
 from lobster.services.analysis.proteomics_network_service import WGCNALiteService
 
 service = WGCNALiteService()
@@ -1513,84 +1447,81 @@ for module in target_modules:
     hub_mask = adata_kme.var[kme_col] >= {{ kme_threshold }}
     hubs = adata_kme.var[module_mask & hub_mask].sort_values(kme_col, ascending=False)
     print(f"Module {module}: {len(hubs)} hub proteins")""",
-                imports=[
-                    "from lobster.services.analysis.proteomics_network_service import WGCNALiteService"
-                ],
-                parameters={
-                    "module_colors": module_colors,
-                    "kme_threshold": kme_threshold,
-                    "top_n": top_n,
-                },
-                parameter_schema={
-                    "kme_threshold": ParameterSpec(
-                        param_type="float",
-                        papermill_injectable=True,
-                        default_value=0.7,
-                        required=False,
-                        validation_rule="0 < kme_threshold <= 1",
-                        description="Minimum kME for hub classification",
-                    ),
-                    "top_n": ParameterSpec(
-                        param_type="int",
-                        papermill_injectable=True,
-                        default_value=10,
-                        required=False,
-                        description="Max hub proteins per module",
-                    ),
-                },
-                input_entities=["adata"],
-                output_entities=["adata_hubs"],
+            imports=[
+                "from lobster.services.analysis.proteomics_network_service import WGCNALiteService"
+            ],
+            parameters={
+                "module_colors": module_colors,
+                "kme_threshold": kme_threshold,
+                "top_n": top_n,
+            },
+            parameter_schema={
+                "kme_threshold": ParameterSpec(
+                    param_type="float",
+                    papermill_injectable=True,
+                    default_value=0.7,
+                    required=False,
+                    validation_rule="0 < kme_threshold <= 1",
+                    description="Minimum kME for hub classification",
+                ),
+                "top_n": ParameterSpec(
+                    param_type="int",
+                    papermill_injectable=True,
+                    default_value=10,
+                    required=False,
+                    description="Max hub proteins per module",
+                ),
+            },
+            input_entities=["adata"],
+            output_entities=["adata_hubs"],
+        )
+
+        data_manager.log_tool_usage(
+            tool_name="extract_hub_proteins",
+            parameters={
+                "modality_name": modality_name,
+                "module_colors": module_colors,
+                "kme_threshold": kme_threshold,
+                "top_n": top_n,
+            },
+            description=f"Extracted {total_hubs} hub proteins from {len(hub_results)} modules",
+            ir=ir,
+            agent=agent_name,
+        )
+
+        # Format response
+        response = (
+            f"Successfully extracted hub proteins from '{modality_name}'!\n\n"
+        )
+        response += "**Hub Protein Extraction Results:**\n"
+        response += f"- Modules analyzed: {len(target_modules)}\n"
+        response += f"- kME threshold: {kme_threshold}\n"
+        response += f"- Total hub proteins: {total_hubs}\n\n"
+
+        for module, hubs in hub_results.items():
+            sig_marker = " *" if module in significant_modules else ""
+            response += f"**Module {module}**{sig_marker} ({len(hubs)} hubs):\n"
+            for h in hubs:
+                response += f"  - {h['protein']}: kME={h['kME']:.3f}\n"
+            response += "\n"
+
+        if significant_modules:
+            response += "\\* = module with significant trait correlations\n\n"
+
+        if not hub_results:
+            response += "No hub proteins found above the kME threshold.\n"
+            response += (
+                f"Consider lowering kme_threshold (current: {kme_threshold}).\n\n"
             )
 
-            data_manager.log_tool_usage(
-                tool_name="extract_hub_proteins",
-                parameters={
-                    "modality_name": modality_name,
-                    "module_colors": module_colors,
-                    "kme_threshold": kme_threshold,
-                    "top_n": top_n,
-                },
-                description=f"Extracted {total_hubs} hub proteins from {len(hub_results)} modules",
-                ir=ir,
-                agent=agent_name,
-            )
+        response += f"**New modality created**: '{result_name}'"
+        response += "\n\n**Next steps**:\n"
+        response += "- Validate hub proteins with select_biomarker_panel() for clinical relevance\n"
+        response += "- Use perform_survival_analysis() to check prognostic value\n"
+        response += "- Cross-reference with literature via research_agent"
 
-            # Format response
-            response = (
-                f"Successfully extracted hub proteins from '{modality_name}'!\n\n"
-            )
-            response += "**Hub Protein Extraction Results:**\n"
-            response += f"- Modules analyzed: {len(target_modules)}\n"
-            response += f"- kME threshold: {kme_threshold}\n"
-            response += f"- Total hub proteins: {total_hubs}\n\n"
+        return response
 
-            for module, hubs in hub_results.items():
-                sig_marker = " *" if module in significant_modules else ""
-                response += f"**Module {module}**{sig_marker} ({len(hubs)} hubs):\n"
-                for h in hubs:
-                    response += f"  - {h['protein']}: kME={h['kME']:.3f}\n"
-                response += "\n"
-
-            if significant_modules:
-                response += "\\* = module with significant trait correlations\n\n"
-
-            if not hub_results:
-                response += "No hub proteins found above the kME threshold.\n"
-                response += (
-                    f"Consider lowering kme_threshold (current: {kme_threshold}).\n\n"
-                )
-
-            response += f"**New modality created**: '{result_name}'"
-            response += "\n\n**Next steps**:\n"
-            response += "- Validate hub proteins with select_biomarker_panel() for clinical relevance\n"
-            response += "- Use perform_survival_analysis() to check prognostic value\n"
-            response += "- Cross-reference with literature via research_agent"
-
-            return response
-
-        except Exception as e:
-            logger.error(f"Error in hub protein extraction: {e}")
-            return f"Error in hub extraction: {str(e)}"
 
     extract_hub_proteins.metadata = {"categories": ["ANALYZE"], "provenance": True}
     extract_hub_proteins.tags = ["ANALYZE"]
