@@ -2593,7 +2593,8 @@ def de_analysis_expert(
                     f"- Significant + |LFC| >= {lfc_threshold}: {n_lfc_filtered:,}\n"
                 )
             response += f"- Upregulated ({contrast[1]} > {contrast[2]}): {analysis_stats['n_upregulated']:,}\n"
-            response += f"- Downregulated ({contrast[1]} < {contrast[2]}): {analysis_stats['n_downregulated']:,}\n\n"
+            response += f"- Downregulated ({contrast[1]} < {contrast[2]}): {analysis_stats['n_downregulated']:,}\n"
+            response += f"- LFC shrinkage: {_shrinkage_text(analysis_stats, True)}\n\n"
 
             response += "**Top Differentially Expressed Genes**:\n"
             response += "**Most Upregulated**:\n"
@@ -3941,10 +3942,11 @@ def de_analysis_expert(
         shrinkage_note = ""
         if shrink_lfc:
             # Check if a DeseqDataSet is stored (required for pyDESeq2 shrinkage)
+            # A result that the stats say was shrunk is shrunk, whatever its method.
             dds_stored = de_data.get("parameters", {}).get("method", "") in [
                 "pydeseq2",
                 "deseq2",
-            ]
+            ] or bool((de_data.get("analysis_stats") or {}).get("lfc_shrinkage_applied"))
             if dds_stored and "log2FoldChange" in results_df.columns:
                 # pyDESeq2 shrinkage is typically applied during the DE step.
                 # Check if shrinkage was already applied
