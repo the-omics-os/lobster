@@ -26,7 +26,9 @@ Nine validation checks (ordered by severity):
    (lobster.testing.contract_mixins.FigureContractTestMixin). Only LITERAL tool names in
    ``FigureToolCase``, ``ToolCase``, ``RecordedResponseCase`` and ``ChainStep`` calls
    and literal skip keys are seen, including called package-local recipe helpers
-   (no execution); non-literal ones are reported as "not checked".
+   (no execution); non-literal ones are reported as "not checked". A
+   ToolContractTestMixin class with non-literal declarations can also name tools
+   in literal expected_tools; these warn and defer coverage to the executed kit.
 
 The lobster-dev skill's scripts/validate_plugin.py runs ``lobster validate-plugin``, so it
 has no checks of its own to keep aligned.
@@ -2639,12 +2641,12 @@ def _contract_nodes(plugin_dir: Path, path: Path, node: ast.AST, seen=None):
 
 
 def _figure_contract_declarations(plugin_dir: Path):
-    """``(uses_mixin, literal case names, literal skip names, non-literal count)`` (AST).
+    """Mixin use, literal cases/skips, deferred inventories, non-literal count (AST).
 
-    Literal-only: follow called package-local helpers without importing them.
-    Non-literal case names and skip mappings are counted, never evaluated.
+    Follow called package-local helpers without importing them. Only kit classes
+    with non-literal declarations can defer their literal inventory to pytest.
     """
-    uses_mixin, cases, skips, dynamic = False, set(), set(), 0
+    uses_mixin, cases, skips, expected, dynamic = False, set(), set(), set(), 0
     for test_file in _python_files(plugin_dir / "tests"):
         try:
             tree = _parse_module(test_file)
@@ -2671,6 +2673,8 @@ def _figure_contract_declarations(plugin_dir: Path):
                     attributes["agent_module"],
                     attributes.get("factory_name", ""),
                 )
+            before_dynamic = dynamic
+            expected_names = set()
             for node in _contract_nodes(plugin_dir, test_file, cls):
                 if isinstance(node, ast.Call):
                     fname = _callee(node.func)
@@ -2691,6 +2695,15 @@ def _figure_contract_declarations(plugin_dir: Path):
                         dynamic += 1
             for statement in cls.body:
                 for target, value in _assignments(statement):
+                    if getattr(target, "id", None) == "expected_tools" and isinstance(
+                        value, (ast.Set, ast.List, ast.Tuple)
+                    ):
+                        expected_names.update(
+                            item.value
+                            for item in value.elts
+                            if isinstance(item, ast.Constant)
+                            and isinstance(item.value, str)
+                        )
                     if getattr(target, "id", None) not in (
                         "figure_contract_skips",
                         "tool_contract_skips",
@@ -2711,7 +2724,11 @@ def _figure_contract_declarations(plugin_dir: Path):
                                 skips.add((identity, key.value))
                             else:
                                 dynamic += 1
-    return uses_mixin, cases, skips, dynamic
+            if dynamic > before_dynamic and any(
+                _callee(base) == "ToolContractTestMixin" for base in cls.bases
+            ):
+                expected.update((identity, name) for name in expected_names)
+    return uses_mixin, cases, skips, expected, dynamic
 
 
 def _check_figure_contract(plugin_dir: Path) -> List[ValidationResult]:
@@ -2732,7 +2749,9 @@ def _check_figure_contract(plugin_dir: Path) -> List[ValidationResult]:
                 severity="warning",
             )
         ]
-    uses_mixin, cases, skips, dynamic = _figure_contract_declarations(plugin_dir)
+    uses_mixin, cases, skips, expected, dynamic = _figure_contract_declarations(
+        plugin_dir
+    )
     if not uses_mixin:
         return [
             ValidationResult(
@@ -2759,6 +2778,7 @@ def _check_figure_contract(plugin_dir: Path) -> List[ValidationResult]:
     required = Counter(covered)
     case_counts = Counter(name for _, name in cases)
     skip_counts = Counter(name for _, name in skips - cases)
+    expected_counts = Counter(name for _, name in expected - cases - skips)
     for name, count in sorted(required.items()):
         if case_counts[name] >= count:
             results.append(
@@ -2772,6 +2792,18 @@ def _check_figure_contract(plugin_dir: Path) -> List[ValidationResult]:
                     check=check,
                     passed=True,
                     message=f"{name}: skipped (reason in contract skip declaration)",
+                    severity="warning",
+                )
+            )
+        elif case_counts[name] + skip_counts[name] + expected_counts[name] >= count:
+            results.append(
+                ValidationResult(
+                    check=check,
+                    passed=True,
+                    message=(
+                        f"{name}: declared in expected_tools; coverage enforced by "
+                        "ToolContractTestMixin.test_tool_contract_coverage"
+                    ),
                     severity="warning",
                 )
             )
