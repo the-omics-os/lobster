@@ -207,16 +207,6 @@ class TestProteomicsExpertContract(ToolContractTestMixin):
         "validate_antibody_specificity",
         "correct_plate_effects",
     }
-    prompt_allowed_names = {
-        name: "a tool of a child agent; the parent prompt names it for routing"
-        for name in (
-            "extract_hub_proteins", "find_differential_proteins", "find_survival_biomarkers",
-            "identify_coexpression_modules", "run_correlation_analysis", "run_differential_ptm_analysis",
-            "run_kinase_enrichment", "run_pathway_enrichment", "run_string_network_analysis",
-            "run_time_course_analysis", "select_biomarker_panel",
-        )
-    }
-    prompt_allowed_names["add_peptide_mapping"] = "retired; the prompt says never to use it"
 
     def tool_cases(self):
         return [
