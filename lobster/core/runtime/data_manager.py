@@ -79,6 +79,12 @@ from lobster.core.runtime.buffer_sharing import (
     sharing_enabled as buffer_sharing_enabled,
 )
 from lobster.core.runtime.buffer_sharing import unique_resident_bytes
+from lobster.core.runtime.modality_errors import (  # noqa: F401 - re-exported
+    ModalityNotFound,
+    ModalityStoreRefused,
+    RecordedInputError,
+    StoredName,
+)
 from lobster.core.runtime.workspace import file_root, resolve_workspace
 from lobster.core.session_identity import (
     display_client_session_id as _display_client_session_id,
@@ -555,10 +561,6 @@ _SPILL_REFUSED_LOG = (
 )
 # A name only classified (never created) to ask "may a file be written in here?".
 _DIR_CHECK_CHILD = ".export-dir-check"
-
-
-class RecordedInputError(ValueError):
-    """A save would overwrite a file this session loaded (a recorded input)."""
 
 
 def _managed_refusal() -> ManagedPathError:
@@ -2193,7 +2195,9 @@ class DataManagerV2:
         step: Optional[str] = None,
         step_summary: Optional[str] = None,
         auto_save: bool = False,
-    ) -> str:
+        *,
+        replace: Optional[bool] = None,
+    ) -> StoredName:
         """
         Store a modality with automatic lineage tracking.
 
@@ -2215,9 +2219,16 @@ class DataManagerV2:
                   subclustered, annotated, markers, de_results, pseudobulk, custom
             step_summary: Human-readable summary (e.g., "Filtered 15% low-quality cells")
             auto_save: Whether to immediately save to disk
+            replace: When the name exists (in memory, spilled, or in the
+                backend): False refuses with ModalityStoreRefused before
+                anything changes; True replaces it; None (default) replaces it
+                too, with a warning unless ``parent_name`` is ``name`` (an
+                in-place update). With ``auto_save``, the recorded-input
+                refusal (RecordedInputError) is checked after this one.
 
         Returns:
-            str: The modality name (for chaining)
+            StoredName: The modality name (a str, for chaining); its
+            ``replaced`` is True when a modality of that name was replaced.
 
         Example:
             >>> # In agent tool:
@@ -2231,33 +2242,60 @@ class DataManagerV2:
         """
         # The name becomes part of file names: it must be one plain name.
         check_modality_name(name)
-        if auto_save and self._modality_backend is None:
-            # refused before the modality in memory changes
-            self.assert_save_target(name)
+        # A returned StoredName passed back in must not reach AnnData (h5ad
+        # cannot write a str subclass) or the registry.
+        name = str(name)
+        parent_name = None if parent_name is None else str(parent_name)
         from lobster.core.lineage import (
             attach_lineage,
             create_lineage_metadata,
         )
 
-        # Get parent AnnData if available
-        parent_adata = None
-        if parent_name and parent_name in self.modalities:
-            parent_adata = self.modalities[parent_name]
-
-        # Create lineage metadata (step is any string — omics-agnostic)
-        lineage = create_lineage_metadata(
-            modality_name=name,
-            parent_modality=parent_name,
-            step=step,
-            step_summary=step_summary,
-            parent_adata=parent_adata,
-        )
-
-        # Attach lineage to AnnData
-        attach_lineage(adata, lineage)
-
-        # Store in modalities dict + backend if attached
+        # One critical section from the exists check to the store, so a refusal
+        # leaves everything (the caller's adata included) as it was.
         with self._state_lock:
+            replaced = (
+                name in self.modalities
+                or name in self._modality_spilled
+                or (
+                    self._modality_backend is not None
+                    and self._modality_backend.exists(name)
+                )
+            )
+            if replaced and replace is False:
+                raise ModalityStoreRefused(
+                    f"A modality named '{name}' already exists. Store under a "
+                    "new name, or replace it on purpose.",
+                    modality_name=name,
+                )
+            if auto_save and self._modality_backend is None:
+                # refused before the modality in memory changes (takes no lock)
+                self.assert_save_target(name)
+            # Get parent AnnData if available
+            parent_adata = None
+            if parent_name and parent_name in self.modalities:
+                parent_adata = self.modalities[parent_name]
+
+            # Create lineage metadata (step is any string — omics-agnostic)
+            lineage = create_lineage_metadata(
+                modality_name=name,
+                parent_modality=parent_name,
+                step=step,
+                step_summary=step_summary,
+                parent_adata=parent_adata,
+            )
+
+            # Attach lineage to AnnData
+            attach_lineage(adata, lineage)
+
+            if replaced:
+                # The old data's files no longer hold this modality: a spill or
+                # source file reused later (autosave, spill, export) would bring
+                # the old data back. The files themselves stay.
+                self._modality_spilled.pop(name, None)
+                self._modality_sources.pop(name, None)
+
+            # Store in modalities dict + backend if attached
             if self._buffer_pool is not None:
                 try:
                     released = self._buffer_pool.share(
@@ -2274,6 +2312,11 @@ class DataManagerV2:
             if hasattr(self.modalities, "move_to_end"):
                 self.modalities.move_to_end(name)
             self._evict_lru_if_needed()
+        if replaced and replace is None and parent_name != name:
+            logger.warning(
+                f"Replaced the existing modality '{name}' without replace=True; "
+                "pass replace=True to replace it on purpose, or store under a new name."
+            )
         if isinstance(getattr(self, "_stored_since_log", None), list):
             self._stored_since_log.append(
                 {"name": str(name), "parent": str(parent_name) if parent_name else None}
@@ -2299,7 +2342,20 @@ class DataManagerV2:
         if auto_save and self._modality_backend is None:
             self.save_modality(name, f"{name}.h5ad")
 
-        return name
+        return StoredName(name, replaced=replaced)
+
+    def _modality_not_found(self, name: str) -> ModalityNotFound:
+        """The not-found error for ``name``, listing the names known now (in
+        memory, spilled, in the backend). Call with ``_state_lock`` held."""
+        known = set(self.modalities) | set(self._modality_spilled)
+        if self._modality_backend is not None:
+            try:
+                known.update(r.name for r in self._modality_backend.list_modalities())
+            except Exception as e:
+                logger.warning(f"Failed to list backend modalities: {e}")
+        return ModalityNotFound(
+            f"Modality '{name}' not found", modality_name=name, loaded=sorted(known)
+        )
 
     def _record_input(self, path: Union[str, Path], name: str) -> None:
         """Remember a file this session loaded, by resolved path."""
@@ -2453,7 +2509,8 @@ class DataManagerV2:
         return RecordedInputError(
             f"{self._workspace_shown(target)} is a file this session loaded (as modality "
             f"'{loaded_as}'); saving '{name}' there would overwrite it. "
-            f"{self._save_elsewhere(name, target)}"
+            f"{self._save_elsewhere(name, target)}",
+            modality_name=name,
         )
 
     def _detach_readers(
@@ -2513,7 +2570,8 @@ class DataManagerV2:
                 raise RecordedInputError(
                     f"{self._workspace_shown(path)} is still read from disk by modality "
                     f"'{other}' (backed); saving '{name}' there would replace it. "
-                    f"{self._save_elsewhere(name, path)}"
+                    f"{self._save_elsewhere(name, path)}",
+                    modality_name=name,
                 )
 
     def save_modality(
@@ -2940,7 +2998,8 @@ class DataManagerV2:
 
         _close_backed_handle(adata)
         del self.modalities[name]
-        self._modality_dirty.discard(name)
+        # The dirty flag stays: a spill file is not the modality's snapshot, so a
+        # change not yet auto-saved must still be saved once it is restored.
         self._modality_spilled[name] = spill_path
         logger.info(
             f"Spilled modality '{name}' (~{freed / 1024**3:.2f} GiB) to "
@@ -3004,7 +3063,7 @@ class DataManagerV2:
 
             if self._modality_backend is not None:
                 if not self._modality_backend.exists(name):
-                    raise ValueError(f"Modality '{name}' not found")
+                    raise self._modality_not_found(name)
                 adata = self._modality_backend.materialize_anndata(name)
                 self.modalities[name] = adata
                 if hasattr(self.modalities, "move_to_end"):
@@ -3012,7 +3071,7 @@ class DataManagerV2:
                 self._evict_lru_if_needed()
                 return adata
 
-            raise ValueError(f"Modality '{name}' not found")
+            raise self._modality_not_found(name)
 
     def is_backed(self, name: str) -> bool:
         """Return True if modality is loaded in HDF5 backed mode."""
@@ -3033,7 +3092,7 @@ class DataManagerV2:
                 if name in self._modality_spilled:
                     self._restore_spilled_modality(name)
                 if name not in self.modalities:
-                    raise ValueError(f"Modality '{name}' not found")
+                    raise self._modality_not_found(name)
             adata = self.modalities[name]
             if getattr(adata, "isbacked", False):
                 logger.info(f"Materializing backed modality '{name}' to memory")
@@ -3072,7 +3131,7 @@ class DataManagerV2:
                         self.modalities.move_to_end(name)
                     self._evict_lru_if_needed()
                 else:
-                    raise ValueError(f"Modality '{name}' not found")
+                    raise self._modality_not_found(name)
             adata = self.modalities[name]
             if getattr(adata, "isbacked", False):
                 logger.info(f"Materializing backed modality '{name}' to memory")
@@ -3295,7 +3354,7 @@ class DataManagerV2:
                 and self._modality_backend.exists(name)
             )
             if not in_cache and not in_backend and spill_path is None:
-                raise ValueError(f"Modality '{name}' not found")
+                raise self._modality_not_found(name)
             if in_backend:
                 self._modality_backend.remove(name)
             if spill_path is not None:
@@ -3651,7 +3710,9 @@ class DataManagerV2:
         """
         if modality:
             if modality not in self.modalities:
-                raise ValueError(f"Modality '{modality}' not found")
+                with self._state_lock:  # the miss and .loaded from one moment
+                    if modality not in self.modalities:
+                        raise self._modality_not_found(modality)
 
             # Use smart matching to find appropriate adapter
             matched_adapter_name = self._match_modality_to_adapter(modality)
@@ -4771,6 +4832,11 @@ class DataManagerV2:
                     else:
                         refused_count += 1
                     continue
+                # The resident save's rule: never over a file this session
+                # loaded, other than the modality's own snapshot.
+                self._assert_not_recorded_input(
+                    modality_name, full_save_path, own_snapshot=True
+                )
                 self._assert_spilled_autosave_allowed(full_save_path)
                 full_save_path.parent.mkdir(parents=True, exist_ok=True)
                 self._assert_save_allowed(full_save_path)
@@ -4783,6 +4849,12 @@ class DataManagerV2:
             except ManagedPathError:  # the target became managed after the plan
                 logger.warning(_AUTOSAVE_REFUSED_LOG)
                 refused_count += 1
+            except RecordedInputError as e:  # stays spilled and dirty
+                logger.warning(f"Autosave skipped '{modality_name}': {e}")
+                saved_items.append(
+                    f"{AUTOSAVE_NOT_SAVED_PREFIX}Modality '{modality_name}': "
+                    "its file is a loaded input"
+                )
             except Exception as e:
                 logger.error(
                     f"Failed to auto-save spilled modality '{modality_name}': {e}"
@@ -5263,7 +5335,9 @@ class DataManagerV2:
             ValueError: If modality not found
         """
         if modality_name not in self.modalities:
-            raise ValueError(f"Modality '{modality_name}' not found")
+            with self._state_lock:  # the miss and .loaded from one moment
+                if modality_name not in self.modalities:
+                    raise self._modality_not_found(modality_name)
 
         self.current_dataset = modality_name
         self.adata = self.modalities[modality_name]
