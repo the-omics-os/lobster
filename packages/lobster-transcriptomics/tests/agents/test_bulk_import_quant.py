@@ -1,6 +1,8 @@
 """Quantifier imports contain gene-level estimated counts, not transcript TPM."""
 
+import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import anndata as ad
 import numpy as np
@@ -9,7 +11,8 @@ import pytest
 
 from lobster.agents.transcriptomics.de_analysis_expert import de_analysis_expert
 from lobster.agents.transcriptomics.transcriptomics_expert import transcriptomics_expert
-from lobster.core.notebooks.written_templates import outdated_tool
+from lobster.core.notebooks.exporter import NotebookExporter
+from lobster.core.notebooks.written_templates import WRITTEN_TEMPLATES, outdated_tool
 from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.core.tool_contract.protocol import parse_tool_error
@@ -95,12 +98,43 @@ def test_tool_imports_gene_counts_and_replays(tmp_path, source, autodetect):
     activity = next(a for a in dm.provenance.activities if a["type"] == "import_bulk_counts")
     assert Path(activity["parameters"]["tx2gene"]) == mapping
     ir = AnalysisStep.from_dict(activity["ir"])
-    assert outdated_tool(ir) is None
     replayed = replay_ir(ir)["adata"]
     replayed = replayed[["S0", "S1", "S2"]]
     np.testing.assert_array_equal(replayed.X, EXPECTED)
     np.testing.assert_array_equal(replayed.layers["counts"], EXPECTED)
     assert replayed.uns["count_type"] == "estimated"
+
+
+def test_existing_csv_admission_and_unapproved_template_rejection_stay():
+    csv_hash = "086d0cdb37563ff892bd5233260e028f6ffb499387a7de216c5f0104b12716f8"
+    assert csv_hash in WRITTEN_TEMPLATES["import_bulk_counts"][1]
+    for operation in ("import_bulk_counts", "convert_gene_identifiers"):
+        unapproved = SimpleNamespace(
+            operation=operation, code_template="raise RuntimeError('unapproved')"
+        )
+        assert outdated_tool(unapproved) == operation
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="awaiting allowlist admission"
+)
+def test_directory_import_template_is_admitted_by_notebook_export(tmp_path):
+    root, mapping = _quantification(tmp_path, "salmon")
+    dm, tool = _tool(tmp_path)
+    tool.invoke(
+        {"modality_name": "bulk", "file_path": str(root), "source": "salmon", "tx2gene": str(mapping)}
+    )
+    exporter = NotebookExporter(dm.provenance, dm)
+    path = exporter.export("quantification_counts")
+    notebook = json.loads(path.read_text())
+    code = "\n".join(
+        "".join(cell["source"])
+        for cell in notebook["cells"]
+        if cell["cell_type"] == "code"
+    )
+
+    assert exporter.outdated_steps == []
+    assert "load_from_quantification_files(" in code
 
 
 @pytest.mark.parametrize("source", ["salmon", "kallisto"])
