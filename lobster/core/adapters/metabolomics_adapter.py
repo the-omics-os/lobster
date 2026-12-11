@@ -7,8 +7,9 @@ GC-MS, and NMR platforms with appropriate schema enforcement.
 """
 
 import logging
+import re
 from pathlib import Path
-from typing import Any, Dict, List, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import anndata
 import numpy as np
@@ -17,6 +18,7 @@ import pandas as pd
 from lobster.core.adapters.feature_table import _FeatureTableAdapter
 from lobster.core.interfaces.validator import ValidationResult
 from lobster.core.schemas.metabolomics import MetabolomicsSchema
+from lobster.core.utils.dtype_guards import is_text_dtype
 
 logger = logging.getLogger(__name__)
 
@@ -32,28 +34,76 @@ class MetabolomicsAdapter(_FeatureTableAdapter):
 
     _missing_feature_label = "metabolites"
 
-    _METADATA_PATTERNS = [
-        "metabolite",
-        "compound",
-        "mz",
-        "m/z",
-        "retention_time",
-        "rt",
-        "adduct",
-        "formula",
-        "hmdb",
-        "kegg",
-        "chebi",
-        "inchi",
-        "smiles",
-        "pathway",
-        "name",
-        "class",
-        "subclass",
-        "pubchem",
-        "identification",
-        "annotation",
-    ]
+    # A column is feature metadata when its whole name is one of these, or when
+    # one of the words in its name is in _METADATA_TOKENS. Substrings are not
+    # enough: "rt" is inside "Aspartate" and "Cortisol".
+    _METADATA_NAMES = frozenset(
+        {
+            "m/z",
+            "id",
+            "feature",
+            "feature_id",
+            "ri",
+            "ppm",
+            "chemical_shift",
+            "mw",
+            "exact_mass",
+            "monoisotopic_mass",
+            "molecular_weight",
+            "ion_mode",
+            "msi_level",
+            "is_identified",
+            "is_internal_standard",
+            "is_qc_compound",
+        }
+    )
+    _METADATA_TOKENS = frozenset(
+        {
+            "metabolite",
+            "compound",
+            "mz",
+            "rt",
+            "retention",
+            "adduct",
+            "formula",
+            "hmdb",
+            "kegg",
+            "chebi",
+            "inchi",
+            "inchikey",
+            "smiles",
+            "pathway",
+            "pathways",
+            "name",
+            "class",
+            "subclass",
+            "pubchem",
+            "identification",
+            "annotation",
+        }
+    )
+
+    # Column names that mark the sample axis of a samples x features table.
+    _SAMPLE_COLUMNS = frozenset(
+        {
+            "group",
+            "condition",
+            "treatment",
+            "class_label",
+            "sample_type",
+            "sampletype",
+            "batch",
+            "injection_order",
+            "run_order",
+            "order",
+            "subject",
+            "sex",
+            "age",
+            "timepoint",
+        }
+    )
+
+    ORIENTATIONS = ("auto", "samples_by_features", "features_by_samples")
 
     def __init__(
         self,
@@ -116,7 +166,7 @@ class MetabolomicsAdapter(_FeatureTableAdapter):
             if isinstance(source, anndata.AnnData):
                 adata = source.copy()
             elif isinstance(source, pd.DataFrame):
-                adata = self._create_anndata_from_dataframe(source, **kwargs)
+                adata = self._table_to_anndata(source, **kwargs)
             elif isinstance(source, (str, Path)):
                 adata = self._load_from_file(source, **kwargs)
             else:
@@ -126,7 +176,9 @@ class MetabolomicsAdapter(_FeatureTableAdapter):
             adata = self._handle_missing_values(adata)
 
             # Add basic metadata
-            adata = self._add_basic_metadata(adata, source)
+            adata = self._add_basic_metadata(
+                adata, source if isinstance(source, (str, Path)) else None
+            )
 
             # Apply metabolomics-specific preprocessing
             adata = self.preprocess_data(adata, **kwargs)
@@ -165,7 +217,10 @@ class MetabolomicsAdapter(_FeatureTableAdapter):
         elif format_type in ["csv", "tsv", "txt"]:
             return self._load_csv_metabolomics_data(path, **kwargs)
         elif format_type in ["xlsx", "xls", "excel"]:
-            return self._load_excel_feature_table(path, **kwargs)
+            df = self._load_excel_data(
+                path, sheet_name=kwargs.get("sheet_name", 0), index_col=0
+            )
+            return self._table_to_anndata(df, **kwargs)
         else:
             raise ValueError(f"Unsupported file format for metabolomics: {format_type}")
 
@@ -173,54 +228,188 @@ class MetabolomicsAdapter(_FeatureTableAdapter):
         self, path: Union[str, Path], **kwargs
     ) -> anndata.AnnData:
         """Load metabolomics data from CSV/TSV with proper handling."""
-        # Extract parameters
-        transpose = kwargs.get(
-            "transpose", False
-        )  # Samples as rows by default for metabolomics
         metabolite_id_col = kwargs.get("metabolite_id_col", None)
-        intensity_columns = kwargs.get("intensity_columns", None)
         missing_value_indicators = kwargs.get(
             "missing_value_indicators", ["", "NA", "NaN", "NULL"]
         )
-
-        # Load the data
         _excluded = self._LOBSTER_INTERNAL_KWARGS | {
             "transpose",
             "metabolite_id_col",
             "intensity_columns",
             "missing_value_indicators",
+            "sample_metadata_path",
         }
         df = self._load_csv_data(
             path,
-            index_col=0 if metabolite_id_col is None else metabolite_id_col,
+            index_col=metabolite_id_col,
             na_values=missing_value_indicators,
             **{k: v for k, v in kwargs.items() if k not in _excluded},
         )
+        return self._table_to_anndata(df, **kwargs)
 
-        # Handle intensity columns selection
+    #: Names of a first column that holds the sample names
+    _ROW_NAME_COLUMNS = frozenset(
+        {"sample", "sample_id", "sampleid", "sample_name", "filename", "file"}
+    )
+
+    def _take_row_names(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Move an unnamed or sample-named first column into the index.
+
+        A named column such as ``mz`` stays a column: taking it as the index
+        would drop one column from the table.
+        """
+        first = str(df.columns[0]).strip().lower()
+        if first in ("", "unnamed: 0") or first in self._ROW_NAME_COLUMNS:
+            df = df.set_index(df.columns[0])
+        return df
+
+    def _is_metadata_name(self, column: Any) -> bool:
+        """Whether a column name marks feature metadata (whole name or one word)."""
+        name = str(column).strip().lower()
+        if name in self._METADATA_NAMES:
+            return True
+        return any(t in self._METADATA_TOKENS for t in re.split(r"[^a-z0-9]+", name))
+
+    def _separate_intensity_metadata_columns(
+        self, df: pd.DataFrame
+    ) -> tuple[pd.DataFrame, Optional[pd.DataFrame]]:
+        """Split intensity from metadata columns.
+
+        A column is metadata when its name marks feature metadata
+        (:meth:`_is_metadata_name`) or when it is text that is not fully
+        numeric; every other column is intensity.
+        """
+        metadata_cols = [
+            col
+            for col in df.columns
+            if self._is_metadata_name(col)
+            or (is_text_dtype(df[col]) and not self._is_numeric_string_column(df[col]))
+        ]
+        intensity_cols = [col for col in df.columns if col not in metadata_cols]
+        if not intensity_cols:
+            raise ValueError("No intensity columns detected in the data")
+
+        intensity_df = df[intensity_cols].copy()
+        for col in intensity_cols:
+            intensity_df[col] = pd.to_numeric(intensity_df[col], errors="coerce")
+        metadata_df = df[metadata_cols].copy() if metadata_cols else None
+        return intensity_df, metadata_df
+
+    def _decide_orientation(
+        self, df: pd.DataFrame, metadata_cols: List[Any], requested: str
+    ) -> Tuple[str, str]:
+        """Return the table's orientation and what decided it.
+
+        Columns named like feature metadata (m/z, retention time, name) mean
+        the rows are features; text columns named like sample metadata (group,
+        batch, sample_type) mean the rows are samples. A table with both, or
+        with neither and no request, keeps the historical reading (rows are
+        samples) only when nothing contradicts it.
+        """
+        if requested not in self.ORIENTATIONS:
+            raise ValueError(
+                f"orientation must be one of {', '.join(self.ORIENTATIONS)}, "
+                f"got {requested!r}"
+            )
+        if requested != "auto":
+            return requested, "requested"
+        feature_cols = [c for c in metadata_cols if self._is_metadata_name(c)]
+        sample_cols = [
+            c for c in metadata_cols if str(c).strip().lower() in self._SAMPLE_COLUMNS
+        ]
+        if feature_cols and sample_cols:
+            raise ValueError(
+                "cannot decide the table's orientation: it has feature columns "
+                f"({', '.join(map(str, feature_cols[:3]))}) and sample columns "
+                f"({', '.join(map(str, sample_cols[:3]))}). Pass "
+                "orientation='samples_by_features' or 'features_by_samples'."
+            )
+        if feature_cols:
+            return "features_by_samples", "feature columns: " + ", ".join(
+                map(str, feature_cols[:3])
+            )
+        if sample_cols:
+            return "samples_by_features", "sample columns: " + ", ".join(
+                map(str, sample_cols[:3])
+            )
+        return "samples_by_features", "default (rows are samples)"
+
+    def _table_to_anndata(self, df: pd.DataFrame, **kwargs) -> anndata.AnnData:
+        """Build samples x features AnnData from a feature table in either layout.
+
+        Keyword arguments: ``orientation`` ("auto", "samples_by_features" or
+        "features_by_samples"; ``transpose=True`` is the old spelling of
+        "features_by_samples"), ``intensity_columns`` and
+        ``sample_metadata_path`` (a CSV/TSV keyed by sample name in its first
+        column, joined onto obs).
+        """
+        requested = kwargs.get("orientation") or (
+            "features_by_samples" if kwargs.get("transpose") else "auto"
+        )
+        df = self._take_row_names(df)
+        intensity_columns = kwargs.get("intensity_columns", None)
         if intensity_columns is not None:
-            # Use only specified intensity columns
-            metadata_cols = [col for col in df.columns if col not in intensity_columns]
-            intensity_df = df[intensity_columns]
+            metadata_cols = [c for c in df.columns if c not in intensity_columns]
+            intensity_df = df[list(intensity_columns)].apply(
+                pd.to_numeric, errors="coerce"
+            )
             metadata_df = df[metadata_cols] if metadata_cols else None
         else:
-            # Try to auto-detect intensity vs metadata columns
             intensity_df, metadata_df = self._separate_intensity_metadata_columns(df)
+            metadata_cols = list(metadata_df.columns) if metadata_df is not None else []
 
-        # Create metabolite metadata from non-intensity columns
-        var_metadata = None
-        if metadata_df is not None and len(metadata_df.columns) > 0:
-            var_metadata = metadata_df.copy()
+        orientation, decided_by = self._decide_orientation(df, metadata_cols, requested)
+        if orientation == "features_by_samples":
+            var_metadata = None
+            if metadata_df is not None and len(metadata_df.columns) > 0:
+                var_metadata = self._standardize_metabolomics_metadata(
+                    metadata_df.copy()
+                )
+            adata = self._create_anndata_from_dataframe(
+                intensity_df, var_metadata=var_metadata, transpose=True
+            )
+            ids = adata.var["metabolite_id"] if "metabolite_id" in adata.var else None
+            if ids is not None and ids.astype(str).is_unique:
+                adata.var_names = ids.astype(str)
+        else:
+            obs_metadata = (
+                metadata_df.copy()
+                if metadata_df is not None and len(metadata_df.columns) > 0
+                else None
+            )
+            adata = self._create_anndata_from_dataframe(
+                intensity_df, obs_metadata=obs_metadata
+            )
+        adata.obs_names = adata.obs_names.astype(str)
+        if not adata.obs_names.is_unique:
+            duplicated = sorted(set(adata.obs_names[adata.obs_names.duplicated()]))
+            raise ValueError(
+                f"sample names are not unique: {', '.join(duplicated[:5])}"
+            )
 
-            # Standardize common metabolomics metadata column names
-            var_metadata = self._standardize_metabolomics_metadata(var_metadata)
-
-        # Create AnnData
-        adata = self._create_anndata_from_dataframe(
-            intensity_df, var_metadata=var_metadata, transpose=transpose
-        )
-
+        adata.uns["load_orientation"] = {
+            "orientation": orientation,
+            "decided_by": decided_by,
+        }
+        sample_metadata_path = kwargs.get("sample_metadata_path")
+        if sample_metadata_path:
+            self._join_sample_metadata(adata, sample_metadata_path)
         return adata
+
+    def _join_sample_metadata(self, adata: anndata.AnnData, path: str) -> None:
+        """Join a sample sheet onto obs by sample name; record what matched."""
+        sheet = self._load_csv_data(path, index_col=0)
+        sheet.index = sheet.index.astype(str)
+        new_cols = [c for c in sheet.columns if c not in adata.obs.columns]
+        joined = adata.obs.join(sheet[new_cols], how="left")
+        adata.obs = joined
+        matched = adata.obs_names.isin(sheet.index)
+        adata.uns["sample_metadata"] = {
+            "path": str(path),
+            "columns": [str(c) for c in new_cols],
+            "matched": int(matched.sum()),
+            "unmatched": [str(n) for n in adata.obs_names[~matched]],
+        }
 
     def _standardize_metabolomics_metadata(
         self, metadata_df: pd.DataFrame
@@ -237,6 +426,9 @@ class MetabolomicsAdapter(_FeatureTableAdapter):
             "name": "metabolite_name",
             "metabolite_id": "metabolite_id",
             "id": "metabolite_id",
+            "feature_id": "metabolite_id",
+            "feature": "metabolite_id",
+            "database_identifier": "metabolite_id",
             # Chemical identifiers
             "hmdb": "hmdb_id",
             "hmdb_id": "hmdb_id",
@@ -266,6 +458,7 @@ class MetabolomicsAdapter(_FeatureTableAdapter):
             "rt": "retention_time",
             "retention_index": "retention_index",
             "ri": "retention_index",
+            "chemical_shift": "ppm",
             "adduct": "adduct",
             "ion_mode": "adduct",
             # Quality flags
@@ -283,18 +476,15 @@ class MetabolomicsAdapter(_FeatureTableAdapter):
         }
 
         # Apply mappings
-        renamed_df = metadata_df.copy()
-        for old_name, new_name in column_mappings.items():
-            matching_cols = [
-                col
-                for col in renamed_df.columns
-                if old_name.lower() in str(col).lower()
-            ]
-            if matching_cols:
-                # Use the first matching column
-                renamed_df = renamed_df.rename(columns={matching_cols[0]: new_name})
-
-        return renamed_df
+        # Rename by whole name only, and never onto a name already taken.
+        renames: Dict[Any, str] = {}
+        taken = {str(c) for c in metadata_df.columns}
+        for col in metadata_df.columns:
+            new_name = column_mappings.get(str(col).strip().lower())
+            if new_name and new_name != col and new_name not in taken:
+                renames[col] = new_name
+                taken.add(new_name)
+        return metadata_df.rename(columns=renames)
 
     def validate(self, adata: anndata.AnnData, strict: bool = None) -> ValidationResult:
         """

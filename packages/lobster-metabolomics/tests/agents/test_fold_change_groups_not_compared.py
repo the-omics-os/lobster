@@ -1,6 +1,6 @@
-"""Fold changes compare one group with the reference. With three or more groups
-the others are left out, and the stats and the tool reply name them; they used
-to be dropped without a word."""
+"""Fold changes compare every group with the reference. With three or more
+groups the stats and the tool reply list each comparison; the others used to be
+left out without a fold change."""
 
 from unittest.mock import MagicMock
 
@@ -35,40 +35,47 @@ def _tool(tmp_path, adata):
     return dm, {t.name: t for t in tools}["run_metabolomics_statistics"]
 
 
-def test_the_service_names_the_groups_it_did_not_compare():
-    _, stats, _ = MetabolomicsAnalysisService().calculate_fold_changes(
+def test_the_service_compares_every_group_with_the_reference():
+    adata_fc, stats, _ = MetabolomicsAnalysisService().calculate_fold_changes(
         _log2(["ctrl", "dose_low", "dose_high"]), group_column="condition"
     )
 
-    assert (stats["reference"], stats["comparison"]) == ("ctrl", "dose_high")
-    assert stats["groups_not_compared"] == ["dose_low"]
+    assert stats["reference"] == "ctrl"
+    assert stats["comparisons"] == ["dose_high vs ctrl", "dose_low vs ctrl"]
+    assert stats["groups_not_compared"] == []
+    assert "log2_fold_change_dose_low" in adata_fc.var
 
 
-def test_two_groups_leave_none_out():
+def test_a_named_reference_group_is_used():
     _, stats, _ = MetabolomicsAnalysisService().calculate_fold_changes(
-        _log2(["ctrl", "treat"]), group_column="condition"
+        _log2(["ctrl", "dose_low", "dose_high"]),
+        group_column="condition",
+        reference_group="dose_low",
     )
 
-    assert stats["groups_not_compared"] == []
+    assert stats["reference"] == "dose_low"
+    assert stats["comparisons"] == ["ctrl vs dose_low", "dose_high vs dose_low"]
 
 
-def test_the_tool_reply_names_the_groups_it_did_not_compare(tmp_path):
+def test_the_tool_reply_lists_each_comparison(tmp_path):
     adata = _log2(["ctrl", "dose_low", "dose_high"])
     dm, tool = _tool(tmp_path, adata)
 
-    reply = tool.invoke({"modality_name": "met", "group_column": "condition"})
+    reply = tool.invoke(
+        {"modality_name": "met", "group_column": "condition", "reference_group": "ctrl"}
+    )
 
-    assert "Fold Change Summary (dose_high vs ctrl)" in reply, reply
-    assert "- Groups not compared with ctrl: dose_low\n" in reply, reply
+    assert "Fold Change Summary (every group vs ctrl)" in reply, reply
+    assert "- Comparisons: dose_high vs ctrl, dose_low vs ctrl\n" in reply, reply
     (call,) = dm.calls_for("run_metabolomics_statistics")
     scope = replay_ir(call.ir, adata=adata.copy())
-    assert scope["stats"]["groups_not_compared"] == ["dose_low"]
+    assert scope["stats"]["groups_not_compared"] == []
+    assert scope["stats"]["reference"] == "ctrl"
 
 
-def test_the_tool_reply_has_no_such_line_for_two_groups(tmp_path):
+def test_two_groups_have_one_comparison(tmp_path):
     _, tool = _tool(tmp_path, _log2(["ctrl", "treat"]))
 
     reply = tool.invoke({"modality_name": "met", "group_column": "condition"})
 
-    assert "Fold Change Summary (treat vs ctrl)" in reply, reply
-    assert "not compared" not in reply
+    assert "- Comparisons: treat vs ctrl\n" in reply, reply
