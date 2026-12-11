@@ -1232,11 +1232,15 @@ def _install_figure_spies(monkeypatch, events: list, dm, workspace) -> None:
 
 def _default_llm_guard(monkeypatch, factory_module_path: str) -> None:
     """Replace LLM creation for factory builds; applied BEFORE ``case.setup`` so a case's
-    own ``create_llm`` patch (at either site) wins."""
+    own ``create_llm`` patch (at any site) wins. ``LLMFactory.create_llm`` is where every
+    path to a model ends, the expert builder's too."""
     import importlib
 
     from lobster.config import llm_factory
 
+    monkeypatch.setattr(
+        llm_factory.LLMFactory, "create_llm", lambda *a, **k: MagicMock()
+    )
     monkeypatch.setattr(llm_factory, "create_llm", lambda *a, **k: MagicMock())
     module = importlib.import_module(factory_module_path)
     if hasattr(module, "create_llm"):

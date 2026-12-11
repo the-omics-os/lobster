@@ -348,6 +348,10 @@ def mock_agent_environment(
     mock_llm.with_config.return_value = mock_llm
     mock_create_llm = mocker.patch("lobster.config.llm_factory.create_llm")
     mock_create_llm.return_value = mock_llm
+    # Every path to a model ends here, the expert builder's too.
+    mocker.patch(
+        "lobster.config.llm_factory.LLMFactory.create_llm", return_value=mock_llm
+    )
 
     try:
         yield {
