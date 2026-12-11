@@ -918,35 +918,18 @@ def metadata_assistant(
 
                 sample_df = pd.DataFrame.from_dict(samples_dict, orient="index")
 
-                # Perform validation using MetadataValidationService
-                # Note: We need to import and use the validation service directly here
-                from lobster.services.metadata.metadata_validation_service import (
-                    MetadataValidationService,
+                result, stats, ir = (
+                    metadata_standardization_service.validate_dataset_content(
+                        identifier=source,
+                        sample_df=sample_df,
+                        expected_samples=expected_samples,
+                        required_conditions=required_condition_list,
+                        check_controls=check_controls,
+                        check_duplicates=check_duplicates,
+                    )
                 )
 
-                validation_service = MetadataValidationService(
-                    data_manager=data_manager,
-                    **binding_kwargs,
-                )
-
-                result = validation_service.validate_sample_metadata(
-                    sample_df=sample_df,
-                    expected_samples=expected_samples,
-                    required_conditions=required_condition_list,
-                    check_controls=check_controls,
-                    check_duplicates=check_duplicates,
-                )
-
-                # For metadata_store, we don't have IR (no provenance tracking for cached metadata)
-                ir = None
-                {
-                    "total_samples": len(sample_df),
-                    "validation_passed": result.has_required_samples
-                    and result.platform_consistency
-                    and not result.duplicate_ids,
-                }
-
-            # Log provenance with IR (only for modality source_type)
+            # Both sources use the same checks and non-exportable metadata IR.
             data_manager.log_tool_usage(
                 tool_name="validate_dataset_content",
                 parameters={
@@ -958,8 +941,9 @@ def metadata_assistant(
                     "check_duplicates": check_duplicates,
                 },
                 description=f"Validated: samples={'✓' if result.has_required_samples else '✗'}, platform={'✓' if result.platform_consistency else '✗'}, {len(result.duplicate_ids)} duplicates, {len(result.warnings)} warnings",
-                ir=ir,  # Pass IR for provenance tracking (None for metadata_store)
+                ir=ir,
                 agent=agent_name,
+                outputs=[],
             )
 
             # Format report

@@ -16,7 +16,6 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import pytest
-from pydantic import ValidationError
 
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.core.schemas.proteomics import ProteomicsMetadataSchema
@@ -399,6 +398,52 @@ class TestReadSampleMetadata:
 
 class TestValidateDatasetContent:
     """Test validate_dataset_content method."""
+
+    @pytest.mark.parametrize("failing_checks", [False, True])
+    def test_cached_frame_matches_existing_five_checks(
+        self,
+        metadata_standardization_service,
+        transcriptomics_adata,
+        mock_data_manager,
+        failing_checks,
+    ):
+        frame = transcriptomics_adata.obs.copy()
+        if failing_checks:
+            frame["condition"] = "treated"
+            frame["platform"] = ["A", "B"] * 5
+            frame.index = ["duplicate"] * len(frame)
+        transcriptomics_adata.obs = frame
+        mock_data_manager.list_modalities.return_value = ["dataset"]
+        mock_data_manager.get_modality.return_value = transcriptomics_adata
+        args = dict(
+            identifier="dataset",
+            expected_samples=len(frame) + int(failing_checks),
+            required_conditions=["reference"] if failing_checks else ["Control"],
+            check_controls=True,
+            check_duplicates=True,
+        )
+        loaded, loaded_stats, _ = (
+            metadata_standardization_service.validate_dataset_content(**args)
+        )
+        mock_data_manager.list_modalities.reset_mock()
+        mock_data_manager.get_modality.reset_mock()
+        cached, cached_stats, ir = (
+            metadata_standardization_service.validate_dataset_content(
+                **args,
+                sample_df=frame,
+            )
+        )
+        assert cached.model_dump_json() == loaded.model_dump_json()
+        assert cached_stats == loaded_stats
+        assert ir.exportable is False
+        mock_data_manager.list_modalities.assert_not_called()
+        mock_data_manager.get_modality.assert_not_called()
+        if failing_checks:
+            assert not cached.has_required_samples
+            assert cached.missing_conditions == ["reference"]
+            assert cached.control_issues
+            assert cached.duplicate_ids == ["duplicate"]
+            assert not cached.platform_consistency
 
     def test_validate_sample_count_pass(
         self, metadata_standardization_service, transcriptomics_adata, mock_data_manager

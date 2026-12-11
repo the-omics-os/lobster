@@ -537,6 +537,8 @@ class MetadataStandardizationService:
         required_conditions: Optional[List[str]] = None,
         check_controls: bool = True,
         check_duplicates: bool = True,
+        *,
+        sample_df: Optional[pd.DataFrame] = None,
     ) -> Tuple[DatasetValidationResult, Dict[str, Any], AnalysisStep]:
         """Validate dataset completeness and metadata quality.
 
@@ -546,6 +548,7 @@ class MetadataStandardizationService:
             required_conditions: List of required condition values (None = no check)
             check_controls: Whether to check for control samples
             check_duplicates: Whether to check for duplicate sample IDs
+            sample_df: Cached sample metadata; otherwise use the loaded modality
 
         Returns:
             DatasetValidationResult with validation results
@@ -553,18 +556,17 @@ class MetadataStandardizationService:
         Raises:
             ValueError: If dataset not found
         """
-        # Validate dataset exists
-        if identifier not in self.data_manager.list_modalities():
-            raise ValueError(f"Dataset '{identifier}' not found")
-
-        adata = self.data_manager.get_modality(identifier)
+        if sample_df is None:
+            if identifier not in self.data_manager.list_modalities():
+                raise ValueError(f"Dataset '{identifier}' not found")
+            sample_df = self.data_manager.get_modality(identifier).obs
 
         logger.info(f"Validating dataset content for {identifier}")
 
         warnings = []
 
         # Check 1: Sample count verification
-        actual_samples = len(adata.obs)
+        actual_samples = len(sample_df)
         has_required_samples = True
 
         if expected_samples is not None:
@@ -576,8 +578,8 @@ class MetadataStandardizationService:
 
         # Check 2: Condition presence check
         missing_conditions = []
-        if required_conditions and "condition" in adata.obs.columns:
-            available_conditions = set(adata.obs["condition"].dropna().unique())
+        if required_conditions and "condition" in sample_df.columns:
+            available_conditions = set(sample_df["condition"].dropna().unique())
             for condition in required_conditions:
                 if condition not in available_conditions:
                     missing_conditions.append(condition)
@@ -585,8 +587,8 @@ class MetadataStandardizationService:
 
         # Check 3: Control sample detection
         control_issues = []
-        if check_controls and "condition" in adata.obs.columns:
-            conditions = adata.obs["condition"].str.lower().dropna()
+        if check_controls and "condition" in sample_df.columns:
+            conditions = sample_df["condition"].str.lower().dropna()
             control_samples = conditions[
                 conditions.str.contains("control", case=False, na=False)
             ]
@@ -597,15 +599,15 @@ class MetadataStandardizationService:
         # Check 4: Duplicate ID check
         duplicate_ids = []
         if check_duplicates:
-            duplicates = adata.obs_names[adata.obs_names.duplicated()].tolist()
+            duplicates = sample_df.index[sample_df.index.duplicated()].tolist()
             duplicate_ids = list(set(duplicates))
             if duplicate_ids:
                 warnings.append(f"Found {len(duplicate_ids)} duplicate sample IDs")
 
         # Check 5: Platform consistency check
         platform_consistency = True
-        if "platform" in adata.obs.columns:
-            unique_platforms = adata.obs["platform"].dropna().unique()
+        if "platform" in sample_df.columns:
+            unique_platforms = sample_df["platform"].dropna().unique()
             if len(unique_platforms) > 1:
                 platform_consistency = False
                 warnings.append(
@@ -616,13 +618,13 @@ class MetadataStandardizationService:
         summary = {
             "total_samples": actual_samples,
             "unique_conditions": (
-                len(adata.obs["condition"].dropna().unique())
-                if "condition" in adata.obs.columns
+                len(sample_df["condition"].dropna().unique())
+                if "condition" in sample_df.columns
                 else 0
             ),
-            "has_condition_field": "condition" in adata.obs.columns,
-            "has_platform_field": "platform" in adata.obs.columns,
-            "has_batch_field": "batch" in adata.obs.columns,
+            "has_condition_field": "condition" in sample_df.columns,
+            "has_platform_field": "platform" in sample_df.columns,
+            "has_batch_field": "batch" in sample_df.columns,
         }
 
         logger.info(
@@ -634,7 +636,7 @@ class MetadataStandardizationService:
         stats = {
             "identifier": identifier,
             "expected_samples": expected_samples,
-            "actual_samples": adata.n_obs,
+            "actual_samples": actual_samples,
             "has_required_samples": has_required_samples,
             "missing_conditions_count": len(missing_conditions),
             "control_issues_count": len(control_issues),
@@ -656,6 +658,9 @@ class MetadataStandardizationService:
             },
             stats=stats,
         )
+
+        # Validation reports do not create a stored metadata artifact.
+        ir.output_entities = []
 
         result = DatasetValidationResult(
             has_required_samples=has_required_samples,

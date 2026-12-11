@@ -11,7 +11,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 from metadata_agent_tools import agent_tools, call  # noqa: E402
 
 
-@pytest.mark.parametrize("name", ["map_samples_by_id", "read_sample_metadata"])
+@pytest.mark.parametrize(
+    "name", ["map_samples_by_id", "read_sample_metadata", "validate_dataset_content"]
+)
 def test_lookup_records_one_real_step_with_entity_id_outputs(tmp_path, name):
     dm = DataManagerV2(workspace_path=tmp_path)
     for key in ("left", "right"):
