@@ -405,7 +405,7 @@ adata = adapter.from_source(
 
 **Next steps**: Run assess_quality("{modality_name}") to calculate QC metrics
 """
-        if looks_plink_coded(adata.obs["phenotype"]):
+        if "phenotype" in adata.obs and looks_plink_coded(adata.obs["phenotype"]):
             response += (
                 "\nNote: the .fam phenotype uses PLINK case/control codes (1=control, "
                 '2=case; -9 read as missing). Pass phenotype_coding="plink" to run_gwas.\n'
