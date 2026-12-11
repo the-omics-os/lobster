@@ -10,7 +10,7 @@ Tools included:
    1000 Genomes frequencies, ClinVar significance, SIFT/PolyPhen/CADD
 3. prioritize_variants - Rank by consequence severity + frequency + pathogenicity
 4. lookup_variant - Single-variant comprehensive lookup by rsID/coordinates
-5. retrieve_sequence - Ensembl sequence fetch (relocated from parent)
+5. get_ensembl_sequence - Ensembl sequence fetch (relocated from parent)
 6. summarize_modality - List/inspect loaded modalities
 """
 

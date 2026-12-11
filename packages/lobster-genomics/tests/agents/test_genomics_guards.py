@@ -119,6 +119,24 @@ def test_gd05_truncated_input_warning(tools):
     assert "Do not call these results genome-wide" in reply
 
 
+def test_gd06_multiallelic_split_reported(tmp_path):
+    """GD-06: the load reply says how many multiallelic sites became biallelic rows."""
+    vcf = tmp_path / "multi.vcf"
+    vcf.write_text(
+        "##fileformat=VCFv4.2\n"
+        "##reference=GRCh38\n"
+        "##contig=<ID=22,length=50818468>\n"
+        '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n'
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS1\tS2\n"
+        "22\t16050001\trs1\tA\tC,T\t60\tPASS\t.\tGT\t0/1\t2/2\n"
+        "22\t16050002\trs2\tC\tG\t60\tPASS\t.\tGT\t0/0\t0/1\n"
+    )
+    dm = DataManagerV2(workspace_path=tmp_path / "ws")
+    t = factory_tools(genomics_expert, "lobster.agents.genomics.genomics_expert", dm)
+    reply = t["load_vcf"].invoke({"file_path": str(vcf), "modality_name": "m"})
+    assert "1 multiallelic sites split into 2 biallelic rows" in reply, reply
+
+
 def test_unknown_modality_refused(tools):
     dm, t = tools
     reply = t["run_gwas"].invoke({"modality_name": "nope", "phenotype": "height"})
