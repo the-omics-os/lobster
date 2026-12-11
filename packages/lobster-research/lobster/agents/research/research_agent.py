@@ -164,17 +164,18 @@ def research_agent(
     _data_expert = None
     _metadata_validator = None
 
-    def log_step(tool_name, parameters, description, ir=None):
-        """Record one research step with a real IR.
+    def lookup_step(tool_name, parameters, description, ir=None):
+        """The IR and output entity ids of one research step; None without provenance.
 
         Research steps are provenance only (not exported to a notebook). The
         looked-up identifier becomes the step's output entity, so the activity's
-        outputs are entity ids (or an empty list), passed to `log_tool_usage`
-        by keyword.
+        outputs are entity ids (or an empty list). Each tool passes both to
+        `log_tool_usage` in its own body, where the provenance contract check
+        reads them.
         """
         provenance = getattr(data_manager, "provenance", None)
         if provenance is None:
-            return
+            return None
         if ir is None:
             ir = AnalysisStep(
                 operation=f"research.{tool_name}",
@@ -204,14 +205,22 @@ def research_agent(
                     },
                 )
             )
+        return ir, outputs
+
+    def log_step(tool_name, parameters, description, ir=None):
+        """Record one research step with a real IR (see lookup_step)."""
+        record = lookup_step(tool_name, parameters, description, ir)
+        if record is None:
+            return
+        record_ir, record_outputs = record
         # outputs: entity ids by keyword, so the run record lists what the step found
         data_manager.log_tool_usage(
             tool_name=tool_name,
             parameters=parameters,
             description=description,
-            ir=ir,
+            ir=record_ir,
             agent=agent_name,
-            outputs=outputs,
+            outputs=record_outputs,
         )
 
     def get_content_service():
@@ -834,12 +843,19 @@ def research_agent(
                     logger.info(
                         f"UniProt metadata extraction completed for: {identifier}"
                     )
-                    log_step(
-                        tool_name="get_dataset_metadata",
-                        parameters={"identifier": identifier, "database": "uniprot"},
-                        description=f"UniProt metadata: {identifier}",
-                        ir=None,
-                    )
+                    record_params = {"identifier": identifier, "database": "uniprot"}
+                    record_text = f"UniProt metadata: {identifier}"
+                    record = lookup_step("get_dataset_metadata", record_params, record_text)
+                    if record is not None:  # None: no provenance tracker
+                        record_ir, record_outputs = record
+                        data_manager.log_tool_usage(
+                            tool_name="get_dataset_metadata",
+                            parameters=record_params,
+                            description=record_text,
+                            ir=record_ir,
+                            agent=agent_name,
+                            outputs=record_outputs,
+                        )
                     return formatted
 
                 except Exception as e:
@@ -902,12 +918,19 @@ def research_agent(
                     logger.info(
                         f"Ensembl metadata extraction completed for: {identifier}"
                     )
-                    log_step(
-                        tool_name="get_dataset_metadata",
-                        parameters={"identifier": identifier, "database": "ensembl"},
-                        description=f"Ensembl metadata: {identifier}",
-                        ir=None,
-                    )
+                    record_params = {"identifier": identifier, "database": "ensembl"}
+                    record_text = f"Ensembl metadata: {identifier}"
+                    record = lookup_step("get_dataset_metadata", record_params, record_text)
+                    if record is not None:  # None: no provenance tracker
+                        record_ir, record_outputs = record
+                        data_manager.log_tool_usage(
+                            tool_name="get_dataset_metadata",
+                            parameters=record_params,
+                            description=record_text,
+                            ir=record_ir,
+                            agent=agent_name,
+                            outputs=record_outputs,
+                        )
                     return formatted
 
                 except Exception as e:
@@ -990,12 +1013,19 @@ def research_agent(
                         logger.info(
                             f"GEO metadata extraction completed for: {identifier}"
                         )
-                        log_step(
-                            tool_name="get_dataset_metadata",
-                            parameters={"identifier": identifier, "database": "geo"},
-                            description=f"GEO metadata: {identifier}",
-                            ir=None,
-                        )
+                        record_params = {"identifier": identifier, "database": "geo"}
+                        record_text = f"GEO metadata: {identifier}"
+                        record = lookup_step("get_dataset_metadata", record_params, record_text)
+                        if record is not None:  # None: no provenance tracker
+                            record_ir, record_outputs = record
+                            data_manager.log_tool_usage(
+                                tool_name="get_dataset_metadata",
+                                parameters=record_params,
+                                description=record_text,
+                                ir=record_ir,
+                                agent=agent_name,
+                                outputs=record_outputs,
+                            )
                         return formatted
                     except Exception as e:
                         reraise_inference_refusal(e)
@@ -1054,12 +1084,19 @@ def research_agent(
                         logger.info(
                             f"PRIDE metadata extraction completed for: {identifier}"
                         )
-                        log_step(
-                            tool_name="get_dataset_metadata",
-                            parameters={"identifier": identifier, "database": "pride"},
-                            description=f"PRIDE metadata: {identifier}",
-                            ir=None,
-                        )
+                        record_params = {"identifier": identifier, "database": "pride"}
+                        record_text = f"PRIDE metadata: {identifier}"
+                        record = lookup_step("get_dataset_metadata", record_params, record_text)
+                        if record is not None:  # None: no provenance tracker
+                            record_ir, record_outputs = record
+                            data_manager.log_tool_usage(
+                                tool_name="get_dataset_metadata",
+                                parameters=record_params,
+                                description=record_text,
+                                ir=record_ir,
+                                agent=agent_name,
+                                outputs=record_outputs,
+                            )
                         return formatted
 
                     except Exception as e:
@@ -1118,15 +1155,22 @@ def research_agent(
                         logger.info(
                             f"MassIVE metadata extraction completed for: {identifier}"
                         )
-                        log_step(
-                            tool_name="get_dataset_metadata",
-                            parameters={
-                                "identifier": identifier,
-                                "database": "massive",
-                            },
-                            description=f"MassIVE metadata: {identifier}",
-                            ir=None,
-                        )
+                        record_params = {
+                            "identifier": identifier,
+                            "database": "massive",
+                        }
+                        record_text = f"MassIVE metadata: {identifier}"
+                        record = lookup_step("get_dataset_metadata", record_params, record_text)
+                        if record is not None:  # None: no provenance tracker
+                            record_ir, record_outputs = record
+                            data_manager.log_tool_usage(
+                                tool_name="get_dataset_metadata",
+                                parameters=record_params,
+                                description=record_text,
+                                ir=record_ir,
+                                agent=agent_name,
+                                outputs=record_outputs,
+                            )
                         return formatted
 
                     except Exception as e:
@@ -1170,12 +1214,19 @@ def research_agent(
                     formatted += f"\n**Abstract**:\n{metadata.abstract[:1000]}{'...' if len(metadata.abstract) > 1000 else ''}\n"
 
                 logger.debug(f"Metadata extraction completed for: {identifier}")
-                log_step(
-                    tool_name="get_dataset_metadata",
-                    parameters={"identifier": identifier, "database": "pubmed"},
-                    description=f"Publication metadata: {identifier}",
-                    ir=None,
-                )
+                record_params = {"identifier": identifier, "database": "pubmed"}
+                record_text = f"Publication metadata: {identifier}"
+                record = lookup_step("get_dataset_metadata", record_params, record_text)
+                if record is not None:  # None: no provenance tracker
+                    record_ir, record_outputs = record
+                    data_manager.log_tool_usage(
+                        tool_name="get_dataset_metadata",
+                        parameters=record_params,
+                        description=record_text,
+                        ir=record_ir,
+                        agent=agent_name,
+                        outputs=record_outputs,
+                    )
                 return formatted
 
         except ToolCallError:
@@ -1372,12 +1423,19 @@ def research_agent(
                             ]
                         )
 
-                log_step(
-                    tool_name="validate_dataset_metadata",
-                    parameters={"identifier": identifier, "add_to_queue": add_to_queue},
-                    description=f"Metadata validation (cached): {identifier}",
-                    ir=None,
-                )
+                record_params = {"identifier": identifier, "add_to_queue": add_to_queue}
+                record_text = f"Metadata validation (cached): {identifier}"
+                record = lookup_step("validate_dataset_metadata", record_params, record_text)
+                if record is not None:  # None: no provenance tracker
+                    record_ir, record_outputs = record
+                    data_manager.log_tool_usage(
+                        tool_name="validate_dataset_metadata",
+                        parameters=record_params,
+                        description=record_text,
+                        ir=record_ir,
+                        agent=agent_name,
+                        outputs=record_outputs,
+                    )
                 return "\n".join(response_parts)
 
             # ------------------------------------------------
@@ -1486,15 +1544,22 @@ def research_agent(
                                 # Return validation result even if queue addition fails
                                 report += f"\n\n⚠️ Warning: Could not add to download queue: {str(e)}\n"
 
-                        log_step(
-                            tool_name="validate_dataset_metadata",
-                            parameters={
-                                "identifier": identifier,
-                                "add_to_queue": add_to_queue,
-                            },
-                            description=f"Metadata validation: {identifier}",
-                            ir=None,
-                        )
+                        record_params = {
+                            "identifier": identifier,
+                            "add_to_queue": add_to_queue,
+                        }
+                        record_text = f"Metadata validation: {identifier}"
+                        record = lookup_step("validate_dataset_metadata", record_params, record_text)
+                        if record is not None:  # None: no provenance tracker
+                            record_ir, record_outputs = record
+                            data_manager.log_tool_usage(
+                                tool_name="validate_dataset_metadata",
+                                parameters=record_params,
+                                description=record_text,
+                                ir=record_ir,
+                                agent=agent_name,
+                                outputs=record_outputs,
+                            )
                         return report
                     else:
                         raise ToolFailure(
@@ -1643,11 +1708,19 @@ def research_agent(
                 f"(database={database})"
             )
 
-            log_step(
-                tool_name="prepare_dataset_download",
-                parameters={"accession": accession, "priority": priority},
-                description=f"Download prepared: {accession}",
-            )
+            record_params = {"accession": accession, "priority": priority}
+            record_text = f"Download prepared: {accession}"
+            record = lookup_step("prepare_dataset_download", record_params, record_text)
+            if record is not None:  # None: no provenance tracker
+                record_ir, record_outputs = record
+                data_manager.log_tool_usage(
+                    tool_name="prepare_dataset_download",
+                    parameters=record_params,
+                    description=record_text,
+                    ir=record_ir,
+                    agent=agent_name,
+                    outputs=record_outputs,
+                )
             return "\n".join(report_parts)
 
         except ManagedPathError:
@@ -2367,25 +2440,32 @@ def research_agent(
                 )
 
                 # Log provenance (PROV-inspired; orchestration operation - no IR)
-                log_step(
-                    tool_name="process_publication_entry",
-                    parameters={
-                        "entry_id": entry_id,
-                        "mode": "status_override",
-                        "old_status": old_status,
-                        "new_status": status_override.lower(),
-                        "error_message": (
-                            error_message
-                            if status_override.lower() == "failed"
-                            else None
-                        ),
-                        "title": entry.title or "N/A",
-                        "pmid": entry.pmid,
-                        "doi": entry.doi,
-                    },
-                    description=f"Updated publication status {entry_id}: {old_status} → {status_override.lower()}",
-                    ir=None,
-                )
+                record_params = {
+                    "entry_id": entry_id,
+                    "mode": "status_override",
+                    "old_status": old_status,
+                    "new_status": status_override.lower(),
+                    "error_message": (
+                        error_message
+                        if status_override.lower() == "failed"
+                        else None
+                    ),
+                    "title": entry.title or "N/A",
+                    "pmid": entry.pmid,
+                    "doi": entry.doi,
+                }
+                record_text = f"Updated publication status {entry_id}: {old_status} → {status_override.lower()}"
+                record = lookup_step("process_publication_entry", record_params, record_text)
+                if record is not None:  # None: no provenance tracker
+                    record_ir, record_outputs = record
+                    data_manager.log_tool_usage(
+                        tool_name="process_publication_entry",
+                        parameters=record_params,
+                        description=record_text,
+                        ir=record_ir,
+                        agent=agent_name,
+                        outputs=record_outputs,
+                    )
 
                 response = f"""## Publication Status Updated (Manual Override)
 
@@ -2425,14 +2505,22 @@ def research_agent(
 
         if entry_refused(outcome):
             return outcome.response_markdown  # refused: nothing processed or logged
-        log_step(
-            tool_name="process_publication_entry",
-            parameters={
-                "entry_id": resolved_entry_id,
-                "extraction_tasks": extraction_tasks,
-            },
-            description=f"Publication processed: {resolved_entry_id}",
-        )
+        record_params = {
+            "entry_id": resolved_entry_id,
+            "extraction_tasks": extraction_tasks,
+        }
+        record_text = f"Publication processed: {resolved_entry_id}"
+        record = lookup_step("process_publication_entry", record_params, record_text)
+        if record is not None:  # None: no provenance tracker
+            record_ir, record_outputs = record
+            data_manager.log_tool_usage(
+                tool_name="process_publication_entry",
+                parameters=record_params,
+                description=record_text,
+                ir=record_ir,
+                agent=agent_name,
+                outputs=record_outputs,
+            )
         return outcome.response_markdown
 
     process_publication_entry.metadata = {
@@ -2543,11 +2631,19 @@ def research_agent(
                 max_workers=parallel_workers,
                 show_progress=True,
             )
-            log_step(
-                tool_name="process_publication_queue",
-                parameters={"status_filter": status_filter, "max_entries": max_entries},
-                description=f"Batch processing: {len(entry_ids)} entries (parallel)",
-            )
+            record_params = {"status_filter": status_filter, "max_entries": max_entries}
+            record_text = f"Batch processing: {len(entry_ids)} entries (parallel)"
+            record = lookup_step("process_publication_queue", record_params, record_text)
+            if record is not None:  # None: no provenance tracker
+                record_ir, record_outputs = record
+                data_manager.log_tool_usage(
+                    tool_name="process_publication_queue",
+                    parameters=record_params,
+                    description=record_text,
+                    ir=record_ir,
+                    agent=agent_name,
+                    outputs=record_outputs,
+                )
             return result.to_summary_string()
         else:
             # Sequential processing
@@ -2558,11 +2654,19 @@ def research_agent(
                 max_entries=max_entries,
                 extraction_tasks=extraction_tasks,
             )
-            log_step(
-                tool_name="process_publication_queue",
-                parameters={"status_filter": status_filter, "max_entries": max_entries},
-                description=f"Batch processing: sequential (status={final_status_filter})",
-            )
+            record_params = {"status_filter": status_filter, "max_entries": max_entries}
+            record_text = f"Batch processing: sequential (status={final_status_filter})"
+            record = lookup_step("process_publication_queue", record_params, record_text)
+            if record is not None:  # None: no provenance tracker
+                record_ir, record_outputs = record
+                data_manager.log_tool_usage(
+                    tool_name="process_publication_queue",
+                    parameters=record_params,
+                    description=record_text,
+                    ir=record_ir,
+                    agent=agent_name,
+                    outputs=record_outputs,
+                )
             return result
 
     process_publication_queue.metadata = {

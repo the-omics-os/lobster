@@ -296,9 +296,13 @@ def metadata_assistant(
     # Import pandas at factory function level for type hints in helper functions
     import pandas as pd
 
-    def log_metadata_lookup(tool_name, parameters, description):
-        """Record the lookup read by run records, without exporting notebook code."""
-        ir = AnalysisStep(
+    def lookup_step(tool_name, parameters, description):
+        """The IR of a lookup read by run records, without exporting notebook code.
+
+        Each tool passes it to `log_tool_usage` in its own body, where the
+        provenance contract check reads it.
+        """
+        return AnalysisStep(
             operation=f"metadata.{tool_name}",
             tool_name=tool_name,
             description=description,
@@ -313,14 +317,6 @@ def metadata_assistant(
             validates_on_export=False,
             requires_validation=False,
             exportable=False,
-        )
-        data_manager.log_tool_usage(
-            tool_name=tool_name,
-            parameters=parameters,
-            description=description,
-            ir=ir,
-            agent=agent_name,
-            outputs=[],
         )
 
     # =========================================================================
@@ -449,17 +445,22 @@ def metadata_assistant(
             )
 
             # Log provenance
-            log_metadata_lookup(
+            record_params = {
+                "source": source,
+                "target": target,
+                "source_type": source_type,
+                "target_type": target_type,
+                "min_confidence": min_confidence,
+                "strategies": strategies,
+            }
+            record_text = f"Mapped {result.summary['exact_matches']} exact, {result.summary['fuzzy_matches']} fuzzy, {result.summary['unmapped']} unmapped ({result.summary['mapping_rate']:.1%} rate)"
+            data_manager.log_tool_usage(
                 tool_name="map_samples_by_id",
-                parameters={
-                    "source": source,
-                    "target": target,
-                    "source_type": source_type,
-                    "target_type": target_type,
-                    "min_confidence": min_confidence,
-                    "strategies": strategies,
-                },
-                description=f"Mapped {result.summary['exact_matches']} exact, {result.summary['fuzzy_matches']} fuzzy, {result.summary['unmapped']} unmapped ({result.summary['mapping_rate']:.1%} rate)",
+                parameters=record_params,
+                description=record_text,
+                ir=lookup_step("map_samples_by_id", record_params, record_text),
+                agent=agent_name,
+                outputs=[],
             )
 
             # Format report
@@ -612,15 +613,20 @@ def metadata_assistant(
                 sample_df = sample_df[field_list]
 
             # Log provenance
-            log_metadata_lookup(
+            record_params = {
+                "source": source,
+                "source_type": source_type,
+                "fields": fields,
+                "return_format": return_format,
+            }
+            record_text = f"Read {len(sample_df)} samples in {return_format} format"
+            data_manager.log_tool_usage(
                 tool_name="read_sample_metadata",
-                parameters={
-                    "source": source,
-                    "source_type": source_type,
-                    "fields": fields,
-                    "return_format": return_format,
-                },
-                description=f"Read {len(sample_df)} samples in {return_format} format",
+                parameters=record_params,
+                description=record_text,
+                ir=lookup_step("read_sample_metadata", record_params, record_text),
+                agent=agent_name,
+                outputs=[],
             )
 
             # Format output based on return_format
