@@ -27,6 +27,7 @@ from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.store.memory import InMemoryStore
 
 from lobster.agents.graph import create_bioinformatics_graph, failed_agents_notice
+from lobster.core.export_scope import assert_inside_workspace
 from lobster.core.session_identity import bind_client_session, validate_session_id
 
 # ---------------------------------------------------------------------------
@@ -238,6 +239,8 @@ class AgentClient(BaseClient):
         self._session_dir = (
             self.workspace_path / ".lobster" / "sessions" / self.session_id
         )
+        # Pre-use path check, before either provenance mkdir or attachment.
+        assert_inside_workspace(self.workspace_path, self._session_dir)
 
         # Initialize DataManagerV2
         if data_manager is None:

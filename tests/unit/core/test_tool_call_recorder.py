@@ -461,7 +461,7 @@ def test_the_client_attaches_the_recorder_in_its_session_folder(
     recorder.close()
 
 
-def test_a_refused_session_folder_leaves_the_client_running(
+def test_a_refused_log_file_leaves_the_client_running(
     builds, monkeypatch, tmp_path, caplog
 ):
     from lobster.core.client import AgentClient
@@ -471,7 +471,10 @@ def test_a_refused_session_folder_leaves_the_client_running(
     sessions = workspace / ".lobster" / "sessions"
     sessions.mkdir(parents=True)
     outside.mkdir()
-    (sessions / "linked").symlink_to(outside, target_is_directory=True)
+    (sessions / "linked").mkdir()
+    outside_file = outside / "existing.jsonl"
+    outside_file.write_text("unchanged")
+    (sessions / "linked" / FILE_NAME).symlink_to(outside_file)
     monkeypatch.setenv(ENV, "1")
     caplog.set_level(logging.WARNING)
     client = AgentClient(
@@ -479,5 +482,6 @@ def test_a_refused_session_folder_leaves_the_client_running(
     )
     assert client.tool_call_recorder is None
     assert not _recorders(builds[-1]["callback_handler"])
-    assert not list(tmp_path.rglob(FILE_NAME))
+    assert outside_file.read_text() == "unchanged"
+    assert _log_path(workspace, "linked").is_symlink()
     assert any("tool-call log" in r.getMessage() for r in caplog.records)

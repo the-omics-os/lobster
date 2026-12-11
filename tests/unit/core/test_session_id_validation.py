@@ -158,3 +158,65 @@ def test_client_keeps_generated_and_valid_session_ids(
     else:
         assert instance.session_id == session_id
     assert instance._session_dir.is_dir()
+
+
+@pytest.mark.parametrize("injected", [False, True])
+@pytest.mark.parametrize("link", ["session", "parent"])
+def test_client_refuses_session_paths_linked_outside_before_use(
+    tmp_path, client_factory, injected, link, monkeypatch
+):
+    from lobster.core import export_scope
+    from lobster.core.runtime.data_manager import DataManagerV2
+
+    monkeypatch.setattr(export_scope, "_EXPORT_ROOTS", ())
+    client, seen = client_factory
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    manager = DataManagerV2(workspace_path=workspace) if injected else None
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / "keep.txt"
+    sentinel.write_text("unchanged")
+    sessions = workspace / ".lobster" / "sessions"
+    if link == "parent":
+        sessions.parent.mkdir(parents=True, exist_ok=True)
+        sessions.symlink_to(outside, target_is_directory=True)
+    else:
+        sessions.mkdir(parents=True, exist_ok=True)
+        (sessions / "safe").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(export_scope.WorkspaceExportError):
+        client(
+            workspace_path=workspace,
+            session_id="safe",
+            data_manager=manager,
+            provider_override="bedrock",
+        )
+    assert seen == []
+    assert set(outside.iterdir()) == {sentinel}
+    assert sentinel.read_text() == "unchanged"
+
+
+@pytest.mark.parametrize("injected", [False, True])
+@pytest.mark.parametrize("linked", [False, True])
+def test_client_keeps_session_paths_inside_workspace_working(
+    tmp_path, client_factory, injected, linked
+):
+    from lobster.core.runtime.data_manager import DataManagerV2
+
+    client, _ = client_factory
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    manager = DataManagerV2(workspace_path=workspace) if injected else None
+    if linked:
+        target = workspace / "inside"
+        target.mkdir()
+        sessions = workspace / ".lobster" / "sessions"
+        sessions.mkdir(parents=True, exist_ok=True)
+        (sessions / "safe").symlink_to(target, target_is_directory=True)
+    instance = client(
+        workspace_path=workspace,
+        session_id="safe",
+        data_manager=manager,
+        provider_override="bedrock",
+    )
+    assert instance._session_dir.is_dir()
