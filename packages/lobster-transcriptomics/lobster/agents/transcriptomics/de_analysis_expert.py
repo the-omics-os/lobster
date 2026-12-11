@@ -22,9 +22,14 @@ AGENT_CONFIG = AgentRegistryConfig(
     display_name="DE Analysis Expert",
     description="Differential expression sub-agent: pseudobulk, pyDESeq2, formula-based DE, pathway enrichment",
     factory_function="lobster.agents.transcriptomics.de_analysis_expert.de_analysis_expert",
-    handoff_tool_name=None,  # Not directly accessible
-    handoff_tool_description=None,
-    supervisor_accessible=False,  # Only via transcriptomics_expert
+    handoff_tool_name="handoff_to_de_analysis_expert",
+    handoff_tool_description=(
+        "Run DE-only follow-ups on already prepared bulk or pseudobulk modalities: "
+        "experimental designs, contrasts, differential expression, result filtering, "
+        "exports and pathway enrichment. For new or unprepared data, or count-source "
+        "and QC repair, use transcriptomics_expert first."
+    ),
+    supervisor_accessible=True,
 )
 
 # === Heavy imports below ===

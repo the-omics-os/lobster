@@ -31,7 +31,9 @@ AGENT_CONFIG = AgentRegistryConfig(
         "differential expression, pseudobulk, trajectory, pathway enrichment/functional analysis. "
         "Covers RNA-seq, single-cell DNA variant QC, CITE-seq/ADT protein data, and multi-modal "
         "single-cell assays. Use this agent — not data_expert — for ANY task that requires "
-        "computing biological metrics or interpreting single-cell data."
+        "computing biological metrics or interpreting single-cell data. "
+        "Import or prepare new data and repair count-source or QC problems here. "
+        "DE-only follow-ups on an already prepared modality can go directly to de_analysis_expert."
     ),
     child_agents=["annotation_expert", "de_analysis_expert"],
 )
