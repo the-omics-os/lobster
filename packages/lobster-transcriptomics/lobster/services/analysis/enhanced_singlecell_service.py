@@ -379,11 +379,20 @@ class EnhancedSingleCellService:
                         )
                     )
             else:
-                logger.info("Scrublet not available, using fallback doublet detection")
-                doublet_scores, predicted_doublets, detection_method = (
-                    self._fallback_doublet_detection(
-                        counts_matrix, expected_doublet_rate
-                    )
+                # No substitute: an outlier score would report a doublet rate
+                # close to the expected one whatever the data holds.
+                raise SingleCellError(
+                    "Doublet detection needs the scrublet package, which is not "
+                    "installed. Install it with: pip install scrublet"
+                )
+
+            # Scrublet returns no calls when it cannot set a cut-off itself. Refuse
+            # before anything is written, so no default cut is invented here.
+            if predicted_doublets is None:
+                raise SingleCellError(
+                    "Scrublet made no doublet calls on these cells, so it chose no "
+                    "cut-off. Call the tool again with a threshold you choose for "
+                    "the doublet score."
                 )
 
             # Add doublet information to AnnData
@@ -423,6 +432,8 @@ class EnhancedSingleCellService:
 
             return adata_doublets, detection_stats, ir
 
+        except SingleCellError:
+            raise
         except Exception as e:
             logger.exception(f"Error in doublet detection: {e}")
             raise SingleCellError(f"Doublet detection failed: {str(e)}")
