@@ -454,19 +454,22 @@ def create_survival_analysis_tools(data_manager: DataManagerV2) -> List:
         modality_name: str,
         time_column: str,
         event_column: str,
-        l1_ratio: float = 0.5,
+        l1_ratio: Optional[float] = None,
     ) -> str:
         """
-        Train an unregularized Cox proportional hazards model.
+        Train a Cox proportional hazards model on the features of a modality.
 
-        No regularization is applied. The C-index is computed on the training data,
-        so it is optimistically biased; the reply says so.
+        Without ``l1_ratio`` the model is unpenalized (few features, many events);
+        its C-index is computed on the training data and is optimistically
+        biased, which the reply says. With ``l1_ratio`` the model is penalized
+        (0 = ridge, 1 = lasso): features are standardized, the penalty strength is
+        chosen by cross-validation, and the reply gives the cross-validated C-index.
 
         Args:
             modality_name: Name of the modality to analyze
             time_column: Column in obs containing time-to-event
             event_column: Column in obs containing event indicator (0/1)
-            l1_ratio: Accepted but not applied (the model is unregularized)
+            l1_ratio: Elastic net mixing (0 = ridge, 1 = lasso). None: unpenalized
 
         Returns:
             Summary of Cox model training: the C-index with the data it was computed
@@ -503,7 +506,11 @@ def create_survival_analysis_tools(data_manager: DataManagerV2) -> List:
 
         data_manager.log_tool_usage(
             tool_name="train_cox_model",
-            parameters={"modality_name": modality_name, "time_column": time_column},
+            parameters={
+                "modality_name": modality_name,
+                "time_column": time_column,
+                "l1_ratio": l1_ratio,
+            },
             description=stats,
             ir=ir,
         )
@@ -525,7 +532,8 @@ def create_survival_analysis_tools(data_manager: DataManagerV2) -> List:
 **Data Summary**:
 - Samples: {stats["n_samples"]}
 - Events: {stats["n_events"]} ({stats["event_rate"]:.1%})
-- Features selected: {stats["n_features_selected"]}
+- Features selected: {stats["n_features_selected"]} (coefficients {stats.get("coefficient_scale", "per unit")})
+- Model: {"penalized (l1_ratio=" + str(stats["l1_ratio"]) + ")" if stats["regularized"] else "unpenalized"}
 
 **Risk scores stored in**: '{result_name}' (obs['cox_risk_score']){warnings_text}"""
 

@@ -1133,8 +1133,8 @@ print(f"\\nHazard ratio extraction complete")
         event_column: str,
         feature_space_key: Optional[str] = None,
         test_adata: Optional[AnnData] = None,
-        regularized: bool = False,
-        l1_ratio: float = 0.5,
+        regularized: Optional[bool] = None,
+        l1_ratio: Optional[float] = None,
         alpha_min_ratio: float = 0.01,
         cv_folds: int = 5,
         fit_baseline_model: bool = True,
@@ -1143,9 +1143,12 @@ print(f"\\nHazard ratio extraction complete")
         """
         Train Cox proportional hazards model.
 
-        By default uses unregularized CoxPHSurvivalAnalysis (appropriate for
-        low-dimensional data). For high-dimensional data, use regularized=True
-        to enable CoxnetSurvivalAnalysis with CV-based alpha selection.
+        Without ``l1_ratio`` the model is unregularized CoxPHSurvivalAnalysis
+        (low-dimensional data). With ``l1_ratio`` (0 = ridge, 1 = lasso) or
+        ``regularized=True`` it is CoxnetSurvivalAnalysis: the alpha is chosen by
+        cross-validation inside a pipeline that standardizes every feature, and
+        the risk score is that pipeline's prediction, so feature scales do not
+        change it. The coefficients are per 1 SD of each feature.
 
         Args:
             adata: AnnData with features in X and survival info in obs
@@ -1155,9 +1158,10 @@ print(f"\\nHazard ratio extraction complete")
                               instead of adata.X as feature matrix.
                               Example: 'X_mofa' for integrated factors.
             test_adata: Optional held-out test set for unbiased C-index evaluation
-            regularized: Use regularized model with CV-based alpha selection
-            l1_ratio: Elastic net mixing parameter (0=L2, 1=L1, only if regularized=True)
-            alpha_min_ratio: Minimum alpha ratio for regularization path (only if regularized=True)
+            regularized: True forces the penalized model even without ``l1_ratio``;
+                None (default) picks by ``l1_ratio``
+            l1_ratio: Elastic net mixing parameter (0=L2, 1=L1); None = unpenalized
+            alpha_min_ratio: Minimum alpha ratio for regularization path (only if penalized)
             cv_folds: Number of cross-validation folds for alpha selection (only if regularized=True)
             fit_baseline_model: Whether to fit baseline hazard
             workspace_path: Optional workspace path for external model storage
@@ -1169,6 +1173,19 @@ print(f"\\nHazard ratio extraction complete")
             raise ImportError(SKSURV_MISSING)
 
         from sksurv.metrics import concordance_index_censored
+
+        if l1_ratio is None and regularized:
+            l1_ratio = 0.5  # elastic net: the penalized model with no ratio given
+        if l1_ratio is not None:
+            if not 0 <= l1_ratio <= 1:
+                raise SurvivalInputError(
+                    "cannot train a penalized Cox model",
+                    f"l1_ratio={l1_ratio} is outside [0, 1].",
+                    "Call again with l1_ratio between 0 (ridge) and 1 (lasso).",
+                )
+            regularized = True
+        elif regularized is None:
+            regularized = False
 
         times, events = survival_arrays(adata, time_column, event_column)
 
@@ -1208,16 +1225,19 @@ print(f"\\nHazard ratio extraction complete")
             # Regularized: CoxnetSurvivalAnalysis with CV-based alpha selection
             from sksurv.linear_model import CoxnetSurvivalAnalysis
 
-            # Step 1: Fit initial model to get candidate alphas
+            X = np.asarray(X, dtype=float)
+            # Step 1: candidate alphas from the path on the standardized features,
+            # so the grid spans the same scales the model is fitted on
+            scaler = StandardScaler()
             coxnet_init = CoxnetSurvivalAnalysis(
                 l1_ratio=l1_ratio,
                 alpha_min_ratio=alpha_min_ratio,
                 fit_baseline_model=fit_baseline_model,
             )
-            coxnet_init.fit(X, y)
+            coxnet_init.fit(scaler.fit_transform(X), y)
             candidate_alphas = coxnet_init.alphas_
 
-            # Step 2: Cross-validate to select best alpha
+            # Step 2: Cross-validate to select the best alpha
             gcv = GridSearchCV(
                 make_pipeline(
                     StandardScaler(),
@@ -1233,11 +1253,26 @@ print(f"\\nHazard ratio extraction complete")
             )
             gcv.fit(X, y)
 
-            # Step 3: Get best model and alpha
-            model = gcv.best_estimator_.named_steps["coxnetsurvivalanalysis"]
-            coef = model.coef_.ravel()  # Already best alpha, single column
+            # Step 3: Keep the whole pipeline (scaler + model): it is what predicts
+            model = gcv.best_estimator_
+            best_est = model.named_steps["coxnetsurvivalanalysis"]
+            coef = best_est.coef_.ravel()  # Already best alpha, single column
             best_alpha = gcv.best_params_["coxnetsurvivalanalysis__alphas"][0]
             cv_score = gcv.best_score_
+            if not np.any(np.abs(coef) > 1e-8) or cv_score <= 0.5:
+                shape = (
+                    "all coefficients equal to zero"
+                    if not np.any(np.abs(coef) > 1e-8)
+                    else "a cross-validated C-index at or below 0.5, the value of a "
+                    "model with no signal"
+                )
+                raise SurvivalInputError(
+                    "cannot store a penalized Cox model",
+                    f"the cross-validated model has {shape} "
+                    f"(CV C-index {cv_score:.3f}): the features do not predict "
+                    "survival beyond chance.",
+                    "Check that the features are meaningful, or use more events.",
+                )
 
             logger.info(
                 f"Trained CoxnetSurvivalAnalysis: best_alpha={best_alpha:.4f}, CV C-index={cv_score:.3f}"
@@ -1257,6 +1292,7 @@ print(f"\\nHazard ratio extraction complete")
 
         # Identify non-zero features
         nonzero_features = np.sum(np.abs(coef) > 1e-8)
+        coef_scale = "per 1 SD" if regularized else "per unit"
 
         # Evaluate model performance (unbiased C-index)
         c_index_info = {}
@@ -1339,9 +1375,9 @@ print(f"\\nHazard ratio extraction complete")
             # Store reference in adata.uns (NOT the model itself)
             adata.uns["model_reference"] = {
                 "model_type": (
-                    "CoxPHSurvivalAnalysis"
-                    if not regularized
-                    else "CoxnetSurvivalAnalysis"
+                    "StandardScaler+CoxnetSurvivalAnalysis"
+                    if regularized
+                    else "CoxPHSurvivalAnalysis"
                 ),
                 "model_path": str(model_path),
                 "timestamp": timestamp,
@@ -1365,6 +1401,7 @@ print(f"\\nHazard ratio extraction complete")
                 "regularized": regularized,
                 "l1_ratio": l1_ratio if regularized else None,
                 "n_features_selected": nonzero_features,
+                "coefficient_scale": coef_scale,
             }
 
         # Build stats dict
@@ -1378,6 +1415,7 @@ print(f"\\nHazard ratio extraction complete")
             "l1_ratio": l1_ratio if regularized else None,
             "best_alpha": float(best_alpha) if best_alpha is not None else None,
             "feature_space_key": feature_space_key,  # For provenance
+            "coefficient_scale": coef_scale,
             **c_index_info,  # Merge C-index evaluation results
             "warnings": warnings,
         }
