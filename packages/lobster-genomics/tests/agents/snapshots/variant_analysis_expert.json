@@ -8,7 +8,7 @@
     "tools"
   ],
   "prompt_sha256_normalized": "0cd398bbfa0c9d8d2c3133d47a093237388585df283578e5321dbab2024203b3",
-  "state_class": null,
+  "state_class": "lobster.agents.genomics.state.VariantAnalysisExpertState",
   "tool_names": [
     "normalize_variants",
     "predict_consequences",

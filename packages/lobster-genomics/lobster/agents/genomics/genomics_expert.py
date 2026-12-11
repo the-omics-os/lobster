@@ -32,6 +32,7 @@ from langchain_core.tools import tool
 
 from lobster.agents.genomics.prompts import create_genomics_expert_prompt
 from lobster.agents.expert_builder import build_expert
+from lobster.agents.genomics.state import GenomicsExpertState
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,
@@ -1406,6 +1407,7 @@ variant_analysis_expert."""
         genomics_tools,
         create_genomics_expert_prompt(),
         agent_name=agent_name,
+        state_schema=GenomicsExpertState,
         callback_handler=callback_handler,
         delegation_tools=delegation_tools,
         workspace_path=workspace_path,
