@@ -107,18 +107,16 @@ AGENT_TO_PACKAGE: Dict[str, str] = {
     # lobster-proteomics
     "proteomics_expert": "lobster-proteomics",
     "proteomics_de_analysis_expert": "lobster-proteomics",
+    "peptide_expert": "lobster-proteomics",
     "biomarker_discovery_expert": "lobster-proteomics",
     # lobster-metabolomics
     "metabolomics_expert": "lobster-metabolomics",
     # lobster-ml
     "machine_learning_expert": "lobster-ml",
-    "feature_selection_expert": "lobster-ml",
     "survival_analysis_expert": "lobster-ml",
     # lobster-drug-discovery
     "drug_discovery_expert": "lobster-drug-discovery",
     "cheminformatics_expert": "lobster-drug-discovery",
-    "clinical_dev_expert": "lobster-drug-discovery",
-    "pharmacogenomics_expert": "lobster-drug-discovery",
 }
 
 # Maps LLM provider names to their lobster-ai extra and the actual PyPI package.
