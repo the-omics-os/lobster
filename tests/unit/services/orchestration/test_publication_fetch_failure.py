@@ -313,3 +313,45 @@ def test_sequential_failure_of_a_refused_id_is_recorded_only_as_refused(
     ]
     assert hostile not in repr(dm.provenance.activities)
     assert hostile not in caplog.text
+
+
+def test_an_all_failed_batch_never_shows_a_refused_id(processing, monkeypatch, caplog):
+    import logging
+
+    from lobster.agents.research.research_agent import research_agent
+    from lobster.core.tool_contract.apply import apply_tool_contract
+    from lobster.testing.provenance_replay import factory_tools
+
+    dm, service, _ = processing
+    hostile = "pub_queue_x/../y"
+    dm.publication_queue.add_entry(
+        PublicationQueueEntry(
+            entry_id=hostile, pmid="11111111", title="t", status="pending"
+        )
+    )
+
+    def process_entry(self, entry_id, **kwargs):  # a failure text that echoes the id
+        raise ToolFailure(f"cannot read {entry_id}_metadata.json", "the disk failed")
+
+    monkeypatch.setattr(
+        module.PublicationProcessingService, "process_entry", process_entry
+    )
+    tool = apply_tool_contract(
+        factory_tools(
+            research_agent,
+            "lobster.agents.research.research_agent",
+            dm,
+            agent_name="research_agent",
+        )["process_publication_queue"]
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(ToolFailure) as raised:
+            service.process_queue_entries(extraction_tasks="methods")
+        reply = tool.invoke({"extraction_tasks": "methods"})
+
+    failure = f"{raised.value} {vars(raised.value)}"
+    assert ENTRY in failure and module.REFUSED_ENTRY_LABEL in failure
+    for shown in (failure, reply, caplog.text, repr(dm.provenance.activities)):
+        assert hostile not in shown
+    assert dm.provenance.activities == []

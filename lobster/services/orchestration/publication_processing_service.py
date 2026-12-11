@@ -1574,7 +1574,8 @@ class PublicationProcessingService:
         status_counts: Dict[str, int] = {}
         fetch_failures = []
         for idx, entry in enumerate(entries, start=1):
-            if self._entry_refusal(entry.entry_id) is not None:
+            refusal = self._entry_refusal(entry.entry_id)
+            if refusal is not None:
                 summary.append(f"### Entry {idx}: {REFUSED_ENTRY_LABEL}")
                 summary.append(f"- Entry ID: {REFUSED_ENTRY_LABEL}")
             else:
@@ -1586,16 +1587,17 @@ class PublicationProcessingService:
                     entry.entry_id, extraction_tasks=extraction_tasks
                 )
             except ToolFailure as e:
-                fetch_failures.append(f"{entry.entry_id}: {e}")
+                if refusal is None:
+                    label, text = entry.entry_id, str(e)
+                else:  # the failure text may echo the refused id: fixed text only
+                    label, text = REFUSED_ENTRY_LABEL, refusal
+                fetch_failures.append(f"{label}: {text}")
                 status_counts["error"] = status_counts.get("error", 0) + 1
-                summary.extend([str(e), ""])
+                summary.extend([text, ""])
                 if entry_records is not None:
                     entry_records.append(
                         batch_entry_record(
-                            entry.entry_id,
-                            "error",
-                            {},
-                            self._entry_refusal(entry.entry_id) is not None,
+                            entry.entry_id, "error", {}, refusal is not None
                         )
                     )
                 continue
