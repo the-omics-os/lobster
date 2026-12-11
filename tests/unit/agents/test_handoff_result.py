@@ -259,8 +259,9 @@ def test_the_user_visible_handoff_lines_are_translated(monkeypatch):
         ).text
         plain = HandoffResult(HANDOFF_FAILED, "x").render()
 
-    assert failed.startswith("交接状态：failed\n")
+    # the line the supervisor prompt rule reads stays English
+    assert failed.startswith(f"{HANDOFF_STATUS_PREFIX}{HANDOFF_FAILED}\n")
     assert "专家 toy_expert 在它的工具 break_down 里停下了" in failed
     assert limited == "专家 toy_expert 还没做完就达到了步数上限。"
-    assert plain == "交接状态：failed\nx"
+    assert plain == f"{HANDOFF_STATUS_PREFIX}{HANDOFF_FAILED}\nx"
     assert handoff(RecordingAgent()).render() == "Clustered."

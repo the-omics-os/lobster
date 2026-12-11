@@ -339,10 +339,12 @@ class HandoffResult:
 
     def render(self) -> str:
         """The reply the delegating agent reads: a reply that did not end ``ok``
-        starts with the ``Handoff status:`` line."""
+        starts with the ``Handoff status:`` line, in English for every language
+        because the supervisor prompt rule reads that line."""
         if self.status == HANDOFF_OK:
             return self.text
-        return f"{_t('handoff.status', status=self.status)}\n{self.text}"
+        # English for every language: the supervisor prompt rule reads this line.
+        return f"{HANDOFF_STATUS_PREFIX}{self.status}\n{self.text}"
 
 
 def _named_modalities(names, task: str) -> List[str]:
