@@ -25,6 +25,8 @@ import pytest
 from lobster.core.figures.errors import ManagedPathError
 from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.tool_contract.apply import apply_tool_contract
+from lobster.core.tool_contract.protocol import FAILED, parse_tool_error
 from lobster.testing.provenance_replay import factory_tools
 from tests.unit.export_guard_fixtures import alias, saved_revision, workspace_tree
 
@@ -165,10 +167,18 @@ def test_regression_pathway_timeout_text_is_unchanged(session, monkeypatch):
 
     monkeypatch.setattr(requests, "post", post)
     s.dm.modalities["m"] = _selected_adata()
-    response = _pathway_tool(s.dm).invoke({"modality_name": "m"})
-    assert response == (
-        "Error: INDRA API timeout - try again later or reduce gene list size"
+    pathway_tool = apply_tool_contract(_pathway_tool(s.dm))
+    message = pathway_tool.invoke(
+        {
+            "type": "tool_call",
+            "id": "call_1",
+            "name": pathway_tool.name,
+            "args": {"modality_name": "m"},
+        }
     )
+    reply = parse_tool_error(message.content)
+    assert reply.kind == FAILED
+    assert "INDRA API timeout - try again later or reduce gene list size" in reply.why
     assert not (s.ws / "m_pathway_enrichment.csv").exists()
 
 
