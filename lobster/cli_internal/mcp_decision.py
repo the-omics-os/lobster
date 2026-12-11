@@ -22,6 +22,21 @@ MAX_OPTIONS = 50
 OPTION_MAX_CHARS = 300
 LISTED_IN_REFUSAL = 20
 CUT = "... (cut)"
+# A typed request (ask/1) is shown as its own fields, not as text cut at
+# SHOWN_MAX_CHARS: every text up to SHOWN_MAX_CHARS, every list up to
+# MAX_OPTIONS entries. Its fields, then checks, then problems are kept in order
+# while their JSON fits one budget; what is left out is counted, and at most
+# MAX_OPTIONS left-out field names of LEFT_OUT_NAME_MAX_CHARS characters of
+# JSON are listed. Lengths are of the escaped JSON text, where a character
+# outside ASCII takes up to twelve. The waiting status is bounded by this view
+# alone (only a final status is cut).
+ASK_SHOWN_MAX_CHARS = 30_000
+LEFT_OUT_NAME_MAX_CHARS = 100
+ASK_LEFT_OUT_NOTE = (
+    "Some fields did not fit in this status and are not shown: "
+    "fields_left_out names them. Tell the user, and say in the answer which "
+    "fields were not seen."
+)
 # The answers of a turn as its record and status list them.
 MAX_RECORDED = 50
 RECORDED_QUESTION_MAX_CHARS = 500
@@ -44,8 +59,8 @@ ANSWER_SHAPES: Dict[str, list] = {
         '{"<cluster id>": "<cell type>"}',
     ],
     # A typed request (lobster.ask/1): answered in words, which the run reads
-    # as the user's free-text reply; fallback_prompt lists the fields.
-    "ask/1": ["the answer in words, covering every field in fallback_prompt"],
+    # as the user's free-text reply; the view lists the fields.
+    "ask/1": ["the answer in words, covering every field in fields"],
 }
 ANY_JSON = ["any string, number, boolean or object"]
 _YES, _NO = {"yes", "y", "true"}, {"no", "n", "false"}
@@ -100,11 +115,93 @@ def view(summary: Dict[str, Any]) -> Dict[str, Any]:
     for key in ("min", "max", "default"):
         if key in shown:
             shown[key] = bounded(shown[key], SHOWN_MAX_CHARS)
+    if kind == "ask/1":
+        shown["answer_shapes"] = list(ANSWER_SHAPES[kind])
+        shown.update(_ask_fields(data))
+        prompt = component.get("fallback_prompt")
+        if isinstance(prompt, str) and len(prompt) <= SHOWN_MAX_CHARS:
+            shown["fallback_prompt"] = prompt  # whole, or not at all
+        return shown
     if kind != "select":  # a select's prompt only repeats the options, numbered
         prompt = component.get("fallback_prompt") or str(summary.get("question", ""))
         shown["fallback_prompt"] = cut(str(prompt), SHOWN_MAX_CHARS)
     shown["answer_shapes"] = list(ANSWER_SHAPES.get(kind, ANY_JSON))
     return shown
+
+
+def _ask_fields(request: Dict[str, Any]) -> Dict[str, Any]:
+    """The fields, checks and problems of a typed request within
+    ``ASK_SHOWN_MAX_CHARS`` together; whatever does not fit is counted in
+    ``<key>_total`` and never dropped silently."""
+    # Room kept for naming what is left out: the note, the names and the counts.
+    room = ASK_SHOWN_MAX_CHARS - len(ASK_LEFT_OUT_NOTE) - 200
+    room -= MAX_OPTIONS * (LEFT_OUT_NAME_MAX_CHARS + 4)  # quotes, comma, space
+    shown: Dict[str, Any] = {}
+    for key in ("fields", "checks", "problems"):
+        items = request.get(key) if isinstance(request.get(key), list) else []
+        kept: list = []
+        for item in items:
+            bounded_item = _within_limits(item)
+            room -= len(json.dumps(bounded_item, default=str)) + 2
+            if room < 0:
+                break
+            kept.append(bounded_item)
+        if key == "fields" or kept:
+            shown[key] = kept
+        if len(kept) < len(items):
+            shown[f"{key}_total"] = len(items)
+            if key != "fields":
+                continue
+            left = items[len(kept) :]
+            shown["fields_left_out"] = [
+                _cut_json(
+                    str(f.get("key") if isinstance(f, dict) else f),
+                    LEFT_OUT_NAME_MAX_CHARS,
+                )
+                for f in left[:MAX_OPTIONS]
+            ]
+            if len(left) > MAX_OPTIONS:
+                shown["fields_left_out_truncated"] = True
+            shown["fields_left_out_note"] = ASK_LEFT_OUT_NOTE
+    return shown
+
+
+def _cut_json(text: str, limit: int) -> str:
+    """*text* cut so its escaped JSON, quotes aside, is at most *limit*
+    characters, the cut marked."""
+
+    def size(value: str) -> int:
+        return len(json.dumps(value)) - 2
+
+    if size(text) <= limit:
+        return text
+    low, high = 0, len(text)  # the longest prefix that fits
+    while low < high:
+        mid = (low + high + 1) // 2
+        if size(text[:mid] + CUT) <= limit:
+            low = mid
+        else:
+            high = mid - 1
+    return text[:low] + CUT
+
+
+def _within_limits(value: Any) -> Any:
+    """*value* with every text cut at ``SHOWN_MAX_CHARS`` and every list at
+    ``MAX_OPTIONS`` entries; a cut list's key gets ``<key>_truncated`` and
+    ``<key>_total`` next to it."""
+    if isinstance(value, str):
+        return cut(value, SHOWN_MAX_CHARS)
+    if isinstance(value, list):
+        return [_within_limits(v) for v in value[:MAX_OPTIONS]]
+    if not isinstance(value, dict):
+        return value
+    out: Dict[str, Any] = {}
+    for key, item in value.items():
+        out[key] = _within_limits(item)
+        if isinstance(item, list) and len(item) > MAX_OPTIONS:
+            out[f"{key}_truncated"] = True
+            out[f"{key}_total"] = len(item)
+    return out
 
 
 def recorded_entry(
