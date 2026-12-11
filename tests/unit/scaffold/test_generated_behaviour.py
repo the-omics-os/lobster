@@ -3,7 +3,6 @@
 import importlib
 import importlib.util
 import sys
-from pathlib import Path
 from unittest.mock import Mock
 
 import anndata as ad
@@ -42,10 +41,14 @@ def _tools(tmp_path):
     module = importlib.import_module("lobster.agents.repair_demo.shared_tools")
     dm = DataManagerV2(workspace_path=tmp_path / "workspace")
     dm.log_tool_usage = Mock()
-    return dm, {tool.name: apply_tool_contract(tool) for tool in module.create_shared_tools(dm)}
+    return dm, {
+        tool.name: apply_tool_contract(tool) for tool in module.create_shared_tools(dm)
+    }
 
 
-def test_generated_child_imports_and_has_its_own_tools(generated, tmp_path, monkeypatch):
+def test_generated_child_imports_and_has_its_own_tools(
+    generated, tmp_path, monkeypatch
+):
     install_fake_models(monkeypatch)
     parent = importlib.import_module("lobster.agents.repair_demo.repair_demo_expert")
     child = importlib.import_module("lobster.agents.repair_demo.repair_child_expert")
@@ -59,9 +62,50 @@ def test_generated_child_imports_and_has_its_own_tools(generated, tmp_path, monk
 
 def test_generated_import_refuses_a_missing_file(generated, tmp_path):
     dm, tools = _tools(tmp_path)
-    reply = tools["import_repair_demo_data"].invoke({"file_path": str(tmp_path / "missing.h5ad")})
+    reply = tools["import_repair_demo_data"].invoke(
+        {"file_path": str(tmp_path / "missing.h5ad")}
+    )
     assert str(reply).startswith("Tool error (refused):")
     assert dm.list_modalities() == []
+    dm.log_tool_usage.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", ["format", "collision"])
+def test_generated_import_refuses_unsupported_inputs_without_logging(
+    generated, tmp_path, reason
+):
+    dm, tools = _tools(tmp_path)
+    path = tmp_path / ("example.csv" if reason == "format" else "example.h5ad")
+    if reason == "format":
+        path.write_text("not an H5AD file")
+    else:
+        ad.AnnData(np.ones((2, 3))).write_h5ad(path)
+        dm.store_modality("example", ad.AnnData(np.zeros((2, 3))))
+    reply = tools["import_repair_demo_data"].invoke({"file_path": str(path)})
+    assert str(reply).startswith("Tool error (refused):")
+    assert dm.list_modalities() == ([] if reason == "format" else ["example"])
+    if reason == "collision":
+        np.testing.assert_array_equal(dm.get_modality("example").X, np.zeros((2, 3)))
+    dm.log_tool_usage.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", ["method", "empty", "existing"])
+def test_generated_summary_refusals_do_not_mutate_or_log(generated, tmp_path, reason):
+    dm, tools = _tools(tmp_path)
+    values = np.ones((0 if reason == "empty" else 2, 3))
+    adata = ad.AnnData(values)
+    if reason == "existing":
+        adata.var["repair_demo_mean"] = 7.0
+    dm.store_modality("example", adata)
+    before = dm.get_modality("example").copy()
+    args = {"modality_name": "example"}
+    if reason == "method":
+        args["method"] = "unsupported"
+    reply = tools["analyze_repair_demo"].invoke(args)
+    assert str(reply).startswith("Tool error (refused):")
+    after = dm.get_modality("example")
+    np.testing.assert_array_equal(after.X, before.X)
+    assert after.var.equals(before.var)
     dm.log_tool_usage.assert_not_called()
 
 
@@ -70,7 +114,9 @@ def test_generated_tools_record_executable_ir_and_the_agent(generated, tmp_path)
     values = np.arange(12, dtype=float).reshape(4, 3)
     path = tmp_path / "example.h5ad"
     ad.AnnData(values).write_h5ad(path)
-    imported = tools["import_repair_demo_data"].invoke({"file_path": str(path), "modality_name": "example"})
+    imported = tools["import_repair_demo_data"].invoke(
+        {"file_path": str(path), "modality_name": "example"}
+    )
     assert not str(imported).startswith("Tool error")
     np.testing.assert_array_equal(dm.get_modality("example").X, values)
     tools["assess_repair_demo_quality"].invoke({"modality_name": "example"})
@@ -84,7 +130,9 @@ def test_generated_tools_record_executable_ir_and_the_agent(generated, tmp_path)
         namespace = {"adata": ad.AnnData(values.copy())}
         exec("\n".join(ir.imports) + "\n" + code, namespace)
         assert isinstance(namespace["adata"], ad.AnnData)
-    np.testing.assert_allclose(dm.get_modality("example").var["repair_demo_mean"], values.mean(axis=0))
+    np.testing.assert_allclose(
+        dm.get_modality("example").var["repair_demo_mean"], values.mean(axis=0)
+    )
 
 
 def test_generated_quality_ir_executes_the_recorded_assessment(generated, tmp_path):
@@ -107,10 +155,14 @@ def test_generated_quality_records_its_canonical_agent(generated, tmp_path):
 
 
 def test_generated_contract_requires_tools_and_uses_the_kit(generated):
-    spec = importlib.util.spec_from_file_location("repair_generated_contract", generated / "tests/test_contract.py")
+    spec = importlib.util.spec_from_file_location(
+        "repair_generated_contract", generated / "tests/test_contract.py"
+    )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     agent_contract = module.TestRepairDemoExpertContract()
     assert agent_contract.tools_required is True
-    assert isinstance(module.TestRepairDemoExpertFigureContract(), ToolContractTestMixin)
+    assert isinstance(
+        module.TestRepairDemoExpertFigureContract(), ToolContractTestMixin
+    )
     assert (generated / "tests/test_repair_child_expert_contract.py").is_file()

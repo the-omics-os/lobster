@@ -2406,9 +2406,10 @@ def _check_no_import_error_guard(plugin_dir: Path) -> List[ValidationResult]:
     """
     results = []
 
-    modules = sorted(set(_agent_python_files(plugin_dir)) | set(
-        _python_files(plugin_dir / "lobster" / "services", skip_tests=True)
-    ))
+    modules = sorted(
+        set(_agent_python_files(plugin_dir))
+        | set(_python_files(plugin_dir / "lobster" / "services", skip_tests=True))
+    )
     for init_file in modules:
         shown = init_file.relative_to(plugin_dir).as_posix()
         try:
@@ -2421,23 +2422,31 @@ def _check_no_import_error_guard(plugin_dir: Path) -> List[ValidationResult]:
             if isinstance(node, ast.ExceptHandler):
                 exc_type = node.type
                 if init_file.name != "__init__.py":
-                    catches_import = any(
-                        isinstance(n, ast.Name) and n.id == "ImportError"
-                        for n in ast.walk(exc_type)
-                    ) if exc_type is not None else True
+                    catches_import = (
+                        any(
+                            isinstance(n, ast.Name) and n.id == "ImportError"
+                            for n in ast.walk(exc_type)
+                        )
+                        if exc_type is not None
+                        else True
+                    )
                     disables = any(
-                        isinstance(value, ast.Constant) and value.value is False
+                        isinstance(value, ast.Constant)
+                        and value.value is False
                         and isinstance(target, ast.Name)
                         and target.id.endswith("_AVAILABLE")
                         for statement in ast.walk(node)
                         for target, value in _assignments(statement)
                     )
                     if catches_import and disables:
-                        results.append(ValidationResult(
-                            "No ImportError guard", False,
-                            f"{shown}: optional dependency disabled at line {node.lineno}; "
-                            "keep the tool bound and refuse with an install hint"
-                        ))
+                        results.append(
+                            ValidationResult(
+                                "No ImportError guard",
+                                False,
+                                f"{shown}: optional dependency disabled at line {node.lineno}; "
+                                "keep the tool bound and refuse with an install hint",
+                            )
+                        )
                         break
                     continue
                 # Match: except ImportError, except (ImportError, ...), bare except
@@ -2499,11 +2508,13 @@ def _declared_tool_categories(plugin_dir: Path) -> dict:
         name = tool.name
         if isinstance(tool.node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for decorator in tool.node.decorator_list:
-                if (isinstance(decorator, ast.Call)
+                if (
+                    isinstance(decorator, ast.Call)
                     and _callee(decorator.func) == "tool"
                     and decorator.args
                     and isinstance(decorator.args[0], ast.Constant)
-                    and isinstance(decorator.args[0].value, str)):
+                    and isinstance(decorator.args[0].value, str)
+                ):
                     name = decorator.args[0].value
         out[(tool.module, getattr(tool.node, "lineno", 0), name)] = categories[0]
     return out
@@ -2522,17 +2533,26 @@ def _figure_contract_declarations(plugin_dir: Path):
         except SyntaxError:
             continue
         for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)):
-            if not any(_callee(base) in ("FigureContractTestMixin", "ToolContractTestMixin")
-                       for base in cls.bases):
+            if not any(
+                _callee(base) in ("FigureContractTestMixin", "ToolContractTestMixin")
+                for base in cls.bases
+            ):
                 continue
             uses_mixin = True
             identity = (str(test_file), cls.name)
-            attributes = {t.id: value.value for statement in cls.body
-                          for t, value in _assignments(statement)
-                          if isinstance(t, ast.Name) and isinstance(value, ast.Constant)
-                          and isinstance(value.value, str)}
+            attributes = {
+                t.id: value.value
+                for statement in cls.body
+                for t, value in _assignments(statement)
+                if isinstance(t, ast.Name)
+                and isinstance(value, ast.Constant)
+                and isinstance(value.value, str)
+            }
             if "agent_module" in attributes:
-                identity = (attributes["agent_module"], attributes.get("factory_name", ""))
+                identity = (
+                    attributes["agent_module"],
+                    attributes.get("factory_name", ""),
+                )
             for node in ast.walk(cls):
                 if isinstance(node, ast.Call):
                     fname = _callee(node.func)
@@ -2547,7 +2567,8 @@ def _figure_contract_declarations(plugin_dir: Path):
                     else:
                         dynamic += 1
                 elif isinstance(node, ast.Assign) and any(
-                    getattr(t, "id", None) == "figure_contract_skips" for t in node.targets
+                    getattr(t, "id", None) == "figure_contract_skips"
+                    for t in node.targets
                 ):
                     if not isinstance(node.value, ast.Dict):
                         dynamic += 1

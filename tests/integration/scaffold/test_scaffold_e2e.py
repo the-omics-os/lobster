@@ -35,8 +35,16 @@ class TestScaffoldE2E:
             # Install
             subprocess.run(
                 [
-                    "uv", "pip", "install", "--python", sys.executable,
-                    "--no-deps", "--no-build-isolation", "--offline", "-e", str(pkg_dir),
+                    "uv",
+                    "pip",
+                    "install",
+                    "--python",
+                    sys.executable,
+                    "--no-deps",
+                    "--no-build-isolation",
+                    "--offline",
+                    "-e",
+                    str(pkg_dir),
                 ],
                 capture_output=True,
                 text=True,
@@ -71,7 +79,11 @@ class TestScaffoldE2E:
             # Cleanup: uninstall
             subprocess.run(
                 [
-                    "uv", "pip", "uninstall", "--python", sys.executable,
+                    "uv",
+                    "pip",
+                    "uninstall",
+                    "--python",
+                    sys.executable,
                     "lobster-test-scaffold",
                 ],
                 capture_output=True,

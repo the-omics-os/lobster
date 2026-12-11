@@ -27,10 +27,14 @@ def test_crashed_check_is_an_error_and_other_checks_still_run(tmp_path, monkeypa
 
 
 def test_flat_agent_config_after_heavy_import_is_rejected(tmp_path):
-    _module(tmp_path, "lobster/agents/flat.py", """
+    _module(
+        tmp_path,
+        "lobster/agents/flat.py",
+        """
         from langgraph.prebuilt import create_react_agent
         AGENT_CONFIG = object()
-    """)
+    """,
+    )
     results = validators._check_agent_config_position(tmp_path)
     assert any(not r.passed and "flat.py" in r.message for r in results)
 
@@ -56,17 +60,19 @@ def test_flat_figure_tool_requires_a_case(tmp_path):
 
 
 def _figure_case(agent, tool="analyze_data"):
-    return f'''\
+    return f"""\
 class Test{agent}(FigureContractTestMixin):
     agent_module = "lobster.agents.{agent}"
     factory_name = "factory"
     def figure_tool_cases(self):
         return [FigureToolCase("{tool}", {{}})]
-'''
+"""
 
 
 def test_figure_cases_use_the_public_tool_name(tmp_path):
-    _module(tmp_path, "lobster/agents/domain/tools.py", _analyze_source("analyze_public"))
+    _module(
+        tmp_path, "lobster/agents/domain/tools.py", _analyze_source("analyze_public")
+    )
     _module(tmp_path, "tests/test_contract.py", _figure_case("flat", "analyze_public"))
     results = validators._check_figure_contract(tmp_path)
     assert results and all(r.passed for r in results), results
@@ -83,11 +89,15 @@ def test_one_agent_case_does_not_cover_another_agents_same_named_tool(tmp_path):
 
 @pytest.mark.parametrize("folder", ["agents/domain", "services/analysis"])
 def test_optional_dependency_flag_cannot_silently_remove_tools(tmp_path, folder):
-    _module(tmp_path, f"lobster/{folder}/tools.py", """
+    _module(
+        tmp_path,
+        f"lobster/{folder}/tools.py",
+        """
         try:
             import missing_dependency
         except ImportError:
             DEPENDENCY_AVAILABLE = False
-    """)
+    """,
+    )
     results = validators._check_no_import_error_guard(tmp_path)
     assert any(not r.passed and "tools.py" in r.message for r in results)

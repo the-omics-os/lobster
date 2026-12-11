@@ -28,12 +28,12 @@ class TestAgentTemplate:
         """AGENT_CONFIG must appear before any heavy imports."""
         content = _render_template("agent.py.j2", self.CONTEXT)
         config_pos = content.find("AGENT_CONFIG = AgentRegistryConfig(")
-        langgraph_pos = content.find("from lobster.agents.expert_builder")
+        builder_pos = content.find("from lobster.agents.expert_builder")
         assert config_pos > 0, "AGENT_CONFIG not found"
-        assert langgraph_pos > 0, "expert builder import not found"
+        assert builder_pos > 0, "expert builder import not found"
         assert (
-            config_pos < langgraph_pos
-        ), "AGENT_CONFIG must be before langgraph import"
+            config_pos < builder_pos
+        ), "AGENT_CONFIG must be before the builder import"
 
     def test_uses_prompt_not_state_modifier(self):
         """Factory must use prompt= parameter (not state_modifier=)."""
@@ -55,7 +55,7 @@ class TestAgentTemplate:
         ]:
             assert param in content, f"Missing factory parameter: {param}"
 
-    def test_factory_returns_create_react_agent(self):
+    def test_factory_returns_build_expert(self):
         """Factory returns the compiled graph through the shared builder."""
         content = _render_template("agent.py.j2", self.CONTEXT)
         assert "return build_expert(" in content

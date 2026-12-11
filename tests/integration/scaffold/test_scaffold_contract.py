@@ -19,14 +19,15 @@ from lobster.scaffold import scaffold_agent
 @pytest.mark.integration
 class TestScaffoldContractCompliance:
 
-    def test_generated_contract_tests_pass(self, tmp_path):
+    @pytest.mark.parametrize("children", [[], ["contract_child_expert"]])
+    def test_generated_contract_tests_pass(self, tmp_path, children):
         """Generated plugin's contract tests must pass out of the box."""
         pkg_dir = scaffold_agent(
             name="contract_test_expert",
             display_name="Contract Test Expert",
             description="Validates contract tests pass",
             tier="free",
-            children=["contract_child_expert"],
+            children=children,
             output_dir=tmp_path,
         )
 
@@ -34,8 +35,16 @@ class TestScaffoldContractCompliance:
             # Install the generated package
             subprocess.run(
                 [
-                    "uv", "pip", "install", "--python", sys.executable,
-                    "--no-deps", "--no-build-isolation", "--offline", "-e", str(pkg_dir),
+                    "uv",
+                    "pip",
+                    "install",
+                    "--python",
+                    sys.executable,
+                    "--no-deps",
+                    "--no-build-isolation",
+                    "--offline",
+                    "-e",
+                    str(pkg_dir),
                 ],
                 capture_output=True,
                 text=True,
@@ -65,7 +74,11 @@ class TestScaffoldContractCompliance:
             # Cleanup: uninstall
             subprocess.run(
                 [
-                    "uv", "pip", "uninstall", "--python", sys.executable,
+                    "uv",
+                    "pip",
+                    "uninstall",
+                    "--python",
+                    sys.executable,
                     "lobster-contract-test",
                 ],
                 capture_output=True,

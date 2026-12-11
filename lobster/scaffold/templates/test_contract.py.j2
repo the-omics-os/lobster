@@ -2,7 +2,14 @@
 
 import pytest
 
-from lobster.testing import ChainCase, ChainStep, ToolCase, ToolContractTestMixin
+from lobster.testing import (
+{% if has_children %}
+    ChainCase,
+    ChainStep,
+{% endif %}
+    ToolCase,
+    ToolContractTestMixin,
+)
 from lobster.testing.contract_mixins import AgentContractTestMixin
 
 
