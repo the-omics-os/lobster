@@ -77,6 +77,7 @@ from lobster.services.analysis.enhanced_singlecell_service import (
 )
 from lobster.services.quality.preprocessing_service import PreprocessingService
 from lobster.services.quality.quality_service import QualityService
+from lobster.core.tool_contract.apply import apply_tool_contract
 from lobster.core.tool_contract.errors import ToolRefusal, require_modality
 from lobster.utils.logger import get_logger
 
@@ -886,11 +887,11 @@ def transcriptomics_expert(
 
             # Validate groupby column exists
             if groupby not in adata.obs.columns:
-                available_columns = list(adata.obs.columns)
-                return (
-                    f"Column '{groupby}' not found in adata.obs.\n\n"
-                    f"Available columns: {available_columns}\n\n"
-                    f"Use check_data_status() to identify the correct column name."
+                raise ToolRefusal(
+                    f"cannot find markers in '{modality_name}'",
+                    f"obs has no column '{groupby}'.",
+                    "Call the tool again with one of the obs columns.",
+                    valid_values=list(adata.obs.columns),
                 )
 
             # Use singlecell service for marker gene detection
@@ -1405,12 +1406,21 @@ def transcriptomics_expert(
         import anndata
 
         if genes_axis not in ("auto", "rows", "columns"):
-            return "Error: genes_axis must be 'auto', 'rows' or 'columns'."
+            raise ToolRefusal(
+                f"cannot read genes_axis='{genes_axis}'",
+                "genes_axis names the axis of the file that holds the genes.",
+                "Call the tool again with one of the valid values.",
+                valid_values=["auto", "rows", "columns"],
+            )
         axis_used = axis_reason = None
 
         path = Path(file_path)
         if not path.exists():
-            return f"Error: Path '{file_path}' does not exist."
+            raise ToolRefusal(
+                f"cannot import '{file_path}'",
+                "the path does not exist.",
+                "Check the path with the user, then call the tool again.",
+            )
 
         adata = None
         detected_source = source
@@ -1430,9 +1440,15 @@ def transcriptomics_expert(
                 )
                 # Store raw counts in layer
                 adata.layers["counts"] = adata.X.copy()
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - auto falls through to the table readers
                 if source != "auto":
-                    return f"Error loading {source} data: {str(e)}"
+                    raise ToolRefusal(
+                        f"cannot read {source} output in '{file_path}'",
+                        f"{type(e).__name__}: {e}",
+                        "Check that the directory holds one quantification folder per "
+                        "sample, or pass the source that wrote it.",
+                        valid_values=["salmon", "kallisto", "featurecounts", "csv", "auto"],
+                    ) from e
                 # Fall through to CSV/TSV handling for auto
 
         # featureCounts, or a generic CSV/TSV table with either layout
@@ -1451,20 +1467,24 @@ def transcriptomics_expert(
             if adata is None and df is not None:
                 rows = ", ".join(map(str, df.index[:3]))
                 columns = ", ".join(map(str, df.columns[:3]))
-                return (
-                    f"Error: Cannot tell which axis of {path.name} holds the genes: "
+                raise ToolRefusal(
+                    f"cannot tell which axis of {path.name} holds the genes",
                     f"{df.shape[0]} rows x {df.shape[1]} columns, and Ensembl/RefSeq "
-                    "gene IDs do not mark one axis. A targeted panel with more "
-                    f"samples than genes looks the same. Rows start: {rows}. "
-                    f"Columns start: {columns}. Pick the axis whose labels are "
-                    "genes, or ask the user, then re-run import_bulk_counts with "
-                    "genes_axis='rows' or 'columns'."
+                    "gene IDs do not mark one axis (a targeted panel with more "
+                    f"samples than genes looks the same). Rows start: {rows}; "
+                    f"Columns start: {columns}.",
+                    "Pick the axis whose labels are genes, or ask the user, then call "
+                    "the tool again with genes_axis='rows' or 'columns'.",
+                    valid_values=["rows", "columns"],
                 )
 
         if adata is None:
-            return (
-                f"Error: Could not import data from '{file_path}'. "
-                "Check the file format and try specifying the 'source' parameter."
+            raise ToolRefusal(
+                f"cannot import '{file_path}'",
+                "no reader recognised the file or directory.",
+                "Check the file format, then call the tool again with the source "
+                "that wrote it.",
+                valid_values=["salmon", "kallisto", "featurecounts", "csv", "auto"],
             )
 
         # Store modality
@@ -1565,14 +1585,15 @@ def transcriptomics_expert(
         Returns:
             Summary of merged metadata (columns added, samples matched/unmatched)
         """
-        # Validate modality exists
-        require_modality(data_manager, modality_name)
-
-        adata = data_manager.get_modality(modality_name)
+        adata = require_modality(data_manager, modality_name)
         meta_path = Path(metadata_file)
 
         if not meta_path.exists():
-            return f"Error: Metadata file '{metadata_file}' does not exist."
+            raise ToolRefusal(
+                f"cannot read the sample sheet '{metadata_file}'",
+                "the path does not exist.",
+                "Check the path with the user, then call the tool again.",
+            )
 
         # Read metadata (detect format from extension)
         meta_df = read_sample_sheet(meta_path)
@@ -1589,10 +1610,12 @@ def transcriptomics_expert(
                     best_overlap = overlap
                     best_col = col
             if best_col is None or best_overlap == 0:
-                return (
-                    "Error: Could not auto-detect sample ID column. "
-                    "None of the metadata columns match adata.obs_names. "
-                    "Please specify sample_id_column explicitly."
+                raise ToolRefusal(
+                    f"cannot match the sample sheet to '{modality_name}'",
+                    "no column of the sheet holds the modality's sample names "
+                    f"(first: {', '.join(map(str, adata.obs_names[:3]))}).",
+                    "Call the tool again with the sample ID column named.",
+                    valid_values=list(map(str, meta_df.columns)),
                 )
             sample_id_column = best_col
             logger.info(
@@ -2028,19 +2051,22 @@ def transcriptomics_expert(
             Conversion summary (converted count, unmapped genes)
         """
         if source_type not in ("auto", "ensembl", "entrez", "symbol"):
-            return (
+            raise ToolRefusal(
+                f"cannot convert from source_type {source_type!r}",
                 f"Unknown source_type {source_type!r}: use 'auto', 'ensembl', "
-                "'entrez' or 'symbol'."
+                "'entrez' or 'symbol'.",
+                "Call the tool again with a supported source_type.",
+                valid_values=["auto", "ensembl", "entrez", "symbol"],
             )
         if target_type not in ("symbol", "ensembl", "entrez"):
-            return (
+            raise ToolRefusal(
+                f"cannot convert to target_type {target_type!r}",
                 f"Unknown target_type {target_type!r}: use 'symbol', 'ensembl' or "
-                "'entrez'."
+                "'entrez'.",
+                "Call the tool again with a supported target_type.",
+                valid_values=["symbol", "ensembl", "entrez"],
             )
-        # Validate modality exists
-        require_modality(data_manager, modality_name)
-
-        adata = data_manager.get_modality(modality_name)
+        adata = require_modality(data_manager, modality_name)
         gene_ids = adata.var_names.tolist()
 
         # Auto-detect source type
@@ -2074,13 +2100,12 @@ def transcriptomics_expert(
         # Lazy import mygene
         try:
             import mygene
-        except ImportError:
-            return (
-                "Error: mygene package not installed. "
-                "Install with: pip install mygene\n\n"
-                "mygene is required for gene ID conversion between "
-                "Ensembl, Symbol, and Entrez formats."
-            )
+        except ImportError as e:
+            raise ToolRefusal(
+                "cannot convert gene identifiers",
+                "the optional dependency mygene is not installed.",
+                "Install mygene (pip install mygene), then call the tool again.",
+            ) from e
 
         # Strip Ensembl version suffixes
         query_ids = gene_ids
@@ -2406,7 +2431,8 @@ def transcriptomics_expert(
     # Combine all direct tools
     direct_tools = shared_tools + clustering_tools + sc_analysis_tools + bulk_tools
 
-    tools = direct_tools
+    # The tool contract turns a refusal or a failure into the one error reply.
+    tools = [apply_tool_contract(tool) for tool in direct_tools]
 
     # Create system prompt
     system_prompt = create_transcriptomics_expert_prompt()

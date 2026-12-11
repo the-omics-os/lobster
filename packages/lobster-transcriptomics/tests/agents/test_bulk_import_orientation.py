@@ -8,6 +8,7 @@ from lobster.agents.transcriptomics.transcriptomics_expert import (
     transcriptomics_expert,
 )
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.tool_contract.protocol import parse_tool_error
 from lobster.testing.provenance_replay import factory_tools
 
 MODULE = "lobster.agents.transcriptomics.transcriptomics_expert"
@@ -69,11 +70,14 @@ def _assert_imported(dm, counts, reply, axis, reason, requested="auto"):
 
 def _assert_refused(dm, reply, rows, columns):
     assert "bulk" not in dm.list_modalities()
-    assert "Cannot tell which axis of counts.csv holds the genes" in reply
+    refusal = parse_tool_error(reply)
+    assert refusal.refused
+    assert refusal.what == "cannot tell which axis of counts.csv holds the genes"
     # The agent sees the labels, so it can choose (or ask) instead of guessing.
-    assert f"Rows start: {', '.join(rows[:3])}." in reply
-    assert f"Columns start: {', '.join(columns[:3])}." in reply
-    assert "Pick the axis whose labels are genes, or ask the user" in reply
+    assert f"Rows start: {', '.join(rows[:3])};" in refusal.why
+    assert f"Columns start: {', '.join(columns[:3])}." in refusal.why
+    assert refusal.next_step.startswith("Pick the axis whose labels are genes, or ask the user")
+    assert refusal.valid_values == ("rows", "columns")
     assert "genes_axis='rows' or 'columns'" in reply
 
 
@@ -135,7 +139,9 @@ def test_gene_ids_decide_the_axis(tmp_path, n_genes, n_samples, genes_as_rows):
 def test_an_unknown_genes_axis_is_refused(tmp_path):
     dm, _, reply = _import(tmp_path, ["A", "B"], ["S1"], True, genes_axis="cols")
     assert "bulk" not in dm.list_modalities()
-    assert "genes_axis must be 'auto', 'rows' or 'columns'" in reply
+    refusal = parse_tool_error(reply)
+    assert refusal.refused
+    assert refusal.valid_values == ("auto", "rows", "columns")
 
 
 def test_the_import_cell_reads_its_input_as_the_tool_did(tmp_path, monkeypatch):

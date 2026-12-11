@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import anndata as ad
 import numpy as np
+from lobster.core.tool_contract.protocol import parse_tool_error
 import pandas as pd
 import pytest
 from scipy import sparse
@@ -266,5 +267,6 @@ def test_a_missing_stats_key_raises_instead_of_reading_zero(context, monkeypatch
 
     monkeypatch.setattr(EnhancedSingleCellService, "detect_doublets", without_rate)
     reply = tools["detect_doublets"].invoke({"modality_name": "sc"})
-    assert reply.startswith("Unexpected error") and "actual_doublet_rate" in reply
+    failure = parse_tool_error(reply)
+    assert not failure.refused and "actual_doublet_rate" in failure.why, reply
     assert "Doublets detected" not in reply

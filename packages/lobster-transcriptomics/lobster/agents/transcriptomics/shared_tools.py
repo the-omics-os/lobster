@@ -29,6 +29,7 @@ from lobster.services.quality.quality_service import (
     QualityService,
     qc_flags_kept,
 )
+from lobster.core.tool_contract.apply import apply_tool_contract
 from lobster.core.tool_contract.errors import ToolRefusal, require_modality
 from lobster.utils.logger import get_logger
 
@@ -449,7 +450,7 @@ Proceed with filtering and normalization for downstream analysis."""
         if normalization_method not in (None, *NORMALIZATION_METHODS):
             raise ToolRefusal(
                 f"cannot normalize with method '{normalization_method}'",
-                "the method is not implemented.",
+                f"unsupported normalization method '{normalization_method}'.",
                 "Call the tool again with one of the implemented methods.",
                 valid_values=NORMALIZATION_METHODS,
             )
@@ -1149,6 +1150,8 @@ Proceed with filtering and normalization for downstream analysis."""
         select_variable_features,
         create_analysis_summary,
     ]
+    # The tool contract turns a refusal or a failure into the one error reply.
+    tools = [apply_tool_contract(tool) for tool in tools]
     if clustering_service is not None:
         tools.extend([run_pca, compute_neighbors_and_embed])
     return tools

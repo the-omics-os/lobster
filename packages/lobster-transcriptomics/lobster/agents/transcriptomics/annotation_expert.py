@@ -52,8 +52,8 @@ from lobster.config.inference_context import (
 )
 from lobster.core import session_inputs
 from lobster.core.component_registry import component_registry
-from lobster.core.export_scope import WORKSPACE_EXPORT_MESSAGE, outside_workspace
-from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE, export_refused
+from lobster.core.export_scope import outside_workspace
+from lobster.core.figures.export_guard import export_refused
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.core.utils.cluster_keys import ClusterKeyError, resolve_cluster_key
 from lobster.services.analysis.enhanced_singlecell_service import (
@@ -64,6 +64,12 @@ from lobster.services.templates.annotation_templates import (
     AnnotationTemplateService,
     TissueType,
 )
+from lobster.agents.transcriptomics.refusals import (
+    managed_path_refusal,
+    outside_workspace_refusal,
+    require_obs_column,
+)
+from lobster.core.tool_contract.apply import apply_tool_contract
 from lobster.core.tool_contract.errors import ToolRefusal, require_modality
 from lobster.utils.logger import get_logger
 
@@ -320,13 +326,9 @@ def annotation_expert(
         adata = data_manager.get_modality(modality_name)
 
         # Validate cluster column exists
-        if cluster_key not in adata.obs.columns:
-            available_cols = list(adata.obs.columns)
-            return (
-                f"Cluster column '{cluster_key}' not found.\n\n"
-                f"Available columns: {available_cols}\n\n"
-                f"Use check_data_status() to identify the correct cluster column."
-            )
+        require_obs_column(
+            adata, cluster_key, f"cannot annotate clusters of '{modality_name}'"
+        )
 
         # Apply annotations directly
         adata_copy, _, ir = manual_annotation_service.apply_cluster_mapping(
@@ -424,12 +426,20 @@ def annotation_expert(
         adata = data_manager.get_modality(modality_name)
 
         # Validate clusters exist
+        require_obs_column(
+            adata, cluster_key, f"cannot read clusters of '{modality_name}'"
+        )
         unique_clusters = set(adata.obs[cluster_key].astype(str).unique())
         invalid_clusters = [
             c for c in cluster_list if str(c) not in unique_clusters
         ]
         if invalid_clusters:
-            return f"Invalid cluster IDs: {invalid_clusters}. Available: {sorted(unique_clusters)}"
+            raise ToolRefusal(
+                f"cannot use clusters {invalid_clusters} of '{cluster_key}'",
+                "the column has no cluster of that name.",
+                "Call the tool again with cluster IDs from the column.",
+                valid_values=sorted(unique_clusters),
+            )
 
         # Create collapsed annotation
         adata_copy, collapse_stats, ir = (
@@ -523,13 +533,9 @@ def annotation_expert(
         adata = data_manager.get_modality(modality_name)
 
         # Validate cluster_key provided
-        if not cluster_key:
-            available_cols = list(adata.obs.columns)
-            return (
-                f"Error: cluster_key is required.\n\n"
-                f"Available columns: {available_cols}\n\n"
-                f"Use check_data_status() to identify the correct cluster column."
-            )
+        require_obs_column(
+            adata, cluster_key, f"cannot read clusters of '{modality_name}'"
+        )
 
         # Validate clusters exist
         unique_clusters = set(adata.obs[cluster_key].astype(str).unique())
@@ -537,7 +543,12 @@ def annotation_expert(
             c for c in debris_clusters if str(c) not in unique_clusters
         ]
         if invalid_clusters:
-            return f"Invalid cluster IDs: {invalid_clusters}. Available: {sorted(unique_clusters)}"
+            raise ToolRefusal(
+                f"cannot use clusters {invalid_clusters} of '{cluster_key}'",
+                "the column has no cluster of that name.",
+                "Call the tool again with cluster IDs from the column.",
+                valid_values=sorted(unique_clusters),
+            )
 
         # Mark (and optionally remove) debris clusters
         adata_copy, debris_stats, ir = (
@@ -635,13 +646,9 @@ def annotation_expert(
         adata = data_manager.get_modality(modality_name)
 
         # Validate cluster_key provided
-        if not cluster_key:
-            available_cols = list(adata.obs.columns)
-            return (
-                f"Error: cluster_key is required.\n\n"
-                f"Available columns: {available_cols}\n\n"
-                f"Use check_data_status() to identify the correct cluster column."
-            )
+        require_obs_column(
+            adata, cluster_key, f"cannot read clusters of '{modality_name}'"
+        )
 
         # Get suggestions using manual annotation service
         suggested_debris = manual_annotation_service.suggest_debris_clusters(
@@ -745,7 +752,9 @@ def annotation_expert(
         adata = data_manager.get_modality(modality_name)
 
         if annotation_col not in adata.obs.columns:
-            return f"Annotation column '{annotation_col}' not found. Available columns: {list(adata.obs.columns)[:10]}"
+            require_obs_column(
+                adata, annotation_col, f"cannot review annotations of '{modality_name}'"
+            )
 
         # Validate annotation coverage
         validation = manual_annotation_service.validate_annotation_coverage(
@@ -823,8 +832,16 @@ def annotation_expert(
         try:
             tissue_enum = TissueType(tissue_type.lower())
         except ValueError:
-            available_tissues = [t.value for t in TissueType]
-            return f"Invalid tissue type '{tissue_type}'. Available: {available_tissues}"
+            raise ToolRefusal(
+                f"cannot apply a template for tissue '{tissue_type}'",
+                "there is no template for that tissue.",
+                "Call the tool again with one of the template tissues.",
+                valid_values=[t.value for t in TissueType],
+            ) from None
+
+        require_obs_column(
+            adata, cluster_key, f"cannot apply a template to '{modality_name}'"
+        )
 
         # Apply template
         cluster_suggestions = template_service.apply_template_to_clusters(
@@ -952,7 +969,9 @@ def annotation_expert(
         adata = data_manager.get_modality(modality_name)
 
         if annotation_col not in adata.obs.columns:
-            return f"Annotation column '{annotation_col}' not found."
+            require_obs_column(
+                adata, annotation_col, f"cannot export annotations of '{modality_name}'"
+            )
 
         # Create export data
         export_data = {
@@ -997,19 +1016,19 @@ def annotation_expert(
             output_path = data_manager.exports_dir / output_path
         # The destination stays inside the workspace (or a listed export root).
         if outside_workspace(data_manager.workspace_path, output_path):
-            return WORKSPACE_EXPORT_MESSAGE
+            raise outside_workspace_refusal()
         # Figures are saved only through the trusted save step: check the
         # caller's (unresolved) destination before anything is created.
         if export_refused(data_manager.workspace_path, output_path):
-            return MANAGED_EXPORT_MESSAGE
+            raise managed_path_refusal()
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_filename = str(output_path.resolve())
         if outside_workspace(data_manager.workspace_path, output_filename):
-            return WORKSPACE_EXPORT_MESSAGE
+            raise outside_workspace_refusal()
         if export_refused(
             data_manager.workspace_path, output_path, output_filename
         ):
-            return MANAGED_EXPORT_MESSAGE
+            raise managed_path_refusal()
 
         # Export based on format
         if format.lower() == "json":
@@ -1030,7 +1049,12 @@ def annotation_expert(
             df = pd.DataFrame(df_data)
             df.to_csv(output_filename, index=False)
         else:
-            return f"Unsupported export format: {format}. Use 'json' or 'csv'."
+            raise ToolRefusal(
+                f"cannot export as {format!r}",
+                "the format is not supported.",
+                "Call the tool again with a supported format.",
+                valid_values=["json", "csv"],
+            )
 
         # Log the operation
         data_manager.log_tool_usage(
@@ -1149,9 +1173,18 @@ Use this mapping to apply consistent annotations to similar datasets."""
                         description=f"Apply annotation mapping imported from {mapping_file}",
                     )
                 else:
-                    return f"Cluster column '{cluster_col}' from mapping not found in modality."
+                    require_obs_column(
+                        adata,
+                        cluster_col,
+                        f"cannot apply the mapping in '{mapping_file}' to '{modality_name}'",
+                    )
             else:
-                return "Mapping file does not contain cluster-to-celltype information."
+                raise ToolRefusal(
+                    f"cannot apply the mapping in '{mapping_file}'",
+                    "the file holds no cluster-to-cell-type mapping "
+                    "(keys 'cluster_column' and the cluster mapping).",
+                    "Export a mapping with export_annotation_mapping, then import that file.",
+                )
 
             # Save as new modality
             imported_modality_name = data_manager.unloaded_name(
@@ -1262,10 +1295,12 @@ Use this mapping to apply consistent annotations to similar datasets."""
         missing_genes = [g for g in gene_list if g not in all_genes]
 
         if not valid_genes:
-            return (
-                f"Error: None of the provided genes were found in the data.\n"
-                f"Missing genes: {missing_genes[:20]}\n"
-                f"Check gene naming convention (e.g., symbols vs Ensembl IDs)."
+            raise ToolRefusal(
+                f"cannot score the gene set in '{modality_name}'",
+                f"none of the {len(gene_list)} genes is a feature of the modality "
+                f"(first features: {', '.join(map(str, adata.var_names[:5]))}).",
+                "Check the naming convention (symbols or Ensembl IDs), then call the "
+                "tool again.",
             )
 
         # Score the gene set
@@ -1463,11 +1498,12 @@ Use this mapping to apply consistent annotations to similar datasets."""
         try:
             cluster_key = resolve_cluster_key(adata, cluster_key)
         except ClusterKeyError as error:
-            return (
-                f"{error}\n\n"
-                f"Available columns: {list(adata.obs.columns)}\n\n"
-                f"Use check_data_status() to identify the correct cluster column."
-            )
+            raise ToolRefusal(
+                f"cannot read clusters of '{modality_name}'",
+                str(error),
+                "Call the tool again with one of the obs columns as cluster_key.",
+                valid_values=list(map(str, adata.obs.columns)),
+            ) from error
 
         logger.info(
             f"Semantic annotation of '{modality_name}': {adata.shape[0]} cells, "
@@ -1737,7 +1773,8 @@ Use this mapping to apply consistent annotations to similar datasets."""
     if has_vector_search:
         base_tools.append(annotate_cell_types_semantic)
 
-    tools = base_tools
+    # The tool contract turns a refusal or a failure into the one error reply.
+    tools = [apply_tool_contract(tool) for tool in base_tools]
 
     # -------------------------
     # SYSTEM PROMPT

@@ -51,7 +51,6 @@ from lobster.core import (
     PseudobulkError,
 )
 from lobster.core.export_scope import (
-    WORKSPACE_EXPORT_MESSAGE,
     InvalidModalityNameError,
     WorkspaceExportError,
     assert_inside_workspace,
@@ -62,7 +61,6 @@ from lobster.core.export_scope import (
 from lobster.core.figures.errors import ManagedPathError
 from lobster.core.figures.export_dirs import assert_dirs_allowed
 from lobster.core.figures.export_guard import (
-    MANAGED_EXPORT_MESSAGE,
     assert_export_allowed,
     export_refused,
 )
@@ -77,7 +75,17 @@ from lobster.services.analysis.differential_formula_service import (
     DifferentialFormulaService,
 )
 from lobster.services.analysis.pseudobulk_service import PseudobulkService
-from lobster.core.tool_contract.errors import ToolRefusal, require_modality
+from lobster.agents.transcriptomics.refusals import (
+    managed_path_refusal,
+    outside_workspace_refusal,
+)
+from lobster.core.tool_contract.apply import apply_tool_contract
+from lobster.core.tool_contract.errors import (
+    ToolFailure,
+    ToolRefusal,
+    require_modality,
+)
+from lobster.core.tool_contract.protocol import parse_tool_error
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -573,29 +581,37 @@ def _resolve_de_results_key(adata, requested: Optional[str] = None) -> str:
     if key is not None:
         # Caller-supplied identity is not limited by automatic discovery prefixes.
         if key not in adata.uns or (requested is None and key not in available):
-            raise ValueError(
-                f"DE results key {key!r} is unavailable. Choose an explicit "
-                f"de_results_key from {available}."
+            raise ToolRefusal(
+                f"cannot read DE results {key!r}",
+                "no DE result is stored under that key.",
+                "Call the tool again with one of the stored DE result keys.",
+                valid_values=available,
             )
         result = adata.uns[key]
         if not isinstance(result, dict) or not isinstance(
             result.get("results_df"), pd.DataFrame
         ):
-            raise ValueError(
+            raise ToolRefusal(
+                f"cannot read DE results {key!r}",
                 _invalid_de_results_text(
                     key, result, " Expected dict with 'results_df' DataFrame."
-                )
+                ),
+                "Run the differential expression again, then call the tool again.",
             )
         return key
     if len(available) == 1:
         return available[0]
     if not available:
-        raise ValueError(
-            "No DE results found. Run differential expression analysis first."
+        raise ToolRefusal(
+            "cannot read DE results",
+            "the modality holds no DE results.",
+            "Run differential expression first, then call the tool again.",
         )
-    raise ValueError(
-        "Current DE result identity is unavailable; choose an explicit "
-        f"de_results_key from {available}. Dictionary order is not analysis time."
+    raise ToolRefusal(
+        "cannot tell which DE result to read",
+        "the modality holds several DE results and none is marked current.",
+        "Call the tool again with de_results_key set.",
+        valid_values=available,
     )
 
 
@@ -1536,12 +1552,12 @@ def de_analysis_expert(
 
             # Validate groupby column exists
             if groupby not in adata.obs.columns:
-                available_columns = [
-                    col
-                    for col in adata.obs.columns
-                    if col.lower() in ["condition", "treatment", "group", "batch"]
-                ]
-                return f"Grouping column '{groupby}' not found. Available experimental design columns: {available_columns}"
+                raise ToolRefusal(
+                    f"cannot compare groups in '{modality_name}'",
+                    f"obs has no column '{groupby}'.",
+                    "Call the tool again with one of the obs columns.",
+                    valid_values=list(adata.obs.columns),
+                )
 
             # Check if groups exist - match type of column values
             available_groups = list(adata.obs[groupby].unique())
@@ -1550,10 +1566,14 @@ def de_analysis_expert(
             if group1 not in available_groups and group1 in available_groups_str:
                 adata.obs[groupby] = adata.obs[groupby].astype(str)
                 available_groups = list(adata.obs[groupby].unique())
-            elif group1 not in available_groups:
-                return f"Group '{group1}' not found in column '{groupby}'. Available groups: {available_groups}"
-            if group2 not in available_groups:
-                return f"Group '{group2}' not found in column '{groupby}'. Available groups: {available_groups}"
+            for group in (group1, group2):
+                if group not in available_groups:
+                    raise ToolRefusal(
+                        f"cannot compare groups in '{modality_name}'",
+                        f"column '{groupby}' has no group '{group}'.",
+                        "Call the tool again with two of the column's groups.",
+                        valid_values=available_groups,
+                    )
 
             # Validate the replicates of the two groups compared: deseq2 also
             # fits the others (design ~groupby), but a short level there is
@@ -1564,8 +1584,13 @@ def de_analysis_expert(
             )
 
             if not replicate_validation["valid"]:
-                error_msg = "; ".join(replicate_validation["errors"])
-                return f"**Insufficient replicates**: {error_msg}\n\nMinimum {min_replicates} replicates per group required for stable variance estimation."
+                raise ToolRefusal(
+                    f"cannot compare '{group1}' with '{group2}'",
+                    "; ".join(replicate_validation["errors"]),
+                    f"Use groups with at least {min_replicates} replicates each, "
+                    "or lower min_replicates if the user accepts unstable variance "
+                    "estimates.",
+                )
 
             # Get group counts for response
             group1_count = (adata.obs[groupby] == group1).sum()
@@ -1863,19 +1888,23 @@ def de_analysis_expert(
 
         except WorkspaceExportError:
             # A save target is outside the workspace: nothing was saved.
-            return WORKSPACE_EXPORT_MESSAGE
+            raise outside_workspace_refusal() from None
         except InvalidModalityNameError as e:
             # The derived result name is not one plain name (fixed reason).
-            return f"Error: {e}"
+            raise ToolRefusal(
+                "cannot name the DE result",
+                str(e),
+                "Call the tool again with group names that are plain names.",
+            ) from e
         except ManagedPathError:
             # A save target is inside the managed figure folder: nothing was saved.
-            return MANAGED_EXPORT_MESSAGE
-        except (BulkRNASeqError, PseudobulkError, ModalityNotFoundError) as e:
-            logger.error(f"Error in differential expression analysis: {e}")
-            return f"Error in differential expression analysis: {str(e)}"
-        except Exception as e:
-            logger.error(f"Unexpected error in differential expression: {e}")
-            return f"Unexpected error: {str(e)}"
+            raise managed_path_refusal() from None
+        except (BulkRNASeqError, PseudobulkError) as e:
+            raise ToolRefusal(
+                "cannot run differential expression",
+                str(e),
+                "Change the input named in the reason, then call the tool again.",
+            ) from e
 
     run_differential_expression.metadata = {
         "categories": ["ANALYZE"],
@@ -2004,8 +2033,7 @@ def de_analysis_expert(
             include_interaction: Whether to include interaction terms
         """
         # Validate modality exists
-        if modality_name not in data_manager.list_modalities():
-            return f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
+        require_modality(data_manager, modality_name)
 
         # Get the data
         adata = data_manager.get_modality(modality_name)
@@ -2058,18 +2086,21 @@ def de_analysis_expert(
                 groupby = categorical_vars[0]
 
         if groupby is None:
-            return (
-                "**No suitable grouping variable found.**\n"
-                "Please ensure your data has at least one categorical variable with 2+ levels.\n"
-                f"Available variables: {list(variable_analysis.keys())}"
+            raise ToolRefusal(
+                "cannot suggest a DE formula",
+                "obs has no categorical column with 2 or more levels to compare.",
+                "Add the sample groups with merge_sample_metadata, then call the tool again.",
+                valid_values=list(variable_analysis.keys()),
             )
 
         # Validate groupby exists
         if groupby not in metadata.columns:
-            available_vars = [
-                col for col in metadata.columns if not col.startswith("_")
-            ]
-            return f"Variable '{groupby}' not found. Available: {available_vars}"
+            raise ToolRefusal(
+                f"cannot suggest a formula for '{groupby}'",
+                f"obs has no column '{groupby}'.",
+                "Call the tool again with one of the obs columns.",
+                valid_values=[c for c in metadata.columns if not c.startswith("_")],
+            )
 
         # Validate covariates if provided
         if covariates:
@@ -2077,7 +2108,12 @@ def de_analysis_expert(
                 c for c in covariates if c not in metadata.columns
             ]
             if missing_covariates:
-                return f"Covariates not found: {missing_covariates}"
+                raise ToolRefusal(
+                    "cannot suggest a formula with these covariates",
+                    f"obs has no column {', '.join(map(repr, missing_covariates))}.",
+                    "Call the tool again with covariates from the obs columns.",
+                    valid_values=[c for c in metadata.columns if not c.startswith("_")],
+                )
 
         # Step 2: Construct formula
         formula_terms = [groupby]
@@ -2362,8 +2398,7 @@ def de_analysis_expert(
         """
         try:
             # Validate modality exists
-            if pseudobulk_modality not in data_manager.list_modalities():
-                return f"Modality '{pseudobulk_modality}' not found. Available: {data_manager.list_modalities()}"
+            require_modality(data_manager, pseudobulk_modality)
 
             # Get the pseudobulk data
             adata = data_manager.get_modality(pseudobulk_modality)
@@ -2394,7 +2429,11 @@ def de_analysis_expert(
                         "Using stored formula from interactive construction:\n"
                     )
                 else:
-                    return "No formula provided and no stored formula found. Use `suggest_de_formula` first or provide a formula."
+                    raise ToolRefusal(
+                        "cannot run DE without a formula",
+                        "no formula was given and none is stored on the modality.",
+                        "Call suggest_de_formula first, or call this tool again with a formula.",
+                    )
             else:
                 response_prefix = "Using provided formula:\n"
                 stored_info = None
@@ -2409,9 +2448,18 @@ def de_analysis_expert(
                         f"Auto-detected contrast: {contrast[1]} vs {contrast[2]}\n"
                     )
                 else:
-                    return f"Multiple levels found for {main_var}: {levels}. Please specify contrast as [factor, level1, level2]."
+                    raise ToolRefusal(
+                        "cannot choose the contrast",
+                        f"'{main_var}' has {len(levels)} levels.",
+                        f"Call the tool again with contrast=['{main_var}', <test level>, <reference level>].",
+                        valid_values=levels,
+                    )
             elif contrast is None:
-                return "No contrast specified. Please provide contrast as [factor, level1, level2]."
+                raise ToolRefusal(
+                    "cannot run DE without a contrast",
+                    "no contrast was given and none can be read from a stored formula.",
+                    "Call the tool again with contrast=[factor, test level, reference level].",
+                )
 
             logger.info(
                 f"Running DE analysis on '{pseudobulk_modality}' with formula: {formula}"
@@ -2423,8 +2471,11 @@ def de_analysis_expert(
             )
 
             if not design_validation["valid"]:
-                error_msgs = "; ".join(design_validation["errors"])
-                return f"**Invalid experimental design**: {error_msgs}\n\nUse `suggest_de_formula` to debug the design."
+                raise ToolRefusal(
+                    f"cannot fit '{formula}'",
+                    "; ".join(design_validation["errors"]),
+                    "Call suggest_de_formula to find a design the samples support.",
+                )
 
             # Create design matrix
             condition_col = contrast[0]
@@ -2579,18 +2630,10 @@ def de_analysis_expert(
 
             return response
 
-        except WorkspaceExportError as e:
-            raise ToolRefusal(
-                "cannot run run_de_with_formula",
-                str(e),
-                "Change the input named in the reason, then call the tool again.",
-            ) from e
-        except ManagedPathError as e:
-            raise ToolRefusal(
-                "cannot run run_de_with_formula",
-                str(e),
-                "Change the input named in the reason, then call the tool again.",
-            ) from e
+        except WorkspaceExportError:
+            raise outside_workspace_refusal() from None
+        except ManagedPathError:
+            raise managed_path_refusal() from None
 
     run_de_with_formula.metadata = {"categories": ["ANALYZE"], "provenance": True}
     run_de_with_formula.tags = ["ANALYZE"]
@@ -2622,8 +2665,7 @@ def de_analysis_expert(
             iteration_name: Custom name for this iteration
         """
         # Validate modality exists
-        if pseudobulk_modality not in data_manager.list_modalities():
-            return f"Modality '{pseudobulk_modality}' not found. Available: {data_manager.list_modalities()}"
+        require_modality(data_manager, pseudobulk_modality)
 
         # Get the pseudobulk data
         adata = data_manager.get_modality(pseudobulk_modality)
@@ -2652,7 +2694,11 @@ def de_analysis_expert(
                 if new_contrast is None:
                     new_contrast = adata.uns["de_formula_design"]["contrast"]
             else:
-                return "No previous formula/contrast found and none provided. Run a DE analysis first."
+                raise ToolRefusal(
+                    f"cannot start iteration '{iteration_name}'",
+                    "no formula or contrast was given and no earlier DE run is stored.",
+                    "Run run_de_with_formula first, or pass new_formula and new_contrast.",
+                )
 
         logger.info(
             f"Starting DE iteration '{iteration_name}' on '{pseudobulk_modality}'"
@@ -2681,14 +2727,21 @@ def de_analysis_expert(
             }
         )
 
-        if "Error" in run_result:
-            return f"Error in iteration '{iteration_name}': {run_result}"
+        # Under the tool contract the formula tool returns its error reply as text.
+        reply = parse_tool_error(run_result)
+        if reply is not None:
+            raise ToolRefusal(
+                f"cannot record iteration '{iteration_name}'",
+                f"the DE run did not finish: {reply.what}: {reply.why}",
+                reply.next_step,
+                valid_values=reply.valid_values,
+            )
 
         new_results = adata.uns.get(current_key, {}).get("results_df")
         if new_results is None or new_results is stale_results:
-            return (
-                f"Error in iteration '{iteration_name}': the DE run produced no "
-                f"new results, so no iteration was recorded.\n\n{run_result}"
+            raise ToolFailure(
+                f"cannot record iteration '{iteration_name}'",
+                "the DE run produced no new results, so no iteration was recorded.",
             )
 
         # Snapshot this iteration's results under its own key. The formula
@@ -2829,19 +2882,20 @@ def de_analysis_expert(
             save_comparison: Whether to save comparison results
         """
         # Validate modality exists
-        if pseudobulk_modality not in data_manager.list_modalities():
-            return f"Modality '{pseudobulk_modality}' not found. Available: {data_manager.list_modalities()}"
+        require_modality(data_manager, pseudobulk_modality)
 
         # Get the pseudobulk data
         adata = data_manager.get_modality(pseudobulk_modality)
 
         iteration_tracker = _read_de_iterations(adata)
         iterations = iteration_tracker["iterations"]
-        if not iterations:
-            return "No iteration tracking found. Run `iterate_de_analysis` first to create iterations."
-
         if len(iterations) < 2:
-            return f"Only {len(iterations)} iteration(s) available. Need at least 2 for comparison."
+            raise ToolRefusal(
+                f"cannot compare iterations of '{pseudobulk_modality}'",
+                f"{len(iterations)} iteration(s) are recorded; a comparison needs 2.",
+                "Run iterate_de_analysis until two iterations exist.",
+                valid_values=[i["name"] for i in iterations],
+            )
 
         # Select iterations to compare
         if iteration_1 is None:
@@ -2851,9 +2905,11 @@ def de_analysis_expert(
                 (i for i in iterations if i["name"] == iteration_1), None
             )
             if not iter1_info:
-                available = [i["name"] for i in iterations]
-                return (
-                    f"Iteration '{iteration_1}' not found. Available: {available}"
+                raise ToolRefusal(
+                    f"cannot compare iteration '{iteration_1}'",
+                    "no iteration of that name is recorded.",
+                    "Call the tool again with recorded iteration names.",
+                    valid_values=[i["name"] for i in iterations],
                 )
 
         if iteration_2 is None:
@@ -2863,9 +2919,11 @@ def de_analysis_expert(
                 (i for i in iterations if i["name"] == iteration_2), None
             )
             if not iter2_info:
-                available = [i["name"] for i in iterations]
-                return (
-                    f"Iteration '{iteration_2}' not found. Available: {available}"
+                raise ToolRefusal(
+                    f"cannot compare iteration '{iteration_2}'",
+                    "no iteration of that name is recorded.",
+                    "Call the tool again with recorded iteration names.",
+                    valid_values=[i["name"] for i in iterations],
                 )
 
         # Get results DataFrames
@@ -2873,7 +2931,11 @@ def de_analysis_expert(
         iter2_key = _iteration_results_key(iter2_info)
 
         if iter1_key not in adata.uns or iter2_key not in adata.uns:
-            return "Results not found for one or both iterations."
+            raise ToolRefusal(
+                "cannot compare the iterations",
+                "the stored results of one or both iterations are missing.",
+                "Run iterate_de_analysis again for the missing iteration.",
+            )
 
         results1 = adata.uns[iter1_key]["results_df"]
         results2 = adata.uns[iter2_key]["results_df"]
@@ -3081,7 +3143,11 @@ def de_analysis_expert(
                                 )
 
             if not gene_list or len(gene_list) == 0:
-                return "No genes provided for enrichment analysis. Please provide a gene list or run differential expression analysis first."
+                raise ToolRefusal(
+                    "cannot run enrichment without genes",
+                    "no gene list was given and no significant genes were found in the DE results.",
+                    "Call the tool again with gene_list, or run differential expression first.",
+                )
 
             logger.info(f"Running pathway enrichment on {len(gene_list)} genes")
 
@@ -3171,8 +3237,12 @@ def de_analysis_expert(
         de_results_key = _resolve_de_results_key(adata, de_results_key)
         de_data = adata.uns[de_results_key]
         if not isinstance(de_data, dict) or "results_df" not in de_data:
-            return _invalid_de_results_text(
-                de_results_key, de_data, " Expected dict with 'results_df'."
+            raise ToolRefusal(
+                f"cannot read DE results {de_results_key!r}",
+                _invalid_de_results_text(
+                    de_results_key, de_data, " Expected dict with 'results_df'."
+                ),
+                "Run the differential expression again, then call the tool again.",
             )
 
         results_df = de_data["results_df"]
@@ -3199,10 +3269,14 @@ def de_analysis_expert(
                 basemean_col = col_name
                 break
 
-        if padj_col is None:
-            return f"No adjusted p-value column found. Available columns: {list(results_df.columns)}"
-        if lfc_col is None:
-            return f"No log fold change column found. Available columns: {list(results_df.columns)}"
+        for label, column in (("adjusted p-value", padj_col), ("log fold change", lfc_col)):
+            if column is None:
+                raise ToolRefusal(
+                    f"cannot filter DE results {de_results_key!r}",
+                    f"the table has no {label} column.",
+                    "Run the differential expression again, then call the tool again.",
+                    valid_values=list(results_df.columns),
+                )
 
         # Apply filters
         mask = results_df[padj_col] < padj_threshold
@@ -3356,7 +3430,12 @@ def de_analysis_expert(
             sort_by: Column to sort by (default: 'padj')
         """
         if refusal := _unknown_format_text(output_format):
-            return refusal
+            raise ToolRefusal(
+                f"cannot export as {output_format!r}",
+                refusal,
+                "Call the tool again with a supported output_format.",
+                valid_values=sorted(DE_EXPORT_FORMATS),
+            )
         # Validate modality exists
         require_modality(data_manager, modality_name)
 
@@ -3371,14 +3450,19 @@ def de_analysis_expert(
             if filtered_key in adata.uns:
                 actual_key = filtered_key
             else:
-                return f"No filtered results found at '{filtered_key}'. Run filter_de_results first."
-
-        if actual_key not in adata.uns:
-            return f"DE results key '{actual_key}' not found."
+                raise ToolRefusal(
+                    f"cannot export filtered results of {de_results_key!r}",
+                    f"no filtered table is stored at '{filtered_key}'.",
+                    "Run filter_de_results first, or call the tool again with filtered_only=False.",
+                )
 
         de_data = adata.uns[actual_key]
         if not isinstance(de_data, dict) or "results_df" not in de_data:
-            return _invalid_de_results_text(actual_key, de_data, "")
+            raise ToolRefusal(
+                f"cannot read DE results {actual_key!r}",
+                _invalid_de_results_text(actual_key, de_data, ""),
+                "Run the differential expression again, then call the tool again.",
+            )
 
         results_df = de_data["results_df"].copy()
 
@@ -3411,30 +3495,34 @@ def de_analysis_expert(
             output_path_obj = data_manager.exports_dir / output_path_obj
         # The destination stays inside the workspace (or a listed export root).
         if outside_workspace(data_manager.workspace_path, output_path_obj):
-            return WORKSPACE_EXPORT_MESSAGE
+            raise outside_workspace_refusal()
         # Figures are saved only through the trusted save step: check the
         # caller's (unresolved) destination, and every folder its recursive
         # creation can make, before anything is created.
         if export_refused(data_manager.workspace_path, output_path_obj):
-            return MANAGED_EXPORT_MESSAGE
+            raise managed_path_refusal()
         try:
             assert_dirs_allowed(data_manager.workspace_path, output_path_obj.parent)
         except ManagedPathError:
-            return MANAGED_EXPORT_MESSAGE
+            raise managed_path_refusal() from None
         output_path_obj.parent.mkdir(parents=True, exist_ok=True)
         output_path = str(output_path_obj.resolve())
         if outside_workspace(data_manager.workspace_path, output_path):
-            return WORKSPACE_EXPORT_MESSAGE
+            raise outside_workspace_refusal()
         if export_refused(
             data_manager.workspace_path, output_path_obj, output_path
         ):
-            return MANAGED_EXPORT_MESSAGE
+            raise managed_path_refusal()
 
         if output_format == "xlsx":
             try:
                 results_df.to_excel(output_path, index=True)
-            except ImportError:
-                return "Excel export requires openpyxl. Falling back to CSV."
+            except ImportError as e:
+                raise ToolRefusal(
+                    "cannot write an Excel file",
+                    "the optional dependency openpyxl is not installed.",
+                    "Call the tool again with output_format='csv', or install openpyxl.",
+                ) from e
         else:
             results_df.to_csv(output_path, index=True)
 
@@ -3599,8 +3687,12 @@ def de_analysis_expert(
         de_results_key = _resolve_de_results_key(adata, de_results_key)
         de_data = adata.uns[de_results_key]
         if not isinstance(de_data, dict) or "results_df" not in de_data:
-            return _invalid_de_results_text(
-                de_results_key, de_data, " Expected dict with 'results_df'."
+            raise ToolRefusal(
+                f"cannot read DE results {de_results_key!r}",
+                _invalid_de_results_text(
+                    de_results_key, de_data, " Expected dict with 'results_df'."
+                ),
+                "Run the differential expression again, then call the tool again.",
             )
 
         results_df = de_data["results_df"]
@@ -3613,7 +3705,12 @@ def de_analysis_expert(
                 break
 
         if lfc_col is None:
-            return f"No log fold change column found in DE results. Available columns: {list(results_df.columns)}"
+            raise ToolRefusal(
+                f"cannot rank genes of {de_results_key!r}",
+                "the table has no log fold change column.",
+                "Run the differential expression again, then call the tool again.",
+                valid_values=list(results_df.columns),
+            )
 
         # Identify p-value column
         pval_col = None
@@ -3645,7 +3742,11 @@ def de_analysis_expert(
         )
 
         if len(ranked_df) < 15:
-            return f"Only {len(ranked_df)} ranked genes available. GSEA requires at least {min_size} genes per set."
+            raise ToolRefusal(
+                f"cannot run GSEA on {de_results_key!r}",
+                f"only {len(ranked_df)} genes have a finite ranking score; GSEA needs at least 15.",
+                "Run the differential expression on more genes, then call the tool again.",
+            )
 
         logger.info(
             f"Running GSEA on {len(ranked_df)} ranked genes from '{de_results_key}' "
@@ -3789,7 +3890,12 @@ def de_analysis_expert(
                 return None
 
         if refusal := _unknown_format_text(output_format):
-            return refusal
+            raise ToolRefusal(
+                f"cannot export as {output_format!r}",
+                refusal,
+                "Call the tool again with a supported output_format.",
+                valid_values=sorted(DE_EXPORT_FORMATS),
+            )
         # Validate modality exists
         require_modality(data_manager, modality_name)
 
@@ -3798,7 +3904,11 @@ def de_analysis_expert(
         de_results_key = _resolve_de_results_key(adata, de_results_key)
         de_data = adata.uns[de_results_key]
         if not isinstance(de_data, dict) or "results_df" not in de_data:
-            return _invalid_de_results_text(de_results_key, de_data, "")
+            raise ToolRefusal(
+                f"cannot read DE results {de_results_key!r}",
+                _invalid_de_results_text(de_results_key, de_data, ""),
+                "Run the differential expression again, then call the tool again.",
+            )
 
         results_df = de_data["results_df"].copy()
 
@@ -3933,9 +4043,9 @@ def de_analysis_expert(
             targets.append(Path(str(output_path_obj).replace(".xlsx", ".csv")))
         # Every target stays inside the workspace (or a listed export root).
         if outside_workspace(data_manager.workspace_path, *targets):
-            return WORKSPACE_EXPORT_MESSAGE
+            raise outside_workspace_refusal()
         if export_refused(data_manager.workspace_path, *targets):
-            return MANAGED_EXPORT_MESSAGE
+            raise managed_path_refusal()
         if output_format == "xlsx":
             # ...and the name exactly as the late fallback derives it; a path
             # that cannot be resolved is refused with the same fixed message.
@@ -3943,22 +4053,22 @@ def de_analysis_expert(
             if fallback is not None and outside_workspace(
                 data_manager.workspace_path, fallback
             ):
-                return WORKSPACE_EXPORT_MESSAGE
+                raise outside_workspace_refusal()
             if fallback is None or export_refused(
                 data_manager.workspace_path, fallback
             ):
-                return MANAGED_EXPORT_MESSAGE
+                raise managed_path_refusal()
             targets.append(fallback)
         try:
             assert_dirs_allowed(data_manager.workspace_path, output_path_obj.parent)
         except ManagedPathError:
-            return MANAGED_EXPORT_MESSAGE
+            raise managed_path_refusal() from None
         output_path_obj.parent.mkdir(parents=True, exist_ok=True)
         output_path = str(output_path_obj.resolve())
         if outside_workspace(data_manager.workspace_path, output_path):
-            return WORKSPACE_EXPORT_MESSAGE
+            raise outside_workspace_refusal()
         if export_refused(data_manager.workspace_path, *targets, output_path):
-            return MANAGED_EXPORT_MESSAGE
+            raise managed_path_refusal()
 
         if output_format == "xlsx":
             try:
@@ -3967,9 +4077,9 @@ def de_analysis_expert(
                 output_format = "csv"
                 output_path = output_path.replace(".xlsx", ".csv")
                 if outside_workspace(data_manager.workspace_path, output_path):
-                    return WORKSPACE_EXPORT_MESSAGE
+                    raise outside_workspace_refusal()
                 if export_refused(data_manager.workspace_path, output_path):
-                    return MANAGED_EXPORT_MESSAGE
+                    raise managed_path_refusal()
                 results_df.to_csv(output_path, index=True)
                 logger.warning("openpyxl not available, falling back to CSV.")
         else:
@@ -4083,7 +4193,8 @@ def de_analysis_expert(
         run_pathway_enrichment,
     ]
 
-    tools = base_tools
+    # The tool contract turns a refusal or a failure into the one error reply.
+    tools = [apply_tool_contract(tool) for tool in base_tools]
 
     # -------------------------
     # CREATE AGENT

@@ -15,6 +15,7 @@ import pytest
 from lobster.agents.transcriptomics.annotation_expert import annotation_expert
 from lobster.agents.transcriptomics.de_analysis_expert import de_analysis_expert
 from lobster.core.provenance.analysis_ir import AnalysisStep
+from lobster.core.tool_contract.protocol import parse_tool_error
 from lobster.testing.provenance_replay import (
     RecordingDataManager,
     factory_tools,
@@ -462,7 +463,9 @@ class TestFormulaDEToolIR:
                 "iteration_name": "bad",
             }
         )
-        assert result.startswith("Error in iteration 'bad'"), result
+        refusal = parse_tool_error(result)
+        assert refusal.refused and refusal.what == "cannot record iteration 'bad'", result
+        assert "run differential expression" in refusal.why.lower(), result
         tracker = _ledger(dm.modalities["pb"])
         assert [i["name"] for i in tracker["iterations"]] == ["good"]
         assert "de_iteration_results_2" not in dm.modalities["pb"].uns
@@ -622,9 +625,12 @@ class TestDEExplicitResultKeys:
             args["output_path"] = str(output_path)
         response = tools[tool_name].invoke(args)
         expected_error = (
-            "unavailable" if malformation == "missing" else "Invalid DE results format"
+            "no DE result is stored under that key."
+            if malformation == "missing"
+            else "Invalid DE results format"
         )
-        assert expected_error in response, response
+        assert parse_tool_error(response).refused, response
+        assert expected_error in parse_tool_error(response).why, response
         assert key in response, response
         assert not dm.calls
         assert set(adata.uns) == keys_before
@@ -640,7 +646,8 @@ class TestDEExplicitResultKeys:
             )
         }
         response = tools["filter_de_results"].invoke({"modality_name": "pb"})
-        assert "No DE results found" in response, response
+        refusal = parse_tool_error(response)
+        assert refusal.refused and refusal.why == "the modality holds no DE results.", response
         assert not dm.calls
 
 
@@ -785,7 +792,9 @@ class TestDECurrentResultsAndPersistence:
         if tool_name == "run_pathway_enrichment":
             args["gene_list"] = []
         response = tools[tool_name].invoke(args)
-        assert "explicit" in response.lower() and "de_results_key" in response, response
+        assert parse_tool_error(response).next_step == (
+            "Call the tool again with de_results_key set."
+        ), response
         assert not dm.calls
 
     def test_legacy_ledger_migrates_and_compares_after_reload(self, de_setup, tmp_path):
@@ -878,7 +887,9 @@ class TestDECurrentResultsAndPersistence:
         assert len(adata.uns[f"filtered_{snapshot_key}"]["results_df"]) == 13
         adata.uns["de_current_results_key"] = "deleted_result"
         response = tools["filter_de_results"].invoke({"modality_name": "pb"})
-        assert "explicit de_results_key" in response, response
+        assert parse_tool_error(response).next_step == (
+            "Call the tool again with one of the stored DE result keys."
+        ), response
 
     @pytest.mark.parametrize("path", ["pseudobulk", "direct", "bulk_direct"])
     def test_other_successful_de_paths_record_current_identity(self, de_setup, path):

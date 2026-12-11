@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import anndata as ad
 import numpy as np
+from lobster.core.tool_contract.protocol import parse_tool_error
 import pandas as pd
 import pytest
 import scanpy as sc
@@ -451,7 +452,8 @@ def test_parent_explicit_hvg_flavor_has_refusal_api(tmp_path, monkeypatch, prepa
             }
         )
         assert normalize.call_count == 0
-    assert response.startswith("Error") and "flavor" in response
+    refusal = parse_tool_error(response)
+    assert refusal.refused and "flavor" in refusal.why, response
     assert "prepared_clustered" not in dm.list_modalities()
     assert not any(a["type"] == "cluster_cells" for a in dm.provenance.activities)
 

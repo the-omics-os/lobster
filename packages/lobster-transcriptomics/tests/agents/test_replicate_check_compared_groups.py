@@ -7,6 +7,7 @@ own and leaves the contrast unchanged, so it is not checked either. One
 replicate reads "1 replicate", not "1 replicates".
 """
 
+from lobster.core.tool_contract.protocol import parse_tool_error
 import pandas as pd
 import pytest
 
@@ -36,8 +37,10 @@ def test_a_short_group_not_compared_does_not_refuse(tmp_path, monkeypatch, metho
 def test_a_short_compared_group_refuses_naming_only_it(tmp_path, monkeypatch, method):
     _, reply = _run(tmp_path, monkeypatch, _groups(1, 5, 6), method, pseudobulk=True)
 
-    assert reply.startswith(
-        "**Insufficient replicates**: Group 'ctrl' has only 1 replicate (minimum 3"
+    refusal = parse_tool_error(reply)
+    assert refusal.refused, reply
+    assert refusal.why.startswith(
+        "Group 'ctrl' has only 1 replicate (minimum 3"
     ), reply
     assert "'other'" not in reply
 
@@ -80,6 +83,6 @@ def test_the_power_warning_for_one_replicate_is_singular():
 def test_deseq2_with_a_short_compared_group_adds_no_note(tmp_path, monkeypatch):
     _, reply = _run(tmp_path, monkeypatch, _groups(1, 5, 6), "deseq2", pseudobulk=True)
 
-    assert reply.startswith(
-        "**Insufficient replicates**: Group 'ctrl' has only 1 replicate (minimum 3"
+    assert parse_tool_error(reply).why.startswith(
+        "Group 'ctrl' has only 1 replicate (minimum 3"
     ), reply
