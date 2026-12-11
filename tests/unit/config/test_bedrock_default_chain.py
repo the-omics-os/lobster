@@ -19,6 +19,7 @@ from lobster.config.providers.bedrock_provider import BedrockProvider
 FLAG = "LOBSTER_BEDROCK_CREDENTIALS"
 ACCESS = "AWS_BEDROCK_ACCESS_KEY"
 SECRET = "AWS_BEDROCK_SECRET_ACCESS_KEY"
+BEARER = "AWS_BEARER_TOKEN_BEDROCK"
 MODEL = "global.anthropic.claude-sonnet-5-5"
 ACCESS_VALUE = "AKIASENTINELACCESS0042"
 SECRET_VALUE = "sentinel/secret+value/0099xyz"
@@ -32,7 +33,7 @@ NOT_CONFIGURED = (
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
-    for name in (FLAG, ACCESS, SECRET, "AWS_REGION"):
+    for name in (FLAG, ACCESS, SECRET, BEARER, "AWS_REGION"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -119,6 +120,7 @@ def test_flag_off_does_not_touch_the_chain(monkeypatch, builder):
         ({ACCESS: ACCESS_VALUE}, [ACCESS]),
         ({SECRET: SECRET_VALUE}, [SECRET]),
         ({ACCESS: ACCESS_VALUE, SECRET: SECRET_VALUE}, [ACCESS, SECRET]),
+        ({BEARER: SECRET_VALUE}, [BEARER]),
     ],
 )
 def test_flag_on_with_static_key_is_refused(monkeypatch, builder, caplog, env, named):

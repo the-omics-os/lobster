@@ -89,9 +89,15 @@ def _require_default_chain(region: str, static_keys: List[str]) -> None:
 
 
 def _static_keys_set() -> List[str]:
+    # langchain-aws reads AWS_BEARER_TOKEN_BEDROCK by itself and prefers it over
+    # the chain, so a leftover Bedrock API key counts as a static key too.
     return [
         name
-        for name in ("AWS_BEDROCK_ACCESS_KEY", "AWS_BEDROCK_SECRET_ACCESS_KEY")
+        for name in (
+            "AWS_BEDROCK_ACCESS_KEY",
+            "AWS_BEDROCK_SECRET_ACCESS_KEY",
+            "AWS_BEARER_TOKEN_BEDROCK",
+        )
         if os.environ.get(name)
     ]
 
