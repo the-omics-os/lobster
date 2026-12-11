@@ -35,16 +35,10 @@ from typing import Annotated, List, Optional
 
 import pandas as pd
 from langchain_core.tools import InjectedToolCallId, tool
-from langgraph.prebuilt import create_react_agent
 
 from lobster.agents.visualization_state import VisualizationExpertState  # noqa: F401
-from lobster.config.inference_context import (
-    BoundModelFactory,
-    InferenceContext,
-    validate_inference_binding,
-)
-from lobster.config.llm_factory import create_llm
-from lobster.config.settings import get_settings
+from lobster.agents.expert_builder import build_expert
+from lobster.config.inference_context import BoundModelFactory, InferenceContext
 from lobster.core.figures.errors import FigureError
 from lobster.core.figures.records import (
     STATUS_AVAILABLE,
@@ -103,35 +97,6 @@ def visualization_expert(
         delegation_tools: List of delegation tools for child agent handoffs
         workspace_path: Optional workspace path for LLM configuration
     """
-
-    strict_binding = validate_inference_binding(inference_context, model_factory)
-    model_params = {}
-    if not strict_binding:
-        settings = get_settings()
-        model_params = settings.get_agent_llm_params("visualization_expert_agent")
-    llm = create_llm(
-        "visualization_expert_agent",
-        model_params,
-        provider_override=provider_override,
-        model_override=model_override,
-        workspace_path=workspace_path,
-        **(
-            {"inference_context": inference_context, "model_factory": model_factory}
-            if strict_binding
-            else {}
-        ),
-    )
-
-    # Normalize callbacks to a flat list (fix double-nesting bug)
-    if callback_handler and hasattr(llm, "with_config"):
-        callbacks = (
-            callback_handler
-            if isinstance(callback_handler, list)
-            else [callback_handler]
-        )
-        llm = llm.with_config(callbacks=callbacks)
-
-    # Initialize visualization service
     visualization_service = SingleCellVisualizationService()
 
     def _require_staged(staged_id, stats):
@@ -1047,7 +1012,6 @@ def visualization_expert(
     ]
     base_tools = [apply_tool_contract(tool) for tool in base_tools]
 
-    tools = base_tools + (delegation_tools or [])
     system_prompt = """
 You are a visualization expert for interactive bioinformatics figures.
 All requests and results go through the supervisor; never contact another agent directly.
@@ -1079,19 +1043,19 @@ Use only committed refs/paths for SUCCESS; dry runs create no revision and deliv
 PENDING means publication is unresolved, not available yet; do not claim failure or that nothing was saved.
 </Response_Format>
 """.strip()
-    from lobster.tools.code_tool_switch import attach_code_tool
-
-    tools = attach_code_tool(
-        tools,
-        data_manager,
+    return build_expert(
         AGENT_CONFIG.name,
-        default=AGENT_CONFIG.code_tool_default,
-        tool_agent_name=agent_name,
-    )
-    return create_react_agent(
-        model=llm,
-        tools=tools,
-        prompt=system_prompt,
-        name=agent_name,
+        data_manager,
+        base_tools,
+        system_prompt,
+        agent_name=agent_name,
         state_schema=VisualizationExpertState,
+        callback_handler=callback_handler,
+        delegation_tools=delegation_tools,
+        workspace_path=workspace_path,
+        provider_override=provider_override,
+        model_override=model_override,
+        inference_context=inference_context,
+        model_factory=model_factory,
+        code_tool_default=AGENT_CONFIG.code_tool_default,
     )

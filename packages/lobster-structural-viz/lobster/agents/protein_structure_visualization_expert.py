@@ -29,15 +29,9 @@ from pathlib import Path
 from typing import List, Optional
 
 from langchain_core.tools import tool
-from langgraph.prebuilt import create_react_agent
 
-from lobster.config.inference_context import (
-    BoundModelFactory,
-    InferenceContext,
-    validate_inference_binding,
-)
-from lobster.config.llm_factory import create_llm
-from lobster.config.settings import get_settings
+from lobster.agents.expert_builder import build_expert
+from lobster.config.inference_context import BoundModelFactory, InferenceContext
 from lobster.core.adapters.protein_structure_adapter import ProteinStructureAdapter
 from lobster.core.figures.errors import ManagedPathError
 from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
@@ -104,33 +98,6 @@ def protein_structure_visualization_expert(
     Returns:
         LangGraph agent for protein structure visualization
     """
-    strict_binding = validate_inference_binding(inference_context, model_factory)
-    model_params = {}
-    if not strict_binding:
-        settings = get_settings()
-        model_params = settings.get_agent_llm_params(agent_name)
-    llm = create_llm(
-        agent_name,
-        model_params,
-        provider_override=provider_override,
-        model_override=model_override,
-        workspace_path=workspace_path,
-        **(
-            {"inference_context": inference_context, "model_factory": model_factory}
-            if strict_binding
-            else {}
-        ),
-    )
-
-    # Normalize callbacks to a flat list (fix double-nesting bug)
-    if callback_handler and hasattr(llm, "with_config"):
-        callbacks = (
-            callback_handler
-            if isinstance(callback_handler, list)
-            else [callback_handler]
-        )
-        llm = llm.with_config(callbacks=callbacks)
-
     # Initialize services
     fetch_service = ProteinStructureFetchService()
     viz_service = PyMOLVisualizationService()
@@ -823,7 +790,6 @@ def protein_structure_visualization_expert(
         )
     ]
 
-    tools = base_tools + (delegation_tools or [])
 
     # -------------------------
     # SYSTEM PROMPT
@@ -893,24 +859,23 @@ Your responses are read by the supervisor AI, not end users. Optimize for machin
 </Response_Format>
 """.strip()
 
-    # Import state from package-local module
     from lobster.agents.structural_viz_state import (
         ProteinStructureVisualizationExpertState,
     )
-    from lobster.tools.code_tool_switch import attach_code_tool
 
-    tools = attach_code_tool(
-        tools,
-        data_manager,
+    return build_expert(
         AGENT_CONFIG.name,
-        default=AGENT_CONFIG.code_tool_default,
-        tool_agent_name=agent_name,
-    )
-
-    return create_react_agent(
-        model=llm,
-        tools=tools,
-        prompt=system_prompt,
-        name=agent_name,
+        data_manager,
+        base_tools,
+        system_prompt,
+        agent_name=agent_name,
         state_schema=ProteinStructureVisualizationExpertState,
+        callback_handler=callback_handler,
+        delegation_tools=delegation_tools,
+        workspace_path=workspace_path,
+        provider_override=provider_override,
+        model_override=model_override,
+        inference_context=inference_context,
+        model_factory=model_factory,
+        code_tool_default=AGENT_CONFIG.code_tool_default,
     )
