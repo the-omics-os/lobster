@@ -9,6 +9,7 @@ import pytest
 
 from lobster.agents.transcriptomics.de_analysis_expert import de_analysis_expert
 from lobster.agents.transcriptomics.transcriptomics_expert import transcriptomics_expert
+from lobster.core.notebooks.written_templates import outdated_tool
 from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.core.tool_contract.protocol import parse_tool_error
@@ -93,7 +94,9 @@ def test_tool_imports_gene_counts_and_replays(tmp_path, source, autodetect):
     assert "estimated" in reply.lower() and "round" in reply.lower()
     activity = next(a for a in dm.provenance.activities if a["type"] == "import_bulk_counts")
     assert Path(activity["parameters"]["tx2gene"]) == mapping
-    replayed = replay_ir(AnalysisStep.from_dict(activity["ir"]))["adata"]
+    ir = AnalysisStep.from_dict(activity["ir"])
+    assert outdated_tool(ir) is None
+    replayed = replay_ir(ir)["adata"]
     replayed = replayed[["S0", "S1", "S2"]]
     np.testing.assert_array_equal(replayed.X, EXPECTED)
     np.testing.assert_array_equal(replayed.layers["counts"], EXPECTED)
