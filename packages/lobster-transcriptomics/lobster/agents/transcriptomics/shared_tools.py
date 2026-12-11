@@ -23,7 +23,6 @@ from lobster.core.provenance.stage_contract import (
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.services.quality.preprocessing_service import (
     PreprocessingService,
-    _validate_normalization_method,
 )
 from lobster.services.quality.quality_service import (
     QualityError,
@@ -59,6 +58,10 @@ QC_ACCEPTED_STAGES = frozenset({"raw", "filtered", "quality_assessed"})
 #: `cluster_cells` is deliberately NOT declared here. It runs the whole pipeline internally,
 #: including normalization, so raw is a legitimate input. Stage declarations alone cannot
 #: distinguish raw data that has passed quality assessment from raw data that has not.
+
+
+#: The methods ``PreprocessingService.filter_and_normalize_cells`` implements.
+NORMALIZATION_METHODS = ("log1p", "sctransform_like")
 
 
 # =============================================================================
@@ -245,7 +248,6 @@ def create_shared_tools(
 
             analysis_results["details"]["data_status"] = response
             return response
-
 
     # AQUADIF metadata
     check_data_status.metadata = {"categories": ["UTILITY"], "provenance": False}
@@ -444,8 +446,13 @@ Proceed with filtering and normalization for downstream analysis."""
         """
         # Reject an explicit unsupported request before retrieval can
         # materialize a backed object or restore/spill a modality.
-        if normalization_method is not None:
-            _validate_normalization_method(normalization_method)
+        if normalization_method not in (None, *NORMALIZATION_METHODS):
+            raise ToolRefusal(
+                f"cannot normalize with method '{normalization_method}'",
+                "the method is not implemented.",
+                "Call the tool again with one of the implemented methods.",
+                valid_values=NORMALIZATION_METHODS,
+            )
 
         # Get the modality and auto-detect type
         adata = require_modality(data_manager, modality_name)
@@ -622,7 +629,6 @@ Proceed with filtering and normalization for downstream analysis."""
         analysis_results["details"]["filter_normalize"] = response
         return response
 
-
     # AQUADIF metadata
     filter_and_normalize.metadata = {
         "categories": ["PREPROCESS", "FILTER"],
@@ -651,6 +657,8 @@ Proceed with filtering and normalization for downstream analysis."""
         Returns:
             Formatted analysis summary report
         """
+        if modality_name:
+            require_modality(data_manager, modality_name)
         summary = "# Transcriptomics Analysis Summary\n\n"
 
         # Add analysis steps if any
@@ -790,7 +798,6 @@ Proceed with filtering and normalization for downstream analysis."""
         )
         return summary
 
-
     # AQUADIF metadata
     create_analysis_summary.metadata = {"categories": ["UTILITY"], "provenance": False}
     create_analysis_summary.tags = ["UTILITY"]
@@ -827,13 +834,7 @@ Proceed with filtering and normalization for downstream analysis."""
         Returns:
             Formatted report with selected genes and next-step guidance
         """
-        if modality_name not in data_manager.list_modalities():
-            return (
-                f"Modality '{modality_name}' not found. "
-                f"Available: {data_manager.list_modalities()}"
-            )
-
-        adata = data_manager.get_modality(modality_name)
+        adata = require_modality(data_manager, modality_name)
         logger.info(
             f"Selecting features for '{modality_name}' using method='{method}' "
             f"(n_top_genes={n_top_genes})"
@@ -850,9 +851,12 @@ Proceed with filtering and normalization for downstream analysis."""
                 adata, n_top_genes=n_top_genes, flavor=flavor
             )
         else:
-            return (
-                f"Unknown method '{method}'. Use 'deviance' (recommended, on raw counts) "
-                f"or 'hvg' (on normalized data)."
+            raise ToolRefusal(
+                f"cannot select features with method '{method}'",
+                "the method is not one of the supported feature selection methods.",
+                "Call the tool again with method='deviance' (raw counts) or "
+                "method='hvg' (normalized data).",
+                valid_values=["deviance", "hvg"],
             )
 
         # Store as new modality
@@ -926,7 +930,6 @@ Proceed with filtering and normalization for downstream analysis."""
         analysis_results["details"]["feature_selection"] = response
         return response
 
-
     # AQUADIF metadata
     select_variable_features.metadata = {"categories": ["FILTER"], "provenance": True}
     select_variable_features.tags = ["FILTER"]
@@ -959,19 +962,7 @@ Proceed with filtering and normalization for downstream analysis."""
         Returns:
             Formatted PCA report with variance explained and next-step guidance
         """
-        if clustering_service is None:
-            return (
-                "Error: PCA tool requires clustering_service. "
-                "This tool is not available in the current configuration."
-            )
-
-        if modality_name not in data_manager.list_modalities():
-            return (
-                f"Modality '{modality_name}' not found. "
-                f"Available: {data_manager.list_modalities()}"
-            )
-
-        adata = data_manager.get_modality(modality_name)
+        adata = require_modality(data_manager, modality_name)
         logger.info(f"Running PCA for '{modality_name}' (n_comps={n_comps})")
 
         # Declared stage precondition: PCA on raw counts does not satisfy
@@ -1047,7 +1038,6 @@ Proceed with filtering and normalization for downstream analysis."""
         analysis_results["details"]["pca"] = response
         return response
 
-
     # AQUADIF metadata
     run_pca.metadata = {"categories": ["ANALYZE"], "provenance": True}
     run_pca.tags = ["ANALYZE"]
@@ -1078,19 +1068,7 @@ Proceed with filtering and normalization for downstream analysis."""
         Returns:
             Formatted embedding report with next-step guidance
         """
-        if clustering_service is None:
-            return (
-                "Error: Embedding tool requires clustering_service. "
-                "This tool is not available in the current configuration."
-            )
-
-        if modality_name not in data_manager.list_modalities():
-            return (
-                f"Modality '{modality_name}' not found. "
-                f"Available: {data_manager.list_modalities()}"
-            )
-
-        adata = data_manager.get_modality(modality_name)
+        adata = require_modality(data_manager, modality_name)
         logger.info(
             f"Computing neighbors + {embedding_method} for '{modality_name}'"
         )
@@ -1155,7 +1133,6 @@ Proceed with filtering and normalization for downstream analysis."""
         )
         analysis_results["details"]["embedding"] = response
         return response
-
 
     # AQUADIF metadata
     compute_neighbors_and_embed.metadata = {

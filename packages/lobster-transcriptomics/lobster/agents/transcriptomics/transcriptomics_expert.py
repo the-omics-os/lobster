@@ -336,15 +336,16 @@ def transcriptomics_expert(
                 use_rep, feature_selection_method, n_features, flavor, resolutions
             )
             if use_rep is not None and batch_correction is True:
-                return "Error: Prepared representation and explicit batch correction cannot be combined."
+                raise ToolRefusal(
+                    "cannot combine a prepared representation with batch correction",
+                    f"use_rep='{use_rep}' names a representation that is already prepared, "
+                    "and batch_correction=True would correct the counts again.",
+                    "Call the tool again without batch_correction, or without use_rep.",
+                )
             effective_batch_request = (
                 use_rep is None if batch_correction is None else batch_correction
             )
-            # Validate modality exists
-            require_modality(data_manager, modality_name)
-
-            # Get the modality
-            adata = data_manager.get_modality(modality_name)
+            adata = require_modality(data_manager, modality_name)
             logger.info(
                 f"Clustering single-cell modality '{modality_name}': {adata.shape[0]} cells x {adata.shape[1]} genes"
             )
@@ -352,7 +353,12 @@ def transcriptomics_expert(
             # Validate algorithm parameter
             algorithm_lower = algorithm.lower()
             if algorithm_lower not in ("leiden", "louvain"):
-                return f"Error: Unknown clustering algorithm '{algorithm}'. Use 'leiden' or 'louvain'."
+                raise ToolRefusal(
+                    f"cannot cluster with algorithm '{algorithm}'",
+                    "the algorithm is not supported.",
+                    "Call the tool again with a supported algorithm.",
+                    valid_values=["leiden", "louvain"],
+                )
 
             # Use clustering service
             adata_clustered, clustering_stats, ir = (
@@ -661,25 +667,14 @@ def transcriptomics_expert(
             n_pcs: Number of PCs (default: None = all). Recommended: 30 full, 20 sub-clustering.
             metrics: Specific metrics to compute (default: all 3). Options: silhouette, davies_bouldin, calinski_harabasz.
         """
-        # Validate modality exists
-        if modality_name not in data_manager.list_modalities():
-            available = ", ".join(data_manager.list_modalities()[:5])
-            return (
-                f"Error: Modality '{modality_name}' not found.\n\n"
-                f"Available modalities: {available}...\n\n"
-                f"Use check_data_status() to see all available modalities."
-            )
+        adata = require_modality(data_manager, modality_name)
 
-        # Get modality
-        adata = data_manager.get_modality(modality_name)
-
-        # Validate cluster_key exists
         if cluster_key not in adata.obs.columns:
-            available_cols = list(adata.obs.columns)
-            return (
-                f"Error: Cluster key '{cluster_key}' not found in adata.obs.\n\n"
-                f"Available columns: {available_cols}\n\n"
-                f"Use check_data_status() to identify the correct cluster column."
+            raise ToolRefusal(
+                f"cannot evaluate clusters in '{modality_name}'",
+                f"obs has no column '{cluster_key}'.",
+                "Call the tool again with one of the obs columns.",
+                valid_values=list(adata.obs.columns),
             )
 
         # Call service
@@ -692,16 +687,13 @@ def transcriptomics_expert(
                 metrics=metrics,
             )
         except ValueError as e:
-            return (
-                f"Error: {str(e)}\n\n"
-                f"Please check:\n"
-                f"- Cluster key '{cluster_key}' exists in adata.obs\n"
-                f"- Representation '{use_rep}' exists in adata.obsm\n"
-                f"- At least 2 clusters are present\n"
-                f"- PCA has been computed (if use_rep='X_pca')"
-            )
-        except Exception as e:
-            raise ClusteringError(f"Clustering quality evaluation failed: {str(e)}")
+            raise ToolRefusal(
+                f"cannot evaluate clusters in '{modality_name}'",
+                str(e),
+                f"Check that '{use_rep}' is in obsm (run PCA first for X_pca) and that "
+                f"'{cluster_key}' holds at least 2 clusters, then call the tool again.",
+                valid_values=list(adata.obsm.keys()),
+            ) from e
 
         # Store result with quality evaluation suffix
         new_name = f"{modality_name}_quality_evaluated"
