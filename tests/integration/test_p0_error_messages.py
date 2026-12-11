@@ -13,10 +13,7 @@ Run:
 Requires: configured LLM provider (omics-os, anthropic, or openai)
 """
 
-import json
-import tempfile
 import importlib
-from pathlib import Path
 from unittest.mock import Mock
 
 import anndata as ad
@@ -138,7 +135,14 @@ def _get_proteomics_de_tool(dm, tool_name):
     """Get a tool from the proteomics DE factory."""
     from lobster.agents.proteomics.de_analysis_expert import de_analysis_expert
 
-    return _extract_tool(de_analysis_expert, dm, tool_name)
+    from lobster.testing.provenance_replay import factory_tools
+
+    # The builder creates this agent, so the module-level create_react_agent
+    # interception of _extract_tool sees no tools; factory_tools reads them.
+    tools = factory_tools(de_analysis_expert, de_analysis_expert.__module__, dm)
+    if tool_name not in tools:
+        pytest.fail(f"Tool '{tool_name}' not found. Available: {sorted(tools)}")
+    return tools[tool_name]
 
 
 def _get_data_expert_tool(dm, tool_name):
