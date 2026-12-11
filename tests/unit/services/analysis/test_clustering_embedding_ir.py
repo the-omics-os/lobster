@@ -24,6 +24,7 @@ def _adata():
     adata = anndata.AnnData(rng.poisson(1.0, size=(120, 60)).astype(np.float32))
     adata.var_names = [f"g{i}" for i in range(60)]
     adata.obs_names = [f"c{i}" for i in range(120)]
+    adata.raw = adata.copy()
     sc.pp.normalize_total(adata)
     sc.pp.log1p(adata)
     sc.pp.pca(adata, n_comps=10)
@@ -41,9 +42,10 @@ def test_existing_embedding_is_exported_and_replays_the_same_clusters():
     assert "sc.pp.pca" not in code
     assert "normalize_total" not in code
     replay = adata.copy()
-    exec(
-        compile(code, "cluster_cell", "exec"), {"adata": replay, "sc": sc}
-    )  # nosec B102
+    namespace = {"adata": replay, "sc": sc}
+    for statement in ir.imports:
+        exec(compile(statement, "cluster_import", "exec"), namespace)
+    exec(compile(code, "cluster_cell", "exec"), namespace)  # nosec B102
 
     assert replay.obsm["X_pca"].shape == (120, 10)
     assert result.obsm["X_pca"].shape == (120, 10)
@@ -52,6 +54,8 @@ def test_existing_embedding_is_exported_and_replays_the_same_clusters():
 
 def test_without_existing_embedding_the_full_pipeline_is_exported():
     adata = _adata()
+    adata.X = adata.raw.X.copy()
+    del adata.uns["log1p"]
     del adata.obsm["X_pca"]
     service = ClusteringService()
     result, _, ir = service.cluster_and_visualize(

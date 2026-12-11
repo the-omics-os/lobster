@@ -184,7 +184,7 @@ def test_pca_matches_scanpy():
 )
 def test_clustering_matches_plain_scanpy_calls(plain_paths, kwargs):
     n_vars = 1500 if kwargs.get("demo_mode") else 600
-    adata = _normalized(_counts(n_vars=n_vars))
+    adata = _counts(n_vars=n_vars)
     reference = adata.copy()
 
     plain_paths(False)
@@ -285,7 +285,7 @@ def test_marker_x_is_shared_only_when_frozen(dm):
 
 def test_clustering_shares_its_input_structure_and_raw_is_frozen_once_stored(dm):
     # Large enough that X.data passes the 1 MiB sharing threshold.
-    adata = _normalized(_counts(n_obs=1200, n_vars=1000))
+    adata = _counts(n_obs=1200, n_vars=1000)
     data_before = adata.X.data.copy()
     clustered, _, _ = ClusteringService().cluster_and_visualize(adata, resolution=0.5)
 
@@ -311,7 +311,7 @@ def test_raw_is_a_separate_copy_when_sharing_is_off(monkeypatch, setting):
         monkeypatch.delenv("LOBSTER_SHARE_MODALITY_BUFFERS", raising=False)
     else:
         monkeypatch.setenv("LOBSTER_SHARE_MODALITY_BUFFERS", setting)
-    adata = _normalized(_counts())
+    adata = _counts()
 
     clustered, _, _ = ClusteringService().cluster_and_visualize(adata, resolution=0.5)
 
@@ -324,7 +324,7 @@ def test_raw_is_a_separate_copy_when_sharing_is_off(monkeypatch, setting):
 @pytest.mark.parametrize("layout", [sparse.csr_matrix, sparse.csr_array])
 def test_a_shared_raw_is_frozen_and_markers_still_run(monkeypatch, layout):
     monkeypatch.setenv("LOBSTER_SHARE_MODALITY_BUFFERS", "1")
-    adata = _normalized(_counts())  # below the registry's sharing threshold
+    adata = _counts()  # below the registry's sharing threshold
     adata.X = layout(adata.X)
 
     clustered, stats, _ = ClusteringService().cluster_and_visualize(

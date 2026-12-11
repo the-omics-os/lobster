@@ -56,8 +56,6 @@ def no_hvg_adata():
     np.random.seed(42)
     # All genes have very low variance
     X = np.random.poisson(1, size=(100, 200))
-    # Add tiny random noise to avoid exactly constant values
-    X = X + np.random.uniform(0, 0.001, size=X.shape)
     return AnnData(X=X)
 
 
@@ -635,7 +633,6 @@ def test_progress_callback_invoked(clustering_service, small_adata):
 def test_memory_efficiency_with_copy(clustering_service, small_adata):
     """Test that service creates working copy and doesn't modify original."""
     original_shape = small_adata.shape
-    original_obs_columns = set(small_adata.obs.columns)
 
     result = clustering_service.cluster_and_visualize(small_adata, resolution=0.5)
 
@@ -704,9 +701,12 @@ def test_clustering_after_preprocessing(clustering_service):
     # Preprocess data
     sc.pp.normalize_total(adata, target_sum=1e4)
     sc.pp.log1p(adata)
+    sc.pp.pca(adata, n_comps=30)
 
-    # Clustering should still work
-    result = clustering_service.cluster_and_visualize(adata, resolution=0.5)
+    # Cluster the prepared representation without normalizing again.
+    result = clustering_service.cluster_and_visualize(
+        adata, resolution=0.5, use_rep="X_pca"
+    )
     adata_result, stats, _ = result
 
     assert "leiden" in adata_result.obs.columns
