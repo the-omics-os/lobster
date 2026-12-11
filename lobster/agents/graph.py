@@ -54,6 +54,7 @@ from lobster.config.supervisor_config import SupervisorConfig
 from lobster.core.data_manager_v2 import DataManagerV2
 from lobster.core.exceptions import InferenceRefused, reraise_inference_refusal
 from lobster.core.tool_contract.errors import ToolFailure
+from lobster.i18n import t as _t
 from lobster.tools.code_tool_switch import (
     SUPERVISOR_CODE_TOOL_DEFAULT,
     attach_code_tool,
@@ -338,9 +339,11 @@ class HandoffResult:
 
     def render(self) -> str:
         """The reply the delegating agent reads: a reply that did not end ``ok``
-        starts with the ``Handoff status:`` line."""
+        starts with the ``Handoff status:`` line, in English for every language
+        because the supervisor prompt rule reads that line."""
         if self.status == HANDOFF_OK:
             return self.text
+        # English for every language: the supervisor prompt rule reads this line.
         return f"{HANDOFF_STATUS_PREFIX}{self.status}\n{self.text}"
 
 
@@ -417,6 +420,10 @@ def _context_packet(data_manager, task: str) -> str:
     return "\n".join(lines)
 
 
+def _step_limit_text(agent_name: str) -> str:
+    return _t("handoff.step_limit", agent=agent_name)
+
+
 def _ending(result, agent_name: str) -> HandoffResult:
     messages = result.get("messages") if result else None
     if not messages:
@@ -429,10 +436,7 @@ def _ending(result, agent_name: str) -> HandoffResult:
             HANDOFF_NO_TEXT, f"Agent {agent_name} returned no text response."
         )
     if content.strip() == NEED_MORE_STEPS:
-        return HandoffResult(
-            HANDOFF_OUT_OF_STEPS,
-            f"Agent {agent_name} reached its step limit before it finished.",
-        )
+        return HandoffResult(HANDOFF_OUT_OF_STEPS, _step_limit_text(agent_name))
     return HandoffResult(HANDOFF_OK, content)
 
 
@@ -483,17 +487,16 @@ async def _run_handoff(
             config=config,
         )
     except GraphRecursionError:
-        handoff = HandoffResult(
-            HANDOFF_OUT_OF_STEPS,
-            f"Agent {agent_name} reached its step limit before it finished.",
-        )
+        handoff = HandoffResult(HANDOFF_OUT_OF_STEPS, _step_limit_text(agent_name))
     except (GraphBubbleUp, RetiredModelError):
         raise
     except Exception as error:
         reraise_inference_refusal(error)
         tool_name = getattr(error, _FAILED_TOOL, None)
-        what = f"{agent_name} stopped" + (
-            f" in its tool {tool_name}" if tool_name else " with an error"
+        what = (
+            _t("handoff.failed_tool", agent=agent_name, tool=tool_name)
+            if tool_name
+            else _t("handoff.failed", agent=agent_name)
         )
         logger.warning(f"Handoff to {agent_name} failed: {what}: {error!r}")
         handoff = HandoffResult(
