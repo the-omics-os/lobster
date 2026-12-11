@@ -33,3 +33,57 @@ def pandas_infer_string(request):
         yield request.param
     finally:
         pd.options.future.infer_string = previous
+
+
+_AGENT_FACTORIES = {
+    "proteomics": ("lobster.agents.proteomics.proteomics_expert", "proteomics_expert"),
+    "de": ("lobster.agents.proteomics.de_analysis_expert", "de_analysis_expert"),
+    "biomarker": (
+        "lobster.agents.proteomics.biomarker_discovery_expert",
+        "biomarker_discovery_expert",
+    ),
+    "peptide": ("lobster.agents.proteomics.peptide_expert", "peptide_expert"),
+}
+
+
+@pytest.fixture
+def agent_tools(tmp_path, monkeypatch):
+    """Build a proteomics agent on a fresh DataManagerV2 and call its tools as
+    tool calls, wrapped in the tool contract the graph applies.
+
+    ``dm, call = agent_tools("peptide", setup)``; ``setup(dm)`` runs before the
+    build; ``call(tool, **args)`` returns ``(text, status)``.
+    """
+    import importlib
+    from unittest.mock import MagicMock
+
+    from lobster.config import llm_factory
+    from lobster.core.runtime.data_manager import DataManagerV2
+    from lobster.core.tool_contract.apply import apply_tool_contract
+    from lobster.testing.contract_mixins import _extract_tools, _invoke
+
+    def build(agent, setup=None):
+        module_path, name = _AGENT_FACTORIES[agent]
+        module = importlib.import_module(module_path)
+        for target in (llm_factory, module, importlib.import_module("lobster.agents.expert_builder")):
+            if hasattr(target, "create_llm"):
+                monkeypatch.setattr(target, "create_llm", lambda *a, **k: MagicMock())
+        dm = DataManagerV2(workspace_path=tmp_path / f"{agent}_workspace")
+        if setup is not None:
+            setup(dm)
+        graph = getattr(module, name)(
+            data_manager=dm,
+            callback_handler=MagicMock(),
+            agent_name=name,
+            delegation_tools=[],
+            workspace_path=dm.workspace_path,
+        )
+        tools = {t.name: apply_tool_contract(t) for t in _extract_tools(graph)}
+
+        def call(tool_name, **args):
+            content, status = _invoke(tools[tool_name], args, f"call_{tool_name}")
+            return str(content), status
+
+        return dm, call
+
+    return build
