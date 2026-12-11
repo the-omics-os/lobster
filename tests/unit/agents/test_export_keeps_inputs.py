@@ -97,7 +97,7 @@ def session(tmp_path, monkeypatch):
     source = ws / "inputs" / "counts.csv"
     source.parent.mkdir()
     original = _counts(source)
-    dm.load_modality("counts", source, adapter="transcriptomics_bulk")
+    dm.load_modality("counts", source, adapter="transcriptomics_bulk", transpose=True)
     return dm, source, original
 
 
@@ -193,7 +193,7 @@ def test_a_restored_session_refuses_by_the_recorded_size_and_sha256(
     first = _manager(ws)
     source = ws / "counts.csv"
     original = _counts(source)
-    first.load_modality("counts", source, adapter="transcriptomics_bulk")
+    first.load_modality("counts", source, adapter="transcriptomics_bulk", transpose=True)
     gone = weakref.ref(first)
     del first
     gc.collect()
@@ -216,7 +216,7 @@ def test_an_input_under_a_listed_export_root_is_refused(tmp_path, monkeypatch, s
     monkeypatch.setattr(scope, "_EXPORT_ROOTS", (outside,))
     source = outside / "counts.csv"
     original = _counts(source)
-    dm.load_modality("outside_counts", source, adapter="transcriptomics_bulk")
+    dm.load_modality("outside_counts", source, adapter="transcriptomics_bulk", transpose=True)
 
     reply = _de_export(dm, "export_de_results", str(source))
 
@@ -252,7 +252,7 @@ def test_an_ml_export_folder_onto_the_loaded_file_is_refused(tmp_path, monkeypat
     source = dm.workspace_path / "inputs" / "de_results_ml_data.csv"
     source.parent.mkdir()
     original = _counts(source)
-    dm.load_modality("counts", source, adapter="transcriptomics_bulk")
+    dm.load_modality("counts", source, adapter="transcriptomics_bulk", transpose=True)
     before = _files(dm)
     tools = factory_tools(machine_learning_expert, ML_MODULE, dm)
 
@@ -279,7 +279,7 @@ def test_write_file_onto_a_loaded_project_file_is_refused(tmp_path, monkeypatch)
     dm = _manager(project / ".lobster_workspace")
     source = project / "counts.csv"
     original = _counts(source)
-    dm.load_modality("counts", source, adapter="transcriptomics_bulk")
+    dm.load_modality("counts", source, adapter="transcriptomics_bulk", transpose=True)
     tools = {t.name: t for t in create_filesystem_tools(workspace_path=project)}
 
     reply = tools["write_file"].invoke({"path": "counts.csv", "content": "x\n"})
@@ -348,7 +348,7 @@ def test_a_modality_save_over_its_loaded_file_is_refused(tmp_path, monkeypatch):
     source.parent.mkdir(parents=True, exist_ok=True)
     ad.AnnData(np.ones((3, 2))).write_h5ad(source)
     original = source.read_bytes()
-    dm.load_modality("counts", source, adapter="transcriptomics_bulk")
+    dm.load_modality("counts", source, adapter="transcriptomics_bulk", transpose=True)
 
     with pytest.raises(RecordedInputError):
         dm.save_modality("counts", "counts.h5ad")
@@ -364,7 +364,7 @@ def test_a_session_without_a_record_refuses_by_the_real_path(tmp_path, monkeypat
     dm.store_modality("de_results", _results_modality())
     source = ws / "counts.csv"
     original = _counts(source)
-    dm.load_modality("counts", source, adapter="transcriptomics_bulk")
+    dm.load_modality("counts", source, adapter="transcriptomics_bulk", transpose=True)
 
     reply = _de_export(dm, "export_de_results", str(source))
 
