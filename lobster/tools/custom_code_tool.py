@@ -27,10 +27,18 @@ See Also:
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import TYPE_CHECKING, Annotated, Any, Callable, Dict, List, Optional
 
 from langchain_core.tools import InjectedToolCallId, tool
 
+from lobster.core.tool_contract.apply import _passes_through, apply_tool_contract
+from lobster.core.tool_contract.errors import (
+    ToolCallError,
+    ToolFailure,
+    ToolRefusal,
+    tool_error_from,
+)
 from lobster.utils.logger import get_logger
 
 # TYPE_CHECKING imports - only evaluated by type checkers, not at runtime
@@ -235,17 +243,19 @@ def create_execute_custom_code_tool(
 
         # Validation: mutual exclusivity
         if modality_name and workspace_key:
-            return (
-                "Error: Cannot specify both `modality_name` and `workspace_key`. "
-                "Choose ONE based on your data type:\n"
-                "- `modality_name`: For AnnData/H5AD operations\n"
-                "- `workspace_key`: For JSON/CSV metadata operations"
+            raise ToolRefusal(
+                "Cannot specify both `modality_name` and `workspace_key`.",
+                "Choose ONE based on your data type: `modality_name` for AnnData/H5AD "
+                "operations, or `workspace_key` for JSON/CSV metadata operations.",
+                "Call again with only one of these arguments.",
             )
 
         # Empty code guard
         if not python_code or not python_code.strip():
             return _EXECUTE_CUSTOM_CODE_HELP
 
+        code_succeeded = False
+        started = time.monotonic()
         try:
             # Convert workspace_key to list (service expects Optional[List[str]])
             workspace_keys_list = [workspace_key] if workspace_key else None
@@ -266,6 +276,7 @@ def create_execute_custom_code_tool(
                 description=description,
                 figure_sink=submitted,
             )
+            code_succeeded = bool(stats.get("success", False))
 
             # Log provenance FIRST: the figure execution record links this exact activity.
             activity = data_manager.log_tool_usage(
@@ -290,6 +301,14 @@ def create_execute_custom_code_tool(
                 agent=agent_name,
             )
 
+            if not code_succeeded:
+                raise ToolFailure(
+                    "custom code execution failed",
+                    str(
+                        stats.get("error") or "The execution service reported failure."
+                    ),
+                )
+
             # Trusted save of explicitly submitted figures (successful attempt only).
             figure_report = _commit_submitted_figures(
                 data_manager,
@@ -313,6 +332,8 @@ def create_execute_custom_code_tool(
                         result, stats, data_manager, workspace_key, modality_name
                     )
                 except Exception as e:
+                    if _passes_through(e):
+                        raise
                     logger.warning(f"Post-processor error (non-fatal): {e}")
                     post_processor_msg = f"Warning: Post-processing failed: {e}"
 
@@ -322,21 +343,27 @@ def create_execute_custom_code_tool(
             )
 
         except CodeValidationError as e:
-            logger.error(f"Code validation failed: {e}")
-            import json
-
-            return json.dumps(
-                {
-                    "success": False,
-                    "error": str(e),
-                    "error_type": "validation_error",
-                    "stderr": str(e),
-                },
-                indent=2,
-            )
+            if _passes_through(e):
+                raise
+            if code_succeeded:
+                raise ToolFailure.from_exception(
+                    e,
+                    what="code completed, but post-execution bookkeeping failed; data may have changed",
+                ) from e
+            raise ToolRefusal(
+                "custom code did not pass validation",
+                str(e),
+                "Correct the code or input arguments before running it again.",
+            ) from e
         except CodeExecutionError as e:
+            if _passes_through(e):
+                raise
+            if code_succeeded:
+                raise ToolFailure.from_exception(
+                    e,
+                    what="code completed, but post-execution bookkeeping failed; data may have changed",
+                ) from e
             logger.error(f"Code execution failed: {e}")
-            import json
 
             # Include defensive coding hints on runtime errors (just-in-time guidance)
             error_str = str(e)
@@ -364,36 +391,86 @@ def create_execute_custom_code_tool(
                     "- result = {'saved_to': str(path), 'count': N, 'preview': data[:5]}"
                 )
 
-            failed = {
-                "success": False,
-                "error": error_str + hints,
-                "error_type": "execution_error",
-                "stderr": error_str,
-            }
+            what = "custom code execution failed"
+            try:
+                failed_stats = {
+                    "success": False,
+                    "error": error_str,
+                    "duration_seconds": time.monotonic() - started,
+                    "warnings": [],
+                }
+                failed_ir = custom_code_service._create_ir(
+                    code=python_code,
+                    description=f"{description} (failed)",
+                    modality_name=modality_name,
+                    load_workspace_files=load_workspace_files,
+                    workspace_keys=workspace_keys_list,
+                    persist=persist,
+                    stats=failed_stats,
+                )
+                failed_ir.parameters.update({"success": False, "error": error_str})
+                failed_ir.exportable = False
+                failed_ir.replayable = False
+                data_manager.log_tool_usage(
+                    tool_name="execute_custom_code",
+                    parameters={
+                        "description": description,
+                        "modality_name": modality_name,
+                        "workspace_key": workspace_key,
+                        "persist": persist,
+                        "agent": agent_name,
+                        **failed_stats,
+                    },
+                    description=f"{description} (failed)",
+                    ir=failed_ir,
+                    agent=agent_name,
+                )
+            except Exception as recording_error:
+                if _passes_through(recording_error):
+                    raise
+                logger.error("Failed code attempt could not be recorded", exc_info=True)
+                what += "; the failed attempt could not be recorded"
             discarded = getattr(e, "figures_submitted", 0)
             if discarded:
-                failed["figures"] = (
-                    f"No figure saved: the code failed, so {discarded} submitted "
+                what += (
+                    f". No figure saved: the code failed, so {discarded} submitted "
                     "figure(s) were discarded."
                 )
-            return json.dumps(failed, indent=2)
-        except Exception as e:
-            logger.error(f"Unexpected error in execute_custom_code: {e}", exc_info=True)
-            import json
-
-            return json.dumps(
-                {
-                    "success": False,
-                    "error": str(e),
-                    "error_type": "unexpected_error",
-                    "stderr": str(e),
-                },
-                indent=2,
+            # The service prefixes stderr with a return code; retain the terminal
+            # Python error in the bounded reply, and the full stderr in provenance.
+            last_line = next(
+                (
+                    line.strip()
+                    for line in reversed(error_str.splitlines())
+                    if line.strip()
+                    and not line.startswith("Exit code:")
+                    and line.strip() != "Stderr output:"
+                ),
+                "Execution failed.",
             )
+            failure = ToolFailure.from_exception(
+                CodeExecutionError(last_line), what=what
+            )
+            raise ToolFailure(what, failure.why + hints) from e
+        except ToolCallError:
+            raise
+        except Exception as e:
+            if _passes_through(e):
+                raise
+            what = (
+                "code completed, but post-execution bookkeeping failed; data may have changed"
+                if code_succeeded
+                else "custom code execution did not finish"
+            )
+            known = tool_error_from(e, what=what)
+            if known is not None:
+                raise known from e
+            logger.error(f"Unexpected error in execute_custom_code: {e}", exc_info=True)
+            raise ToolFailure.from_exception(e, what=what) from e
 
     from lobster.tools._async_compat import enable_sync_fallback
 
-    return enable_sync_fallback(execute_custom_code)
+    return enable_sync_fallback(apply_tool_contract(execute_custom_code))
 
 
 # =============================================================================
@@ -558,7 +635,7 @@ def _format_response(
 
     # Build typed response object
     response_obj = {
-        "success": True,
+        "success": bool(stats.get("success", False)),
         "duration_seconds": stats.get("duration_seconds", 0),
         "result": truncated_result,
         "result_type": stats.get(
