@@ -542,7 +542,7 @@ Proceed with filtering and normalization for downstream analysis."""
             "max_mito_percent": max_mito_percent,
             "max_ribo_percent": max_ribo_percent,
             "normalization_method": normalization_method,
-            "target_sum": target_sum,
+            "target_sum": processing_stats["target_sum"],
         }
         data_manager.log_tool_usage(
             tool_name="filter_and_normalize",
@@ -560,6 +560,11 @@ Proceed with filtering and normalization for downstream analysis."""
 
         obs_label = "cells" if data_type == "single_cell" else "samples"
         type_label = data_type.replace("_", " ").title()
+        normalization_text = (
+            "sctransform_like (Pearson residuals; target_sum not applied)"
+            if normalization_method == "sctransform_like"
+            else f"{normalization_method} (target_sum={target_sum:,})"
+        )
 
         response = f"""Successfully filtered and normalized modality '{modality_name}'!
 
@@ -577,7 +582,7 @@ Proceed with filtering and normalization for downstream analysis."""
 - Min {obs_label}/gene: {min_cells_per_gene}
 - Max mitochondrial %: {max_mito_percent}%
 - Max ribosomal %: {str(max_ribo_percent) + '%' if max_ribo_percent is not None else 'disabled'}
-- Normalization: {normalization_method} (target_sum={target_sum:,})
+- Normalization: {normalization_text}
 - Raw counts location: adata.raw
 
 **New modality created**: '{filtered_modality_name}'"""

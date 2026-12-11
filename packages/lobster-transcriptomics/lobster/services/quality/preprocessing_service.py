@@ -295,15 +295,12 @@ print(f"After filtering: {adata.n_obs} cells × {adata.n_vars} genes")
 
 # Normalize expression data — the service stores .raw first
 adata.raw = adata.copy()
+{% if normalization_method == "sctransform_like" %}
+sc.experimental.pp.normalize_pearson_residuals(adata)
+print("Normalization complete (Pearson residuals; target_sum not applied)")
+{% else %}
 sc.pp.normalize_total(adata, target_sum={{ target_sum }})
 sc.pp.log1p(adata)
-{% if normalization_method == "sctransform_like" %}
-sc.pp.scale(adata, max_value=10)
-{% endif %}
-
-{% if normalization_method == "sctransform_like" %}
-print(f"Normalization complete (target_sum={ {{ target_sum | repr }} }, log1p transformed, scaled)")
-{% else %}
 print(f"Normalization complete (target_sum={ {{ target_sum | repr }} }, log1p transformed)")
 {% endif %}
 """
@@ -311,7 +308,11 @@ print(f"Normalization complete (target_sum={ {{ target_sum | repr }} }, log1p tr
         return AnalysisStep(
             operation="scanpy.pp.filter_normalize",
             tool_name="filter_and_normalize_cells",
-            description=f"Filter cells/genes and normalize expression data (target_sum={target_sum})",
+            description=(
+                "Filter cells/genes and compute Pearson residuals"
+                if normalization_method == "sctransform_like"
+                else f"Filter cells/genes and normalize expression data (target_sum={target_sum})"
+            ),
             library="scanpy",
             code_template=code_template,
             imports=["import scanpy as sc", "import numpy as np"],
@@ -1205,10 +1206,7 @@ print(f"Top 10 HVGs: {adata.var_names[adata.var['highly_variable']].tolist()[:10
             sc.pp.log1p(adata)
 
         elif method == "sctransform_like":
-            # SCTransform-like normalization (simplified)
-            sc.pp.normalize_total(adata, target_sum=target_sum)
-            sc.pp.log1p(adata)
-            sc.pp.scale(adata, max_value=10)  # Clip values for stability
+            sc.experimental.pp.normalize_pearson_residuals(adata)
 
         # Unsupported methods were refused before the raw-copy mutation.
 
@@ -1218,7 +1216,7 @@ print(f"Top 10 HVGs: {adata.var_names[adata.var['highly_variable']].tolist()[:10
 
         normalization_stats = {
             "normalization_method": method,
-            "target_sum": target_sum,
+            "target_sum": target_sum if method == "log1p" else None,
             "final_median_counts": final_median_counts,
             "final_mean_counts": final_mean_counts,
         }
