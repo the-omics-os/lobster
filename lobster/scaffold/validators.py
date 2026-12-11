@@ -37,6 +37,7 @@ import stat
 import sys
 import tokenize
 import traceback
+from collections import Counter
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -63,7 +64,7 @@ def validate_plugin(plugin_dir: Path) -> List[ValidationResult]:
     """Validate a plugin package for contract compliance.
 
     Runs 9 structural checks against the plugin directory. Each check runs on
-    its own: one that raises is a named warning, and the others still run.
+    its own: one that raises is a named failure, and the others still run.
     Entries that are not regular files are never opened; a last "Files read"
     result names them.
 
@@ -94,10 +95,10 @@ def validate_plugin(plugin_dir: Path) -> List[ValidationResult]:
             except Exception as e:  # one check's bug must not hide the others
                 found = ValidationResult(
                     name,
-                    True,
+                    False,
                     f"check {number} could not finish: {type(e).__name__} at "
                     f"{_raised_at(e)}",
-                    "warning",
+                    "error",
                 )
             results.extend(found if isinstance(found, list) else [found])
     finally:
@@ -207,17 +208,8 @@ def _listdir(folder: Path) -> List[Path]:
 
 
 def _find_agent_modules(plugin_dir: Path) -> List[Path]:
-    """Find all Python files in lobster/agents/*/: regular files only (see
-    ``_regular_file``)."""
-    modules = []
-    for d in _listdir(plugin_dir / "lobster" / "agents"):
-        if d.name != "__pycache__" and os.path.isdir(d):
-            modules.extend(
-                p
-                for p in _listdir(d)
-                if p.suffix == ".py" and p.name != "__init__.py" and _regular_file(p)
-            )
-    return modules
+    """Find agent modules in flat and domain layouts, excluding test modules."""
+    return [p for p in _agent_python_files(plugin_dir) if p.name != "__init__.py"]
 
 
 def _check_pep420(plugin_dir: Path) -> ValidationResult:
@@ -841,10 +833,14 @@ def _python_files(root: Path, skip_tests: bool = False) -> List[Path]:
     found = []
     for folder, subfolders, files in os.walk(root):
         tests = ("tests", "test") if Path(folder) != root else ("tests",)
+        for name in subfolders:
+            if name.endswith(".py"):
+                _regular_file(Path(folder) / name)
         subfolders[:] = [
             d
             for d in subfolders
             if d != "__pycache__"
+            and not d.endswith(".py")
             and not d.startswith(".")
             and not (skip_tests and d in tests)
         ]
@@ -2410,14 +2406,12 @@ def _check_no_import_error_guard(plugin_dir: Path) -> List[ValidationResult]:
     """
     results = []
 
-    for domain_dir in _listdir(plugin_dir / "lobster" / "agents"):
-        if domain_dir.name == "__pycache__" or not os.path.isdir(domain_dir):
-            continue
-
-        init_file = domain_dir / "__init__.py"
-        if not _regular_file(init_file):
-            continue
-
+    modules = sorted(
+        set(_agent_python_files(plugin_dir))
+        | set(_python_files(plugin_dir / "lobster" / "services", skip_tests=True))
+    )
+    for init_file in modules:
+        shown = init_file.relative_to(plugin_dir).as_posix()
         try:
             tree = _parse_module(init_file)
         except SyntaxError:
@@ -2427,6 +2421,34 @@ def _check_no_import_error_guard(plugin_dir: Path) -> List[ValidationResult]:
         for node in ast.walk(tree):
             if isinstance(node, ast.ExceptHandler):
                 exc_type = node.type
+                if init_file.name != "__init__.py":
+                    catches_import = (
+                        any(
+                            isinstance(n, ast.Name) and n.id == "ImportError"
+                            for n in ast.walk(exc_type)
+                        )
+                        if exc_type is not None
+                        else True
+                    )
+                    disables = any(
+                        isinstance(value, ast.Constant)
+                        and value.value is False
+                        and isinstance(target, ast.Name)
+                        and target.id.endswith("_AVAILABLE")
+                        for statement in ast.walk(node)
+                        for target, value in _assignments(statement)
+                    )
+                    if catches_import and disables:
+                        results.append(
+                            ValidationResult(
+                                "No ImportError guard",
+                                False,
+                                f"{shown}: optional dependency disabled at line {node.lineno}; "
+                                "keep the tool bound and refuse with an install hint",
+                            )
+                        )
+                        break
+                    continue
                 # Match: except ImportError, except (ImportError, ...), bare except
                 if exc_type is None:
                     # Bare except — flag it
@@ -2434,7 +2456,7 @@ def _check_no_import_error_guard(plugin_dir: Path) -> List[ValidationResult]:
                         ValidationResult(
                             check="No ImportError guard",
                             passed=False,
-                            message=f"{domain_dir.name}/__init__.py: bare except handler (line {node.lineno})",
+                            message=f"{shown}: bare except handler (line {node.lineno})",
                         )
                     )
                     break
@@ -2443,7 +2465,7 @@ def _check_no_import_error_guard(plugin_dir: Path) -> List[ValidationResult]:
                         ValidationResult(
                             check="No ImportError guard",
                             passed=False,
-                            message=f"{domain_dir.name}/__init__.py: except ImportError at line {node.lineno} — use entry points for agent discovery",
+                            message=f"{shown}: except ImportError at line {node.lineno} — use entry points for agent discovery",
                         )
                     )
                     break
@@ -2454,7 +2476,7 @@ def _check_no_import_error_guard(plugin_dir: Path) -> List[ValidationResult]:
                                 ValidationResult(
                                     check="No ImportError guard",
                                     passed=False,
-                                    message=f"{domain_dir.name}/__init__.py: except (..., ImportError) at line {node.lineno} — use entry points for agent discovery",
+                                    message=f"{shown}: except (..., ImportError) at line {node.lineno} — use entry points for agent discovery",
                                 )
                             )
                             break
@@ -2466,7 +2488,7 @@ def _check_no_import_error_guard(plugin_dir: Path) -> List[ValidationResult]:
                 ValidationResult(
                     check="No ImportError guard",
                     passed=True,
-                    message=f"{domain_dir.name}/__init__.py: clean (no ImportError guards)",
+                    message=f"{shown}: clean (no ImportError guards)",
                 )
             )
 
@@ -2474,32 +2496,27 @@ def _check_no_import_error_guard(plugin_dir: Path) -> List[ValidationResult]:
 
 
 def _declared_tool_categories(plugin_dir: Path) -> dict:
-    """``tool name -> primary category`` from ``<tool>.metadata = {"categories": [...]}``."""
+    """``(module, line, public name) -> primary category``, preserving duplicates."""
     out = {}
-    for module_path in _find_agent_modules(plugin_dir):
-        try:
-            tree = _parse_module(module_path)
-        except SyntaxError:
+    for tool in _tool_definitions(plugin_dir, []):
+        metadata, unread, wrong = _literal_metadata(tool)
+        if unread or wrong or not metadata:
             continue
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Dict):
-                continue
-            for target in node.targets:
-                if not (
-                    isinstance(target, ast.Attribute)
-                    and target.attr == "metadata"
-                    and isinstance(target.value, ast.Name)
+        categories = metadata.get("categories")
+        if not isinstance(categories, list) or not categories:
+            continue
+        name = tool.name
+        if isinstance(tool.node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for decorator in tool.node.decorator_list:
+                if (
+                    isinstance(decorator, ast.Call)
+                    and _callee(decorator.func) == "tool"
+                    and decorator.args
+                    and isinstance(decorator.args[0], ast.Constant)
+                    and isinstance(decorator.args[0].value, str)
                 ):
-                    continue
-                for key, value in zip(node.value.keys, node.value.values):
-                    if (
-                        isinstance(key, ast.Constant)
-                        and key.value == "categories"
-                        and isinstance(value, ast.List)
-                        and value.elts
-                        and isinstance(value.elts[0], ast.Constant)
-                    ):
-                        out[target.value.id] = value.elts[0].value
+                    name = decorator.args[0].value
+        out[(tool.module, getattr(tool.node, "lineno", 0), name)] = categories[0]
     return out
 
 
@@ -2515,37 +2532,52 @@ def _figure_contract_declarations(plugin_dir: Path):
             tree = _parse_module(test_file)
         except SyntaxError:
             continue
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ClassDef):
-                for base in node.bases:
-                    name = getattr(base, "id", None) or getattr(base, "attr", None)
-                    if name == "FigureContractTestMixin":
-                        uses_mixin = True
-            elif isinstance(node, ast.Call):
-                fname = getattr(node.func, "id", None) or getattr(
-                    node.func, "attr", None
-                )
-                if fname != "FigureToolCase":
-                    continue
-                first = node.args[0] if node.args else None
-                for kw in node.keywords:
-                    if kw.arg == "tool_name":
-                        first = kw.value
-                if isinstance(first, ast.Constant) and isinstance(first.value, str):
-                    cases.add(first.value)
-                else:
-                    dynamic += 1
-            elif isinstance(node, ast.Assign) and any(
-                getattr(t, "id", None) == "figure_contract_skips" for t in node.targets
+        for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)):
+            if not any(
+                _callee(base) in ("FigureContractTestMixin", "ToolContractTestMixin")
+                for base in cls.bases
             ):
-                if not isinstance(node.value, ast.Dict):
-                    dynamic += 1
-                    continue
-                for k in node.value.keys:
-                    if isinstance(k, ast.Constant) and isinstance(k.value, str):
-                        skips.add(k.value)
+                continue
+            uses_mixin = True
+            identity = (str(test_file), cls.name)
+            attributes = {
+                t.id: value.value
+                for statement in cls.body
+                for t, value in _assignments(statement)
+                if isinstance(t, ast.Name)
+                and isinstance(value, ast.Constant)
+                and isinstance(value.value, str)
+            }
+            if "agent_module" in attributes:
+                identity = (
+                    attributes["agent_module"],
+                    attributes.get("factory_name", ""),
+                )
+            for node in ast.walk(cls):
+                if isinstance(node, ast.Call):
+                    fname = _callee(node.func)
+                    if fname not in ("FigureToolCase", "ToolCase"):
+                        continue
+                    first = node.args[0] if node.args else None
+                    for kw in node.keywords:
+                        if kw.arg == "tool_name":
+                            first = kw.value
+                    if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                        cases.add((identity, first.value))
                     else:
                         dynamic += 1
+                elif isinstance(node, ast.Assign) and any(
+                    getattr(t, "id", None) == "figure_contract_skips"
+                    for t in node.targets
+                ):
+                    if not isinstance(node.value, ast.Dict):
+                        dynamic += 1
+                        continue
+                    for k in node.value.keys:
+                        if isinstance(k, ast.Constant) and isinstance(k.value, str):
+                            skips.add((identity, k.value))
+                        else:
+                            dynamic += 1
     return uses_mixin, cases, skips, dynamic
 
 
@@ -2553,8 +2585,8 @@ def _check_figure_contract(plugin_dir: Path) -> List[ValidationResult]:
     """Check 9: figure contract is wired (presence only; pytest executes it)."""
     check = "Figure contract (D8)"
     covered = sorted(
-        name
-        for name, primary in _declared_tool_categories(plugin_dir).items()
+        key[2]
+        for key, primary in _declared_tool_categories(plugin_dir).items()
         if primary in {c.value for c in PROVENANCE_REQUIRED}
         or primary not in {c.value for c in AquadifCategory}
     )
@@ -2589,14 +2621,19 @@ def _check_figure_contract(plugin_dir: Path) -> List[ValidationResult]:
                 severity="warning",
             )
         )
-    for name in covered:
-        if name in cases:
+    # A declaration for one agent cannot cover identical tool names in several
+    # implementations. Runtime contracts still decide which factory binds each one.
+    required = Counter(covered)
+    case_counts = Counter(name for _, name in cases)
+    skip_counts = Counter(name for _, name in skips - cases)
+    for name, count in sorted(required.items()):
+        if case_counts[name] >= count:
             results.append(
                 ValidationResult(
                     check=check, passed=True, message=f"{name}: has a case"
                 )
             )
-        elif name in skips:
+        elif case_counts[name] + skip_counts[name] >= count:
             results.append(
                 ValidationResult(
                     check=check,

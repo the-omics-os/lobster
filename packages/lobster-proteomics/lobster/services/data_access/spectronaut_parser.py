@@ -383,10 +383,12 @@ class SpectronautParser(ProteomicsParser):
             adata = self._flag_special_proteins(adata)
 
             # Apply filters
+            removed_ids = filter_stats.setdefault("removed_ids", {})
             if filter_contaminants and "is_contaminant" in adata.var.columns:
                 mask = ~adata.var["is_contaminant"]
                 n_removed = (~mask).sum()
                 filter_stats["n_contaminants"] = int(n_removed)
+                removed_ids["contaminants"] = adata.var_names[~mask.values].tolist()
                 adata = adata[:, mask].copy()
                 if n_removed > 0:
                     logger.info(f"Removed {n_removed} contaminants")
@@ -395,6 +397,7 @@ class SpectronautParser(ProteomicsParser):
                 mask = ~adata.var["is_reverse"]
                 n_removed = (~mask).sum()
                 filter_stats["n_reverse"] = int(n_removed)
+                removed_ids["reverse"] = adata.var_names[~mask.values].tolist()
                 adata = adata[:, mask].copy()
                 if n_removed > 0:
                     logger.info(f"Removed {n_removed} reverse hits")

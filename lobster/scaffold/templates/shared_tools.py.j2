@@ -1,131 +1,101 @@
-"""
-Shared tools for {{ display_name }} analysis.
+"""Working matrix examples for {{ agent_name }}; replace with domain services.
 
-AQUADIF-categorized tools for the {{ agent_name }} agent.
-Each tool wraps a stateless service and declares its category + provenance.
-See aquadif-contract.md for the full 10-category taxonomy.
+These examples read H5AD, report dimensions and retain feature means. They do not
+claim domain-specific quality assessment or statistical inference.
 """
 
-from typing import Any, Callable, Dict, List, Optional
+from pathlib import Path
+from typing import Callable, List, Optional
 
+import anndata as ad
+import numpy as np
 from langchain_core.tools import tool
 
-from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
+from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.core.runtime.data_manager import DataManagerV2
-from lobster.utils.logger import get_logger
-
-logger = get_logger(__name__)
+from lobster.core.tool_contract.errors import ToolRefusal, require_modality
 
 
-def create_shared_tools(
-    data_manager: DataManagerV2,
-    # TODO: Add your stateless service parameters here
-    # quality_service: YourQualityService,
-    # analysis_service: YourAnalysisService,
-) -> List[Callable]:
+def create_shared_tools(data_manager: DataManagerV2) -> List[Callable]:
+    """Create executable examples; replace operations and cases together.
+
+    Provenance-required categories MUST be listed FIRST in categories.
+    test_provenance_categories_not_buried checks this ordering.
     """
-    Create shared {{ domain }} tools with AQUADIF metadata.
-
-    # IMPORTANT: Provenance-required categories (IMPORT, QUALITY, FILTER, PREPROCESS,
-    # ANALYZE, ANNOTATE, SYNTHESIZE) MUST be listed FIRST in categories.
-    # Contract test test_provenance_categories_not_buried() enforces this.
-
-    Args:
-        data_manager: DataManagerV2 instance for modality management
-
-    Returns:
-        List of tool functions with AQUADIF metadata assigned
-    """
-
-    # =========================================================================
-    # IMPORT tools — Load external data formats into workspace
-    # =========================================================================
 
     @tool
     def import_{{ domain }}_data(
-        file_path: str,
-        modality_name: Optional[str] = None,
+        file_path: str, modality_name: Optional[str] = None
     ) -> str:
-        """Import {{ domain }} data from file into workspace.
-
-        Args:
-            file_path: Path to the data file
-            modality_name: Optional name for the modality (auto-generated if not provided)
-        """
-        # TODO: Implement data loading logic
-        # 1. Parse the file (vendor-specific format)
-        # 2. Create AnnData object
-        # 3. Store modality
-        # 4. Log provenance
-
-        # Example provenance (ir) pattern:
+        """Read an existing H5AD matrix into a new modality (example importer)."""
+        path = Path(file_path)
+        if not path.is_file() or path.suffix.lower() != ".h5ad":
+            raise ToolRefusal(
+                "cannot import the example matrix",
+                "An existing .h5ad file is required.",
+                "Provide an existing H5AD file or use the Data Expert for other formats.",
+            )
+        name = modality_name or path.stem
+        if name in data_manager.list_modalities():
+            raise ToolRefusal(
+                f"cannot import modality '{name}'",
+                "That modality already exists.",
+                "Choose a new modality name.",
+            )
+        adata = ad.read_h5ad(path)
+        data_manager.store_modality(name, adata)
         ir = AnalysisStep(
             operation="{{ domain }}.import.data",
             tool_name="import_{{ domain }}_data",
-            description="Imported {{ domain }} data",
-            library="lobster.agents.{{ domain }}",
-            code_template="# TODO: Add code template",
-            imports=[],
-            parameters={"file_path": file_path},
+            description="Read the example H5AD matrix",
+            library="anndata",
+            code_template=f"adata = ad.read_h5ad({str(path)!r})",
+            imports=["import anndata as ad"],
+            parameters={"file_path": str(path), "modality_name": name},
             parameter_schema={},
             input_entities=[],
-            output_entities=["adata"],
+            output_entities=[name],
         )
-
         data_manager.log_tool_usage(
             tool_name="import_{{ domain }}_data",
-            parameters={"file_path": file_path},
-            description="Imported {{ domain }} data",
+            parameters=ir.parameters,
+            description=ir.description,
             ir=ir,
+            agent="{{ agent_name }}",
         )
-        return f"Imported {{ domain }} data from {file_path}"
+        return f"Imported {name}: {adata.n_obs} observations, {adata.n_vars} features"
 
-    # IMPORTANT: Provenance-required categories (IMPORT, QUALITY, FILTER, PREPROCESS,
-    # ANALYZE, ANNOTATE, SYNTHESIZE) MUST be listed FIRST in categories.
-    # Contract test test_provenance_categories_not_buried() enforces this.
     import_{{ domain }}_data.metadata = {
         "categories": ["IMPORT"],
         "provenance": True,
     }
     import_{{ domain }}_data.tags = ["IMPORT"]
 
-    # =========================================================================
-    # QUALITY tools — Assess data integrity
-    # =========================================================================
-
     @tool
     def assess_{{ domain }}_quality(modality_name: str) -> str:
-        """Assess quality of {{ domain }} data.
-
-        Args:
-            modality_name: Name of the modality to assess
-        """
-        adata = data_manager.get_modality(modality_name)
-
-        # TODO: Implement quality assessment
-        # result_adata, stats, ir = quality_service.assess(adata)
+        """Report matrix dimensions only; this is not domain-specific QC."""
+        adata = require_modality(data_manager, modality_name)
         stats = {"n_obs": adata.n_obs, "n_vars": adata.n_vars}
-
         ir = AnalysisStep(
             operation="{{ domain }}.quality.assess",
             tool_name="assess_{{ domain }}_quality",
-            description="Assessed {{ domain }} data quality",
-            library="lobster.agents.{{ domain }}",
-            code_template="# TODO: Add code template",
+            description="Reported matrix dimensions",
+            library="anndata",
+            code_template='quality_metrics = {"n_obs": adata.n_obs, "n_vars": adata.n_vars}',
             imports=[],
             parameters={"modality_name": modality_name},
             parameter_schema={},
-            input_entities=["adata"],
-            output_entities=["adata_qc"],
+            input_entities=[modality_name],
+            output_entities=[],
         )
-
         data_manager.log_tool_usage(
             tool_name="assess_{{ domain }}_quality",
-            parameters={"modality_name": modality_name},
-            description="Assessed {{ domain }} data quality",
+            parameters=ir.parameters,
+            description=ir.description,
             ir=ir,
+            agent="{{ agent_name }}",
         )
-        return f"Quality assessment complete: {stats}"
+        return f"Matrix dimensions: {stats}"
 
     assess_{{ domain }}_quality.metadata = {
         "categories": ["QUALITY"],
@@ -133,47 +103,51 @@ def create_shared_tools(
     }
     assess_{{ domain }}_quality.tags = ["QUALITY"]
 
-    # =========================================================================
-    # ANALYZE tools — Extract patterns
-    # =========================================================================
-
     @tool
-    def analyze_{{ domain }}(
-        modality_name: str,
-        method: str = "pca",
-    ) -> str:
-        """Run analysis on {{ domain }} data.
-
-        Args:
-            modality_name: Name of the modality to analyze
-            method: Analysis method to use
-        """
-        adata = data_manager.get_modality(modality_name)
-
-        # TODO: Implement analysis logic
-        # result_adata, stats, ir = analysis_service.analyze(adata, method=method)
-        stats = {"method": method, "n_obs": adata.n_obs}
-
+    def analyze_{{ domain }}(modality_name: str, method: str = "mean") -> str:
+        """Retain per-feature means in var (example summary, not statistical inference)."""
+        adata = require_modality(data_manager, modality_name)
+        if method != "mean":
+            raise ToolRefusal(
+                "cannot run the example summary",
+                f"Method '{method}' is not implemented.",
+                "Choose the supported example method or implement a domain service.",
+                valid_values=["mean"],
+            )
+        if adata.X is None or not adata.n_obs or not adata.n_vars:
+            raise ToolRefusal(
+                "cannot summarize an empty matrix",
+                "X must contain observations and features.",
+                "Load a non-empty matrix first.",
+            )
+        key = "{{ domain }}_mean"
+        if key in adata.var:
+            raise ToolRefusal(
+                "cannot replace an existing summary",
+                f"var already contains '{key}'.",
+                "Use a fresh input modality for the example summary.",
+            )
+        adata.var[key] = np.asarray(adata.X.mean(axis=0)).ravel()
         ir = AnalysisStep(
-            operation=f"{{ domain }}.analyze.{method}",
+            operation="{{ domain }}.analyze.mean",
             tool_name="analyze_{{ domain }}",
-            description=f"Analyzed {{ domain }} data with {method}",
-            library="lobster.agents.{{ domain }}",
-            code_template="# TODO: Add code template",
-            imports=[],
+            description="Computed per-feature means",
+            library="numpy",
+            code_template='adata.var["{{ domain }}_mean"] = np.asarray(adata.X.mean(axis=0)).ravel()',
+            imports=["import numpy as np"],
             parameters={"modality_name": modality_name, "method": method},
             parameter_schema={},
-            input_entities=["adata"],
-            output_entities=["adata_analyzed"],
+            input_entities=[modality_name],
+            output_entities=[modality_name],
         )
-
         data_manager.log_tool_usage(
             tool_name="analyze_{{ domain }}",
-            parameters={"modality_name": modality_name, "method": method},
-            description=f"Analyzed {{ domain }} data with {method}",
+            parameters=ir.parameters,
+            description=ir.description,
             ir=ir,
+            agent="{{ agent_name }}",
         )
-        return f"Analysis complete: {stats}"
+        return f"Computed {adata.n_vars} feature means in var['{key}']"
 
     analyze_{{ domain }}.metadata = {
         "categories": ["ANALYZE"],
@@ -181,27 +155,16 @@ def create_shared_tools(
     }
     analyze_{{ domain }}.tags = ["ANALYZE"]
 
-    # =========================================================================
-    # UTILITY tools — Workspace management
-    # =========================================================================
-
     @tool
     def list_{{ domain }}_modalities() -> str:
-        """List all {{ domain }} modalities in the workspace."""
-        modalities = data_manager.list_modalities()
-        if not modalities:
-            return "No modalities loaded. Use import_{{ domain }}_data first."
-        return f"Available modalities: {', '.join(modalities)}"
+        """List modalities currently in the workspace."""
+        return f"Available modalities: {', '.join(data_manager.list_modalities())}"
 
     list_{{ domain }}_modalities.metadata = {
         "categories": ["UTILITY"],
         "provenance": False,
     }
     list_{{ domain }}_modalities.tags = ["UTILITY"]
-
-    # =========================================================================
-    # Return all tools
-    # =========================================================================
 
     return [
         import_{{ domain }}_data,

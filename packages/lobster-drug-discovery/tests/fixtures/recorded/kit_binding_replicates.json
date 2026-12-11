@@ -1,0 +1,11 @@
+{
+  "_note": "Synthetic ChEMBL-schema binding measurements for aggregate arithmetic only. Public identifiers are used, but these are NOT measured potencies.",
+  "activities": [
+    {"molecule_chembl_id": "CHEMBL25", "target_chembl_id": "CHEMBL203", "standard_type": "IC50", "standard_units": "nM", "standard_relation": "=", "assay_type": "B", "standard_value": "10"},
+    {"molecule_chembl_id": "CHEMBL25", "target_chembl_id": "CHEMBL203", "standard_type": "IC50", "standard_units": "nM", "standard_relation": "=", "assay_type": "B", "standard_value": "30"},
+    {"molecule_chembl_id": "CHEMBL25", "target_chembl_id": "CHEMBL203", "standard_type": "IC50", "standard_units": "nM", "standard_relation": "=", "assay_type": "B", "standard_value": "50"},
+    {"molecule_chembl_id": "CHEMBL1229517", "target_chembl_id": "CHEMBL203", "standard_type": "IC50", "standard_units": "nM", "standard_relation": "=", "assay_type": "B", "standard_value": "5"},
+    {"molecule_chembl_id": "CHEMBL1229517", "target_chembl_id": "CHEMBL203", "standard_type": "IC50", "standard_units": "nM", "standard_relation": "=", "assay_type": "B", "standard_value": "15"}
+  ],
+  "page_meta": {"total_count": 5, "next": null, "offset": 0, "limit": 5}
+}

@@ -25,8 +25,12 @@ import pandas as pd
 from scipy import sparse
 
 from lobster.core import FormulaError
+from lobster.core.exceptions import reraise_inference_refusal
 from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.core.sparse_utils import safe_toarray
+from lobster.services.analysis.pathway_enrichment_service import (
+    accepted_enrichr_results,
+)
 from lobster.services.analysis.differential_formula_service import (
     DifferentialFormulaService,
 )
@@ -40,6 +44,10 @@ class BulkRNASeqError(Exception):
     """Base exception for bulk RNA-seq operations."""
 
     pass
+
+
+class EnrichmentUnavailableError(BulkRNASeqError):
+    """Every enrichment library failed, so no result exists (a service outage)."""
 
 
 class PyDESeq2Error(BulkRNASeqError):
@@ -849,29 +857,49 @@ Next suggested step: Import quantification data with tximport for differential e
             gene_sets = library_map[analysis_type]
             logger.info(f"Using gene set libraries: {gene_sets}")
 
-            # Run enrichment analysis
+            # Run enrichment analysis. A library that answered (even with no
+            # terms) is a completed query; one that raised is named in the stats.
             all_results = []
+            completed = []
+            failed: Dict[str, str] = {}
             for gene_set in gene_sets:
                 try:
                     logger.info(f"Running enrichment for {gene_set}")
                     enr_result = gp.enrichr(
                         gene_list=gene_list,
                         gene_sets=[gene_set],
-                        organism=organism.capitalize(),
+                        organism=organism,
                         background=background_genes,
                         cutoff=0.05,  # Adjusted p-value cutoff
                     )
-
-                    if enr_result.results is not None and not enr_result.results.empty:
-                        results_df = enr_result.results.copy()
+                    results = accepted_enrichr_results(enr_result)
+                    if not results.empty:
+                        results_df = results.copy()
                         results_df["gene_set_library"] = gene_set
                         all_results.append(results_df)
                         logger.info(
                             f"Found {len(results_df)} enriched terms in {gene_set}"
                         )
+                    completed.append(gene_set)
                 except Exception as e:
+                    reraise_inference_refusal(e)
                     logger.warning(f"Failed to run enrichment for {gene_set}: {e}")
+                    failed[gene_set] = (
+                        str(e).strip().splitlines()[0]
+                        if str(e).strip()
+                        else type(e).__name__
+                    )
                     continue
+
+            if failed and not completed:
+                raise EnrichmentUnavailableError(
+                    "Every enrichment library failed, so there is no result: "
+                    + "; ".join(f"{name}: {reason}" for name, reason in failed.items())
+                )
+            if failed:
+                logger.warning(
+                    f"Enrichment is incomplete; failed libraries: {sorted(failed)}"
+                )
 
             if not all_results:
                 logger.warning(
@@ -906,6 +934,7 @@ Next suggested step: Import quantification data with tximport for differential e
                 "n_significant_terms": len(significant_terms),
                 "organism": organism,
                 "gene_set_libraries": gene_sets,
+                "failed_gene_set_libraries": sorted(failed),
                 "top_terms": (
                     significant_terms["Term"].head(10).tolist()
                     if len(significant_terms) > 0
@@ -929,6 +958,7 @@ Next suggested step: Import quantification data with tximport for differential e
             return enrichment_df, enrichment_stats, ir
 
         except Exception as e:
+            reraise_inference_refusal(e)
             if isinstance(e, BulkRNASeqError):
                 raise
             else:

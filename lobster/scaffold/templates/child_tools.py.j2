@@ -1,0 +1,15 @@
+"""Initial tool for {{ agent_name }}. Add child-specific operations and kit cases here."""
+
+from langchain_core.tools import tool
+
+
+def create_child_tools(data_manager):
+    """Keep child tools separate from the parent's example operations."""
+    @tool
+    def list_{{ agent_name }}_modalities() -> str:
+        """List modalities available to this child agent."""
+        return f"Available modalities: {', '.join(data_manager.list_modalities())}"
+
+    list_{{ agent_name }}_modalities.metadata = {"categories": ["UTILITY"], "provenance": False}
+    list_{{ agent_name }}_modalities.tags = ["UTILITY"]
+    return [list_{{ agent_name }}_modalities]

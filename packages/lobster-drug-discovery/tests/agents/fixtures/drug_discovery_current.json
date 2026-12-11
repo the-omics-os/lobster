@@ -1,0 +1,542 @@
+{
+  "cheminformatics_expert": {
+    "create_llm_names": [
+      "cheminformatics_expert"
+    ],
+    "factory": "lobster.agents.drug_discovery.cheminformatics_expert.cheminformatics_expert",
+    "fixed_request_tokens": 1630,
+    "graph_name": "cheminformatics_expert",
+    "graph_nodes": [
+      "agent",
+      "tools"
+    ],
+    "prompt_sha256_normalized": "476d98978b525b2b1c8de413ec7aa9235e56fc5eb88b7832c51bc3b75ab19d30",
+    "state_class": "lobster.agents.drug_discovery.state.CheminformaticsExpertState",
+    "tool_names": [
+      "calculate_descriptors",
+      "lipinski_check",
+      "fingerprint_similarity",
+      "predict_admet",
+      "prepare_molecule_3d",
+      "cas_to_smiles",
+      "search_similar_compounds",
+      "identify_binding_site",
+      "compare_molecules"
+    ],
+    "tools": [
+      {
+        "args_schema_sha256": "5fbbcaa71654874f1e3a8987765fe498c356ec4111eadbf75f753591d66136a7",
+        "description_sha256": "7f07af488b272ca09f1c485e8a576bb3b38a493add7089f057a51ed86dc8929f",
+        "name": "calculate_descriptors"
+      },
+      {
+        "args_schema_sha256": "eec3a360f1b467649f30438ae09b20cb5fc1b791c3507a1f5cc50cb853685ccb",
+        "description_sha256": "320e0532fa132b88a1a0d6af246e50ff259ad0dbc71bff568a5f9fb30bfbbe5d",
+        "name": "lipinski_check"
+      },
+      {
+        "args_schema_sha256": "b4f31c006ae51b4ac1b63d401079b86f8a382921ae6675a629e4658e8258ed73",
+        "description_sha256": "fc6477bc37cdb82ce73c491466285d88803099383877937c950469a50739ab11",
+        "name": "fingerprint_similarity"
+      },
+      {
+        "args_schema_sha256": "f379ed01b6f68e00d627e7d4a8e874c8579c81f6d6da4c79ab979da77f6e2096",
+        "description_sha256": "66522f9798d40a376695cafb036da211e42d6d971acd7b858b31c3f38ba0ab74",
+        "name": "predict_admet"
+      },
+      {
+        "args_schema_sha256": "5794c6c82621d489ab80a8a60e7d4c1fb59a8182fef905c3948af28ec4db6332",
+        "description_sha256": "7f1a579d7b8297d1e77d3337b09484049ab57af5e9c07926431eb7c8bf0547d0",
+        "name": "prepare_molecule_3d"
+      },
+      {
+        "args_schema_sha256": "5209bda4945289f2df518a39d641e225fe33be8c11bc64bb8fa08f982eff28ee",
+        "description_sha256": "abcd5de8c1442233127460b214910425b1b885baa73d49a0b6844b408765444c",
+        "name": "cas_to_smiles"
+      },
+      {
+        "args_schema_sha256": "e5b24123ea17226f6633d352d79d4a7c919d1da4d7a931c93c6995dc3c809ea9",
+        "description_sha256": "d15c9a90a03bcd8e8395ec638ba391ac83727dcebb151ece57e7a3527bb9f583",
+        "name": "search_similar_compounds"
+      },
+      {
+        "args_schema_sha256": "c526643c44a26ba9e073a9d2e07ad0aebc98b839681b63d79033d1f09e92b4d2",
+        "description_sha256": "096d29c7d9158007db5dfb84486fd552666d2e9ea419b6c0d3a97a19779d6e98",
+        "name": "identify_binding_site"
+      },
+      {
+        "args_schema_sha256": "7c1b223ec94e9f83c1117cf4fb8b91f784bbd76a930092d707e4f9afb5d8c009",
+        "description_sha256": "446abbd711bf2dd94eb30eda3c3bd740db3e01119a3656ce4a2dff0f7e1e965a",
+        "name": "compare_molecules"
+      }
+    ]
+  },
+  "clinical_dev_expert": {
+    "create_llm_names": [
+      "drug_discovery_expert"
+    ],
+    "factory": "lobster.agents.drug_discovery.clinical_dev_expert.clinical_dev_expert",
+    "fixed_request_tokens": 3138,
+    "graph_name": "drug_discovery_expert",
+    "graph_nodes": [
+      "agent",
+      "tools"
+    ],
+    "prompt_sha256_normalized": "7436adb25afac64170b23825fdf02a735f6ed93c7a3239621e61e4e6015f4d78",
+    "state_class": "lobster.agents.drug_discovery.state.DrugDiscoveryExpertState",
+    "tool_names": [
+      "search_drug_targets",
+      "score_drug_target",
+      "rank_targets",
+      "search_compounds",
+      "get_compound_bioactivity",
+      "get_target_compounds",
+      "get_compound_properties",
+      "get_drug_indications",
+      "check_drug_discovery_status",
+      "list_available_databases",
+      "score_drug_synergy",
+      "combination_matrix",
+      "get_drug_safety_profile",
+      "assess_clinical_tractability",
+      "compare_drug_candidates",
+      "predict_mutation_effect",
+      "extract_protein_embedding",
+      "compare_variant_sequences",
+      "get_pharmacogenomic_evidence",
+      "summarize_mutation_list",
+      "resolve_biomedical_identifier",
+      "curate_target_bioactivity",
+      "search_trial_registry"
+    ],
+    "tools": [
+      {
+        "args_schema_sha256": "f4862386db0c3727daea9b14546be70c1d59a8c0fe9e63be26501f2fe641ed74",
+        "description_sha256": "6057e03e19fc6a82450c20b5f570b39b426fd85acc43d17a4cd345369bde5a68",
+        "name": "search_drug_targets"
+      },
+      {
+        "args_schema_sha256": "e32538948fe10756f296853b4b8db3bb837e16688e7fc494189f101752ab1b85",
+        "description_sha256": "d5323185faa3414ea3006e3f6eb22a6d8540034dbfdec9a5d7bc7ba69ad1e61c",
+        "name": "score_drug_target"
+      },
+      {
+        "args_schema_sha256": "f6b8d2fafdf72a93982bc35929a9621bb31881e8ad01b18dac347ed2918711d5",
+        "description_sha256": "85e77c1253916ca5cfef6838919d0baf6e66264d55f14d74be8e9e50ea55b060",
+        "name": "rank_targets"
+      },
+      {
+        "args_schema_sha256": "13d08207f5352d06be43233903473e83db5aa5e694a1d4005a4e2f77104dd921",
+        "description_sha256": "3c7e6bff878cc938be8239cbf68108293f32580b112dec723b22923753e22c7b",
+        "name": "search_compounds"
+      },
+      {
+        "args_schema_sha256": "e45d355eabf1be9439f28daf72bbd3afea803da9bd4f34deea8f7d4b322300ef",
+        "description_sha256": "682d1bac7033ee0941d33cd9b3af4f008d137d5749434c600064e54a1fd0f95d",
+        "name": "get_compound_bioactivity"
+      },
+      {
+        "args_schema_sha256": "6d2938716174c3f4e9d0c9c2d2b0b031b44804ff179c3819a895028343174005",
+        "description_sha256": "50e6145b6694795dc92e287c802c5e1ad58281d7d7a6f06e9ca2c91ba9369574",
+        "name": "get_target_compounds"
+      },
+      {
+        "args_schema_sha256": "336acf24cdf947abf46d09153f08ab8a22f2d517265cdf00de2cb8d27d5ea685",
+        "description_sha256": "c6e2c5e198d3aa12f727a3fca3bae985b3508c1239eefeb4c011e0a45f154ec9",
+        "name": "get_compound_properties"
+      },
+      {
+        "args_schema_sha256": "1dce4b8717e6e962053495c03fe0628c500ae88b7b0e981d5bdea0696f28c721",
+        "description_sha256": "c959d57eb6811754eb724282e95a0b46c42c67fba8269b53512cd093b8638e83",
+        "name": "get_drug_indications"
+      },
+      {
+        "args_schema_sha256": "a942468bb11bc7d49dccec490424b045c2426a8efba187876e3efb2962056b27",
+        "description_sha256": "3fc1a1445f17d69a25696899e3264f8a936857f611f0e6aa82360776c4b4b94c",
+        "name": "check_drug_discovery_status"
+      },
+      {
+        "args_schema_sha256": "32f7b10b2e82304a24f993a8d5d0f7adc8acade5b1a31a5a3e7a220678decb01",
+        "description_sha256": "c10b48f6ac5c8c5ab5707fe003b2e9667724d6fffee6e3fbb297910a71b64a66",
+        "name": "list_available_databases"
+      },
+      {
+        "args_schema_sha256": "ac9155ca76bbd157629fb317eac5d002cdd4e91d7be512ec2b756f9de5823d0f",
+        "description_sha256": "ac3dd0e8723606f19436a1aac6631bdabf794424621ea87c2689265ed9621d8a",
+        "name": "score_drug_synergy"
+      },
+      {
+        "args_schema_sha256": "f3ee3c8abc9d97e1cf8b5277c79aa9f0fa09505b48859f7f0e049de7bb673a39",
+        "description_sha256": "0f6d7231d5db5050b20077b9248e8fcfbc9cb317c7cc9d4fa3d885271c87d3b5",
+        "name": "combination_matrix"
+      },
+      {
+        "args_schema_sha256": "e2566d0e10a02056b745aa5c383c25bc1bc804d712434aa6444d8f7ad34d9536",
+        "description_sha256": "29eed7fecb357ecfc3dac0cd39b5503e49ffbcd0427520c308e8840d16fc3d21",
+        "name": "get_drug_safety_profile"
+      },
+      {
+        "args_schema_sha256": "5c63d01155545abf4286e2d0516928047763c84d5c97b1efe6b6315724b123e1",
+        "description_sha256": "6fe501e3c4113a9ccedf8f38b0bd30f90765b455edc78e16d7ac8a4828f37fc3",
+        "name": "assess_clinical_tractability"
+      },
+      {
+        "args_schema_sha256": "5ed4318d81419e290ac71d2ce598be0e8be2d455926861670c7966d4b8be5d7a",
+        "description_sha256": "3e3eedbbec6a7df4b175899244b546ac8acf344f65e89c806366e16301d8901b",
+        "name": "compare_drug_candidates"
+      },
+      {
+        "args_schema_sha256": "da1e29d35ff65359287ff2fd6701c1d844a20c8c86b07fb1bd6dc412485fad23",
+        "description_sha256": "fc4e1b3d587fd89e78988f43ed479aa065038df5e7423af9a75268009125fd37",
+        "name": "predict_mutation_effect"
+      },
+      {
+        "args_schema_sha256": "9180519d6e91ec1f1ca55fa9f50cd7655a5d052429e93f628d0672b14d7e536a",
+        "description_sha256": "e8cbc13039977573dc08afb76e50f0a52cbe8da82e7b6dc9940d3b175e68f361",
+        "name": "extract_protein_embedding"
+      },
+      {
+        "args_schema_sha256": "e725af4f49ce463e221e353d3c92863f03056932998eee5960a8ead822d94569",
+        "description_sha256": "231fdb77043be13e069cf15d16559d92c4e9726a85ce18ad1c65a72000e2c11f",
+        "name": "compare_variant_sequences"
+      },
+      {
+        "args_schema_sha256": "a4a15e1ade14828dd64d3250db4254075baaa63cdc935d37d9255e4087acd96a",
+        "description_sha256": "cd8cbfc940b6eda5fa40684986720c8536a5b23e7c81344bfbbabbe9cc898b1b",
+        "name": "get_pharmacogenomic_evidence"
+      },
+      {
+        "args_schema_sha256": "f5713721d51f5b02e4a88f174cdbe99ab86d993d964de5651799696c92628ccd",
+        "description_sha256": "68b43d3789a9aa7e2528911c0a9682ba14f26ffc95c9fbec1ac46eb7ba338c9c",
+        "name": "summarize_mutation_list"
+      },
+      {
+        "args_schema_sha256": "17d4393c0acc2d25153bba1c5c4fb2eda168bade2f7f0868f7029bcbf371c539",
+        "description_sha256": "93a07744537cc1da45e6d78caa544924ed6f962514c1afd443bb2ed4509821df",
+        "name": "resolve_biomedical_identifier"
+      },
+      {
+        "args_schema_sha256": "f44ddf1a2f7cf0d6b318aa289997c627f6300396c7a1125b4d34b3f2f876d1cc",
+        "description_sha256": "4c902a386cab853b95ae869024869536b5a4e66e5a0c8c01040977c0f62bde98",
+        "name": "curate_target_bioactivity"
+      },
+      {
+        "args_schema_sha256": "11234991fe0df1065ecf5615f7b150ce76d3f9a9f6e9495cc33d1df1aa87ad7b",
+        "description_sha256": "8552d9bdddbb83bd0f39885047cdd912ad0423f121af7a428dea214324d00705",
+        "name": "search_trial_registry"
+      }
+    ]
+  },
+  "drug_discovery_expert": {
+    "create_llm_names": [
+      "drug_discovery_expert"
+    ],
+    "factory": "lobster.agents.drug_discovery.drug_discovery_expert.drug_discovery_expert",
+    "fixed_request_tokens": 3138,
+    "graph_name": "drug_discovery_expert",
+    "graph_nodes": [
+      "agent",
+      "tools"
+    ],
+    "prompt_sha256_normalized": "7436adb25afac64170b23825fdf02a735f6ed93c7a3239621e61e4e6015f4d78",
+    "state_class": "lobster.agents.drug_discovery.state.DrugDiscoveryExpertState",
+    "tool_names": [
+      "search_drug_targets",
+      "score_drug_target",
+      "rank_targets",
+      "search_compounds",
+      "get_compound_bioactivity",
+      "get_target_compounds",
+      "get_compound_properties",
+      "get_drug_indications",
+      "check_drug_discovery_status",
+      "list_available_databases",
+      "score_drug_synergy",
+      "combination_matrix",
+      "get_drug_safety_profile",
+      "assess_clinical_tractability",
+      "compare_drug_candidates",
+      "predict_mutation_effect",
+      "extract_protein_embedding",
+      "compare_variant_sequences",
+      "get_pharmacogenomic_evidence",
+      "summarize_mutation_list",
+      "resolve_biomedical_identifier",
+      "curate_target_bioactivity",
+      "search_trial_registry"
+    ],
+    "tools": [
+      {
+        "args_schema_sha256": "f4862386db0c3727daea9b14546be70c1d59a8c0fe9e63be26501f2fe641ed74",
+        "description_sha256": "6057e03e19fc6a82450c20b5f570b39b426fd85acc43d17a4cd345369bde5a68",
+        "name": "search_drug_targets"
+      },
+      {
+        "args_schema_sha256": "e32538948fe10756f296853b4b8db3bb837e16688e7fc494189f101752ab1b85",
+        "description_sha256": "d5323185faa3414ea3006e3f6eb22a6d8540034dbfdec9a5d7bc7ba69ad1e61c",
+        "name": "score_drug_target"
+      },
+      {
+        "args_schema_sha256": "f6b8d2fafdf72a93982bc35929a9621bb31881e8ad01b18dac347ed2918711d5",
+        "description_sha256": "85e77c1253916ca5cfef6838919d0baf6e66264d55f14d74be8e9e50ea55b060",
+        "name": "rank_targets"
+      },
+      {
+        "args_schema_sha256": "13d08207f5352d06be43233903473e83db5aa5e694a1d4005a4e2f77104dd921",
+        "description_sha256": "3c7e6bff878cc938be8239cbf68108293f32580b112dec723b22923753e22c7b",
+        "name": "search_compounds"
+      },
+      {
+        "args_schema_sha256": "e45d355eabf1be9439f28daf72bbd3afea803da9bd4f34deea8f7d4b322300ef",
+        "description_sha256": "682d1bac7033ee0941d33cd9b3af4f008d137d5749434c600064e54a1fd0f95d",
+        "name": "get_compound_bioactivity"
+      },
+      {
+        "args_schema_sha256": "6d2938716174c3f4e9d0c9c2d2b0b031b44804ff179c3819a895028343174005",
+        "description_sha256": "50e6145b6694795dc92e287c802c5e1ad58281d7d7a6f06e9ca2c91ba9369574",
+        "name": "get_target_compounds"
+      },
+      {
+        "args_schema_sha256": "336acf24cdf947abf46d09153f08ab8a22f2d517265cdf00de2cb8d27d5ea685",
+        "description_sha256": "c6e2c5e198d3aa12f727a3fca3bae985b3508c1239eefeb4c011e0a45f154ec9",
+        "name": "get_compound_properties"
+      },
+      {
+        "args_schema_sha256": "1dce4b8717e6e962053495c03fe0628c500ae88b7b0e981d5bdea0696f28c721",
+        "description_sha256": "c959d57eb6811754eb724282e95a0b46c42c67fba8269b53512cd093b8638e83",
+        "name": "get_drug_indications"
+      },
+      {
+        "args_schema_sha256": "a942468bb11bc7d49dccec490424b045c2426a8efba187876e3efb2962056b27",
+        "description_sha256": "3fc1a1445f17d69a25696899e3264f8a936857f611f0e6aa82360776c4b4b94c",
+        "name": "check_drug_discovery_status"
+      },
+      {
+        "args_schema_sha256": "32f7b10b2e82304a24f993a8d5d0f7adc8acade5b1a31a5a3e7a220678decb01",
+        "description_sha256": "c10b48f6ac5c8c5ab5707fe003b2e9667724d6fffee6e3fbb297910a71b64a66",
+        "name": "list_available_databases"
+      },
+      {
+        "args_schema_sha256": "ac9155ca76bbd157629fb317eac5d002cdd4e91d7be512ec2b756f9de5823d0f",
+        "description_sha256": "ac3dd0e8723606f19436a1aac6631bdabf794424621ea87c2689265ed9621d8a",
+        "name": "score_drug_synergy"
+      },
+      {
+        "args_schema_sha256": "f3ee3c8abc9d97e1cf8b5277c79aa9f0fa09505b48859f7f0e049de7bb673a39",
+        "description_sha256": "0f6d7231d5db5050b20077b9248e8fcfbc9cb317c7cc9d4fa3d885271c87d3b5",
+        "name": "combination_matrix"
+      },
+      {
+        "args_schema_sha256": "e2566d0e10a02056b745aa5c383c25bc1bc804d712434aa6444d8f7ad34d9536",
+        "description_sha256": "29eed7fecb357ecfc3dac0cd39b5503e49ffbcd0427520c308e8840d16fc3d21",
+        "name": "get_drug_safety_profile"
+      },
+      {
+        "args_schema_sha256": "5c63d01155545abf4286e2d0516928047763c84d5c97b1efe6b6315724b123e1",
+        "description_sha256": "6fe501e3c4113a9ccedf8f38b0bd30f90765b455edc78e16d7ac8a4828f37fc3",
+        "name": "assess_clinical_tractability"
+      },
+      {
+        "args_schema_sha256": "5ed4318d81419e290ac71d2ce598be0e8be2d455926861670c7966d4b8be5d7a",
+        "description_sha256": "3e3eedbbec6a7df4b175899244b546ac8acf344f65e89c806366e16301d8901b",
+        "name": "compare_drug_candidates"
+      },
+      {
+        "args_schema_sha256": "da1e29d35ff65359287ff2fd6701c1d844a20c8c86b07fb1bd6dc412485fad23",
+        "description_sha256": "fc4e1b3d587fd89e78988f43ed479aa065038df5e7423af9a75268009125fd37",
+        "name": "predict_mutation_effect"
+      },
+      {
+        "args_schema_sha256": "9180519d6e91ec1f1ca55fa9f50cd7655a5d052429e93f628d0672b14d7e536a",
+        "description_sha256": "e8cbc13039977573dc08afb76e50f0a52cbe8da82e7b6dc9940d3b175e68f361",
+        "name": "extract_protein_embedding"
+      },
+      {
+        "args_schema_sha256": "e725af4f49ce463e221e353d3c92863f03056932998eee5960a8ead822d94569",
+        "description_sha256": "231fdb77043be13e069cf15d16559d92c4e9726a85ce18ad1c65a72000e2c11f",
+        "name": "compare_variant_sequences"
+      },
+      {
+        "args_schema_sha256": "a4a15e1ade14828dd64d3250db4254075baaa63cdc935d37d9255e4087acd96a",
+        "description_sha256": "cd8cbfc940b6eda5fa40684986720c8536a5b23e7c81344bfbbabbe9cc898b1b",
+        "name": "get_pharmacogenomic_evidence"
+      },
+      {
+        "args_schema_sha256": "f5713721d51f5b02e4a88f174cdbe99ab86d993d964de5651799696c92628ccd",
+        "description_sha256": "68b43d3789a9aa7e2528911c0a9682ba14f26ffc95c9fbec1ac46eb7ba338c9c",
+        "name": "summarize_mutation_list"
+      },
+      {
+        "args_schema_sha256": "17d4393c0acc2d25153bba1c5c4fb2eda168bade2f7f0868f7029bcbf371c539",
+        "description_sha256": "93a07744537cc1da45e6d78caa544924ed6f962514c1afd443bb2ed4509821df",
+        "name": "resolve_biomedical_identifier"
+      },
+      {
+        "args_schema_sha256": "f44ddf1a2f7cf0d6b318aa289997c627f6300396c7a1125b4d34b3f2f876d1cc",
+        "description_sha256": "4c902a386cab853b95ae869024869536b5a4e66e5a0c8c01040977c0f62bde98",
+        "name": "curate_target_bioactivity"
+      },
+      {
+        "args_schema_sha256": "11234991fe0df1065ecf5615f7b150ce76d3f9a9f6e9495cc33d1df1aa87ad7b",
+        "description_sha256": "8552d9bdddbb83bd0f39885047cdd912ad0423f121af7a428dea214324d00705",
+        "name": "search_trial_registry"
+      }
+    ]
+  },
+  "pharmacogenomics_expert": {
+    "create_llm_names": [
+      "drug_discovery_expert"
+    ],
+    "factory": "lobster.agents.drug_discovery.pharmacogenomics_expert.pharmacogenomics_expert",
+    "fixed_request_tokens": 3138,
+    "graph_name": "drug_discovery_expert",
+    "graph_nodes": [
+      "agent",
+      "tools"
+    ],
+    "prompt_sha256_normalized": "7436adb25afac64170b23825fdf02a735f6ed93c7a3239621e61e4e6015f4d78",
+    "state_class": "lobster.agents.drug_discovery.state.DrugDiscoveryExpertState",
+    "tool_names": [
+      "search_drug_targets",
+      "score_drug_target",
+      "rank_targets",
+      "search_compounds",
+      "get_compound_bioactivity",
+      "get_target_compounds",
+      "get_compound_properties",
+      "get_drug_indications",
+      "check_drug_discovery_status",
+      "list_available_databases",
+      "score_drug_synergy",
+      "combination_matrix",
+      "get_drug_safety_profile",
+      "assess_clinical_tractability",
+      "compare_drug_candidates",
+      "predict_mutation_effect",
+      "extract_protein_embedding",
+      "compare_variant_sequences",
+      "get_pharmacogenomic_evidence",
+      "summarize_mutation_list",
+      "resolve_biomedical_identifier",
+      "curate_target_bioactivity",
+      "search_trial_registry"
+    ],
+    "tools": [
+      {
+        "args_schema_sha256": "f4862386db0c3727daea9b14546be70c1d59a8c0fe9e63be26501f2fe641ed74",
+        "description_sha256": "6057e03e19fc6a82450c20b5f570b39b426fd85acc43d17a4cd345369bde5a68",
+        "name": "search_drug_targets"
+      },
+      {
+        "args_schema_sha256": "e32538948fe10756f296853b4b8db3bb837e16688e7fc494189f101752ab1b85",
+        "description_sha256": "d5323185faa3414ea3006e3f6eb22a6d8540034dbfdec9a5d7bc7ba69ad1e61c",
+        "name": "score_drug_target"
+      },
+      {
+        "args_schema_sha256": "f6b8d2fafdf72a93982bc35929a9621bb31881e8ad01b18dac347ed2918711d5",
+        "description_sha256": "85e77c1253916ca5cfef6838919d0baf6e66264d55f14d74be8e9e50ea55b060",
+        "name": "rank_targets"
+      },
+      {
+        "args_schema_sha256": "13d08207f5352d06be43233903473e83db5aa5e694a1d4005a4e2f77104dd921",
+        "description_sha256": "3c7e6bff878cc938be8239cbf68108293f32580b112dec723b22923753e22c7b",
+        "name": "search_compounds"
+      },
+      {
+        "args_schema_sha256": "e45d355eabf1be9439f28daf72bbd3afea803da9bd4f34deea8f7d4b322300ef",
+        "description_sha256": "682d1bac7033ee0941d33cd9b3af4f008d137d5749434c600064e54a1fd0f95d",
+        "name": "get_compound_bioactivity"
+      },
+      {
+        "args_schema_sha256": "6d2938716174c3f4e9d0c9c2d2b0b031b44804ff179c3819a895028343174005",
+        "description_sha256": "50e6145b6694795dc92e287c802c5e1ad58281d7d7a6f06e9ca2c91ba9369574",
+        "name": "get_target_compounds"
+      },
+      {
+        "args_schema_sha256": "336acf24cdf947abf46d09153f08ab8a22f2d517265cdf00de2cb8d27d5ea685",
+        "description_sha256": "c6e2c5e198d3aa12f727a3fca3bae985b3508c1239eefeb4c011e0a45f154ec9",
+        "name": "get_compound_properties"
+      },
+      {
+        "args_schema_sha256": "1dce4b8717e6e962053495c03fe0628c500ae88b7b0e981d5bdea0696f28c721",
+        "description_sha256": "c959d57eb6811754eb724282e95a0b46c42c67fba8269b53512cd093b8638e83",
+        "name": "get_drug_indications"
+      },
+      {
+        "args_schema_sha256": "a942468bb11bc7d49dccec490424b045c2426a8efba187876e3efb2962056b27",
+        "description_sha256": "3fc1a1445f17d69a25696899e3264f8a936857f611f0e6aa82360776c4b4b94c",
+        "name": "check_drug_discovery_status"
+      },
+      {
+        "args_schema_sha256": "32f7b10b2e82304a24f993a8d5d0f7adc8acade5b1a31a5a3e7a220678decb01",
+        "description_sha256": "c10b48f6ac5c8c5ab5707fe003b2e9667724d6fffee6e3fbb297910a71b64a66",
+        "name": "list_available_databases"
+      },
+      {
+        "args_schema_sha256": "ac9155ca76bbd157629fb317eac5d002cdd4e91d7be512ec2b756f9de5823d0f",
+        "description_sha256": "ac3dd0e8723606f19436a1aac6631bdabf794424621ea87c2689265ed9621d8a",
+        "name": "score_drug_synergy"
+      },
+      {
+        "args_schema_sha256": "f3ee3c8abc9d97e1cf8b5277c79aa9f0fa09505b48859f7f0e049de7bb673a39",
+        "description_sha256": "0f6d7231d5db5050b20077b9248e8fcfbc9cb317c7cc9d4fa3d885271c87d3b5",
+        "name": "combination_matrix"
+      },
+      {
+        "args_schema_sha256": "e2566d0e10a02056b745aa5c383c25bc1bc804d712434aa6444d8f7ad34d9536",
+        "description_sha256": "29eed7fecb357ecfc3dac0cd39b5503e49ffbcd0427520c308e8840d16fc3d21",
+        "name": "get_drug_safety_profile"
+      },
+      {
+        "args_schema_sha256": "5c63d01155545abf4286e2d0516928047763c84d5c97b1efe6b6315724b123e1",
+        "description_sha256": "6fe501e3c4113a9ccedf8f38b0bd30f90765b455edc78e16d7ac8a4828f37fc3",
+        "name": "assess_clinical_tractability"
+      },
+      {
+        "args_schema_sha256": "5ed4318d81419e290ac71d2ce598be0e8be2d455926861670c7966d4b8be5d7a",
+        "description_sha256": "3e3eedbbec6a7df4b175899244b546ac8acf344f65e89c806366e16301d8901b",
+        "name": "compare_drug_candidates"
+      },
+      {
+        "args_schema_sha256": "da1e29d35ff65359287ff2fd6701c1d844a20c8c86b07fb1bd6dc412485fad23",
+        "description_sha256": "fc4e1b3d587fd89e78988f43ed479aa065038df5e7423af9a75268009125fd37",
+        "name": "predict_mutation_effect"
+      },
+      {
+        "args_schema_sha256": "9180519d6e91ec1f1ca55fa9f50cd7655a5d052429e93f628d0672b14d7e536a",
+        "description_sha256": "e8cbc13039977573dc08afb76e50f0a52cbe8da82e7b6dc9940d3b175e68f361",
+        "name": "extract_protein_embedding"
+      },
+      {
+        "args_schema_sha256": "e725af4f49ce463e221e353d3c92863f03056932998eee5960a8ead822d94569",
+        "description_sha256": "231fdb77043be13e069cf15d16559d92c4e9726a85ce18ad1c65a72000e2c11f",
+        "name": "compare_variant_sequences"
+      },
+      {
+        "args_schema_sha256": "a4a15e1ade14828dd64d3250db4254075baaa63cdc935d37d9255e4087acd96a",
+        "description_sha256": "cd8cbfc940b6eda5fa40684986720c8536a5b23e7c81344bfbbabbe9cc898b1b",
+        "name": "get_pharmacogenomic_evidence"
+      },
+      {
+        "args_schema_sha256": "f5713721d51f5b02e4a88f174cdbe99ab86d993d964de5651799696c92628ccd",
+        "description_sha256": "68b43d3789a9aa7e2528911c0a9682ba14f26ffc95c9fbec1ac46eb7ba338c9c",
+        "name": "summarize_mutation_list"
+      },
+      {
+        "args_schema_sha256": "17d4393c0acc2d25153bba1c5c4fb2eda168bade2f7f0868f7029bcbf371c539",
+        "description_sha256": "93a07744537cc1da45e6d78caa544924ed6f962514c1afd443bb2ed4509821df",
+        "name": "resolve_biomedical_identifier"
+      },
+      {
+        "args_schema_sha256": "f44ddf1a2f7cf0d6b318aa289997c627f6300396c7a1125b4d34b3f2f876d1cc",
+        "description_sha256": "4c902a386cab853b95ae869024869536b5a4e66e5a0c8c01040977c0f62bde98",
+        "name": "curate_target_bioactivity"
+      },
+      {
+        "args_schema_sha256": "11234991fe0df1065ecf5615f7b150ce76d3f9a9f6e9495cc33d1df1aa87ad7b",
+        "description_sha256": "8552d9bdddbb83bd0f39885047cdd912ad0423f121af7a428dea214324d00705",
+        "name": "search_trial_registry"
+      }
+    ]
+  }
+}

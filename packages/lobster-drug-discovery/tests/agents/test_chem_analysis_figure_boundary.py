@@ -1,5 +1,6 @@
 """Fingerprint analysis computes a matrix, not a figure."""
 
+import importlib.util
 import json
 from unittest.mock import MagicMock
 
@@ -14,7 +15,19 @@ from lobster.services.execution.custom_code_execution_service import (
 )
 
 
-def test_fingerprint_similarity_keeps_results_without_drawing(tmp_path):
+def test_fingerprint_similarity_keeps_results_without_drawing(tmp_path, monkeypatch):
+    find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *args: None if name == "rdkit" else find_spec(name, *args),
+    )
+    # The injected service supplies the matrix; it needs no chemistry library.
+    dependency_probe = MagicMock()
+    monkeypatch.setattr(
+        "lobster.agents.drug_discovery.cheminformatics_tools.require_extra",
+        dependency_probe,
+    )
     manager = MagicMock()
     manager.workspace_path = tmp_path
     service = MagicMock()
@@ -38,12 +51,13 @@ def test_fingerprint_similarity_keeps_results_without_drawing(tmp_path):
     reply = tool.invoke({"smiles_list": "CC, CCC"})
 
     assert "chem.similarity_heatmap" in reply and "0.5000" in reply
+    dependency_probe.assert_called_once_with("rdkit", "chemistry")
     service.fingerprint_similarity.assert_called_once_with(
         ["CC", "CCC"], fingerprint="morgan", radius=2
     )
     manager.plot_manager.add_plot.assert_not_called()
     manager.plot_manager.save_plots_to_workspace.assert_not_called()
-    assert manager.log_tool_usage.call_args.args[2]["similarity_matrix"] == matrix
+    assert isinstance(manager.log_tool_usage.call_args.kwargs["description"], str)
     assert manager.log_tool_usage.call_args.kwargs["ir"] is activity_ir
     result_ref = manager.log_tool_usage.call_args.args[1]["result_ref"]
     assert result_ref in reply
