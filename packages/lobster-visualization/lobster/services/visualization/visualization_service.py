@@ -246,8 +246,8 @@ class SingleCellVisualizationService:
         try:
             if basis not in adata.obsm:
                 raise VisualizationError(
-                    f"basis '{basis}' not found in obsm. Stored embeddings: "
-                    f"{sorted(adata.obsm.keys())}"
+                    f"UMAP coordinates not found: basis '{basis}' is not in "
+                    f"obsm. Stored embeddings: {sorted(adata.obsm.keys())}"
                 )
             x_label, y_label, label = embedding_axes(adata, basis)
             umap_coords = adata.obsm[basis]
@@ -678,7 +678,7 @@ class SingleCellVisualizationService:
         adata: anndata.AnnData,
         genes: Union[str, List[str]],
         groupby: str = "leiden",
-        use_raw: Optional[bool] = True,
+        use_raw: Optional[bool] = None,
         log_scale: bool = False,
         title: Optional[str] = None,
     ) -> go.Figure:
@@ -778,7 +778,7 @@ class SingleCellVisualizationService:
         self,
         adata: anndata.AnnData,
         genes: Union[str, List[str]],
-        use_raw: Optional[bool] = True,
+        use_raw: Optional[bool] = None,
         ncols: int = 2,
         point_size: Optional[int] = None,
         vmin: Optional[float] = None,
@@ -925,7 +925,7 @@ class SingleCellVisualizationService:
         adata: anndata.AnnData,
         genes: List[str],
         groupby: str = "leiden",
-        use_raw: Optional[bool] = True,
+        use_raw: Optional[bool] = None,
         standard_scale: str = "var",
         title: Optional[str] = None,
     ) -> go.Figure:
@@ -1111,7 +1111,7 @@ class SingleCellVisualizationService:
         adata: anndata.AnnData,
         genes: Optional[List[str]] = None,
         groupby: str = "leiden",
-        use_raw: Optional[bool] = True,
+        use_raw: Optional[bool] = None,
         n_top_genes: int = 5,
         standard_scale: bool = True,
         title: Optional[str] = None,
