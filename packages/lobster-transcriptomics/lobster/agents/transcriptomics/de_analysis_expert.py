@@ -2773,7 +2773,7 @@ def de_analysis_expert(
         if reply is not None:
             raise ToolRefusal(
                 f"cannot record iteration '{iteration_name}'",
-                f"the DE run did not finish: {reply.what}: {reply.why}",
+                f"could not run differential expression with this design: {reply.what}: {reply.why}",
                 reply.next_step,
                 valid_values=reply.valid_values,
             )
