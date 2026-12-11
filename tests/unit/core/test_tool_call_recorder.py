@@ -55,6 +55,18 @@ def measure(modality_name: str, options: dict) -> str:
 measure.metadata = {"categories": ["ANALYZE"], "provenance": True}
 
 
+def test_recorder_documents_clear_text_research_data_and_safe_sharing():
+    from lobster.testing import tool_call_recorder
+
+    documentation = " ".join(tool_call_recorder.__doc__.split())
+    for phrase in (
+        "research arguments and result heads in clear text",
+        "New files use mode 0600",
+        "Read the log before attaching it to a bug report",
+    ):
+        assert phrase in documentation
+
+
 def test_start_and_end_lines_carry_the_call(tmp_path):
     recorder = open_tool_call_log(tmp_path, "s1")
     args = {"modality_name": "pbmc", "options": {"n": 3}}

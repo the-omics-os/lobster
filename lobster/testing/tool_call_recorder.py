@@ -3,13 +3,13 @@
 The recorder is a LangChain callback handler. For each tool call it writes one
 line when the call starts and one when it ends, and flushes each line at once, so
 a process killed during a tool call still leaves the start line on disk. At
-session end it writes the AQUADIF monitor's summary.
+explicit close or process exit it writes the AQUADIF monitor's summary.
 
 Lines
 -----
 ``start``: time, run ids, agent, tool, AQUADIF categories, arguments.
 ``end``: the same identity, the head of the result (at most
-:data:`RESULT_HEAD_CHARS` characters, never the whole result), its full length,
+:data:`RESULT_HEAD_CHARS` characters; a short result may fit completely), its full length,
 the error if the call raised or replied with an error, and the duration.
 ``session_summary``: the AQUADIF monitor summary (``null`` without a monitor).
 
@@ -22,8 +22,15 @@ Before anything is written, a value whose key looks like a key, token, secret,
 password or authorization is replaced by :data:`REDACTED`. Keys are compared by
 their words, case-insensitively (``API_KEY``, ``apiKey``, ``Authorization``,
 ``access_token``), at any depth of dicts and lists, in the arguments and in a
-structured result (a dict, a list, or JSON text). Free text is not searched: a
-secret inside a sentence is written as it is.
+structured result (a dict, a list, or JSON text). When structured inputs are
+absent, JSON argument text is parsed and redacted; non-JSON argument text is
+omitted, with only its length and an omission note recorded. Known credential
+query values in plain-text result heads and raised errors are also masked.
+Other free text is not searched.
+
+This opt-in local log may contain research arguments and result heads in clear
+text. New files use mode 0600; existing file permissions are not changed.
+Read the log before attaching it to a bug report.
 
 Location and failure
 --------------------
