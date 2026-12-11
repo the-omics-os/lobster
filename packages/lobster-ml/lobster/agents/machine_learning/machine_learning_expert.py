@@ -16,7 +16,7 @@ AGENT_CONFIG = ML_EXPERT_CONFIG
 # === Heavy imports below ===
 import uuid
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
 
 import numpy as np
 import pandas as pd
@@ -41,8 +41,11 @@ from lobster.core.figures.export_guard import (
 )
 from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.tool_contract.errors import ToolRefusal, require_modality
 from lobster.services.ml.ml_preparation_service import (
+    FEATURE_SELECTIONS,
     ML_NOTEBOOK_BINDINGS,
+    SCANPY_MISSING,
     MLPreparationService,
 )
 from lobster.utils.logger import get_logger
@@ -150,6 +153,27 @@ def _ml_split_ir(
         parameter_schema={},
         input_entities=["adata"],
         output_entities=["adata", "adata_train", "adata_test", "adata_validation"],
+    )
+
+
+def _fit_rows_line(modality_name: str, adata) -> str:
+    """Which rows a fitted selection or scaling saw, and a warning when test rows were among them."""
+    n = adata.n_obs
+    if "ml_split" not in adata.obs:
+        return (
+            f"Warning: selection and scaling were fitted on all {n} rows: no split "
+            "exists. A model scored on any of these rows later is scored on rows the "
+            "fit saw. Run create_ml_splits first and prepare the train split."
+        )
+    counts = adata.obs["ml_split"].astype(str).value_counts()
+    held = {k: int(counts.get(k, 0)) for k in ("test", "validation")}
+    if not any(held.values()):
+        return f"Selection and scaling were fitted on {n} train rows."
+    parts = [f"{v} {k} rows" for k, v in held.items() if v]
+    return (
+        f"Warning: selection and scaling were fitted on all {n} rows, including "
+        f"{' and '.join(parts)}; scores on those rows are not held out. Prepare "
+        f"the train split ('{modality_name}_train') instead."
     )
 
 
@@ -346,7 +370,9 @@ def machine_learning_expert(
     @tool
     def prepare_ml_features(
         modality_name: str,
-        feature_selection: str = "highly_variable",
+        feature_selection: Literal[
+            "highly_variable", "pca", "all", "marker_genes"
+        ] = "highly_variable",
         n_features: int = 2000,
         scale: bool = True,
         handle_zeros: str = "keep",
@@ -367,70 +393,86 @@ def machine_learning_expert(
         Returns:
             str: Summary of feature preparation
         """
-        try:
-            # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
-                )
-
-            # Get the modality
-            adata = data_manager.get_modality(modality_name)
-            logger.info(f"Preparing ML features from '{modality_name}': {adata.shape}")
-
-            # A modality made by create_ml_splits carries its split tag; the IR
-            # then replays on exactly that split rather than the current adata.
-            split_binding = _split_binding(modality_name, adata)
-
-            adata_ml, _, ir = ml_prep_service.select_ml_features(
-                adata,
-                modality_name=modality_name,
-                feature_selection=feature_selection,
-                n_features=n_features,
-                scale=scale,
-                handle_zeros=handle_zeros,
-                split_binding=split_binding,
+        adata = require_modality(data_manager, modality_name)
+        logger.info(f"Preparing ML features from '{modality_name}': {adata.shape}")
+        if feature_selection not in FEATURE_SELECTIONS:
+            raise ToolRefusal(
+                f"cannot prepare features with feature_selection='{feature_selection}'",
+                "that selection does not exist.",
+                "Call the tool again with one of the valid values.",
+                FEATURE_SELECTIONS,
             )
-
-            # Save as new modality
-            ml_modality_name = data_manager.unloaded_name(
-                f"{modality_name}_ml_features"
+        if feature_selection == "marker_genes" and "rank_genes_groups" not in adata.uns:
+            raise ToolRefusal(
+                "cannot select marker genes",
+                f"'{modality_name}' has no uns['rank_genes_groups'].",
+                "Run differential expression first, or use highly_variable.",
+                FEATURE_SELECTIONS,
             )
-            data_manager.store_modality(
-                name=ml_modality_name,
-                adata=adata_ml,
-                parent_name=modality_name,
-                step_summary=f"Prepared ML features: {adata_ml.shape[1]} features",
-            )
+        if (
+            feature_selection == "highly_variable"
+            and "highly_variable" not in adata.var.columns
+        ):
+            try:
+                import scanpy  # noqa: F401 - availability probe
+            except ImportError:
+                raise ToolRefusal(
+                    "cannot select highly variable genes",
+                    SCANPY_MISSING,
+                    "Install lobster-ml[singlecell], or call again with "
+                    "feature_selection='pca' or 'all'.",
+                    ("pca", "all"),
+                ) from None
 
-            if save_result:
-                save_path = f"{ml_modality_name}.h5ad"
-                data_manager.save_modality(ml_modality_name, save_path)
+        # A modality made by create_ml_splits carries its split tag; the IR
+        # then replays on exactly that split rather than the current adata.
+        split_binding = _split_binding(modality_name, adata)
 
-            # Log the operation
-            data_manager.log_tool_usage(
-                tool_name="prepare_ml_features",
-                parameters={
-                    "modality_name": modality_name,
-                    "feature_selection": feature_selection,
-                    "n_features": n_features,
-                    "scale": scale,
-                    "handle_zeros": handle_zeros,
-                },
-                description=f"Prepared ML features: {adata_ml.shape}",
-                ir=ir,
-                agent=agent_name,
-            )
+        adata_ml, _, ir = ml_prep_service.select_ml_features(
+            adata,
+            modality_name=modality_name,
+            feature_selection=feature_selection,
+            n_features=n_features,
+            scale=scale,
+            handle_zeros=handle_zeros,
+            split_binding=split_binding,
+        )
 
-            # Calculate sparsity
-            if hasattr(adata_ml.X, "nnz"):
-                sparsity = 1.0 - (
-                    adata_ml.X.nnz / (adata_ml.shape[0] * adata_ml.shape[1])
-                )
-            else:
-                sparsity = np.mean(adata_ml.X == 0)
+        # Save as new modality
+        ml_modality_name = data_manager.unloaded_name(f"{modality_name}_ml_features")
+        data_manager.store_modality(
+            name=ml_modality_name,
+            adata=adata_ml,
+            parent_name=modality_name,
+            step_summary=f"Prepared ML features: {adata_ml.shape[1]} features",
+        )
 
-            response = f"""Successfully prepared features for machine learning from '{modality_name}'!
+        if save_result:
+            save_path = f"{ml_modality_name}.h5ad"
+            data_manager.save_modality(ml_modality_name, save_path)
+
+        # Log the operation
+        data_manager.log_tool_usage(
+            tool_name="prepare_ml_features",
+            parameters={
+                "modality_name": modality_name,
+                "feature_selection": feature_selection,
+                "n_features": n_features,
+                "scale": scale,
+                "handle_zeros": handle_zeros,
+            },
+            description=f"Prepared ML features: {adata_ml.shape}",
+            ir=ir,
+            agent=agent_name,
+        )
+
+        # Calculate sparsity
+        if hasattr(adata_ml.X, "nnz"):
+            sparsity = 1.0 - (adata_ml.X.nnz / (adata_ml.shape[0] * adata_ml.shape[1]))
+        else:
+            sparsity = np.mean(adata_ml.X == 0)
+
+        response = f"""Successfully prepared features for machine learning from '{modality_name}'!
 
 **Feature Preparation Results:**
 - Original shape: {adata.shape[0]} samples x {adata.shape[1]} features
@@ -445,22 +487,16 @@ def machine_learning_expert(
 
 **New modality created**: '{ml_modality_name}'"""
 
-            if save_result:
-                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
+        if save_result:
+            response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
-            response += (
-                "\n\nNext steps: create train/test splits or export for ML frameworks."
-            )
+        response += "\n\n" + _fit_rows_line(modality_name, adata)
+        response += (
+            "\n\nNext steps: create train/test splits or export for ML frameworks."
+        )
 
-            ml_results["details"]["feature_preparation"] = response
-            return response
-
-        except (ModalityNotFoundError, DataPreparationError) as e:
-            logger.error(f"Error preparing ML features: {e}")
-            return f"Error preparing ML features: {str(e)}"
-        except Exception as e:
-            logger.error(f"Unexpected error in ML feature preparation: {e}")
-            return f"Unexpected error: {str(e)}"
+        ml_results["details"]["feature_preparation"] = response
+        return response
 
     prepare_ml_features.metadata = {"categories": ["PREPROCESS"], "provenance": True}
     prepare_ml_features.tags = ["PREPROCESS"]
