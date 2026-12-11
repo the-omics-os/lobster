@@ -7,8 +7,40 @@ import pytest
 
 from lobster.core.adapters.metabolomics_adapter import create_lc_ms_adapter
 from lobster.core.adapters.proteomics_adapter import ProteomicsAdapter
+from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.core.provenance.provenance import ProvenanceTracker
 from lobster.core.runtime.data_manager import DataManagerV2
+
+
+@pytest.mark.parametrize(
+    "entities",
+    [None, [], [{"name": "explicit", "resolved": False}]],
+    ids=["derive", "empty", "explicit"],
+)
+def test_activity_uses_ir_entities_only_when_unspecified(entities):
+    ir = AnalysisStep(
+        operation="example",
+        tool_name="example",
+        description="Example edges",
+        library="python",
+        code_template="pass",
+        imports=[],
+        parameters={},
+        parameter_schema={},
+        input_entities=["ir_input"],
+        output_entities=["ir_output"],
+    )
+    tracker = ProvenanceTracker()
+    tracker.create_activity(
+        "example", "example_expert", inputs=entities, outputs=entities, ir=ir
+    )
+    activity = tracker.activities[-1]
+    assert activity["inputs"] == (
+        [{"name": "ir_input", "resolved": True}] if entities is None else entities
+    )
+    assert activity["outputs"] == (
+        [{"name": "ir_output", "resolved": True}] if entities is None else entities
+    )
 
 
 def _table(tmp_path):
