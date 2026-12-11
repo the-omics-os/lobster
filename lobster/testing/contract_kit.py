@@ -34,6 +34,7 @@ from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import (
     Any,
     Callable,
@@ -92,6 +93,12 @@ UNKNOWN_MODALITY = "contract_unknown_modality"
 
 #: Bookkeeping keys the data manager writes on store; no category rule reads them.
 BOOKKEEPING_KEYS = frozenset({"uns:lineage", "uns:provenance"})
+
+#: Only validated, same-call anchored-import records may omit executable IR.
+_IRLESS_INTERNAL_RECORDS = {
+    "import_anchor": "_log_anchor",
+    "save_dataset": "save_modality",
+}
 
 #: First words that make a snake_case word in a prompt read as a tool name.
 TOOL_VERBS = frozenset(
@@ -199,6 +206,8 @@ class RecordedResponseCase:
     with no new modality, no logged step and no file written.
     ``replace_function``: dotted path of a function the kit replaces with the
     body of the single response, for clients the HTTP patches do not reach.
+    ``failure_writes``: workspace-relative globs for recovery/status files a bad
+    reply may write; no other side-effect rule is waived, nor any good-reply rule.
     """
 
     tool_name: str
@@ -210,6 +219,7 @@ class RecordedResponseCase:
     label: str = ""
     writes: Tuple[str, ...] = ()
     model_replies: Tuple[Any, ...] = ()
+    failure_writes: Tuple[str, ...] = ()
 
 
 class SkipReason(str, Enum):
@@ -712,12 +722,56 @@ def _counts_kept_problems(
     return []
 
 
+def _confirmed_import_record(name, ir, parameters, internal):
+    loaded_file = parameters.get("loaded_file")
+    return (
+        internal
+        and name == "import_anchor"
+        and ir is None
+        and isinstance(parameters.get("name"), str)
+        and bool(parameters["name"])
+        and isinstance(loaded_file, Mapping)
+        and bool(loaded_file.get("anchored"))
+    )
+
+
 def _provenance_problems(metadata: Mapping[str, Any], logged) -> List[str]:
-    """Every logged step carries an ``AnalysisStep`` whose code parses."""
+    """Check IR for obligated tools; validated internal records do not meet that duty."""
     from lobster.core.provenance.analysis_ir import AnalysisStep
 
     if not metadata.get("provenance"):
         return []
+    steps = [
+        (
+            record[0],
+            record[1],
+            record[2] if len(record) > 2 and isinstance(record[2], Mapping) else {},
+            len(record) > 3 and record[3] is True,
+        )
+        for record in logged
+    ]
+    anchored_names = {
+        parameters["name"]
+        for name, ir, parameters, internal in steps
+        if _confirmed_import_record(name, ir, parameters, internal)
+    }
+    logged = [
+        (name, ir)
+        for name, ir, parameters, internal in steps
+        if not (
+            internal
+            and name in _IRLESS_INTERNAL_RECORDS
+            and ir is None
+            and (
+                _confirmed_import_record(name, ir, parameters, internal)
+                or (
+                    name == "save_dataset"
+                    and isinstance(parameters.get("name"), str)
+                    and parameters["name"] in anchored_names
+                )
+            )
+        )
+    ]
     if not logged:
         return ["logged no provenance step"]
     problems = []
@@ -775,7 +829,7 @@ class _Outcome:
     content: Any = None
     status: str = "success"
     raised: Optional[BaseException] = None
-    logged: List[Tuple[str, Any]] = field(default_factory=list)
+    logged: List[Tuple[str, Any, Mapping[str, Any], bool]] = field(default_factory=list)
     events: list = field(default_factory=list)
     before: Optional[_Snapshot] = None
     after: Optional[_Snapshot] = None
@@ -812,11 +866,24 @@ def _spy_log(mp, logged: list) -> None:
 
     original = DataManagerV2.log_tool_usage
     signature = inspect.signature(original)
+    internal_callers = {
+        name: getattr(DataManagerV2, method).__code__
+        for name, method in _IRLESS_INTERNAL_RECORDS.items()
+    }
 
     @functools.wraps(original)
     def log_tool_usage(self, *args, **kwargs):
         bound = signature.bind(self, *args, **kwargs)
-        logged.append((bound.arguments.get("tool_name"), bound.arguments.get("ir")))
+        name = bound.arguments.get("tool_name")
+        caller_code = inspect.currentframe().f_back.f_code
+        logged.append(
+            (
+                name,
+                bound.arguments.get("ir"),
+                bound.arguments.get("parameters") or {},
+                caller_code is internal_callers.get(name),
+            )
+        )
         return original(self, *args, **kwargs)
 
     mp.setattr(DataManagerV2, "log_tool_usage", log_tool_usage)
@@ -937,9 +1004,47 @@ def _success_problems(
     return problems
 
 
-def _no_effect_problems(outcome) -> List[str]:
-    """A refused call changed nothing: no modality, no step, no file."""
-    problems = []
+def _allowed_failure_writes(workspace, patterns):
+    """Resolve declared globs to regular files inside the workspace, never links."""
+    allowed, problems = set(), []
+    if not patterns:
+        return allowed, problems
+    if isinstance(patterns, (str, bytes)):
+        return allowed, [
+            "failure_writes must be a sequence of workspace-relative globs"
+        ]
+    if workspace is None:
+        return allowed, ["failure_writes needs a workspace"]
+    root = Path(workspace).resolve()
+    for pattern in patterns:
+        if (
+            not isinstance(pattern, str)
+            or not pattern.strip()
+            or "\\" in pattern
+            or PurePosixPath(pattern).is_absolute()
+            or PureWindowsPath(pattern).drive
+            or ".." in PurePosixPath(pattern).parts
+        ):
+            problems.append(
+                f"failure_writes must use workspace-relative globs: {pattern!r}"
+            )
+            continue
+        try:
+            for path in root.glob(pattern):
+                if (
+                    path.is_file()
+                    and not path.is_symlink()
+                    and path.resolve().is_relative_to(root)
+                ):
+                    allowed.add(path.relative_to(root).as_posix())
+        except (OSError, ValueError):
+            problems.append(f"failure_writes glob cannot be checked: {pattern!r}")
+    return allowed, problems
+
+
+def _no_effect_problems(outcome, *, failure_writes=(), workspace=None) -> List[str]:
+    """A refused call changes no data and logs no step; only declared recovery files may change."""
+    allowed, problems = _allowed_failure_writes(workspace, failure_writes)
     before, after = outcome.before, outcome.after
     if set(after.keys) != set(before.keys):
         added = sorted(set(after.keys) - set(before.keys))
@@ -947,13 +1052,19 @@ def _no_effect_problems(outcome) -> List[str]:
         problems.append(f"modalities changed (added {added}, removed {removed})")
     for m in set(before.keys) & set(after.keys):
         changed = _changed_keys(before.keys[m], after.keys[m])
-        if changed:
-            problems.append(f"changed '{m}': {', '.join(changed)}")
+        changed += sorted(set(before.keys[m]) ^ set(after.keys[m]))
+        if changed or before.obs[m] != after.obs[m] or before.var[m] != after.var[m]:
+            problems.append(f"changed '{m}': {', '.join(changed) or 'axes'}")
     if outcome.logged:
         problems.append(f"logged {len(outcome.logged)} provenance step(s)")
-    added, changed, _ = _tree_delta(outcome.figure_before["tree"], outcome.tree_after)
-    if added or changed:
-        problems.append(f"wrote file(s): {', '.join(added + changed)}")
+    added, changed, removed = _tree_delta(
+        outcome.figure_before["tree"], outcome.tree_after
+    )
+    unexpected = [name for name in added + changed if name not in allowed]
+    if unexpected:
+        problems.append(f"wrote file(s): {', '.join(unexpected)}")
+    if removed:
+        problems.append(f"removed file(s): {', '.join(removed)}")
     staged = [e for e in outcome.events if e[0] == "stage" and e[1] == "end"]
     if staged:
         problems.append(f"staged {len(staged)} figure(s)")
@@ -1211,7 +1322,9 @@ class ToolContractTestMixin(FigureContractTestMixin):
             f"{len(bound & (cased | recorded))} of {len(bound)} tools with cases; "
             f"skips {by_reason}. "
             f"Declared removals: {[(c.label or c.tool_name, c.removes) for c in self.tool_cases() if getattr(c, 'removes', ())]}; "
-            f"new row axes: {[(c.label or c.tool_name, c.new_row_axis) for c in self.tool_cases() if getattr(c, 'new_row_axis', '')]}.",
+            f"new row axes: {[(c.label or c.tool_name, c.new_row_axis) for c in self.tool_cases() if getattr(c, 'new_row_axis', '')]}; "
+            f"failure writes: {[(c.label or c.tool_name, c.failure_writes) for c in self.recorded_response_cases() if c.failure_writes]}; "
+            f"ir-less internal records: {sorted(_IRLESS_INTERNAL_RECORDS)} (validated anchored imports only).",
         )
         self._fail(problems, "Tool contract coverage")
 
@@ -1549,8 +1662,9 @@ class ToolContractTestMixin(FigureContractTestMixin):
         self._fail(problems, "Parameter effect cases")
 
     def test_recorded_response_cases(self, tmp_path) -> None:
-        """The recorded body succeeds; an HTML page, a cut body and a 429 each end
-        in the error reply with no modality, no step and no file."""
+        """The recorded body succeeds; bad replies change no data and log no step.
+        Only declared workspace-relative recovery files may be written on failure.
+        """
         problems: List[Tuple[str, str, str]] = []
         for c, case in enumerate(self.recorded_response_cases()):
             label = case.label or case.tool_name
@@ -1602,7 +1716,11 @@ class ToolContractTestMixin(FigureContractTestMixin):
                     break
                 problems += [
                     (f"{label} ({variant})", "recorded", p)
-                    for p in _bad_reply_problems(outcome)
+                    for p in _bad_reply_problems(
+                        outcome,
+                        failure_writes=case.failure_writes,
+                        workspace=ctx.workspace,
+                    )
                 ]
         self._fail(problems, "Recorded response cases")
 
@@ -1638,8 +1756,8 @@ def _refusal_problems(outcome) -> List[str]:
     return problems + _no_effect_problems(outcome)
 
 
-def _bad_reply_problems(outcome) -> List[str]:
-    """A bad network reply ends in the error reply and changes nothing."""
+def _bad_reply_problems(outcome, *, failure_writes=(), workspace=None) -> List[str]:
+    """A bad reply changes nothing except explicitly declared recovery files."""
     if outcome.raised is not None:
         exc = outcome.raised
         return [f"raised {type(exc).__name__}: {exc}"]
@@ -1648,4 +1766,6 @@ def _bad_reply_problems(outcome) -> List[str]:
         problems.append(
             f"accepted a bad reply or returned error text: {_first_line(outcome.text)}"
         )
-    return problems + _no_effect_problems(outcome)
+    return problems + _no_effect_problems(
+        outcome, failure_writes=failure_writes, workspace=workspace
+    )
