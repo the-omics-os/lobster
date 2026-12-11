@@ -1,0 +1,100 @@
+{
+ "create_llm_names": [
+  "de_analysis_expert"
+ ],
+ "graph_name": "de_analysis_expert",
+ "graph_nodes": [
+  "agent",
+  "tools"
+ ],
+ "prompt_sha256_normalized": "6c9908787e130191f7228b7159d30605ac30b5a656eb7724b3466668519bddc2",
+ "state_class": "lobster.agents.transcriptomics.state.DEAnalysisExpertState",
+ "tool_names": [
+  "create_pseudobulk_matrix",
+  "prepare_de_design",
+  "validate_experimental_design",
+  "suggest_de_formula",
+  "run_differential_expression",
+  "run_de_with_formula",
+  "run_bulk_de_direct",
+  "filter_de_results",
+  "export_de_results",
+  "run_gsea_analysis",
+  "extract_and_export_de_results",
+  "iterate_de_analysis",
+  "compare_de_iterations",
+  "run_pathway_enrichment"
+ ],
+ "tools": [
+  {
+   "args_schema_sha256": "2b5842292d1fbfbc7d9a02cbe80da5bcc68fd846ec341d1b6f0a05edad261d69",
+   "description_sha256": "ee988126736f091209749241a835ba0eb87c141e56b4ce853589f5afcf5ac0ee",
+   "name": "create_pseudobulk_matrix"
+  },
+  {
+   "args_schema_sha256": "8aed76730266584da464eccf7c3e10c5cf1a810253cf89a798e3d5c5cec35536",
+   "description_sha256": "218eccb05e229b548771f2ad457911c9316b5cd7c2f64b179dca9dd446bf02e6",
+   "name": "prepare_de_design"
+  },
+  {
+   "args_schema_sha256": "f13d4d771a1ebab7f0b936dc518638a6dbc9e30196cb0712bb46c6e40507e7dc",
+   "description_sha256": "585d25f981e49f8ef31a26896874757eb857f047a985a107bc4c32ed06f47cf6",
+   "name": "validate_experimental_design"
+  },
+  {
+   "args_schema_sha256": "a161b56e222343df6d889aa07e80f85fc48c9814a9f7a5a9e61fbc71f6067348",
+   "description_sha256": "d0d74e64a44bd68368e86374826268795ec357964734e6c7822df1256a0378d5",
+   "name": "suggest_de_formula"
+  },
+  {
+   "args_schema_sha256": "f0b80809027a8a196643209cc3b24c6c11d25c5f85188848481877cae530ad95",
+   "description_sha256": "bb58784875c5aa76a3f977f45e81d0b58ea93b504606235fa6cc52fe80201fff",
+   "name": "run_differential_expression"
+  },
+  {
+   "args_schema_sha256": "bc6d73cb8c2c4ae93e6cc5bd8ef65beb21bc9ec6b017583aa2641bbdec7524a6",
+   "description_sha256": "360f601e98c2bd33d912f8be986ba01827778f884d1b2c20895a5db30e6e1e11",
+   "name": "run_de_with_formula"
+  },
+  {
+   "args_schema_sha256": "8ef399bc1819e8d45e5eb21abf5eb009387f9547eb115b9cbe2fd1de82eeb61b",
+   "description_sha256": "1c4b16c2e0db053c7eb3d7b3616ddd5f48589de87531ec9f0f33df817cd885f9",
+   "name": "run_bulk_de_direct"
+  },
+  {
+   "args_schema_sha256": "b52da07d06939cbf8440926ffc0a9f110ffe01a266203db2ae4ebc067e8fd170",
+   "description_sha256": "b97bb1c3109661e28f71d648941c9564ba6f00a624f8be942d826cdb4b758a7b",
+   "name": "filter_de_results"
+  },
+  {
+   "args_schema_sha256": "a66259ccbb5409771a61ab6f948ab602e76dd3ec5ed15a78a7088450351c4250",
+   "description_sha256": "1e797d5d925b24ec280d38345341c8ca99f7c371908bffa16f92f1538f15a994",
+   "name": "export_de_results"
+  },
+  {
+   "args_schema_sha256": "4270c043a1d8284d9d45b445df8948640de4c1afb88ff750dbd8cc1832233f36",
+   "description_sha256": "6232481e3fe99a8c5f04cb5520e501f342402ecc5766e88a8128de0c1256eda0",
+   "name": "run_gsea_analysis"
+  },
+  {
+   "args_schema_sha256": "a7a996b0ad71d6345ccf5f864f35d32df7680c067f80ae67fab9e1fea7b86be6",
+   "description_sha256": "a3a4e81cc926846beab584351a51b205ad081d7890021256cc74f301bce41fc8",
+   "name": "extract_and_export_de_results"
+  },
+  {
+   "args_schema_sha256": "9b163bbd5647f65ad951e280fc330c04dc01233fd65fc007e745e96bb65603f6",
+   "description_sha256": "49e91b597a21743edeefa1f0bf535c9b3d1220614fe0570d7b16a8887acd2403",
+   "name": "iterate_de_analysis"
+  },
+  {
+   "args_schema_sha256": "ccbdc0f00dbc93ec377d16f420a4026aed5285fb46567d2eb3144e18142e68a4",
+   "description_sha256": "00c5b9e6ee961e998689637ba73c2c138531f3ba6f840ce72f39970e83850dab",
+   "name": "compare_de_iterations"
+  },
+  {
+   "args_schema_sha256": "60c89aee040659419b1e0c567b961af3748efc6355388de20a9f41f5ea8b96ee",
+   "description_sha256": "a1439980854660c7c69750a8f3cf3f603a10a11d012c090008094898e683d13c",
+   "name": "run_pathway_enrichment"
+  }
+ ]
+}
