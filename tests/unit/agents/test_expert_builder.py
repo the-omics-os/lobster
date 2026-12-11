@@ -9,14 +9,12 @@ build_expert made; build_expert does the rest.
 
 import importlib
 import os
-from datetime import datetime
-from unittest.mock import patch
 
 import pytest
 from langchain_core.tools import tool
 
 from lobster.agents import expert_builder
-from lobster.agents.expert_builder import CODE_TOOL, build_expert
+from lobster.agents.expert_builder import build_expert
 from lobster.config import subscription_tiers
 from lobster.config.inference_context import INFERENCE_BINDING_VERSION, InferenceContext
 from lobster.core.exceptions import InferenceRefused
@@ -56,20 +54,6 @@ def code_tool_calls(monkeypatch):
 
     monkeypatch.setattr(custom_code_tool, "create_execute_custom_code_tool", spy)
     return calls
-
-
-def _factory_tools(module, factory_name, model, **kwargs):
-    """The tools a factory passes to create_react_agent, built with ``model``
-    and without the code tool."""
-    module = importlib.import_module(module)
-    with (
-        patch.object(module, "create_llm", lambda *a, **k: model),
-        patch.object(module, "create_react_agent", lambda **built: built),
-        patch.object(
-            module, "attach_code_tool", lambda tools, *a, **k: list(tools), create=True
-        ),
-    ):
-        return getattr(module, factory_name)(**kwargs)["tools"]
 
 
 def _both_ways(factory, by_builder, tmp_path, calls, **kwargs):
@@ -117,76 +101,6 @@ def metabolomics_by_builder(
     )
 
 
-def metadata_by_builder(
-    data_manager, agent_name, delegation_tools=None, workspace_path=None
-):
-    m = importlib.import_module(METADATA)
-    from lobster.agents.metadata_assistant import AGENT_CONFIG
-    from lobster.agents.metadata_assistant.state import MetadataAssistantState
-
-    def tools(model):
-        built = _factory_tools(
-            METADATA,
-            "metadata_assistant",
-            model,
-            data_manager=data_manager,
-            workspace_path=workspace_path,
-        )
-        slot = [t.name for t in built].index("write_to_workspace") + 1
-        return built[:slot] + [CODE_TOOL] + built[slot:]
-
-    prompt = m.create_metadata_assistant_prompt().format(
-        current_date=datetime.today().isoformat()
-    )
-    return build_expert(
-        AGENT_CONFIG.name,
-        data_manager,
-        tools,
-        prompt,
-        agent_name=agent_name,
-        state_schema=MetadataAssistantState,
-        delegation_tools=delegation_tools,
-        workspace_path=workspace_path,
-        capture_binding=True,
-        code_tool_default=AGENT_CONFIG.code_tool_default,
-        code_tool_post_processor=m.metadata_store_post_processor,
-    )
-
-
-def research_by_builder(
-    data_manager,
-    agent_name,
-    delegation_tools=None,
-    workspace_path=None,
-    subscription_tier="free",
-):
-    m = importlib.import_module(RESEARCH)
-    restricted = subscription_tiers.get_restricted_handoffs(
-        subscription_tier, agent_name
-    )
-    handoffs = [
-        t for t in delegation_tools or [] if not any(r in t.name for r in restricted)
-    ]
-    return build_expert(
-        m.AGENT_CONFIG.name,
-        data_manager,
-        lambda model: _factory_tools(
-            RESEARCH,
-            "research_agent",
-            model,
-            data_manager=data_manager,
-            workspace_path=workspace_path,
-        ),
-        m.create_research_agent_prompt(),
-        agent_name=agent_name,
-        state_schema=m.ResearchAgentState,
-        delegation_tools=handoffs,
-        workspace_path=workspace_path,
-        capture_binding=True,
-        code_tool=False,
-    )
-
-
 @pytest.mark.parametrize("switch", [None, "all"])
 def test_metabolomics_expert_builds_the_same_both_ways(
     switch, monkeypatch, tmp_path, code_tool_calls
@@ -212,34 +126,35 @@ def test_metabolomics_expert_builds_the_same_both_ways(
     )
 
 
+# The metadata and research factories call build_expert themselves; their
+# pinned snapshots (packages/*/tests/agents/test_pinned_snapshots.py) hold the
+# built agent. These keep the behaviour the comparison used to check.
 @pytest.mark.parametrize("switch", [None, "none"])
-def test_metadata_assistant_builds_the_same_both_ways(
+def test_metadata_assistant_code_tool_follows_the_switch(
     switch, monkeypatch, tmp_path, code_tool_calls
 ):
     if switch:
         monkeypatch.setenv("LOBSTER_CODE_TOOL", switch)
-    factory = getattr(importlib.import_module(METADATA), "metadata_assistant")
-
-    (by_factory, by_builder), (code_a, code_b) = _both_ways(
-        factory,
-        metadata_by_builder,
-        tmp_path,
-        code_tool_calls,
+    m = importlib.import_module(METADATA)
+    data_manager = DataManagerV2(workspace_path=tmp_path)
+    built = snapshot_agent(
+        m.metadata_assistant,
+        data_manager=data_manager,
+        workspace_path=data_manager.workspace_path,
         agent_name="metadata_assistant",
         delegation_tools=[handoff_to_data_expert_agent],
     )
 
-    assert by_builder == by_factory
-    assert code_b == code_a
     if switch is None:
-        post_processor = importlib.import_module(METADATA).metadata_store_post_processor
-        assert code_a == [("metadata_assistant", post_processor)]
-        assert "execute_custom_code" in by_factory["tool_names"][:-2]
+        assert code_tool_calls == [
+            ("metadata_assistant", m.metadata_store_post_processor)
+        ]
+        assert "execute_custom_code" in built["tool_names"][:-2]
     else:
-        assert code_a == []
+        assert code_tool_calls == []
 
 
-def test_research_agent_builds_the_same_both_ways(
+def test_research_agent_drops_restricted_handoffs(
     monkeypatch, tmp_path, code_tool_calls
 ):
     monkeypatch.setenv("LOBSTER_CODE_TOOL", "all")
@@ -248,22 +163,19 @@ def test_research_agent_builds_the_same_both_ways(
         "get_restricted_handoffs",
         lambda tier, agent: ["metadata_assistant"] if tier == "free" else [],
     )
-    factory = getattr(importlib.import_module(RESEARCH), "research_agent")
-
-    (by_factory, by_builder), (code_a, code_b) = _both_ways(
-        factory,
-        research_by_builder,
-        tmp_path,
-        code_tool_calls,
+    data_manager = DataManagerV2(workspace_path=tmp_path)
+    built = snapshot_agent(
+        importlib.import_module(RESEARCH).research_agent,
+        data_manager=data_manager,
+        workspace_path=data_manager.workspace_path,
         agent_name="research_agent",
         delegation_tools=[handoff_to_data_expert_agent, handoff_to_metadata_assistant],
         subscription_tier="free",
     )
 
-    assert by_builder == by_factory
-    assert code_a == code_b == []
-    assert by_factory["tool_names"][-1] == "handoff_to_data_expert_agent"
-    assert "handoff_to_metadata_assistant" not in by_factory["tool_names"]
+    assert code_tool_calls == []
+    assert built["tool_names"][-1] == "handoff_to_data_expert_agent"
+    assert "handoff_to_metadata_assistant" not in built["tool_names"]
 
 
 def test_the_registry_name_sets_the_model_and_the_code_tool(
