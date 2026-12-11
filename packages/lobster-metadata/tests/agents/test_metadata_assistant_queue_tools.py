@@ -203,9 +203,9 @@ class TestProcessMetadataEntry:
     @patch(
         "lobster.services.data_access.workspace_content_service.WorkspaceContentService"
     )
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -280,9 +280,9 @@ class TestProcessMetadataEntry:
     @patch(
         "lobster.services.data_access.workspace_content_service.WorkspaceContentService"
     )
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -344,9 +344,9 @@ class TestProcessMetadataQueue:
     @patch(
         "lobster.services.data_access.workspace_content_service.WorkspaceContentService"
     )
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -425,9 +425,9 @@ class TestProcessMetadataQueue:
     @patch(
         "lobster.services.data_access.workspace_content_service.WorkspaceContentService"
     )
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -505,9 +505,9 @@ class TestProcessMetadataQueue:
     @patch(
         "lobster.services.data_access.workspace_content_service.WorkspaceContentService"
     )
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -575,9 +575,9 @@ class TestProcessMetadataQueue:
 class TestUpdateMetadataStatus:
     """Test update_metadata_status tool."""
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -636,9 +636,9 @@ class TestUpdateMetadataStatus:
         entry = mock_data_manager.publication_queue.get_entry("test_entry_001")
         assert entry.handoff_status == HandoffStatus.METADATA_COMPLETE
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -692,9 +692,9 @@ class TestUpdateMetadataStatus:
 class TestSharedWorkspaceToolsInAgent:
     """Test that shared workspace tools are available in metadata_assistant."""
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -733,9 +733,9 @@ class TestSharedWorkspaceToolsInAgent:
         assert "write_to_workspace" in tool_names
         assert "get_content_from_workspace" in tool_names
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )

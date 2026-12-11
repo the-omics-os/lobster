@@ -56,11 +56,11 @@ def _expert_tools(dm, tmp_path):
     llm.with_config.return_value = llm
     with (
         patch(
-            "lobster.agents.data_expert.data_expert.get_settings", return_value=settings
+            "lobster.agents.expert_builder.get_settings", return_value=settings
         ),
-        patch("lobster.agents.data_expert.data_expert.create_llm", return_value=llm),
+        patch("lobster.agents.expert_builder.create_llm", return_value=llm),
         patch(
-            "lobster.agents.data_expert.data_expert.create_react_agent",
+            "lobster.agents.expert_builder.create_react_agent",
             side_effect=capture_agent,
         ),
     ):

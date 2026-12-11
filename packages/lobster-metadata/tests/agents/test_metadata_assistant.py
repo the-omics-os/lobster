@@ -86,9 +86,9 @@ def mock_agent():
 class TestMetadataAssistantInit:
     """Test metadata_assistant agent initialization."""
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -150,9 +150,9 @@ class TestMetadataAssistantInit:
 
         assert agent == mock_agent
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -190,9 +190,9 @@ class TestMetadataAssistantInit:
 
         assert agent == mock_agent
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -240,9 +240,9 @@ class TestMetadataAssistantInit:
 class TestMapSamplesByID:
     """Test map_samples_by_id tool."""
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -363,9 +363,9 @@ class TestMapSamplesByID:
         assert "Sample Mapping Report" in result
         assert "Success!" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -447,9 +447,9 @@ class TestMapSamplesByID:
 
         assert "No matches found" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -507,9 +507,9 @@ class TestMapSamplesByID:
         assert "❌ Invalid strategies" in result
         assert "invalid_strategy" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -572,9 +572,9 @@ class TestMapSamplesByID:
 class TestReadSampleMetadata:
     """Test read_sample_metadata tool."""
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -639,9 +639,9 @@ class TestReadSampleMetadata:
         assert "sample_id" in result
         assert "condition" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -698,9 +698,9 @@ class TestReadSampleMetadata:
         assert parsed[1]["sample_id"] == "S2"
         assert parsed[1]["condition"] == "Treatment"
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -757,9 +757,9 @@ class TestReadSampleMetadata:
         assert "S1" in result
         assert "S2" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -818,9 +818,9 @@ class TestReadSampleMetadata:
         # sample_id should NOT appear in filtered output
         assert "Field Coverage" in result or "condition" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -871,9 +871,9 @@ class TestReadSampleMetadata:
 class TestStandardizeSampleMetadata:
     """Test standardize_sample_metadata tool."""
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -970,9 +970,9 @@ class TestStandardizeSampleMetadata:
         assert "condition: 100.0%" in result
         assert "## Warnings" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1042,9 +1042,9 @@ class TestStandardizeSampleMetadata:
 
         assert "# Metadata Standardization Report" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1095,9 +1095,9 @@ class TestStandardizeSampleMetadata:
         # Verify error message
         assert "❌ Invalid controlled_vocabularies JSON" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1154,9 +1154,9 @@ class TestStandardizeSampleMetadata:
 class TestValidateDatasetContent:
     """Test validate_dataset_content tool."""
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1246,9 +1246,9 @@ class TestValidateDatasetContent:
         assert "✅ No Duplicate IDs" in result
         assert "✅ **Dataset passes validation**" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1324,9 +1324,9 @@ class TestValidateDatasetContent:
         assert "## Warnings" in result
         assert "⚠️ **Dataset has issues**" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1396,9 +1396,9 @@ class TestValidateDatasetContent:
 
         assert "# Dataset Validation Report" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1453,9 +1453,9 @@ class TestValidateDatasetContent:
 class TestSystemPrompt:
     """Test system prompt configuration."""
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1504,9 +1504,9 @@ class TestSystemPrompt:
 class TestUnexpectedErrors:
     """Test handling of unexpected errors (not ValueError)."""
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1568,9 +1568,9 @@ class TestUnexpectedErrors:
         assert "❌ Unexpected error during mapping" in result
         assert "Unexpected error" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1623,9 +1623,9 @@ class TestUnexpectedErrors:
         assert "❌ Unexpected error reading metadata" in result
         assert "Unexpected error" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1676,9 +1676,9 @@ class TestUnexpectedErrors:
         assert "❌ Unexpected error during standardization" in result
         assert "Unexpected error" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1740,9 +1740,9 @@ class TestUnexpectedErrors:
 class TestToolRouting:
     """Test agent's ability to route queries to correct tools."""
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1834,9 +1834,9 @@ class TestToolRouting:
     @pytest.mark.integration
     @pytest.mark.slow
     @pytest.mark.real_api
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -1958,9 +1958,9 @@ class TestToolRouting:
         # Verify provenance logged
         mock_data_manager.log_tool_usage.assert_called()
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -2013,9 +2013,9 @@ class TestToolRouting:
         assert "❌ Invalid strategies" in result
         assert "invalid_strategy" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -2142,9 +2142,9 @@ class TestToolRouting:
 class TestHandoffCoordination:
     """Test metadata_assistant handoff coordination with research_agent."""
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -2242,9 +2242,9 @@ class TestHandoffCoordination:
         assert "✅ Sample Mapping Complete" in result
         assert "Mapping Rate" in result
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -2348,9 +2348,9 @@ class TestHandoffCoordination:
         assert "95%" in result or "0.95" in result  # Mapping rate value
         assert "Recommendation" in result  # Actionable recommendation
 
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -2455,9 +2455,9 @@ class TestFilterSamplesBy:
     @pytest.mark.skip(
         reason="Requires workspace infrastructure not yet compatible with unit test mocking - needs production code investigation"
     )
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -2599,9 +2599,9 @@ class TestFilterSamplesBy:
     @pytest.mark.skip(
         reason="Requires workspace infrastructure not yet compatible with unit test mocking - needs production code investigation"
     )
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -2766,9 +2766,9 @@ class TestFilterSamplesBy:
     @pytest.mark.skip(
         reason="Requires workspace infrastructure not yet compatible with unit test mocking - needs production code investigation"
     )
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
