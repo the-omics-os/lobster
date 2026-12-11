@@ -39,9 +39,13 @@ CHAINS = {
         "select_variable_features",
         "run_pca",
     ),
+    # Full clustering needs raw counts, so the normalized cells are clustered
+    # from their prepared PCA.
     "B4": (
         "assess_data_quality",
         "filter_and_normalize",
+        "select_variable_features",
+        "run_pca",
         "cluster_cells",
     ),
     "B3": (
@@ -94,7 +98,8 @@ def _tool_session(tmp_path, monkeypatch, chain):
         if tool == "cluster_cells":  # the agent's tool body, without the LLM
             clustered, stats, ir = ClusteringService().cluster_and_visualize(
                 adata=manager.get_modality(name),
-                resolution=1.0,
+                use_rep="X_pca",
+                resolution=2.0,  # ten or more clusters from the prepared PCA
                 n_neighbors=10,
                 n_pcs=10,
             )
