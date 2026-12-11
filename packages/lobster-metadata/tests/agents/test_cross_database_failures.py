@@ -51,7 +51,12 @@ def test_bad_mapping_reply_has_error_shape_without_writes(
 
         reply = parse_tool_error(result.content)
         assert result.status == "error" and reply.kind == "failed", result.content
-        assert "EnsemblServiceError" in reply.why
+        expected_error = (
+            "EnsemblRateLimitError"
+            if variant == "rate_limited"
+            else "EnsemblServiceError"
+        )
+        assert reply.why.startswith(expected_error + ":")
         assert dm.provenance.activities == [] and dm.list_modalities() == []
         assert {
             str(path): path.read_bytes()
