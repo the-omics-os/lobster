@@ -299,6 +299,8 @@ class StructureAnalysisService:
 
     def _get_chain(self, model, chain_id: Optional[str]):
         """Get a chain of ``model``; the first chain when ``chain_id`` is None."""
+        if model.level == "S":  # a whole structure: its first model
+            model = model[0]
         if chain_id:
             if chain_id not in model:
                 available_chains = [c.get_id() for c in model.get_chains()]
