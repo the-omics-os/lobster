@@ -316,7 +316,7 @@ def create_shared_tools(
 
     @tool
     def list_available_databases() -> str:
-        """Check ChEMBL, Open Targets and PubChem connectivity with lightweight HEAD requests."""
+        """Check ChEMBL, Open Targets and PubChem using small JSON requests."""
         databases = {
             "ChEMBL": f"{CHEMBL_API_BASE}/status",
             "Open Targets": OPENTARGETS_GRAPHQL,
@@ -325,13 +325,17 @@ def create_shared_tools(
         lines = ["Drug Discovery Database Connectivity"]
         with httpx.Client(timeout=10) as client:
             for name, url in databases.items():
-                response = client.head(url)
-                if response.status_code >= 400 or "text/html" in response.headers.get(
-                    "content-type", ""
-                ):
+                response = (
+                    client.post(url, json={"query": "{ __typename }"})
+                    if name == "Open Targets"
+                    else client.get(url)
+                )
+                response.raise_for_status()
+                body = response.json()
+                if not isinstance(body, dict) or body.get("errors"):
                     raise ToolFailure(
                         "database connectivity check did not finish",
-                        f"{name}: HTTP {response.status_code}",
+                        f"{name} did not return a valid JSON object.",
                     )
                 lines.append(f"  {name}: Reachable (HTTP {response.status_code})")
         return "\n".join(lines)
