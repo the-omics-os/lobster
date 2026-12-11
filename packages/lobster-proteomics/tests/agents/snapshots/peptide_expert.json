@@ -31,12 +31,12 @@
    "name": "calculate_peptide_properties"
   },
   {
-   "args_schema_sha256": "f682476d506006a4b143c7974cbd18af1941defb65ddfc4e27f83324b25b5366",
-   "description_sha256": "1bfa2ead8760f05942ca2b7f680e8823713b290484b7950547890ffc5ffa43ff",
+   "args_schema_sha256": "2093f3fed316588f567f5610ecd014717d19bed22c371fc89594f1ce0de78d5a",
+   "description_sha256": "4c04ffb352a5b5786a5e846a8ab54e30b65a5725c7ff5765dc25b991d317e664",
    "name": "predict_peptide_activity"
   },
   {
-   "args_schema_sha256": "fb19964dcd5abd58b48cef38e0f92c1c3dc7175adc09659182d21b5679e39899",
+   "args_schema_sha256": "3851ab2fd40730785292f64364cc5b86b991eec36b34ba04ca7f478263930b8c",
    "description_sha256": "ac63c460095c110b40c1173ae5dc09701620f7df5c82afccc2cc7308f4e11788",
    "name": "simulate_enzymatic_digestion"
   },
@@ -46,18 +46,18 @@
    "name": "filter_peptides"
   },
   {
-   "args_schema_sha256": "5c35a097f5bda5891aff9389a4e38d5845e714d4bde295a160c7dcdc24fbf105",
+   "args_schema_sha256": "846be12e5d32a01a178182207582a53d86a7c4cd2108dbb1090fbc4fb8fff855",
    "description_sha256": "e65d6f33925b322ee00a4c6335e402a770cc811c7c11c96fa555d2100702b8e4",
    "name": "annotate_peptide_activity"
   },
   {
-   "args_schema_sha256": "137724fa25c44a0b9c3774d413f387f26ce0e432d21a705bef88a8acb044337c",
+   "args_schema_sha256": "283c58c1a490d70bbf464041bc5fc2f77396cc8d34daf70b4b2203a35bfb1e30",
    "description_sha256": "f2c370b6fd3a19a938c36eec8d434a2757d1d4859669cb5339791a554afceb60",
    "name": "generate_peptide_variants"
   },
   {
-   "args_schema_sha256": "a5c20aedd02d2ad14feb2859b9856bfdbd5194877a6e7399e1972e1f31197636",
-   "description_sha256": "5a38fd19eae955da0dc2d682dd7da1127bf8e7a361a8fec1b9a4d5ddb1f47313",
+   "args_schema_sha256": "182d4b7e49b70e6269ba1b649ca9531f470063d4406b5a8963849c141f38fbbd",
+   "description_sha256": "27208f1f69e1e85e2d3002f4d7bf132f1dfda2e57b038e4f51cefae84a514ae8",
    "name": "export_peptide_report"
   }
  ]
