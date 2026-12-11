@@ -1,5 +1,7 @@
 {
   "session.invalid_id": "会话 ID 必须是单个文件夹名，不能包含路径分隔符或控制字符。",
+  "session.read_refused": "未读取：'{path}' 不在本会话可读取的文件夹内（工作区及其上传文件夹）。",
+  "session.read_roots_invalid": "LOBSTER_READ_ROOTS 必须列出绝对路径的文件夹，用 '{sep}' 分隔，不能有空项。修正之前不会读取任何文件。",
   "cli.app.help": "🦞 Lobster by Omics-OS — 用对话做生物信息分析",
   "cli.config.help": "查看和修改 Lobster 的配置",
   "cli.config.workspace": "使用哪个工作目录",

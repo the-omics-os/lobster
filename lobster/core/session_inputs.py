@@ -18,7 +18,7 @@ import os
 import threading
 import weakref
 from pathlib import Path
-from typing import Any, Dict, Iterator, Optional, Set, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple, Union
 
 _lock = threading.Lock()
 #: data manager -> (device, inode) of the files and folders it read (this process only).
@@ -42,6 +42,58 @@ def track(data_manager: Any) -> None:
         _noted.setdefault(data_manager, set())
 
 
+#: Folders (``os.pathsep``-separated, absolute) an import tool may read besides the
+#: workspace. Unset or blank: no limit.
+READ_ROOTS_ENV = "LOBSTER_READ_ROOTS"
+_NEVER_READ = ("/proc", "/sys", "/dev")
+
+
+class ReadPathRefused(ValueError):
+    """A read path lies outside the folders :data:`READ_ROOTS_ENV` allows."""
+
+
+class ReadRootsMisconfigured(ValueError):
+    """:data:`READ_ROOTS_ENV` lists an empty or relative entry; nothing is read."""
+
+
+def _under(root: str, path: str) -> bool:
+    try:
+        return os.path.commonpath([root, path]) == root
+    except ValueError:  # another drive
+        return False
+
+
+def _read_roots(data_manager: Any) -> Optional[List[str]]:
+    """The real folders a session may read, or ``None`` when no limit is set."""
+    value = os.environ.get(READ_ROOTS_ENV, "")
+    if not value.strip():
+        return None
+    entries = [entry.strip() for entry in value.split(os.pathsep)]
+    if not all(entry and os.path.isabs(entry) for entry in entries):
+        from lobster.i18n import t
+
+        raise ReadRootsMisconfigured(t("session.read_roots_invalid", sep=os.pathsep))
+    workspace = getattr(data_manager, "workspace_path", None)
+    listed = entries if workspace is None else [os.fspath(workspace), *entries]
+    return [_real(root) for root in listed]
+
+
+def _may_read(roots: List[str], candidate: str) -> bool:
+    # Defence in depth for import tools; checked before the read, so a link swapped
+    # in between is not seen.
+    real = _real(candidate)
+    given = os.path.abspath(candidate)
+    if any(_under(n, p) for n in _NEVER_READ for p in (real, given)):
+        return False
+    return any(
+        _under(root, real)
+        and not any(
+            part.startswith(".") for part in Path(os.path.relpath(real, root)).parts
+        )
+        for root in roots
+    )
+
+
 def resolve(data_manager: Any, path: Optional[str]) -> Optional[str]:
     """The file an import tool reads for ``path``; for reading only, never a save target.
 
@@ -49,14 +101,28 @@ def resolve(data_manager: Any, path: Optional[str]) -> Optional[str]:
     directory (where tools read it before). When neither exists it names the
     workspace path, so the refusal shows where the tool looked. An absolute or
     empty path is returned unchanged.
+
+    When :data:`READ_ROOTS_ENV` is set, the file (links followed) must lie in the
+    workspace or a listed folder, not under /proc, /sys or /dev, with no name
+    starting with ``.`` below that folder; else :class:`ReadPathRefused`.
     """
-    workspace = getattr(data_manager, "workspace_path", None)
-    if not path or workspace is None or Path(path).is_absolute():
+    if not path:
         return path
-    in_workspace = Path(workspace) / path
-    if in_workspace.exists() or not Path(path).exists():
-        return str(in_workspace)
-    return str(path)
+    roots = _read_roots(data_manager)
+    workspace = getattr(data_manager, "workspace_path", None)
+    if workspace is None or Path(path).is_absolute():
+        candidate = path
+    else:
+        in_workspace = Path(workspace) / path
+        if in_workspace.exists() or not Path(path).exists():
+            candidate = str(in_workspace)
+        else:
+            candidate = str(path)
+    if roots is not None and not _may_read(roots, candidate):
+        from lobster.i18n import t
+
+        raise ReadPathRefused(t("session.read_refused", path=path))
+    return candidate
 
 
 def note_input(data_manager: Any, source: Any) -> None:

@@ -1,5 +1,7 @@
 {
   "session.invalid_id": "Session ID must be one folder name without path separators or control characters.",
+  "session.read_refused": "Not read: '{path}' is outside the folders this session may read (the workspace and its upload folders).",
+  "session.read_roots_invalid": "LOBSTER_READ_ROOTS must list absolute folders separated by '{sep}', with no empty entry. Nothing is read until it is fixed.",
   "cli.app.help": "🦞 Lobster by Omics-OS - Multi-Agent Bioinformatics Analysis System",
   "cli.config.help": "Configuration management for Lobster agents",
   "cli.config.workspace": "Workspace directory to use",
