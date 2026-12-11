@@ -226,7 +226,7 @@ def test_real_active_queue_wrapper_keeps_one_engine_record_and_canonical_provena
         for call in manager.log_tool_usage.call_args_list
     ]
     assert tool_names.count("load_dataset") == 1
-    assert tool_names.count("download_geo_dataset_strategic") == 1
+    assert "download_geo_dataset_strategic" not in tool_names
     assert "download_orchestrator.execute_download" not in tool_names
     assert ir.execution_context["data_requirement"] == "gene_counts"
     assert ir.output_entities == [CANONICAL]

@@ -93,10 +93,16 @@ def test_optional_dependency_flag_cannot_silently_remove_tools(tmp_path, folder)
         tmp_path,
         f"lobster/{folder}/tools.py",
         """
+        from langchain_core.tools import tool
         try:
             import missing_dependency
         except ImportError:
             DEPENDENCY_AVAILABLE = False
+        if DEPENDENCY_AVAILABLE:
+            @tool
+            def optional_tool():
+                'An optional tool must not disappear.'
+                return "done"
     """,
     )
     results = validators._check_no_import_error_guard(tmp_path)

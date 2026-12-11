@@ -99,9 +99,9 @@ def _run(tmp_path, workers):
     settings.get_agent_llm_params.return_value = {}
     with contextlib.ExitStack() as stack:
         enter = stack.enter_context
-        enter(patch(f"{MODULE}.get_settings", return_value=settings))
-        enter(patch(f"{MODULE}.create_llm", return_value=MagicMock()))
-        agent = enter(patch(f"{MODULE}.create_react_agent"))
+        enter(patch("lobster.agents.expert_builder.get_settings", return_value=settings))
+        enter(patch("lobster.agents.expert_builder.create_llm", return_value=MagicMock()))
+        agent = enter(patch("lobster.agents.expert_builder.create_react_agent"))
         enter(patch(f"{MODULE}.MetadataStandardizationService"))
         enter(patch(f"{MODULE}.SampleMappingService"))
         enter(patch(f"{MODULE}.MICROBIOME_FEATURES_AVAILABLE", True))

@@ -146,6 +146,10 @@ class ToolCase(FigureToolCase):
     input (aggregation, such as peptides to proteins). The kit then checks the
     input is unchanged and the rows are kept, does not compare counts by value,
     and lists the case in its report.
+    ``row_aggregation``: why rows become count-sum groups. Requires a callable
+    ``assert_success`` that checks exact sums against the selected source,
+    including retained count representations. Input and feature checks remain;
+    this cannot combine with either other axis declaration.
     """
 
     writes: Tuple[str, ...] = ()
@@ -153,11 +157,16 @@ class ToolCase(FigureToolCase):
     new_feature_axis: str = ""
     removes: Tuple[str, ...] = ()
     new_row_axis: str = ""
+    #: Grouped rows, with exact count sums checked by the required assert_success.
+    row_aggregation: str = ""
 
 
 @dataclass(frozen=True)
 class ChainStep:
-    """One call of a chain. Steps after the first pass only required arguments."""
+    """One call of a chain. Steps after the first pass only required arguments.
+
+    ``row_aggregation`` has the same reason and assertion requirements as ToolCase.
+    """
 
     tool_name: str
     args: Mapping[str, Any]
@@ -165,6 +174,7 @@ class ChainStep:
     writes: Tuple[str, ...] = ()
     model_replies: Tuple[Any, ...] = ()
     new_feature_axis: str = ""
+    row_aggregation: str = ""
 
 
 @dataclass(frozen=True)
@@ -208,6 +218,9 @@ class RecordedResponseCase:
     body of the single response, for clients the HTTP patches do not reach.
     ``failure_writes``: workspace-relative globs for recovery/status files a bad
     reply may write; no other side-effect rule is waived, nor any good-reply rule.
+    ``new_feature_axis``: the ToolCase feature-axis declaration for the good body;
+    assert_success must check exact mapping/count values. Bad replies retain all
+    no-side-effect checks.
     """
 
     tool_name: str
@@ -220,6 +233,7 @@ class RecordedResponseCase:
     writes: Tuple[str, ...] = ()
     model_replies: Tuple[Any, ...] = ()
     failure_writes: Tuple[str, ...] = ()
+    new_feature_axis: str = ""
 
 
 class SkipReason(str, Enum):
@@ -470,6 +484,7 @@ def _category_problems(
     new_feature_axis: str = "",
     removes: Sequence[str] = (),
     new_row_axis: str = "",
+    row_aggregation: str = "",
 ) -> List[str]:
     """The rule of the tool's primary AQUADIF category."""
     problems: List[str] = []
@@ -482,6 +497,16 @@ def _category_problems(
         problems.append("removes is only valid for a Utility case")
     if new_row_axis and primary != "PREPROCESS":
         problems.append("new_row_axis is only valid for a Preprocess case")
+    aggregation = not isinstance(row_aggregation, str) or row_aggregation != ""
+    if aggregation:
+        if not isinstance(row_aggregation, str) or not row_aggregation.strip():
+            problems.append("row_aggregation needs a non-empty reason string")
+        if primary != "PREPROCESS":
+            problems.append("row_aggregation is only valid for a Preprocess case")
+        if new_row_axis or new_feature_axis:
+            problems.append(
+                "row_aggregation cannot combine with another axis declaration"
+            )
 
     if primary == "UTILITY":
         problems += [f"added modality '{m}'" for m in new]
@@ -589,7 +614,21 @@ def _category_problems(
         if new_row_axis and not new_row_axis.strip():
             problems.append("new_row_axis needs a non-empty reason")
         for m in new:
-            if new_row_axis.strip():
+            if aggregation:
+                if not after.obs[m] or not after.var[m]:
+                    problems.append(f"new modality '{m}' keeps no rows or no columns")
+                elif not any(
+                    after.var[m] == before.var[p]
+                    or (
+                        before.counts[p] is not None
+                        and after.var[m] == before.counts[p][1]
+                    )
+                    for p in before.keys
+                ):
+                    problems.append(
+                        f"row_aggregation '{m}' must keep input features in order"
+                    )
+            elif new_row_axis.strip():
                 problems += _row_union_problems(m, before, after, dm)
             else:
                 problems += _counts_kept_problems(
@@ -965,7 +1004,7 @@ def _success_problems(
     ctx, outcome, args, tool_call_id, spec=None
 ) -> List[Tuple[str, str]]:
     """``(rule, seen)`` pairs for a call that must succeed; ``spec`` is the case
-    or step (``assert_success``, ``writes``, ``new_feature_axis``)."""
+    or step (assertion and explicit write/axis declarations)."""
     assert_success = getattr(spec, "assert_success", None)
     if outcome.raised is not None:
         exc = outcome.raised
@@ -975,7 +1014,14 @@ def _success_problems(
     if outcome.status == "error" or outcome.reply is not None:
         problems.append(("success", f"returned an error: {_first_line(outcome.text)}"))
         return problems
-    if assert_success is not None:
+    aggregation = getattr(spec, "row_aggregation", "")
+    if (not isinstance(aggregation, str) or aggregation != "") and not callable(
+        assert_success
+    ):
+        problems.append(
+            ("assert_success", "row_aggregation requires a callable assert_success")
+        )
+    elif assert_success is not None:
         try:
             assert_success(outcome.content, ctx.dm)
         except AssertionError as exc:
@@ -995,6 +1041,7 @@ def _success_problems(
             getattr(spec, "new_feature_axis", ""),
             getattr(spec, "removes", ()),
             getattr(spec, "new_row_axis", ""),
+            getattr(spec, "row_aggregation", ""),
         )
     ]
     metadata = getattr(outcome.tool, "metadata", None) or {}
@@ -1289,7 +1336,9 @@ class ToolContractTestMixin(FigureContractTestMixin):
         self._report(
             record_property,
             f"Tool cases for {self.factory_name}: {len(cases)} run; counts not compared "
-            f"by value (new feature axis): {declared or 'none'}.",
+            f"by value (new feature axis): {declared or 'none'}. "
+            f"Row aggregations (count sums checked by assert_success): "
+            f"{[(c.label or c.tool_name, c.row_aggregation) for c in cases if getattr(c, 'row_aggregation', '') != '']}.",
         )
         self._fail(problems, "Tool cases")
 
@@ -1323,6 +1372,9 @@ class ToolContractTestMixin(FigureContractTestMixin):
             f"skips {by_reason}. "
             f"Declared removals: {[(c.label or c.tool_name, c.removes) for c in self.tool_cases() if getattr(c, 'removes', ())]}; "
             f"new row axes: {[(c.label or c.tool_name, c.new_row_axis) for c in self.tool_cases() if getattr(c, 'new_row_axis', '')]}; "
+            f"row aggregations: {[(c.label or c.tool_name, c.row_aggregation) for c in self.tool_cases() if getattr(c, 'row_aggregation', '') != '']}; "
+            f"chain row aggregations: {[(f'{c.label}[{i}] {s.tool_name}', s.row_aggregation) for c in self.chain_cases() for i, s in enumerate(c.steps) if getattr(s, 'row_aggregation', '') != '']}; "
+            f"recorded success new feature axes: {[(c.label or c.tool_name, c.new_feature_axis) for c in self.recorded_response_cases() if c.new_feature_axis]}; "
             f"failure writes: {[(c.label or c.tool_name, c.failure_writes) for c in self.recorded_response_cases() if c.failure_writes]}; "
             f"ir-less internal records: {sorted(_IRLESS_INTERNAL_RECORDS)} (validated anchored imports only).",
         )

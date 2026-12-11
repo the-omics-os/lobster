@@ -10,6 +10,7 @@ it into a :class:`ToolFailure`. Both render to the text protocol of
 
 from __future__ import annotations
 
+import re
 from typing import Any, Iterable, Optional
 
 from langchain_core.tools import ToolException
@@ -26,6 +27,7 @@ __all__ = [
     "ToolCallError",
     "ToolFailure",
     "ToolRefusal",
+    "mask_query_credentials",
     "render_tool_error",
     "require_modality",
     "tool_error_from",
@@ -33,6 +35,18 @@ __all__ = [
 
 #: Longest exception message kept in the ``Why:`` line of a failure.
 MAX_EXCEPTION_CHARS = 300
+
+
+def mask_query_credentials(text: str) -> str:
+    """Mask known credential query values without changing other text."""
+    return re.sub(
+        r"([?&](?:api[-_]?key|token|key|password|access[-_]token|secret|"
+        r"client[-_]secret|auth|authorization|sig|signature|"
+        r"x[-_]amz[-_](?:signature|security[-_]token|credential))=)[^&\s]*",
+        r"\1***",
+        text,
+        flags=re.IGNORECASE,
+    )
 
 
 def _rebuild(cls, what, why, next_step, valid_values):
@@ -90,6 +104,7 @@ class ToolFailure(ToolCallError):
         """Failure for an unexpected exception: its type and first message line."""
         lines = str(error).strip().splitlines()
         message = lines[0].strip() if lines else ""
+        message = mask_query_credentials(message)
         if len(message) > MAX_EXCEPTION_CHARS:
             message = message[: MAX_EXCEPTION_CHARS - 3].rstrip() + "..."
         why = type(error).__name__ + (f": {message}" if message else "")

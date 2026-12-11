@@ -339,15 +339,6 @@ class PubMedProvider(BasePublicationProvider):
             formatted_results += "\n\n💡 **Tip**: Use `find_datasets_from_publication()` with any PMID/DOI to discover associated datasets.\n"
 
             # Log the search
-            self.data_manager.log_tool_usage(
-                tool_name="pubmed_search",
-                parameters={
-                    "query": query[:100],
-                    "max_results": k_results,
-                    "filters": filters,
-                },
-                description="PubMed literature search",
-            )
 
             return formatted_results
 
@@ -454,24 +445,13 @@ class PubMedProvider(BasePublicationProvider):
             )
 
             # Log the search
-            self.data_manager.log_tool_usage(
-                tool_name="find_datasets_from_publication",
-                parameters={
-                    "identifier": identifier,
-                    "dataset_types": (
-                        [dt.value for dt in dataset_types] if dataset_types else None
-                    ),
-                    "include_related": include_related,
-                },
-                description="Dataset discovery from publication",
-            )
 
             return response
 
         except Exception as e:
             logger.error(f"Error finding datasets: {e}")
             logger.exception("[DEFENSIVE] Full traceback for slice bug investigation:")
-            return f"Error finding datasets from publication: {str(e)}"
+            raise
 
     def extract_publication_metadata(
         self, identifier: str, **kwargs
@@ -507,12 +487,7 @@ class PubMedProvider(BasePublicationProvider):
 
         except Exception as e:
             logger.error(f"Error extracting metadata: {e}")
-            # Return minimal metadata on error
-            return PublicationMetadata(
-                uid=identifier,
-                title=f"Error extracting metadata: {str(e)}",
-                abstract=f"Could not retrieve publication metadata for: {identifier}",
-            )
+            raise
 
     def build_ncbi_url(self, endpoint: str, params: Dict[str, Any]) -> str:
         """
@@ -2084,15 +2059,6 @@ class PubMedProvider(BasePublicationProvider):
                 response += f"**Abstract**: {abstract}\n\n"
 
             # Log the search
-            self.data_manager.log_tool_usage(
-                tool_name="find_related_publications",
-                parameters={
-                    "identifier": identifier,
-                    "max_results": max_results,
-                    "results_found": len(related_publications),
-                },
-                description="Related publication discovery via E-Link",
-            )
 
             return response
 

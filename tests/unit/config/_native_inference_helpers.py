@@ -27,6 +27,32 @@ from lobster.config.inference_context import (
 ANTHROPIC_MODEL = "claude-sonnet-4-5-20250929"
 BEDROCK_MODEL = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
 
+# Every lobster.agents entry point the packages register, listed by hand so a
+# missing or unexpected registration fails instead of changing the test set.
+OFFICIAL_AGENT_NAMES = frozenset(
+    {
+        "annotation_expert",
+        "biomarker_discovery_expert",
+        "cheminformatics_expert",
+        "data_expert_agent",
+        "de_analysis_expert",
+        "drug_discovery_expert",
+        "genomics_expert",
+        "machine_learning_expert",
+        "metabolomics_expert",
+        "metadata_assistant",
+        "peptide_expert",
+        "protein_structure_visualization_expert",
+        "proteomics_de_analysis_expert",
+        "proteomics_expert",
+        "research_agent",
+        "survival_analysis_expert",
+        "transcriptomics_expert",
+        "variant_analysis_expert",
+        "visualization_expert_agent",
+    }
+)
+
 
 def require_optional(module, *, extra):
     if find_spec(module) is None:
@@ -61,7 +87,10 @@ def official_agents():
         project = tomllib.loads(path.read_text())["project"]
         for name in project.get("entry-points", {}).get("lobster.agents", {}):
             agents[name] = project["name"]
-    assert len(agents) == 22
+    assert set(agents) == OFFICIAL_AGENT_NAMES, (
+        sorted(set(agents) - OFFICIAL_AGENT_NAMES),
+        sorted(OFFICIAL_AGENT_NAMES - set(agents)),
+    )
     return agents
 
 

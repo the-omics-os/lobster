@@ -64,6 +64,14 @@ ATTRIBUTION = {
 
 PACKAGES_ROOT = Path(__file__).resolve().parents[3]
 EXPECT_ALL = os.environ.get("LOBSTER_EXPECT_ALL_AGENTS") == "1"
+#: Retired registrations whose module stays importable and still builds its old
+#: expert for direct callers: {retired name: module path under its package}.
+RETIRED_COMPATIBILITY_FACTORIES = {
+    "feature_selection_expert": (
+        "lobster-ml",
+        "lobster/agents/machine_learning/feature_selection_expert.py",
+    ),
+}
 
 INSTALLED = {
     entry.name: entry.value
@@ -347,6 +355,11 @@ def test_no_other_source_builds_or_attaches_the_code_tool():
     factories = set()
     for name in declared:
         factories.add(_source_config(name)[1].resolve())
+    from lobster.config.agent_registry import RETIRED_AGENT_NAMES
+
+    for name, (package, module) in RETIRED_COMPATIBILITY_FACTORIES.items():
+        assert name in RETIRED_AGENT_NAMES and name not in declared, name
+        factories.add((PACKAGES_ROOT / package / module).resolve())
     for path in sorted(PACKAGES_ROOT.glob("lobster-*/lobster/agents/**/*.py")):
         calls, direct = _helper_calls(path)
         assert not direct, f"{path}: builds the code tool directly"

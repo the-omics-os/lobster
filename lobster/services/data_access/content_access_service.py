@@ -57,6 +57,28 @@ _CACHE_REFUSED_LOG = (
 )
 
 
+def _strip_leading_heading(text: str) -> str:
+    """Drop a reply's first line when it is a level-2 heading."""
+    first, _, rest = str(text).partition("\n")
+    return rest.lstrip("\n") if first.startswith("## ") else str(text)
+
+
+def searchable_dataset_types(registry: "ProviderRegistry") -> set:
+    """Dataset types that at least one registered provider can discover.
+
+    A name that no discovery provider supports (an omics type, a retired
+    repository) is not searchable; it must not fall back to another repository.
+    """
+    from lobster.tools.providers.base_provider import ProviderCapability
+
+    types: set = set()
+    for provider in registry.get_providers_for_capability(
+        ProviderCapability.DISCOVER_DATASETS
+    ):
+        types.update(provider.supported_dataset_types)
+    return types
+
+
 class ContentAccessService:
     """
     Unified publication access service with capability-based routing.
@@ -235,8 +257,7 @@ class ContentAccessService:
 
             cmd = get_install_command("pysradb")
             logger.debug(
-                f"pysradb not available - SRA provider disabled. "
-                f"Install with: {cmd}"
+                f"pysradb not available - SRA provider disabled. Install with: {cmd}"
             )
         except Exception as e:
             logger.error(f"Failed to initialize SRAProvider: {e}")
@@ -539,7 +560,12 @@ class ContentAccessService:
                 results = blocks[0][1]
             else:
                 stats["providers_used"] = providers_used
-                results = "\n\n".join(f"## {label}\n\n{text}" for label, text in blocks)
+                # A provider's reply opens with its own "## <Source> Search
+                # Results" heading; under a label that heading doubles up.
+                results = "\n\n".join(
+                    f"## {label}\n\n{_strip_leading_heading(text)}"
+                    for label, text in blocks
+                )
             if failed:
                 stats["failed_sources"] = failed
 
@@ -561,18 +587,6 @@ class ContentAccessService:
                     "filters": filters,
                 },
                 stats=stats,
-            )
-
-            # Log to provenance (will be updated by agent to include IR)
-            self.data_manager.log_tool_usage(
-                tool_name="search_literature",
-                parameters={
-                    "query": query[:100],
-                    "max_results": max_results,
-                    "provider": stats["provider_used"],
-                    "filters": filters,
-                },
-                description="Literature search via ContentAccessService",
             )
 
             return results, stats, ir
@@ -735,7 +749,9 @@ class ContentAccessService:
         provider = self.registry.get_provider_for_dataset_type(accession_type)
 
         if not provider:
-            return f"No provider available for {accession_type.value} accession lookup."
+            raise ValueError(
+                f"no provider can look up a {accession_type.value} accession"
+            )
 
         # Special handling for GEO accessions
         if accession_type == DatasetType.GEO:
@@ -770,17 +786,6 @@ class ContentAccessService:
             results = provider.search_publications(
                 query=accession, max_results=max_results, filters=filters
             )
-
-        # Log to provenance
-        self.data_manager.log_tool_usage(
-            tool_name="discover_datasets",
-            parameters={
-                "accession": accession,
-                "type": accession_type.value,
-                "provider": type(provider).__name__,
-            },
-            description="Direct accession lookup via ContentAccessService",
-        )
 
         return results
 
@@ -819,7 +824,11 @@ class ContentAccessService:
         ]
 
         if not supporting_providers:
-            return f"No providers support {dataset_type.value} dataset type."
+            valid = sorted(t.value for t in searchable_dataset_types(self.registry))
+            raise ValueError(
+                f"data_type '{dataset_type.value}' is not a searchable repository; "
+                f"searchable: {', '.join(valid)}"
+            )
 
         # Use first provider (highest priority)
         provider = supporting_providers[0]
@@ -828,19 +837,6 @@ class ContentAccessService:
         # Call provider's search method
         results = provider.search_publications(
             query=query, max_results=max_results, filters=filters
-        )
-
-        # Log to provenance
-        self.data_manager.log_tool_usage(
-            tool_name="discover_datasets",
-            parameters={
-                "query": query[:100],
-                "dataset_type": dataset_type.value,
-                "max_results": max_results,
-                "provider": type(provider).__name__,
-                "filters": filters,
-            },
-            description="Text-based dataset search via ContentAccessService",
         )
 
         return results
@@ -881,7 +877,7 @@ class ContentAccessService:
             )
 
             if not providers:
-                return "No providers available for linked dataset discovery."
+                raise LookupError("No providers available for linked dataset discovery.")
 
             # Use first provider (highest priority, typically PubMed)
             provider = providers[0]
@@ -893,24 +889,12 @@ class ContentAccessService:
                 dataset_types=dataset_types,
             )
 
-            # Log to provenance
-            self.data_manager.log_tool_usage(
-                tool_name="find_linked_datasets",
-                parameters={
-                    "identifier": identifier,
-                    "dataset_types": (
-                        [dt.value for dt in dataset_types] if dataset_types else None
-                    ),
-                    "provider": type(provider).__name__,
-                },
-                description="Linked dataset discovery via ContentAccessService",
-            )
-
             return results
 
         except Exception as e:
+            # The caller's tool turns a failure into its error reply
             logger.error(f"Linked dataset search error: {e}", exc_info=True)
-            return f"Linked dataset search error: {str(e)}"
+            raise
 
     def find_related_publications(
         self,
@@ -960,17 +944,6 @@ class ContentAccessService:
             results = pubmed_provider.find_related_publications(
                 identifier=identifier,
                 max_results=max_results,
-            )
-
-            # Log to provenance
-            self.data_manager.log_tool_usage(
-                tool_name="find_related_publications",
-                parameters={
-                    "identifier": identifier,
-                    "max_results": max_results,
-                    "provider": "PubMedProvider",
-                },
-                description="Related publication discovery via ContentAccessService",
             )
 
             return results
@@ -1038,16 +1011,6 @@ class ContentAccessService:
             # Call provider's metadata extraction
             metadata = provider.extract_publication_metadata(identifier)
 
-            # Log to provenance
-            self.data_manager.log_tool_usage(
-                tool_name="extract_metadata",
-                parameters={
-                    "identifier": identifier,
-                    "provider": type(provider).__name__,
-                },
-                description="Metadata extraction via ContentAccessService",
-            )
-
             return metadata
 
         except Exception as e:
@@ -1103,17 +1066,6 @@ class ContentAccessService:
 
             # Call provider's get_abstract method
             abstract = provider.get_abstract(identifier)
-
-            # Log to provenance
-            self.data_manager.log_tool_usage(
-                tool_name="get_abstract",
-                parameters={
-                    "identifier": identifier,
-                    "force_refresh": force_refresh,
-                    "provider": type(provider).__name__,
-                },
-                description="Abstract retrieval (Tier 1) via ContentAccessService",
-            )
 
             return abstract
 
@@ -1199,6 +1151,7 @@ class ContentAccessService:
                 self._cache_full_content(source, result)
                 return result
 
+            pmc_failure = None
             # 2. For PMID/DOI identifiers: Try PMC Full Text XML (priority)
             if self._is_identifier(source):
                 logger.debug(
@@ -1231,17 +1184,6 @@ class ContentAccessService:
                         # Cache result
                         self._cache_full_content(source, content_result)
 
-                        # Log to provenance
-                        self.data_manager.log_tool_usage(
-                            tool_name="get_full_content",
-                            parameters={
-                                "source": source,
-                                "tier_used": "full_pmc_xml",
-                                "extraction_time": content_result["extraction_time"],
-                            },
-                            description="PMC XML extraction (Tier 2) via ContentAccessService",
-                        )
-
                         logger.debug(
                             f"PMC XML extraction successful in {content_result['extraction_time']:.2f}s"
                         )
@@ -1252,6 +1194,7 @@ class ContentAccessService:
                         f"PMC full text not available for {source}, falling back..."
                     )
                 except Exception as e:
+                    pmc_failure = e
                     logger.warning(f"PMC extraction failed: {e}, falling back...")
 
                 preprint_result = self._try_preprint_provider(
@@ -1281,6 +1224,9 @@ class ContentAccessService:
                     url_to_fetch = selected_url
                     logger.debug(f"Resolved to: {url_to_fetch}")
                 else:
+                    # A failed fetch does not establish the paper's access status.
+                    if pmc_failure is not None:
+                        raise pmc_failure
                     return {
                         "error": f"Paper is paywalled: {source}",
                         "suggestions": "Try institutional access or preprint servers",
@@ -1366,18 +1312,6 @@ class ContentAccessService:
                 # Cache result
                 self._cache_full_content(source, content_result)
 
-                # Log to provenance
-                self.data_manager.log_tool_usage(
-                    tool_name="get_full_content",
-                    parameters={
-                        "source": source,
-                        "url": url_to_fetch,
-                        "tier_used": content_result["tier_used"],
-                        "extraction_time": content_result["extraction_time"],
-                    },
-                    description="Webpage/PDF extraction (Tier 2) via ContentAccessService",
-                )
-
                 logger.debug(
                     f"Content extraction successful in {content_result['extraction_time']:.2f}s"
                 )
@@ -1459,17 +1393,6 @@ class ContentAccessService:
             # Include tables if requested
             if include_tables:
                 methods_result["tables"] = metadata.get("tables", [])
-
-            # Log to provenance
-            self.data_manager.log_tool_usage(
-                tool_name="extract_methods",
-                parameters={
-                    "software_count": len(software_used),
-                    "github_repos_count": len(github_repos),
-                    "include_tables": include_tables,
-                },
-                description="Methods extraction via ContentAccessService",
-            )
 
             return methods_result
 
@@ -1577,19 +1500,6 @@ class ContentAccessService:
                 validation_config, dataset_id
             )
 
-            # Log to provenance
-            self.data_manager.log_tool_usage(
-                tool_name="validate_metadata",
-                parameters={
-                    "dataset_id": dataset_id,
-                    "required_fields": required_fields or common_fields,
-                    "threshold": threshold,
-                    "recommendation": validation_config.recommendation,
-                    "confidence_score": validation_config.confidence_score,
-                },
-                description="Metadata validation via ContentAccessService",
-            )
-
             return report
 
         except InferenceRefused:
@@ -1625,9 +1535,6 @@ class ContentAccessService:
         logger.debug("Querying system capabilities")
 
         try:
-            # Get capability matrix from registry
-            capability_dict = self.registry.get_capabilities_by_provider()
-
             # Get all providers
             all_providers = self.registry.get_all_providers()
 
@@ -1742,19 +1649,6 @@ class ContentAccessService:
             lines.append("=" * 70)
 
             result = "\n".join(lines)
-
-            # Log to provenance
-            self.data_manager.log_tool_usage(
-                tool_name="query_capabilities",
-                parameters={
-                    "provider_count": len(all_providers),
-                    "capability_count": len(capability_dict),
-                    "dataset_types": (
-                        [dt.value for dt in dataset_types] if dataset_types else []
-                    ),
-                },
-                description="Capability query via ContentAccessService",
-            )
 
             return result
 

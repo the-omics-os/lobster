@@ -18,6 +18,7 @@ from lobster.core.runtime.data_manager import DataManagerV2
 from tests.unit.config._native_inference_helpers import (
     ANTHROPIC_MODEL,
     BEDROCK_MODEL,
+    OFFICIAL_AGENT_NAMES,
     NativeFactory,
     official_agents,
 )
@@ -412,7 +413,7 @@ def test_full_graph_supervisor_uses_owned_native_request(provider, tmp_path):
             inference_context=context,
             model_factory=factory,
         )
-        assert metadata.agent_count == 22
+        assert metadata.agent_count == len(OFFICIAL_AGENT_NAMES)
         result = graph.invoke(
             {"messages": [{"role": "user", "content": "synthetic input"}]}
         )
