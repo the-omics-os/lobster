@@ -659,9 +659,6 @@ class MetadataStandardizationService:
             stats=stats,
         )
 
-        # Validation reports do not create a stored metadata artifact.
-        ir.output_entities = []
-
         result = DatasetValidationResult(
             has_required_samples=has_required_samples,
             missing_conditions=missing_conditions,
