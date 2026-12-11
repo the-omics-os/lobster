@@ -82,7 +82,7 @@ def bulk(n_samples=12, n_genes=500, seed=1):
     return adata
 
 
-def test_detect_doublets_reply_matches_the_service(context, monkeypatch):
+def test_detect_doublets_reply_matches_the_service(context, monkeypatch, requires_scrublet):
     from lobster.services.analysis.enhanced_singlecell_service import (
         EnhancedSingleCellService,
     )
@@ -252,7 +252,7 @@ def test_detect_batch_effects_reply_matches_the_service(context, monkeypatch):
     assert "Minimal batch effects" not in reply
 
 
-def test_a_missing_stats_key_raises_instead_of_reading_zero(context, monkeypatch):
+def test_a_missing_stats_key_raises_instead_of_reading_zero(context, monkeypatch, requires_scrublet):
     from lobster.services.analysis.enhanced_singlecell_service import (
         EnhancedSingleCellService,
     )
