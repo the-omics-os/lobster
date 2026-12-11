@@ -23,6 +23,7 @@ What each test proves is in the reference ``skills/lobster-dev/references/testin
 from __future__ import annotations
 
 import ast
+import functools
 import hashlib
 import importlib
 import os
@@ -1462,10 +1463,11 @@ class ToolContractTestMixin(FigureContractTestMixin):
             for variant in doubles.VARIANTS:
                 escape = served = None
                 if case.replace_function:
-                    escape = (
-                        lambda mp, v=variant: doubles.replace_function(  # noqa: E731
-                            mp, case.replace_function, case.responses[0], v
-                        )
+                    escape = functools.partial(
+                        doubles.replace_function,
+                        dotted=case.replace_function,
+                        response=case.responses[0],
+                        variant=variant,
                     )
                 else:
                     served = doubles.serve(case.responses, variant)
