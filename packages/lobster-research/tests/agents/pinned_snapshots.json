@@ -118,8 +118,8 @@
     "name": "search_literature"
    },
    {
-    "args_schema_sha256": "9165b2dd6d2e27f3ce8ce04edc1f8b073c266a4df20edeb04d76771d7b5ca095",
-    "description_sha256": "9a813d9cbaef01a99012794456cbb74ce64a37896047f8164376d6fb7322a546",
+    "args_schema_sha256": "41a75a9d3601cdec7beea99f780932bb647bdde760c310eadf5657328ceadab5",
+    "description_sha256": "226f48958ed63f0ea2176be3856aa7d68c35aebca4a371d2f6283d3bea47f982",
     "name": "fast_dataset_search"
    },
    {
