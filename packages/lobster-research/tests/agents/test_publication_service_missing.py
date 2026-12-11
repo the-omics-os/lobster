@@ -34,6 +34,7 @@ def module_without_service(monkeypatch):
     importlib.reload(research)
     yield research
     sys.meta_path.pop(0)
+    monkeypatch.undo()  # restore get_service before the reload reads it
     importlib.reload(research)
 
 
@@ -63,3 +64,11 @@ def test_tools_refuse_with_the_load_error(module_without_service, tool, args):
     assert "premium" not in text
     assert "publication_processing service did not load" in text
     assert "ImportError" in text
+
+
+def test_later_tests_see_the_loaded_service():
+    """Runs after the tests above: their teardown restores the loaded module."""
+    import lobster.agents.research.research_agent as research
+
+    assert research.HAS_PUBLICATION_PROCESSING
+    assert research.PUBLICATION_PROCESSING_ERROR is None
