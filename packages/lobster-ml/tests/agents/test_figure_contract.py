@@ -105,6 +105,7 @@ class TestMachineLearningExpertFigureContract(FigureContractTestMixin):
 
     figure_contract_skips = {
         "train_scvi_embedding": "needs the optional scvi-tools package and a model fit",
+        "enrich_pathways_for_selected_features": "needs the INDRA Discovery REST API",
     }
 
     def figure_tool_cases(self):
@@ -114,6 +115,39 @@ class TestMachineLearningExpertFigureContract(FigureContractTestMixin):
             ),
             FigureToolCase(
                 "create_ml_splits", {"modality_name": MOD}, _store, _check("split")
+            ),
+            FigureToolCase(
+                "cross_validate_classifier",
+                {
+                    "modality_name": MOD,
+                    "target_column": "target",
+                    "model_class": "LogisticRegression",
+                    "n_splits": 5,
+                },
+                _store,
+                _check("cross-validated"),
+            ),
+            FigureToolCase(
+                "run_variance_filter",
+                {"modality_name": MOD},
+                _store,
+                _check("variance"),
+            ),
+            FigureToolCase(
+                "run_stability_selection",
+                {
+                    "modality_name": MOD,
+                    "target_column": "target",
+                    "method": "random_forest",
+                },
+                _store,
+                _check("stability"),
+            ),
+            FigureToolCase(
+                "run_lasso_selection",
+                {"modality_name": MOD, "target_column": "target"},
+                _store,
+                _check("lasso"),
             ),
         ]
 
