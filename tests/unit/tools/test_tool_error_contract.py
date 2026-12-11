@@ -180,6 +180,7 @@ def test_failed_code_records_failed_ir_without_outputs(tmp_path, monkeypatch):
     assert activity["parameters"]["success"] == "False"
     assert "attempt failed" in activity["parameters"]["error"]
     assert activity["ir"]["execution_context"]["success"] is False
+    assert "unavailable" in activity["ir"]["execution_context"]["warnings"][0]
     assert "input" in activity["ir"]["input_entities"]
     assert activity["ir"]["output_entities"] == []
     assert not activity["ir"]["exportable"] and not activity["ir"]["replayable"]

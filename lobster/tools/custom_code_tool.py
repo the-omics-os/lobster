@@ -393,11 +393,15 @@ def create_execute_custom_code_tool(
 
             what = "custom code execution failed"
             try:
+                # shortcut: the service discards failed-run stats; keep warning details
+                # unknown until it returns those stats instead of only an exception.
                 failed_stats = {
                     "success": False,
                     "error": error_str,
                     "duration_seconds": time.monotonic() - started,
-                    "warnings": [],
+                    "warnings": [
+                        "Execution warnings unavailable: the service did not return statistics."
+                    ],
                 }
                 failed_ir = custom_code_service._create_ir(
                     code=python_code,
