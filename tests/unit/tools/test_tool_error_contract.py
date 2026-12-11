@@ -189,6 +189,29 @@ def test_failed_code_records_failed_ir_without_outputs(tmp_path, monkeypatch):
     np.testing.assert_array_equal(dm.get_modality("input").X, np.ones((2, 3)))
 
 
+def test_code_tool_refuses_conflicting_data_sources_without_execution(tmp_path):
+    dm = DataManagerV2(workspace_path=tmp_path)
+    service = SimpleNamespace(execute=lambda **kwargs: pytest.fail("must not execute"))
+    t = create_execute_custom_code_tool(dm, service)
+    message = asyncio.run(
+        t.ainvoke(
+            _call(
+                t,
+                {
+                    "python_code": "result = 1",
+                    "modality_name": "input",
+                    "workspace_key": "metadata",
+                },
+            )
+        )
+    )
+    reply = parse_tool_error(message.content)
+    assert message.status == "error" and reply.kind == "refused"
+    assert "Cannot specify both" in reply.what
+    assert "Choose ONE" in reply.why
+    assert not dm.provenance.activities
+
+
 def test_validation_refuses_without_recording_an_execution(tmp_path, monkeypatch):
     dm, t = _code_tool(tmp_path, monkeypatch)
     message = asyncio.run(

@@ -589,6 +589,7 @@ def create_sequence_retrieval_tool(data_manager: DataManagerV2):
 
 
 def _summary_ir(modality_name, names):
+    # Inspection requires the live workspace, not a portable analysis cell.
     return AnalysisStep(
         operation="workspace.inspect_modalities",
         tool_name="summarize_modality",
