@@ -77,6 +77,19 @@ def test_no_tool_passes_ir_none():
     assert problems == []
 
 
+def test_state_changing_research_tools_declare_provenance(tmp_path):
+    from lobster.core.runtime.data_manager import DataManagerV2
+
+    expected = set(STEP_TOOLS) | {
+        "process_publication_entry",
+        "process_publication_queue",
+    }
+    with agent_tools(DataManagerV2(workspace_path=tmp_path)) as tools:
+        assert {
+            name for name in expected if tools[name].metadata["provenance"]
+        } == expected
+
+
 class _Accepted:
     recommendation = "proceed"
     confidence_score = 1.0

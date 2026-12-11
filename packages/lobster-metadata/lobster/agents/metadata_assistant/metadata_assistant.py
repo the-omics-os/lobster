@@ -480,7 +480,7 @@ def metadata_assistant(
             raise ToolFailure.from_exception(e, what='map_samples_by_id did not finish') from e
 
     # Read-only: builds a mapping report and stores nothing, so it is a UTILITY.
-    map_samples_by_id.metadata = {"categories": ["UTILITY"], "provenance": False}
+    map_samples_by_id.metadata = {"categories": ["UTILITY"], "provenance": True}
     map_samples_by_id.tags = ["UTILITY"]
 
     # =========================================================================
@@ -671,7 +671,7 @@ def metadata_assistant(
             logger.error(f"Unexpected metadata read error: {e}", exc_info=True)
             raise ToolFailure.from_exception(e, what='read_sample_metadata did not finish') from e
 
-    read_sample_metadata.metadata = {"categories": ["UTILITY"], "provenance": False}
+    read_sample_metadata.metadata = {"categories": ["UTILITY"], "provenance": True}
     read_sample_metadata.tags = ["UTILITY"]
 
     # =========================================================================

@@ -27,6 +27,7 @@ def test_lookup_records_one_real_step_with_entity_id_outputs(tmp_path, name):
     if name == "map_samples_by_id":
         args.update(target="right", target_type="metadata_store", strategies="exact")
     with agent_tools(dm) as tools:
+        assert tools[name].metadata["provenance"] is True
         text, status = call(tools[name], **args)
     assert status == "success", text
     assert len(dm.provenance.activities) == 1

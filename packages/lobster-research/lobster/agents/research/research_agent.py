@@ -1187,7 +1187,7 @@ def research_agent(
                 e, what="get_dataset_metadata did not finish"
             ) from e
 
-    get_dataset_metadata.metadata = {"categories": ["UTILITY"], "provenance": False}
+    get_dataset_metadata.metadata = {"categories": ["UTILITY"], "provenance": True}
     get_dataset_metadata.tags = ["UTILITY"]
 
     @tool
@@ -1492,7 +1492,7 @@ def research_agent(
 
     validate_dataset_metadata.metadata = {
         "categories": ["UTILITY"],
-        "provenance": False,
+        "provenance": True,
     }
     validate_dataset_metadata.tags = ["UTILITY"]
 
@@ -1623,7 +1623,7 @@ def research_agent(
                 e, what="prepare_dataset_download did not finish"
             ) from e
 
-    prepare_dataset_download.metadata = {"categories": ["UTILITY"], "provenance": False}
+    prepare_dataset_download.metadata = {"categories": ["UTILITY"], "provenance": True}
     prepare_dataset_download.tags = ["UTILITY"]
 
     @tool
@@ -2398,7 +2398,7 @@ def research_agent(
 
     process_publication_entry.metadata = {
         "categories": ["UTILITY"],
-        "provenance": False,
+        "provenance": True,
     }
     process_publication_entry.tags = ["UTILITY"]
 
@@ -2528,7 +2528,7 @@ def research_agent(
 
     process_publication_queue.metadata = {
         "categories": ["UTILITY"],
-        "provenance": False,
+        "provenance": True,
     }
     process_publication_queue.tags = ["UTILITY"]
 
