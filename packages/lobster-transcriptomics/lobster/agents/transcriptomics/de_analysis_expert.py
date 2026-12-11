@@ -129,11 +129,15 @@ def _unloaded_result_name(data_manager, name: str) -> str:
 
 
 def _is_pseudobulk(adata) -> bool:
-    """True when the modality carries a pseudobulk or formula design (``uns`` only)."""
+    """True when the modality is pseudobulk (``uns`` only).
+
+    A formula design alone does not mark pseudobulk: prepare_de_design stores
+    one on bulk samples as well.
+    """
     return (
-        "pseudobulk_design" in adata.uns
+        "pseudobulk_params" in adata.uns
+        or "pseudobulk_design" in adata.uns
         or "is_pseudobulk" in adata.uns
-        or "formula_design" in adata.uns
     )
 
 
