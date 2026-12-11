@@ -11,6 +11,11 @@ later process still knows the file, without its path.
 :func:`is_input` answers for an existing target, for every tracked session whose
 workspace lies in the folder the writer works in. A folder that was imported counts
 as an input with every file under it (a hard link to one of them is not seen).
+
+With ``LOBSTER_READ_ROOTS`` set, :func:`resolve` refuses a read path outside the
+workspace and the listed folders. It covers only the import tools that call
+:func:`resolve`. The check runs before the tool reads, so a link swapped in between
+is not seen.
 """
 
 import hashlib
@@ -78,11 +83,20 @@ def _read_roots(data_manager: Any) -> Optional[List[str]]:
     return [_real(root) for root in listed]
 
 
+def _shown(path: str, limit: int = 200) -> str:
+    """The model-given path as a refusal may echo it: printable, at most *limit* chars."""
+    text = "".join(ch for ch in str(path) if ch.isprintable())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 def _may_read(roots: List[str], candidate: str) -> bool:
     # Defence in depth for import tools; checked before the read, so a link swapped
     # in between is not seen.
-    real = _real(candidate)
-    given = os.path.abspath(candidate)
+    try:
+        real = _real(candidate)
+        given = os.path.abspath(candidate)
+    except (OSError, ValueError):  # a NUL byte, a loop: no file to allow
+        return False
     if any(_under(n, p) for n in _NEVER_READ for p in (real, given)):
         return False
     return any(
@@ -121,7 +135,7 @@ def resolve(data_manager: Any, path: Optional[str]) -> Optional[str]:
     if roots is not None and not _may_read(roots, candidate):
         from lobster.i18n import t
 
-        raise ReadPathRefused(t("session.read_refused", path=path))
+        raise ReadPathRefused(t("session.read_refused", path=_shown(path)))
     return candidate
 
 

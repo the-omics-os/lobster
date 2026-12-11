@@ -247,3 +247,16 @@ def test_the_refusal_names_the_given_path_not_its_real_path(places, monkeypatch)
     message = _refused(p.dm, "link.csv")
     assert "'link.csv'" in message
     assert os.path.realpath(p.outside / "secret.csv") not in message
+
+
+def test_the_refusal_echoes_a_printable_and_short_path(places, monkeypatch):
+    p = places
+    _on(monkeypatch, p.uploads)
+    message = _refused(p.dm, "/etc/pass\x1b[2Jwd\n\rx\x00y")
+    assert "'/etc/pass[2Jwdxy'" in message
+    for ch in "\x1b\n\r\x00":
+        assert ch not in message
+    long_path = "/elsewhere/" + "a" * 500
+    message = _refused(p.dm, long_path)
+    assert ("'/elsewhere/" + "a" * 188 + "…'") in message
+    assert "a" * 190 not in message
