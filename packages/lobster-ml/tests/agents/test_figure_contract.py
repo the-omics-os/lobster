@@ -54,9 +54,9 @@ def _check(marker):
         for bad in ("not found", "unavailable", "traceback", "failed to"):
             assert bad not in low, f"reply carries {bad!r}: {text[:400]}"
         # A failure reply leads with the failure; later text may say "are not available".
-        assert not re.match(
-            r"\s*(❌\s*)?(error|not available)", first
-        ), f"reply is an error: {text[:400]}"
+        assert not re.match(r"\s*(❌\s*)?(error|not available)", first), (
+            f"reply is an error: {text[:400]}"
+        )
         assert marker.lower() in low, f"expected {marker!r}: {text[:400]}"
 
     return check
@@ -81,7 +81,11 @@ class TestFeatureSelectionExpertFigureContract(FigureContractTestMixin):
             ),
             FigureToolCase(
                 "run_stability_selection",
-                {"modality_name": MOD, "target_column": "target"},
+                {
+                    "modality_name": MOD,
+                    "target_column": "target",
+                    "method": "random_forest",
+                },
                 _store,
                 _check("stability"),
             ),

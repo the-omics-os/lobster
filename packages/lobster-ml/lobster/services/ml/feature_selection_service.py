@@ -22,6 +22,43 @@ logger = get_logger(__name__)
 __all__ = ["FeatureSelectionService"]
 
 
+XGBOOST_MISSING = (
+    "method='xgboost' needs xgboost, which is not installed. "
+    "Install lobster-ml[xgboost], or use method='random_forest'."
+)
+
+
+def resolve_task(target: Any, task: str) -> Tuple[bool, int]:
+    """``(is_classification, number of levels)`` for a target under a task choice.
+
+    ``task="auto"`` reads a text or categorical column as classes, and a
+    numeric column as classes when it has at most 2 levels; 3 to 20 numeric
+    levels could be either and is refused.
+    """
+    import pandas as pd
+
+    if task not in ("auto", "classification", "regression"):
+        raise ValueError(
+            f"Unknown task: '{task}'. Use 'classification', 'regression' or 'auto'."
+        )
+    values = pd.Series(np.asarray(target)).dropna()
+    n_levels = int(values.nunique())
+    is_classes = is_text_dtype(values.values) or str(values.dtype) == "category"
+    if task == "classification":
+        return True, n_levels
+    if task == "regression":
+        return False, n_levels
+    if is_classes or n_levels <= 2:
+        return True, n_levels
+    if n_levels <= 20:
+        raise ValueError(
+            f"the numeric target has {n_levels} levels (3 to 20): it is not clear "
+            "whether they are classes or a quantity. Pass task='classification' or "
+            "task='regression'."
+        )
+    return False, n_levels
+
+
 class FeatureSelectionService:
     """
     Stateless service for feature selection on AnnData objects.
@@ -117,6 +154,7 @@ class FeatureSelectionService:
         method: str,
         random_state: int,
         feature_space_key: Optional[str] = None,
+        task: str = "classification",
     ) -> AnalysisStep:
         """
         Create IR for stability-based feature selection.
@@ -272,8 +310,8 @@ for round_idx in range(n_rounds):
     X_sample = X[indices]
     y_sample = y[indices]
 
-    # Train model based on method
-    {% if method == "xgboost" %}
+    # Train the model of the method on the subsample
+    {% if task == "classification" and method == "xgboost" %}
     from xgboost import XGBClassifier
     model = XGBClassifier(
         n_estimators=100,
@@ -281,9 +319,7 @@ for round_idx in range(n_rounds):
         random_state=random_state + round_idx,
         verbosity=0,
     )
-    model.fit(X_sample, y_sample)
-    importances = model.feature_importances_
-    {% elif method == "random_forest" %}
+    {% elif task == "classification" and method == "random_forest" %}
     from sklearn.ensemble import RandomForestClassifier
     model = RandomForestClassifier(
         n_estimators=100,
@@ -291,9 +327,7 @@ for round_idx in range(n_rounds):
         random_state=random_state + round_idx,
         n_jobs=-1,
     )
-    model.fit(X_sample, y_sample)
-    importances = model.feature_importances_
-    {% else %}
+    {% elif task == "classification" %}
     from sklearn.linear_model import LogisticRegression
     model = LogisticRegression(
         penalty="l1",
@@ -302,16 +336,44 @@ for round_idx in range(n_rounds):
         random_state=random_state + round_idx,
         C=0.1,
     )
+    {% elif method == "xgboost" %}
+    from xgboost import XGBRegressor
+    model = XGBRegressor(
+        n_estimators=100,
+        max_depth=6,
+        random_state=random_state + round_idx,
+        verbosity=0,
+    )
+    {% elif method == "random_forest" %}
+    from sklearn.ensemble import RandomForestRegressor
+    model = RandomForestRegressor(
+        n_estimators=100,
+        max_depth=10,
+        random_state=random_state + round_idx,
+        n_jobs=-1,
+    )
+    {% else %}
+    from sklearn.linear_model import Lasso
+    model = Lasso(
+        alpha=0.1,
+        max_iter=1000,
+        random_state=random_state + round_idx,
+    )
+    {% endif %}
     model.fit(X_sample, y_sample)
-    # Use absolute coefficient as importance
+    {% if method == "lasso" %}
     importances = np.abs(model.coef_).flatten()
-    if len(importances) != n_total_features:
-        # Multi-class case - average across classes
+    if model.coef_.ndim > 1:
         importances = np.mean(np.abs(model.coef_), axis=0)
+    {% else %}
+    importances = model.feature_importances_
     {% endif %}
 
-    # Track selections: feature selected if importance > 0
-    selected_this_round = importances > 1e-8
+    # This round selects the n_features most important features
+    q = min(n_features_fallback, n_total_features)
+    selected_this_round = np.zeros(n_total_features, dtype=bool)
+    order = np.argsort(importances, kind="stable")[::-1]
+    selected_this_round[order[:q]] = importances[order[:q]] > 0
     selection_counts += selected_this_round.astype(int)
     all_feature_importances.append(importances)
 
@@ -395,12 +457,17 @@ print(f"{'=' * 60}")
             "from sklearn.preprocessing import LabelEncoder",
         ]
 
-        if method == "xgboost":
-            imports.append("from xgboost import XGBClassifier")
-        elif method == "random_forest":
-            imports.append("from sklearn.ensemble import RandomForestClassifier")
+        if method == "lasso":
+            imports.append("from sklearn.linear_model import LogisticRegression, Lasso")
+        elif task == "classification":
+            if method == "xgboost":
+                imports.append("from xgboost import XGBClassifier")
+            else:
+                imports.append("from sklearn.ensemble import RandomForestClassifier")
+        elif method == "xgboost":
+            imports.append("from xgboost import XGBRegressor")
         else:
-            imports.append("from sklearn.linear_model import LogisticRegression")
+            imports.append("from sklearn.ensemble import RandomForestRegressor")
 
         return AnalysisStep(
             operation=f"stability_selection_{method}",
@@ -1030,6 +1097,7 @@ print(f"{'=' * 60}")
         method: str = "xgboost",
         random_state: int = 42,
         probability_threshold: float = 0.6,
+        task: str = "auto",
     ) -> Tuple[AnnData, Dict[str, Any], AnalysisStep]:
         """
         Perform stability-based feature selection using subsampling.
@@ -1050,6 +1118,14 @@ print(f"{'=' * 60}")
             method: Selection method ("xgboost", "random_forest", "lasso")
             random_state: Random seed for reproducibility
             probability_threshold: Selection probability threshold (default 0.6 per M&B)
+            task: "classification", "regression" or "auto". "auto" reads a text or
+                categorical target as classes, and a numeric target as classes
+                when it has fewer than 3 levels; 3 to 20 numeric levels is
+                ambiguous and refused.
+
+        Each round selects the ``n_features`` most important features of its
+        subsample, and a feature is selected when a fraction of at least
+        ``probability_threshold`` of the rounds did so.
 
         Returns:
             Tuple of (adata, stats, ir)
@@ -1064,12 +1140,34 @@ print(f"{'=' * 60}")
         n_samples = X.shape[0]
         n_total_features = X.shape[1]
 
-        # Encode categorical target if needed
-        if is_text_dtype(y) or str(y.dtype) == "category":
+        classification, n_levels = resolve_task(adata.obs[target_column], task)
+        if method not in ("xgboost", "random_forest", "lasso"):
+            raise ValueError(
+                f"Unknown method: {method}. Use 'xgboost', 'random_forest', or 'lasso'"
+            )
+        model = method + ("" if classification else "_regression")
+        if method == "xgboost":
+            # The chosen method is required; nothing else runs under its name.
+            try:
+                import xgboost  # noqa: F401 - availability probe
+            except ImportError:
+                raise ImportError(XGBOOST_MISSING) from None
+        if classification and method != "lasso":
+            import pandas as pd
+
+            smallest = int(pd.Series(y).value_counts().min())
+            # A subsample of half the rows must hold both classes, or the
+            # classifier cannot be fitted.
+            if smallest < 4:
+                raise ValueError(
+                    f"the smallest class has {smallest} rows; a subsample of half "
+                    "the rows needs both classes. 4 rows per class is the "
+                    "minimum; merge classes or collect more samples."
+                )
+        if classification:
             from sklearn.preprocessing import LabelEncoder
 
-            le = LabelEncoder()
-            y = le.fit_transform(y)
+            y = LabelEncoder().fit_transform(y)
 
         logger.info(
             f"Stability selection: {n_rounds} rounds, {subsample_fraction:.0%} subsample"
@@ -1088,74 +1186,75 @@ print(f"{'=' * 60}")
             X_sample = X[indices]
             y_sample = y[indices]
 
-            # Train model based on method
-            if method == "xgboost":
-                try:
-                    from xgboost import XGBClassifier
+            # Train the model of the method on the subsample
+            if model == "xgboost":
+                from xgboost import XGBClassifier
 
-                    model = XGBClassifier(
-                        n_estimators=100,
-                        max_depth=6,
-                        random_state=random_state + round_idx,
-                        verbosity=0,
-                    )
-                    model.fit(X_sample, y_sample)
-                    importances = model.feature_importances_
-                except ImportError:
-                    logger.warning(
-                        "XGBoost not installed, falling back to Random Forest. "
-                        "To use XGBoost: pip install xgboost"
-                    )
-                    method = "random_forest"
-                    from sklearn.ensemble import RandomForestClassifier
+                fitted = XGBClassifier(
+                    n_estimators=100,
+                    max_depth=6,
+                    random_state=random_state + round_idx,
+                    verbosity=0,
+                )
+            elif model == "xgboost_regression":
+                from xgboost import XGBRegressor
 
-                    model = RandomForestClassifier(
-                        n_estimators=100,
-                        max_depth=10,
-                        random_state=random_state + round_idx,
-                        n_jobs=-1,
-                    )
-                    model.fit(X_sample, y_sample)
-                    importances = model.feature_importances_
-
-            elif method == "random_forest":
+                fitted = XGBRegressor(
+                    n_estimators=100,
+                    max_depth=6,
+                    random_state=random_state + round_idx,
+                    verbosity=0,
+                )
+            elif model == "random_forest":
                 from sklearn.ensemble import RandomForestClassifier
 
-                model = RandomForestClassifier(
+                fitted = RandomForestClassifier(
                     n_estimators=100,
                     max_depth=10,
                     random_state=random_state + round_idx,
                     n_jobs=-1,
                 )
-                model.fit(X_sample, y_sample)
-                importances = model.feature_importances_
+            elif model == "random_forest_regression":
+                from sklearn.ensemble import RandomForestRegressor
 
-            elif method == "lasso":
+                fitted = RandomForestRegressor(
+                    n_estimators=100,
+                    max_depth=10,
+                    random_state=random_state + round_idx,
+                    n_jobs=-1,
+                )
+            elif model == "lasso_logistic":
                 from sklearn.linear_model import LogisticRegression
 
-                model = LogisticRegression(
+                fitted = LogisticRegression(
                     penalty="l1",
                     solver="saga",
                     max_iter=1000,
                     random_state=random_state + round_idx,
                     C=0.1,
                 )
-                model.fit(X_sample, y_sample)
-                # Use absolute coefficient as importance
-                importances = np.abs(model.coef_).flatten()
-                if len(importances) != n_total_features:
-                    # Multi-class case - average across classes
-                    importances = np.mean(np.abs(model.coef_), axis=0)
-
             else:
-                raise ValueError(
-                    f"Unknown method: {method}. Use 'xgboost', 'random_forest', or 'lasso'"
-                )
+                from sklearn.linear_model import Lasso
 
-            # Track selections: feature selected if importance > 0 (non-zero)
-            # For tree models, this means feature was used in splits
-            # For LASSO, this means non-zero coefficient
-            selected_this_round = importances > 1e-8
+                fitted = Lasso(
+                    alpha=0.1,
+                    max_iter=1000,
+                    random_state=random_state + round_idx,
+                )
+            fitted.fit(X_sample, y_sample)
+            if model.startswith("lasso"):
+                importances = np.abs(fitted.coef_).flatten()
+                if fitted.coef_.ndim > 1:
+                    # Multi-class: average absolute coefficients
+                    importances = np.mean(np.abs(fitted.coef_), axis=0)
+            else:
+                importances = fitted.feature_importances_
+
+            # This round selects the n_features most important features
+            q = min(n_features, n_total_features)
+            selected_this_round = np.zeros(n_total_features, dtype=bool)
+            order = np.argsort(importances, kind="stable")[::-1]
+            selected_this_round[order[:q]] = importances[order[:q]] > 0
             selection_counts += selected_this_round.astype(int)
             all_feature_importances.append(importances)
 
@@ -1192,6 +1291,7 @@ print(f"{'=' * 60}")
 
         adata.uns["stability_selection"] = {
             "method": method,
+            "task": "classification" if classification else "regression",
             "n_rounds": n_rounds,
             "subsample_fraction": subsample_fraction,
             "probability_threshold": probability_threshold,
@@ -1215,6 +1315,7 @@ print(f"{'=' * 60}")
 
         stats = {
             "method": method,
+            "task": "classification" if classification else "regression",
             "n_rounds": n_rounds,
             "subsample_fraction": subsample_fraction,
             "probability_threshold": probability_threshold,
@@ -1237,6 +1338,7 @@ print(f"{'=' * 60}")
             method=method,
             random_state=random_state,
             feature_space_key=feature_space_key,
+            task=stats["task"],
         )
 
         logger.info(
@@ -1253,6 +1355,7 @@ print(f"{'=' * 60}")
         alpha: float = 0.1,
         max_iter: int = 1000,
         random_state: int = 42,
+        task: str = "auto",
     ) -> Tuple[AnnData, Dict[str, Any], AnalysisStep]:
         """
         Perform LASSO (L1) feature selection.
@@ -1267,6 +1370,7 @@ print(f"{'=' * 60}")
                               instead of adata.X as feature matrix.
                               Example: 'X_mofa' for integrated factors.
             alpha: Regularization strength (higher = more sparsity)
+            task: "classification", "regression" or "auto" (see stability_selection)
             max_iter: Maximum iterations for convergence
             random_state: Random seed
 
@@ -1289,9 +1393,7 @@ print(f"{'=' * 60}")
         X_scaled = scaler.fit_transform(X)
 
         # Determine task type
-        is_classification = (
-            is_text_dtype(y) or str(y.dtype) == "category" or len(np.unique(y)) < 10
-        )
+        is_classification, _ = resolve_task(adata.obs[target_column], task)
 
         if is_classification:
             # Encode target
@@ -1332,6 +1434,7 @@ print(f"{'=' * 60}")
 
         adata.uns["lasso_selection"] = {
             "alpha": alpha,
+            "task": "classification" if is_classification else "regression",
             "n_selected": int(n_selected),
             "selected_features": selected_features,
         }
@@ -1349,6 +1452,7 @@ print(f"{'=' * 60}")
 
         stats = {
             "alpha": alpha,
+            "task": "classification" if is_classification else "regression",
             "n_total_features": len(feature_names),
             "n_selected_features": int(n_selected),
             "selection_rate": float(n_selected / len(feature_names)),
@@ -1363,6 +1467,7 @@ print(f"{'=' * 60}")
             random_state=random_state,
             feature_space_key=feature_space_key,
         )
+        ir.parameters["task"] = stats["task"]
 
         logger.info(f"LASSO selected {n_selected}/{len(feature_names)} features")
 
@@ -1414,6 +1519,12 @@ print(f"{'=' * 60}")
         else:
             X = adata.X
 
+        if X.shape[0] < 2:
+            raise ValueError(
+                "the variance filter needs at least 2 rows: with 1 row every "
+                "variance is 0 and no feature could be kept."
+            )
+
         # Calculate variances with chunked or standard approach
         if issparse(X):
             if chunked:
@@ -1430,8 +1541,11 @@ print(f"{'=' * 60}")
             n_chunks = None
 
         # Determine threshold
+        percentile_used = percentile
         if threshold is None:
             threshold = np.percentile(variances, percentile)
+        else:
+            percentile_used = None
 
         # Select features
         selected_mask = variances > threshold
@@ -1442,6 +1556,8 @@ print(f"{'=' * 60}")
         adata = adata.copy()
         adata.var["variance"] = variances
         adata.var["variance_selected"] = selected_mask
+        # A filter removes the columns; the flag stays for the record
+        adata = adata[:, selected_mask].copy()
 
         adata.uns["variance_filter"] = {
             "threshold": float(threshold),
@@ -1451,7 +1567,7 @@ print(f"{'=' * 60}")
 
         stats = {
             "variance_threshold": float(threshold),
-            "percentile_used": percentile if threshold is None else None,
+            "percentile_used": percentile_used,
             "n_total_features": len(selected_mask),
             "n_selected_features": int(n_selected),
             "n_removed_features": int(n_removed),

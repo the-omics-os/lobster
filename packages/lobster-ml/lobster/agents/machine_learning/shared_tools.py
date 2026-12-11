@@ -53,76 +53,84 @@ def create_feature_selection_tools(
         n_features: int = 100,
         n_rounds: int = 10,
         method: str = "xgboost",
+        task: str = "auto",
     ) -> str:
         """
-        Run stability-based feature selection using bootstrap resampling.
+        Run stability-based feature selection using subsampling.
 
-        Trains models on multiple data subsamples and ranks features by
-        selection frequency/importance stability across rounds.
+        Trains models on subsamples and ranks features by how often a round
+        put them among the top ``n_features``. A feature is selected when at
+        least 60% of the rounds did.
 
         Args:
             modality_name: Name of the modality to analyze
             target_column: Column in obs containing target variable
             n_features: Number of top features to select
             n_rounds: Number of bootstrap rounds
-            method: Selection method ("xgboost", "random_forest", "lasso")
+            method: Selection method ("xgboost", "random_forest", "lasso");
+                xgboost needs the lobster-ml[xgboost] extra
+            task: "classification", "regression" or "auto" (a numeric target
+                with 3 to 20 levels must be named)
 
         Returns:
             Summary of feature selection results
         """
-        try:
-            if modality_name not in data_manager.list_modalities():
-                return f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
+        if modality_name not in data_manager.list_modalities():
+            return f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
 
-            adata = data_manager.get_modality(modality_name)
+        adata = data_manager.get_modality(modality_name)
 
+        with _selection_refusals("stability selection"):
             adata_result, stats, ir = fs_service.stability_selection(
                 adata=adata,
                 target_column=target_column,
                 n_features=n_features,
                 n_rounds=n_rounds,
                 method=method,
+                task=task,
             )
 
-            # Store result
-            result_name = f"{modality_name}_feature_selected"
-            data_manager.store_modality(
-                name=result_name,
-                adata=adata_result,
-                parent_name=modality_name,
-                step_summary=f"Stability selection: {n_features} features",
-            )
+        # Store result
+        result_name = f"{modality_name}_feature_selected"
+        data_manager.store_modality(
+            name=result_name,
+            adata=adata_result,
+            parent_name=modality_name,
+            step_summary=f"Stability selection: {n_features} features",
+        )
 
-            data_manager.log_tool_usage(
-                tool_name="run_stability_selection",
-                parameters={"modality_name": modality_name, "n_features": n_features},
-                description=stats,
-                ir=ir,
-                agent=agent_name,
-            )
+        data_manager.log_tool_usage(
+            tool_name="run_stability_selection",
+            parameters={
+                "modality_name": modality_name,
+                "n_features": n_features,
+                "n_rounds": n_rounds,
+                "method": method,
+                "task": task,
+            },
+            description=stats,
+            ir=ir,
+            agent=agent_name,
+        )
 
-            # Format response
-            response = f"""Stability-based feature selection complete!
+        # Format response
+        response = f"""Stability-based feature selection complete!
 
-**Method**: {method} with {n_rounds} bootstrap rounds
+**Method**: {stats["method"]} ({stats["task"]}) with {n_rounds} subsampling rounds
 
 **Results**:
 - Total features: {stats["n_total_features"]}
-- Selected features: {stats["n_selected_features"]}
+- Selected features: {stats["n_selected_features"]} (top {n_features} per round, probability >= 0.6)
 - Average selection probability: {stats["avg_selection_probability"]:.2f}
 
 **Top 10 Features**:
 """
-            for f in stats["top_features"][:10]:
-                response += f"  {f['rank']}. {f['feature']} (importance={f['mean_importance']:.4f}, prob={f['selection_probability']:.2f})\n"
+        for f in stats["top_features"][:10]:
+            response += f"  {f['rank']}. {f['feature']} (importance={f['mean_importance']:.4f}, prob={f['selection_probability']:.2f})\n"
 
-            response += f"\n**Result stored as**: '{result_name}'"
+        response += f"\n**Result stored as**: '{result_name}'"
 
-            return response
-
-        except Exception as e:
-            logger.error(f"Error in stability selection: {e}")
-            return f"Error: {str(e)}"
+        return response
 
     run_stability_selection.metadata = {"categories": ["ANALYZE"], "provenance": True}
     run_stability_selection.tags = ["ANALYZE"]
@@ -132,6 +140,7 @@ def create_feature_selection_tools(
         modality_name: str,
         target_column: str,
         alpha: float = 0.1,
+        task: str = "auto",
     ) -> str:
         """
         Run LASSO (L1) feature selection.
@@ -143,39 +152,46 @@ def create_feature_selection_tools(
             modality_name: Name of the modality to analyze
             target_column: Column in obs containing target variable
             alpha: Regularization strength (higher = more sparsity)
+            task: "classification", "regression" or "auto" (a numeric target
+                with 3 to 20 levels must be named)
 
         Returns:
             Summary of LASSO selection results
         """
-        try:
-            if modality_name not in data_manager.list_modalities():
-                return f"Modality '{modality_name}' not found."
+        if modality_name not in data_manager.list_modalities():
+            return f"Modality '{modality_name}' not found."
 
-            adata = data_manager.get_modality(modality_name)
+        adata = data_manager.get_modality(modality_name)
 
+        with _selection_refusals("LASSO selection"):
             adata_result, stats, ir = fs_service.lasso_selection(
                 adata=adata,
                 target_column=target_column,
                 alpha=alpha,
+                task=task,
             )
 
-            result_name = f"{modality_name}_lasso_selected"
-            data_manager.store_modality(
-                name=result_name,
-                adata=adata_result,
-                parent_name=modality_name,
-                step_summary=f"LASSO selection: {stats['n_selected_features']} features",
-            )
+        result_name = f"{modality_name}_lasso_selected"
+        data_manager.store_modality(
+            name=result_name,
+            adata=adata_result,
+            parent_name=modality_name,
+            step_summary=f"LASSO selection: {stats['n_selected_features']} features",
+        )
 
-            data_manager.log_tool_usage(
-                tool_name="run_lasso_selection",
-                parameters={"modality_name": modality_name, "alpha": alpha},
-                description=stats,
-                ir=ir,
-                agent=agent_name,
-            )
+        data_manager.log_tool_usage(
+            tool_name="run_lasso_selection",
+            parameters={
+                "modality_name": modality_name,
+                "alpha": alpha,
+                "task": task,
+            },
+            description=stats,
+            ir=ir,
+            agent=agent_name,
+        )
 
-            response = f"""LASSO feature selection complete!
+        response = f"""LASSO feature selection complete ({stats["task"]})!
 
 **Parameters**: alpha={alpha}
 
@@ -185,16 +201,12 @@ def create_feature_selection_tools(
 
 **Top Features by Coefficient**:
 """
-            for f in stats["top_features"][:10]:
-                response += f"  - {f['feature']}: {f['coefficient']:.4f}\n"
+        for f in stats["top_features"][:10]:
+            response += f"  - {f['feature']}: {f['coefficient']:.4f}\n"
 
-            response += f"\n**Result stored as**: '{result_name}'"
+        response += f"\n**Result stored as**: '{result_name}'"
 
-            return response
-
-        except Exception as e:
-            logger.error(f"Error in LASSO selection: {e}")
-            return f"Error: {str(e)}"
+        return response
 
     run_lasso_selection.metadata = {"categories": ["ANALYZE"], "provenance": True}
     run_lasso_selection.tags = ["ANALYZE"]
@@ -207,7 +219,8 @@ def create_feature_selection_tools(
         """
         Filter low-variance features.
 
-        Removes features below the specified variance percentile.
+        Removes features below the specified variance percentile. The result
+        modality holds only the kept features.
 
         Args:
             modality_name: Name of the modality to filter
@@ -216,34 +229,34 @@ def create_feature_selection_tools(
         Returns:
             Summary of variance filtering
         """
-        try:
-            if modality_name not in data_manager.list_modalities():
-                return f"Modality '{modality_name}' not found."
+        if modality_name not in data_manager.list_modalities():
+            return f"Modality '{modality_name}' not found."
 
-            adata = data_manager.get_modality(modality_name)
+        adata = data_manager.get_modality(modality_name)
 
+        with _selection_refusals("the variance filter"):
             adata_result, stats, ir = fs_service.variance_filter(
                 adata=adata,
                 percentile=percentile,
             )
 
-            result_name = f"{modality_name}_variance_filtered"
-            data_manager.store_modality(
-                name=result_name,
-                adata=adata_result,
-                parent_name=modality_name,
-                step_summary=f"Variance filter: kept {stats['n_selected_features']} features",
-            )
+        result_name = f"{modality_name}_variance_filtered"
+        data_manager.store_modality(
+            name=result_name,
+            adata=adata_result,
+            parent_name=modality_name,
+            step_summary=f"Variance filter: kept {stats['n_selected_features']} features",
+        )
 
-            data_manager.log_tool_usage(
-                tool_name="run_variance_filter",
-                parameters={"modality_name": modality_name, "percentile": percentile},
-                description=stats,
-                ir=ir,
-                agent=agent_name,
-            )
+        data_manager.log_tool_usage(
+            tool_name="run_variance_filter",
+            parameters={"modality_name": modality_name, "percentile": percentile},
+            description=stats,
+            ir=ir,
+            agent=agent_name,
+        )
 
-            return f"""Variance filtering complete!
+        return f"""Variance filtering complete!
 
 **Threshold**: {stats["variance_threshold"]:.6f} (percentile {percentile})
 
@@ -253,9 +266,6 @@ def create_feature_selection_tools(
 - Removed features: {stats["n_removed_features"]} ({stats["removal_rate"]:.1%})
 
 **Result stored as**: '{result_name}'"""
-
-        except Exception as e:
-            return f"Error: {str(e)}"
 
     run_variance_filter.metadata = {"categories": ["FILTER"], "provenance": True}
     run_variance_filter.tags = ["FILTER"]
@@ -381,6 +391,25 @@ def create_feature_selection_tools(
         run_variance_filter,
         enrich_pathways_for_selected_features,
     ]
+
+
+@contextmanager
+def _selection_refusals(tool_name: str):
+    """Turn a selection service's input errors and missing libraries into tool refusals."""
+    try:
+        yield
+    except ValueError as error:
+        raise ToolRefusal(
+            f"cannot run {tool_name}",
+            str(error),
+            "Fix the input, then call the tool again.",
+        ) from error
+    except ImportError as error:
+        raise ToolRefusal(
+            f"cannot run {tool_name}",
+            str(error),
+            "Install the named library, or call the tool again with an installed method.",
+        ) from error
 
 
 @contextmanager

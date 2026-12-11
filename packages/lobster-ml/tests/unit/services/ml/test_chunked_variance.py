@@ -65,7 +65,7 @@ class TestChunkedVarianceFilter:
             chunked=True,
         )
         assert "chunked" in stats
-        assert stats["chunked"] == True
+        assert stats["chunked"] is True
 
     def test_chunks_processed_in_stats(self, service, small_sparse_adata):
         """Stats dict includes chunks_processed when chunked=True."""
@@ -84,7 +84,7 @@ class TestChunkedVarianceFilter:
             threshold=0.01,
             chunked=False,
         )
-        assert stats["chunked"] == False
+        assert stats["chunked"] is False
 
     def test_chunked_with_percentile(self, service, small_sparse_adata):
         """Chunked mode works with percentile selection."""
@@ -103,7 +103,6 @@ class TestChunkedVarianceFilter:
         np.random.seed(123)
         # Create known variance data
         X_dense = np.random.rand(500, 50)
-        expected_var = np.var(X_dense, axis=0)
 
         X_sparse = csr_matrix(X_dense)
         adata = ad.AnnData(X=X_sparse)
@@ -125,18 +124,13 @@ class TestChunkedVarianceEdgeCases:
     """Edge cases for chunked variance."""
 
     def test_single_row_chunked(self, service):
-        """Chunked mode handles single row matrix."""
+        """One row has no variance: refused instead of keeping every feature."""
         X = csr_matrix(np.random.rand(1, 100))
         adata = ad.AnnData(X=X)
         adata.var_names = [f"gene_{i}" for i in range(100)]
 
-        # Should not raise
-        result, stats, _ = service.variance_filter(
-            adata,
-            threshold=0.0,
-            chunked=True,
-        )
-        assert result.n_vars == 100  # All features kept (variance undefined for 1 row)
+        with pytest.raises(ValueError, match="at least 2 rows"):
+            service.variance_filter(adata, threshold=0.0, chunked=True)
 
     def test_dense_matrix_with_chunked_flag(self, service):
         """Dense matrix with chunked=True still works."""
