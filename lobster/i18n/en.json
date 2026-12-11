@@ -1,4 +1,5 @@
 {
+  "session.invalid_id": "Session ID must be one folder name without path separators or control characters.",
   "cli.app.help": "🦞 Lobster by Omics-OS - Multi-Agent Bioinformatics Analysis System",
   "cli.config.help": "Configuration management for Lobster agents",
   "cli.config.workspace": "Workspace directory to use",

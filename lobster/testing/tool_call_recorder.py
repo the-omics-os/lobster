@@ -60,6 +60,7 @@ from uuid import UUID
 from langchain_core.callbacks import BaseCallbackHandler
 
 from lobster.core.export_scope import assert_inside_workspace
+from lobster.core.session_identity import validate_session_id
 from lobster.core.tool_contract.errors import mask_query_credentials
 
 logger = logging.getLogger(__name__)
@@ -126,9 +127,7 @@ def _text(value: Any) -> str:
 def _session_log_path(workspace: Union[str, Path], session_id: str) -> Path:
     workspace = Path(workspace).absolute()
     sessions = workspace / ".lobster" / "sessions"
-    folder = sessions / str(session_id)
-    if folder.parent != sessions or str(session_id) in ("", ".", ".."):
-        raise ValueError("the session id is not one folder name")
+    folder = sessions / validate_session_id(session_id)
     path = folder / FILE_NAME
     assert_inside_workspace(workspace, path)
     return path

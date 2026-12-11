@@ -29,6 +29,7 @@ from lobster.cli_internal.startup_diagnostics import (
     raise_startup_diagnostic,
     render_startup_diagnostic_rich,
 )
+from lobster.core.session_identity import validate_session_id
 from lobster.i18n import h
 from lobster.ui.console_manager import get_console_manager
 
@@ -72,14 +73,14 @@ def get_latest_session_id(workspace_path: Path) -> Optional[str]:
         session_dirs = [path for path in sessions_dir.iterdir() if path.is_dir()]
         if session_dirs:
             session_dirs.sort(key=lambda path: path.stat().st_mtime, reverse=True)
-            return session_dirs[0].name
+            return validate_session_id(session_dirs[0].name)
 
     session_files = list(workspace_path.glob("session_*.json"))
     if session_files:
         session_files.sort(key=lambda path: path.stat().st_mtime, reverse=True)
         stem = session_files[0].stem
         if stem.startswith("session_"):
-            return stem.removeprefix("session_")
+            return validate_session_id(stem.removeprefix("session_"))
 
     return None
 
@@ -98,7 +99,7 @@ def resolve_session_continuation(
     - ``session_file_to_load`` is optional because some chat sessions persist
       only a session directory until a transcript JSON is exported.
     """
-    if not requested_session_id:
+    if requested_session_id is None:
         return None, None, False
 
     if requested_session_id == "latest":
@@ -108,6 +109,7 @@ def resolve_session_continuation(
     else:
         resolved_session_id = requested_session_id
 
+    resolved_session_id = validate_session_id(resolved_session_id)
     session_file = workspace_path / f"session_{resolved_session_id}.json"
     if not session_file.exists():
         exact_session_file = workspace_path / f"{resolved_session_id}.json"

@@ -27,7 +27,7 @@ from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.store.memory import InMemoryStore
 
 from lobster.agents.graph import create_bioinformatics_graph, failed_agents_notice
-from lobster.core.session_identity import bind_client_session
+from lobster.core.session_identity import bind_client_session, validate_session_id
 
 # ---------------------------------------------------------------------------
 # Stream speaker tracking
@@ -216,8 +216,10 @@ class AgentClient(BaseClient):
         self._inference_run_consumed = False
 
         # Set up session
-        self.session_id = (
-            session_id or f"session_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        self.session_id = validate_session_id(
+            f"session_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+            if session_id is None
+            else session_id
         )
         self.enable_reasoning = enable_reasoning
         self.interactive = interactive
