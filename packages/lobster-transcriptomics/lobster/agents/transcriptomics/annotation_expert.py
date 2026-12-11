@@ -155,7 +155,7 @@ def annotation_expert(
         Annotate single-cell clusters with cell types based on marker gene expression patterns.
 
         IMPORTANT: You must specify cluster_key -- the obs column containing cluster assignments.
-        Use check_data_status(modality_name) first to inspect available obs columns.
+        Use the actual obs columns supplied by the parent; ask it to inspect missing columns.
         Common cluster column names: 'leiden', 'louvain', 'seurat_clusters', 'RNA_snn_res.1'.
 
         Args:
@@ -310,7 +310,7 @@ def annotation_expert(
         """
         Directly assign cell types to clusters without interactive interface.
 
-        IMPORTANT: Call check_data_status() first to identify the actual cluster column name.
+        IMPORTANT: Obtain the actual cluster column from the parent handoff.
 
         Args:
             modality_name: Name of clustered single-cell modality
@@ -409,7 +409,7 @@ def annotation_expert(
         """
         Collapse multiple clusters into a single cell type.
 
-        IMPORTANT: Call check_data_status() first to identify the actual cluster column name.
+        IMPORTANT: Obtain the actual cluster column from the parent handoff.
 
         Args:
             modality_name: Name of single-cell modality
@@ -516,7 +516,7 @@ def annotation_expert(
         """
         Mark specified clusters as debris for quality control.
 
-        IMPORTANT: Call check_data_status() first to identify the actual cluster column name.
+        IMPORTANT: Obtain the actual cluster column from the parent handoff.
 
         Args:
             modality_name: Name of single-cell modality
@@ -629,7 +629,7 @@ def annotation_expert(
         """
         Get smart suggestions for potential debris clusters based on QC metrics.
 
-        IMPORTANT: Call check_data_status() first to identify the actual cluster column name.
+        IMPORTANT: Obtain the actual cluster column from the parent handoff.
 
         Args:
             modality_name: Name of single-cell modality
@@ -812,7 +812,7 @@ def annotation_expert(
         """
         Apply predefined tissue-specific annotation template to suggest cell types.
 
-        IMPORTANT: Call check_data_status() first to identify the actual cluster column name.
+        IMPORTANT: Obtain the actual cluster column from the parent handoff.
 
         Args:
             modality_name: Name of single-cell modality
@@ -1278,7 +1278,8 @@ Use this mapping to apply consistent annotations to similar datasets."""
             gene_list: List of gene names to score (e.g., ["CD3D", "CD3E", "CD4"])
             score_name: Name for the score column in adata.obs (default: "gene_set_score")
             ctrl_size: Number of reference genes for background (default: 50)
-            use_raw: Whether to use raw counts for scoring (default: False)
+            use_raw: Whether to score expression from adata.raw rather than X (default: False).
+                The .raw slot does not imply count units.
         """
         import scanpy as sc
 
@@ -1396,7 +1397,7 @@ Use this mapping to apply consistent annotations to similar datasets."""
                     papermill_injectable=True,
                     default_value=False,
                     required=False,
-                    description="Whether to use raw counts",
+                    description="Whether to use expression from adata.raw rather than X",
                 ),
             },
             input_entities=["adata"],
@@ -1477,7 +1478,7 @@ Use this mapping to apply consistent annotations to similar datasets."""
         annotation with ontology-grounded semantic matching.
 
         IMPORTANT: Requires clustered data with marker gene information. Run clustering
-        and marker gene detection first. Use check_data_status() to verify prerequisites.
+        and marker gene detection first. Obtain prerequisite columns from the parent handoff.
 
         Args:
             modality_name: Name of the single-cell modality with clustering results

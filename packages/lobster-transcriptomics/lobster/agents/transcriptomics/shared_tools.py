@@ -432,6 +432,9 @@ Proceed with filtering and normalization for downstream analysis."""
         """
         Filter and normalize transcriptomics data. Auto-detects SC vs bulk defaults.
 
+        Starts from validated count-valued X, a saved counts layer or count-valued raw.
+        Refuses when only normalized/log expression is available.
+
         Args:
             modality_name: Modality to process
             min_genes_per_cell: Min genes per cell. Default: 200 (SC), 1000 (bulk).
@@ -440,11 +443,13 @@ Proceed with filtering and normalization for downstream analysis."""
             min_cells_per_gene: Min cells per gene. Default: 3 (SC), 2 (bulk).
             max_mito_percent: Max mito %. Default: 20 (SC), 30 (bulk).
                 Tissue warning: use 30-50% for cardiac/muscle/neurons/hepatocytes.
-            normalization_method: 'log1p' (default) or 'sctransform_like'. Other methods refuse.
-            target_sum: Normalization target. Default: 10000 (SC), 1000000 (bulk).
+            normalization_method: 'log1p' (default) or 'sctransform_like' (Scanpy Pearson residuals,
+                not a full SCTransform regression model). Other methods refuse.
+            target_sum: Log1p normalization target. Default: 10000 (SC), 1000000 (bulk).
+                Not applied to sctransform_like.
             save_result: Whether to save
             max_ribo_percent: Optional ribosomal percentage ceiling. None (default) disables it.
-                Raw counts are preserved in adata.raw, not a counts layer.
+                Raw counts are preserved in layers['counts']; .raw does not imply count units.
         """
         # Reject an explicit unsupported request before retrieval can
         # materialize a backed object or restore/spill a modality.

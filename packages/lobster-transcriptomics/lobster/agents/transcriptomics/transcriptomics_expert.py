@@ -312,7 +312,8 @@ def transcriptomics_expert(
         """
         Perform single-cell clustering and UMAP visualization.
 
-        Full pipeline: feature selection → PCA → neighbors → clustering → UMAP.
+        Full pipeline starts from raw counts, then normalizes and constructs features/embeddings.
+        For prepared data, name an actual obsm representation with use_rep to avoid repeating upstream steps.
         Supports multi-resolution testing via 'resolutions' parameter.
 
         Args:
@@ -328,7 +329,7 @@ def transcriptomics_expert(
             feature_selection_method: 'deviance' (default, raw counts) or 'hvg' (normalized data)
             n_features: Unset keeps deviance limit 4000. Exact full-pipeline HVG counts
                 are unsupported; select features, run_pca, then name use_rep='X_pca'.
-            algorithm: 'leiden' (default) or 'louvain'
+            algorithm: 'leiden' only (default); Louvain and unknown methods refuse.
             n_neighbors: Unset defaults to 15 with disclosed size adjustment; explicit is strict
             n_pcs: Unset defaults to 30 with disclosed size adjustment; explicit is strict
             flavor: Exact full-pipeline HVG flavor requests are unsupported. Prepare
@@ -567,7 +568,7 @@ def transcriptomics_expert(
             n_pcs: PCs for sub-clustering (default: 20)
             n_neighbors: KNN neighbors (default: 15)
             demo_mode: Faster parameters for testing
-            algorithm: 'leiden' (default) or 'louvain'
+            algorithm: 'leiden' only (default); Louvain and unknown methods refuse.
         """
         try:
             algorithm_lower = algorithm.lower()
@@ -1399,7 +1400,7 @@ def transcriptomics_expert(
         Import bulk RNA-seq count data from Salmon, kallisto, featureCounts, or CSV/TSV files.
 
         Supports multiple input formats:
-        - Salmon/kallisto: Directory of per-sample quantification files
+        - Salmon/kallisto: Sum estimated transcript counts to genes through tx2gene; keep fractions unrounded
         - featureCounts: Tab-delimited output (auto-detects # comment header)
         - CSV/TSV: Generic count matrix, either layout (genes found by gene IDs or shape)
 
@@ -1978,10 +1979,13 @@ def transcriptomics_expert(
         """
         Normalize bulk RNA-seq counts using DESeq2 size factors, VST, or CPM.
 
+        Requires an unnormalized counts modality. The derived expression keeps counts in layers['counts'].
+        Run integer-count DE on the pre-normalization counts modality, not this normalized result.
+
         Args:
             modality_name: Name of the bulk modality to normalize
             method: Normalization method ('deseq2', 'vst', or 'cpm').
-                   - 'deseq2' (default): DESeq2 median-of-ratios size factors. Best for DE analysis.
+                   - 'deseq2' (default): DESeq2 median-of-ratios size factors for derived expression.
                    - 'vst': Variance-stabilizing transformation. Best for visualization/clustering.
                    - 'cpm': Counts per million. Simple, good for comparisons.
 
@@ -2157,6 +2161,10 @@ def transcriptomics_expert(
         - Numeric: Entrez gene IDs
         - Other: Gene symbols
 
+        Creates a distinct converted modality and leaves the source unchanged.
+        Duplicate targets sum validated count-valued X, named layers and aligned raw;
+        logged/non-count collapse refuses. One-to-one mapping preserves numerical values.
+
         Args:
             modality_name: Name of the modality to convert
             source_type: Source ID type ('ensembl', 'entrez', 'symbol', 'auto')
@@ -2164,7 +2172,7 @@ def transcriptomics_expert(
             species: MyGene.info species name or taxonomy ID (default: 'human')
 
         Returns:
-            Conversion summary (converted count, unmapped genes)
+            Conversion summary and exact new modality name to use for downstream calls
         """
         if source_type not in ("auto", "ensembl", "entrez", "symbol"):
             raise ToolRefusal(

@@ -1,5 +1,5 @@
 """
-Differential Expression Analysis Sub-Agent for specialized DE workflows.
+Differential Expression Analysis Expert for specialized DE workflows.
 
 This sub-agent handles all differential expression analysis tools including:
 - Pseudobulk aggregation from single-cell data
@@ -9,7 +9,7 @@ This sub-agent handles all differential expression analysis tools including:
 - Pathway enrichment analysis
 
 CRITICAL SCIENTIFIC FIXES:
-1. DESeq2 requires RAW INTEGER COUNTS from adata.raw.X (not normalized adata.X)
+1. DESeq2 requires validated raw integer counts, not normalized expression
 2. Minimum replicate threshold changed from 2 to 3 for stable variance estimation
 3. Warning when any condition has fewer than 4 replicates (low statistical power)
 """
