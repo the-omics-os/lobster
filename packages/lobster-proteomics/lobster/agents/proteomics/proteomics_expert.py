@@ -128,39 +128,6 @@ def proteomics_expert(
     # =========================================================================
 
     @tool
-    def add_peptide_mapping(
-        modality_name: str,
-        peptide_file_path: str,
-        save_result: bool = True,
-    ) -> str:
-        """
-        Add peptide-to-protein mapping information to an MS proteomics modality.
-
-        This is specific to mass spectrometry data where peptide evidence
-        is critical for protein quantification quality.
-
-        Args:
-            modality_name: Name of the MS proteomics modality
-            peptide_file_path: Path to CSV file with peptide mapping data
-            save_result: Whether to save the updated modality
-
-        Returns:
-            str: Peptide mapping results
-        """
-        # DEPRECATED: Merged into import_proteomics_data (shared_tools.py)
-        logger.warning(
-            "add_peptide_mapping is deprecated. Use import_proteomics_data which automatically extracts peptide mapping from parser output."
-        )
-        return (
-            "DEPRECATED: add_peptide_mapping has been merged into import_proteomics_data. "
-            "MaxQuant/DIA-NN/Spectronaut parsers automatically extract peptide counts, "
-            "unique peptides, and sequence coverage during import."
-        )
-
-    add_peptide_mapping.metadata = {"categories": ["UTILITY"], "provenance": False}
-    add_peptide_mapping.tags = ["UTILITY"]
-
-    @tool
     def validate_antibody_specificity(
         modality_name: str,
         cross_reactivity_threshold: float = 0.9,
@@ -487,7 +454,7 @@ for i, j, _ in cross_reactive_pairs:
     # COLLECT ALL TOOLS
     # =========================================================================
 
-    # Platform-specific tools (kept inline; add_peptide_mapping deprecated — use import_proteomics_data)
+    # Platform-specific tools (kept inline)
     platform_tools = [
         validate_antibody_specificity,  # Affinity-specific
         correct_plate_effects,  # Affinity-specific
