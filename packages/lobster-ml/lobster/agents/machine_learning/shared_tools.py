@@ -694,17 +694,25 @@ Risk categories stored in obs['risk_category']{held_text}{warnings_text}"""
                     response += f"\n**{group}**:\n"
                     response += f"  - Samples: {group_stats['n_samples']}\n"
                     response += f"  - Events: {group_stats['n_events']}\n"
-                    if group_stats["median_survival"]:
-                        response += f"  - Median survival: {group_stats['median_survival']:.1f}\n"
+                    if group_stats["median_survival"] is not None:
+                        ci = group_stats.get("median_ci")
+                        ci_text = f" (95% CI {ci[0]:.1f} to {ci[1]:.1f})" if ci else ""
+                        response += f"  - Median survival: {group_stats['median_survival']:.1f}{ci_text}\n"
 
             if "log_rank_p_value" in stats["groups"]:
-                response += f"\n**Log-rank test**: chi2={stats['groups']['log_rank_chi2']:.2f}, p={stats['groups']['log_rank_p_value']:.4f}"
+                response += (
+                    f"\n**Log-rank test** ({stats['groups']['log_rank_groups']} groups): "
+                    f"chi2={stats['groups']['log_rank_chi2']:.2f}, p={stats['groups']['log_rank_p_value']:.4f}"
+                )
         else:
             median = (
                 "Not reached"
                 if stats["median_survival"] is None
                 else f"{stats['median_survival']:.1f}"
             )
+            ci = stats.get("median_ci")
+            if ci:
+                median += f" (95% CI {ci[0]:.1f} to {ci[1]:.1f})"
             response = f"""Kaplan-Meier analysis complete!
 
 **Summary**:

@@ -1779,6 +1779,49 @@ print(f"\\nHazard ratio extraction complete")
             "accuracy": float((tp + tn) / len(truth)),
         }
 
+    def _median_with_ci(
+        self,
+        events: np.ndarray,
+        times: np.ndarray,
+        km_time: np.ndarray,
+        km_survival: np.ndarray,
+    ) -> Tuple[Optional[float], Optional[Tuple[float, float]]]:
+        """Median survival with a log-log 95% confidence interval (Greenwood variance)."""
+        median = self._calculate_median_survival(km_time, km_survival)
+        if median is None:
+            return None, None
+        at_risk = np.array([(times >= t).sum() for t in km_time], dtype=float)
+        events_at = np.array(
+            [((times == t) & events).sum() for t in km_time], dtype=float
+        )
+        with np.errstate(divide="ignore", invalid="ignore"):
+            term = events_at / (at_risk * (at_risk - events_at))
+        term[at_risk <= 1] = 0.0
+        idx = min(int(np.searchsorted(km_time, median)), len(km_survival) - 1)
+        var = float(np.cumsum(term)[idx])
+        s = float(km_survival[idx])
+        if not np.isfinite(var) or var <= 0 or not 0 < s < 1:
+            return float(median), None
+        from scipy.stats import norm
+
+        se_loglog = np.sqrt(var) / abs(np.log(s))
+        z = norm.ppf(0.975)
+        lower = self._first_time_below(km_time, km_survival, s ** np.exp(z * se_loglog))
+        upper = self._first_time_below(
+            km_time, km_survival, s ** np.exp(-z * se_loglog)
+        )
+        return float(median), (
+            float(km_time.min() if lower is None else lower),
+            float(km_time.max() if upper is None else upper),
+        )
+
+    @staticmethod
+    def _first_time_below(
+        km_time: np.ndarray, km_survival: np.ndarray, level: float
+    ) -> Optional[float]:
+        hits = np.where(km_survival <= level)[0]
+        return float(km_time[hits[0]]) if len(hits) else None
+
     def _calculate_median_survival(
         self,
         km_time: np.ndarray,
@@ -1843,15 +1886,17 @@ print(f"\\nHazard ratio extraction complete")
                 "survival": km_survival.tolist(),
             }
 
-            # Median survival time (first crossing of 0.5)
-            median_survival = self._calculate_median_survival(km_time, km_survival)
+            median_survival, median_ci = self._median_with_ci(
+                events, times, km_time, km_survival
+            )
 
             stats = {
                 "n_samples": len(times),
                 "n_events": int(events.sum()),
                 "n_censored": int(len(events) - events.sum()),
                 "event_rate": float(events.mean()),
-                "median_survival": float(median_survival) if median_survival else None,
+                "median_survival": median_survival,
+                "median_ci": median_ci,
                 "max_time": float(times.max()),
                 "min_time": float(times.min()),
                 # Full survival table data
@@ -1882,36 +1927,39 @@ print(f"\\nHazard ratio extraction complete")
                     "survival": km_survival.tolist(),
                 }
 
-                # Median survival time (first crossing of 0.5)
-                median_surv = self._calculate_median_survival(km_time, km_survival)
+                # Median survival time (first crossing of 0.5) with a log-log CI
+                median_surv, ci = self._median_with_ci(
+                    g_events, g_times, km_time, km_survival
+                )
 
                 group_stats[str(group)] = {
                     "n_samples": int(mask.sum()),
                     "n_events": int(g_events.sum()),
                     "n_censored": int(mask.sum() - g_events.sum()),
                     "event_rate": float(g_events.mean()),
-                    "median_survival": float(median_surv) if median_surv else None,
+                    "median_survival": median_surv,
+                    "median_ci": ci,
                     "max_time": float(g_times.max()),
                 }
 
             adata.uns["kaplan_meier"] = km_results
 
-            # Log-rank test between groups (if 2 groups)
-            if len(groups) == 2:
+            # Log-rank test across all groups (2 or more)
+            if len(groups) >= 2:
                 from sksurv.compare import compare_survival
 
-                group_indicator = adata.obs[group_column].values
+                group_indicator = np.asarray(
+                    [str(g) for g in adata.obs[group_column].values]
+                )
                 y = np.array(
                     [(e, t) for e, t in zip(events, times)],
                     dtype=[("event", bool), ("time", float)],
                 )
 
-                try:
-                    chi2, p_value = compare_survival(y, group_indicator)
-                    group_stats["log_rank_chi2"] = float(chi2)
-                    group_stats["log_rank_p_value"] = float(p_value)
-                except Exception as e:
-                    logger.warning(f"Log-rank test failed: {e}")
+                chi2, p_value = compare_survival(y, group_indicator)
+                group_stats["log_rank_chi2"] = float(chi2)
+                group_stats["log_rank_p_value"] = float(p_value)
+                group_stats["log_rank_groups"] = int(len(groups))
 
             stats = {
                 "n_groups": len(groups),
