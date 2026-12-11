@@ -235,6 +235,6 @@ def attach_code_tool(
         switch_name if tool_agent_name is None else tool_agent_name,
         post_processor,
     )
-    execute_custom_code.metadata = {"categories": ["CODE_EXEC"], "provenance": False}
+    execute_custom_code.metadata = {"categories": ["CODE_EXEC"], "provenance": True}
     execute_custom_code.tags = ["CODE_EXEC"]
     return [*tools, execute_custom_code]
