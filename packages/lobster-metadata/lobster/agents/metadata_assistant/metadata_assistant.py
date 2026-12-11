@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional
 from langchain_core.tools import tool
 
 from lobster.agents.expert_builder import CODE_TOOL, build_expert
+from lobster.agents.metadata_assistant import AGENT_CONFIG
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,
@@ -278,9 +279,6 @@ def metadata_assistant(
         logger.debug("Microbiome features enabled")
     else:
         logger.debug("Microbiome features not available (optional)")
-
-    # AGENT_CONFIG lives in the package __init__.
-    from lobster.agents.metadata_assistant import AGENT_CONFIG
 
     # Cross-database ID mapping tool (UniProt + Ensembl)
     map_cross_database_ids = create_cross_database_id_mapping_tool(data_manager)
