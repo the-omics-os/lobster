@@ -50,9 +50,6 @@ from lobster.services.analysis.gwas_service import (
     looks_plink_coded,
     recode_plink_phenotype,
 )
-from lobster.services.analysis.variant_annotation_service import (
-    VariantAnnotationService,
-)
 from lobster.services.quality.genomics_quality_service import GenomicsQualityService
 from lobster.tools.knowledgebase_tools import (
     create_summarize_modality_tool,
@@ -93,7 +90,6 @@ def genomics_expert(
     # Initialize services
     qc_service = GenomicsQualityService()
     gwas_service = GWASService()
-    annotation_service = VariantAnnotationService()
 
     def read_genotypes(adapter, file_path: str, **kwargs):
         """Load with ``adapter``; a missing file or reader library is a refusal."""
@@ -989,87 +985,6 @@ Lambda GC > 1.1 suggests uncorrected population structure.
     calculate_pca.metadata = {"categories": ["ANALYZE"], "provenance": True}
     calculate_pca.tags = ["ANALYZE"]
 
-    @tool
-    def annotate_variants(
-        modality_name: str,
-        annotation_source: str = "ensembl_vep",
-        genome_build: str = "GRCh38",
-    ) -> str:
-        """
-        Annotate variants with gene names and functional consequences.
-
-        Adds gene annotations (gene_symbol, gene_id, consequence, biotype) to adata.var.
-        Useful for interpreting GWAS results.
-
-        Args:
-            modality_name: Name of modality with GWAS results
-            annotation_source: "ensembl_vep" (Ensembl VEP REST API) or "genebe" (if installed)
-            genome_build: "GRCh38" or "GRCh37"
-
-        Returns:
-            str: Annotation summary with gene coverage
-
-        Example:
-            annotate_variants("wgs_study1_qc_filtered_gwas", annotation_source="ensembl")
-        """
-        adata = require_modality(data_manager, modality_name)
-        logger.info(
-            f"Annotating variants in '{modality_name}': source={annotation_source}"
-        )
-
-        # Run annotation
-        adata_annotated, stats, ir = annotation_service.annotate_variants(
-            adata=adata,
-            annotation_source=annotation_source,
-            genome_build=genome_build,
-        )
-
-        # Save as new modality
-        annotated_modality_name = f"{modality_name}_annotated"
-        data_manager.store_modality(
-            name=annotated_modality_name,
-            adata=adata_annotated,
-            parent_name=modality_name,
-            step_summary=f"Annotated: {stats['n_variants_annotated']}/{stats['n_variants']} variants",
-        )
-
-        # Log operation with IR
-        data_manager.log_tool_usage(
-            tool_name="annotate_variants",
-            parameters={
-                "modality_name": modality_name,
-                "annotation_source": annotation_source,
-                "genome_build": genome_build,
-            },
-            description=f"Annotation: {stats['n_variants_annotated']}/{stats['n_variants']} variants annotated",
-            ir=ir,
-            agent=agent_name,
-        )
-
-        # Format response
-        response = f"""Variant annotation completed: '{annotated_modality_name}'
-
-**Annotation Summary:**
-- Annotation source: {stats["annotation_source"]}
-- Genome build: {stats["genome_build"]}
-- Variants: {stats["n_variants"]:,}
-- Variants annotated: {stats["n_variants_annotated"]:,} ({stats["n_variants_annotated"] / stats["n_variants"]:.1%})
-
-**Annotations Added to adata.var:**
-- gene_symbol: Gene name (e.g., BRCA1)
-- gene_id: Ensembl ID (e.g., ENSG00000012048)
-- consequence: Variant effect (e.g., missense_variant)
-- biotype: Gene type (e.g., protein_coding)
-
-**New modality created**: '{annotated_modality_name}'
-
-**Next Steps**: Filter significant variants by gene of interest or functional consequence."""
-
-        return response
-
-    annotate_variants.metadata = {"categories": ["ANNOTATE"], "provenance": True}
-    annotate_variants.tags = ["ANNOTATE"]
-
     # =========================================================================
     # GWAS PIPELINE TOOLS (NEW)
     # =========================================================================
@@ -1372,7 +1287,6 @@ variant_analysis_expert."""
         calculate_pca,
         clump_results,
         # Annotation
-        annotate_variants,
         # Helpers
         summarize_modality,
     ]

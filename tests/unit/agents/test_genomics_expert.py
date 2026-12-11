@@ -124,7 +124,7 @@ class TestGenomicsExpertTools:
         # 5. filter_variants
         # 6. run_gwas
         # 7. calculate_pca
-        # 8. annotate_variants
+        # 8. (removed: annotate_variants lives in variant_analysis_expert as predict_consequences)
         # 9. list_modalities
         # 10. get_modality_info
 

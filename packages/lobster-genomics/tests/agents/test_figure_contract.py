@@ -88,7 +88,6 @@ class TestGenomicsExpertFigureContract(FigureContractTestMixin):
 
     figure_contract_skips = {
         "load_plink": "needs the optional bed-reader extra (lobster-ai[plink])",
-        "annotate_variants": "needs genebe / Ensembl VEP network access",
         **({} if HAS_CYVCF2 else {"load_vcf": "needs cyvcf2 (WSL 2 on Windows)"}),
     }
 
