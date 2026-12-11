@@ -24,3 +24,20 @@ def test_agent_matches_pinned_snapshot(agent_name, tmp_path):
 
     assert snapshot["tool_names"] == [t["name"] for t in expected["tools"]]
     assert {k: snapshot[k] for k in expected} == expected
+
+
+def test_metadata_filtering_report_category_snapshot(tmp_path):
+    from lobster.agents.metadata_assistant.metadata_assistant import metadata_assistant
+    from lobster.core.runtime.data_manager import DataManagerV2
+    from lobster.testing.provenance_replay import factory_tools
+
+    tools = factory_tools(
+        metadata_assistant,
+        "lobster.agents.metadata_assistant.metadata_assistant",
+        DataManagerV2(workspace_path=tmp_path),
+    )
+    assert tools["filter_samples_by"].metadata == {
+        "categories": ["UTILITY"],
+        "provenance": True,
+    }
+    assert tools["filter_samples_by"].tags == ["UTILITY"]
