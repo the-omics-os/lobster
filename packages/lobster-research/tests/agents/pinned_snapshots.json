@@ -1,0 +1,187 @@
+{
+ "data_expert_agent": {
+  "create_llm_names": [
+   "data_expert_agent"
+  ],
+  "factory": "lobster.agents.data_expert.data_expert.data_expert",
+  "graph_name": "data_expert_agent",
+  "graph_nodes": [
+   "agent",
+   "tools"
+  ],
+  "prompt_sha256_normalized": "622c19b22d3e99a8ec9c46613d188a6ce67a01dcc8327e1aa50a7e90fc71230c",
+  "state_class": "lobster.agents.data_expert.state.DataExpertState",
+  "tools": [
+   {
+    "args_schema_sha256": "dbd16425d10ad0694ff6ab2c1a84592a0b7a814d4adb7d6e33b0046dc1b5454c",
+    "description_sha256": "4c76e25567ae57c64fa916e412749b862e68fb5980429008933760209ff84309",
+    "name": "execute_download_from_queue"
+   },
+   {
+    "args_schema_sha256": "922965df8d11bca150840d7a52cbbd19a06ab45b5a573ef98c75c1c603648e6e",
+    "description_sha256": "ab8e818f6fde5d4b70b906cf1d3e1f7f98e1da897b6b09b0f8bcb2b8fc9e9254",
+    "name": "concatenate_samples"
+   },
+   {
+    "args_schema_sha256": "3d9aec572dc50d2a75e6d788f265369ded9dea45b5623fb25a6bd6b99a6ecc0c",
+    "description_sha256": "a263830c9d6e367976dfc1240b9993b7b2c5b4aaca713aea576ee6deec26a5b5",
+    "name": "get_queue_status"
+   },
+   {
+    "args_schema_sha256": "fb8aedaa93254ac4d0c9ff561d1c0dc11897540344847d2fb9a1c7a9964a18b7",
+    "description_sha256": "2afbc5299f62a4f50501f46ba802d5822ad27df2aa1a7c27dc97ec4672fc0238",
+    "name": "list_available_modalities"
+   },
+   {
+    "args_schema_sha256": "90528ecbaf96f4d4b047fda531ff8558ce0b0f430c3a27e733b95bdf74876ea8",
+    "description_sha256": "1d7f6855ef044115ccad4b5106f83ef5c5efcede769cd03c06087245273a37a7",
+    "name": "get_modality_details"
+   },
+   {
+    "args_schema_sha256": "6a7c7102c0336029e147dca55eba29173d526bfd5a1341b30f1a039e0c751b9a",
+    "description_sha256": "622b693726229c52cbb7cc579af59280d87f457d3b7fa3a9b0a59d7f6485363c",
+    "name": "load_modality"
+   },
+   {
+    "args_schema_sha256": "79231557a26adde437e4552f42e0e3311d0262f612aef8ba91a66c56756e86be",
+    "description_sha256": "387ce011f1199ce272f435c395415171906226dab728daae19a960850e6b3f53",
+    "name": "remove_modality"
+   },
+   {
+    "args_schema_sha256": "e300100c55b127765e32cdea89baebd85b119f496057b570298f0c2b694d7210",
+    "description_sha256": "ee576463657fc51fe90b8424f40c617b20a5eebb457598373c0929f41718d6b6",
+    "name": "save_modality"
+   },
+   {
+    "args_schema_sha256": "cb982dd4b4113990e759b7e2cbd0da774f5d95992b9c33185847026f3cc7bfd9",
+    "description_sha256": "ca72c530a057f100967f64cb9703ce733b5b0dec8d392c464f1047f035e55001",
+    "name": "validate_modality_compatibility"
+   },
+   {
+    "args_schema_sha256": "779ea1cd2b7e84eaa848e7d1be947420c7ea10ce82696e671ef953823db7b6a5",
+    "description_sha256": "a41faffefcdf4a019a3d012d53bd2671ce39ad8c1d207776c33a657747c6a9bf",
+    "name": "get_adapter_info"
+   },
+   {
+    "args_schema_sha256": "aa0c059abf0f7c7050d8ae1fae79e10245e8fdc975dd90bfcce7f1f958a6fcc1",
+    "description_sha256": "150b03c395249953a5f12340728fa4119c738582225b639769e82eba50b85f6c",
+    "name": "execute_custom_code"
+   },
+   {
+    "args_schema_sha256": "b9174b7ccebd779ed052016262344bf1831ba967954d20f5644c13822897f79d",
+    "description_sha256": "cbf7677d12ef75d448540cf55cc24e19782586f37ef658b02c65cea712e3df2c",
+    "name": "list_files"
+   },
+   {
+    "args_schema_sha256": "c93144300d4cdfb544a98b4c7f628b8d6387da0d39672efafa0aa09a60ed494f",
+    "description_sha256": "80d3a5bb78ca9591ce0d2b7289a6a90cbfef5983f61f6119a20d70b8c0f12b3f",
+    "name": "read_file"
+   },
+   {
+    "args_schema_sha256": "df06db47f33d5c0f16c3565e98754265fdc8be048df212d9a6154945eb9ec4d9",
+    "description_sha256": "dda2deb1b45dea4e2edcbe4eb957ba94ae3ff46536ecf869e3fde80599ca6932",
+    "name": "write_file"
+   },
+   {
+    "args_schema_sha256": "200b8411a60829e254c56fee448f8022d9fb3df33e5044b357888a5a056e3b29",
+    "description_sha256": "794e18bbd8a226187ed4bdadf4c711237fc8f70fb7e8ae801ba7652c5edff8a3",
+    "name": "glob_files"
+   },
+   {
+    "args_schema_sha256": "af31a296b4026612ce9b9fdb5458fb31c265a69e333e5127b8c2d571ae0f4185",
+    "description_sha256": "3910da8dee1fb2fb180203dfbc74b1a44bf05f40908353d16e7e2b80bcf34190",
+    "name": "grep_files"
+   },
+   {
+    "args_schema_sha256": "b144121950ad280256c2c2221e033db8f7c9c19d84fc1cf0e7a8ea1b29f7a6a1",
+    "description_sha256": "1e65b9330ada5b7e4a20eccf45b73ae7e833684bf109b463acba5046150fe4dc",
+    "name": "shell_execute"
+   }
+  ]
+ },
+ "research_agent": {
+  "create_llm_names": [
+   "research_agent"
+  ],
+  "factory": "lobster.agents.research.research_agent.research_agent",
+  "graph_name": "research_agent",
+  "graph_nodes": [
+   "agent",
+   "tools"
+  ],
+  "prompt_sha256_normalized": "f89f9c07fa34e485b6ebea240a428ed4aa33acdf7943e20bdec12da41231b9ea",
+  "state_class": "lobster.agents.research.state.ResearchAgentState",
+  "tools": [
+   {
+    "args_schema_sha256": "af9b74a60d48f2763872260b6879f1719e0c144503254a6bbc8a5a0cf614dcee",
+    "description_sha256": "20c2920fe14a0769176eb54a84202f1abf33258522f9e37b55479b3edf4c5946",
+    "name": "search_literature"
+   },
+   {
+    "args_schema_sha256": "9165b2dd6d2e27f3ce8ce04edc1f8b073c266a4df20edeb04d76771d7b5ca095",
+    "description_sha256": "9a813d9cbaef01a99012794456cbb74ce64a37896047f8164376d6fb7322a546",
+    "name": "fast_dataset_search"
+   },
+   {
+    "args_schema_sha256": "e35c0226d9f8837e625d6684a32c4118f8936059001fdd08ab4389c33e607455",
+    "description_sha256": "a5728c8cc2ea5ee0c427356d78ac2099ac8ee5849f4aa3abed8bad4884fb8961",
+    "name": "find_related_entries"
+   },
+   {
+    "args_schema_sha256": "3f2564f7e496c7753b2e83407ea480e184a7014d1fb2ea06ce5cf58d9b499b61",
+    "description_sha256": "4f11f85a2d93288966f70d3355ea4d3a5c8caab7d780e18a61e25a55a55a7e66",
+    "name": "get_dataset_metadata"
+   },
+   {
+    "args_schema_sha256": "74c9cae25bd0773454af92bbc432fcb095bde9276d5a96eb374976c43a64a312",
+    "description_sha256": "1bad58551437d754e5cee5c0acacf96e6ff97a3d920bc05481a2c8406fc55558",
+    "name": "fast_abstract_search"
+   },
+   {
+    "args_schema_sha256": "bbcdc74019688a3bb3ca3e0fd9e87eae11927f330bc79bd2f595fc655058668c",
+    "description_sha256": "f848020108b59292bb2566908c82a16c3983fba2b17233d2be5309c79da2dcd3",
+    "name": "read_full_publication"
+   },
+   {
+    "args_schema_sha256": "c2432b1f7886621dab1dab63248f4ba13212bd44e4ebf9856caa53584905cf11",
+    "description_sha256": "891d8622c22a2628bfd23401c0932ae219e69020bb0807e2f46d4b7d51deb6ab",
+    "name": "extract_methods"
+   },
+   {
+    "args_schema_sha256": "0a28f0335647a3c5100eef35742b9267eca5313ce2ccbde9504e4bd2516d88be",
+    "description_sha256": "f5c9fc77f43163b115a2f32d49daad793aef01bca53793fca68b4174f4098c09",
+    "name": "process_publication_entry"
+   },
+   {
+    "args_schema_sha256": "673cb27f9c15e756c783219fee17a3394817e470bcc943078e9edb895a17ea16",
+    "description_sha256": "da40d85acb5c6913b6681a5709a43d7604f0e00aa1a8b4fa656a9e3d868e2429",
+    "name": "process_publication_queue"
+   },
+   {
+    "args_schema_sha256": "da732cdfb026173da5deef10a31ae99d309925ecc7c7cd644eef091437f06351",
+    "description_sha256": "251807822d74623d4c0906b367b78a9240cd3f8ae9bbe80f64a62eed6e56fd09",
+    "name": "write_to_workspace"
+   },
+   {
+    "args_schema_sha256": "1589eb400c9c3a2235f1a7d3c7bbf4e31ab521b2f83da5ad373aa9bff884185b",
+    "description_sha256": "6f002c6031ec3492156ee6b3f46ca35fc4d14c4c989769d0fe1be39508cea9d8",
+    "name": "get_content_from_workspace"
+   },
+   {
+    "args_schema_sha256": "04c8d5e9651262b8ac6f55c218a81482e9eef8bd7c46b7635a2210a9217ed375",
+    "description_sha256": "32408e77d0ca5a1c451757d9ab04911f782fe2e0451437a9399f8b071c737e61",
+    "name": "validate_dataset_metadata"
+   },
+   {
+    "args_schema_sha256": "adc151a608a5317e48930cf9654d17cc8994062fb74a982884d9014878b1ac7f",
+    "description_sha256": "45b541d39c3ed199004d380331e435cf200724d5fd568d72c9eba41f8a836447",
+    "name": "prepare_dataset_download"
+   },
+   {
+    "args_schema_sha256": "3c6680a98e3ee1f55f96802fb7f853a950f643c97e34d1b854132a9e603687bb",
+    "description_sha256": "95bc02052144b8fd21a197b7f48b4809afd5b5a52411b57592042a2ae2546dde",
+    "name": "search_peptide_databases"
+   }
+  ]
+ }
+}
