@@ -44,6 +44,8 @@ class MetabolomicsAdapter(_FeatureTableAdapter):
             "feature",
             "feature_id",
             "ri",
+            "ppm",
+            "chemical_shift",
             "mw",
             "exact_mass",
             "monoisotopic_mass",
@@ -239,11 +241,27 @@ class MetabolomicsAdapter(_FeatureTableAdapter):
         }
         df = self._load_csv_data(
             path,
-            index_col=0 if metabolite_id_col is None else metabolite_id_col,
+            index_col=metabolite_id_col,
             na_values=missing_value_indicators,
             **{k: v for k, v in kwargs.items() if k not in _excluded},
         )
         return self._table_to_anndata(df, **kwargs)
+
+    #: Names of a first column that holds the sample names
+    _ROW_NAME_COLUMNS = frozenset(
+        {"sample", "sample_id", "sampleid", "sample_name", "filename", "file"}
+    )
+
+    def _take_row_names(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Move an unnamed or sample-named first column into the index.
+
+        A named column such as ``mz`` stays a column: taking it as the index
+        would drop one column from the table.
+        """
+        first = str(df.columns[0]).strip().lower()
+        if first in ("", "unnamed: 0") or first in self._ROW_NAME_COLUMNS:
+            df = df.set_index(df.columns[0])
+        return df
 
     def _is_metadata_name(self, column: Any) -> bool:
         """Whether a column name marks feature metadata (whole name or one word)."""
@@ -328,6 +346,7 @@ class MetabolomicsAdapter(_FeatureTableAdapter):
         requested = kwargs.get("orientation") or (
             "features_by_samples" if kwargs.get("transpose") else "auto"
         )
+        df = self._take_row_names(df)
         intensity_columns = kwargs.get("intensity_columns", None)
         if intensity_columns is not None:
             metadata_cols = [c for c in df.columns if c not in intensity_columns]
@@ -349,6 +368,9 @@ class MetabolomicsAdapter(_FeatureTableAdapter):
             adata = self._create_anndata_from_dataframe(
                 intensity_df, var_metadata=var_metadata, transpose=True
             )
+            ids = adata.var["metabolite_id"] if "metabolite_id" in adata.var else None
+            if ids is not None and ids.astype(str).is_unique:
+                adata.var_names = ids.astype(str)
         else:
             obs_metadata = (
                 metadata_df.copy()
@@ -404,6 +426,9 @@ class MetabolomicsAdapter(_FeatureTableAdapter):
             "name": "metabolite_name",
             "metabolite_id": "metabolite_id",
             "id": "metabolite_id",
+            "feature_id": "metabolite_id",
+            "feature": "metabolite_id",
+            "database_identifier": "metabolite_id",
             # Chemical identifiers
             "hmdb": "hmdb_id",
             "hmdb_id": "hmdb_id",
@@ -433,6 +458,7 @@ class MetabolomicsAdapter(_FeatureTableAdapter):
             "rt": "retention_time",
             "retention_index": "retention_index",
             "ri": "retention_index",
+            "chemical_shift": "ppm",
             "adduct": "adduct",
             "ion_mode": "adduct",
             # Quality flags

@@ -7,6 +7,7 @@ wrote, not only on its reply.
 """
 
 import re
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -14,6 +15,8 @@ import anndata as ad
 import pytest
 
 from lobster.testing import (
+    ChainCase,
+    ChainStep,
     ParamEffectCase,
     ToolCase,
     ToolContractTestMixin,
@@ -21,6 +24,17 @@ from lobster.testing import (
 )
 
 MODALITY = "metab"
+
+
+STATISTICS_WRITES = (
+    "var:p_value",
+    "var:fdr",
+    "var:test_statistic",
+    "var:significant",
+    "var:log2_fold_change",
+    "var:mean_group",
+    "var:mean_reference",
+)
 
 
 def _study():
@@ -141,6 +155,7 @@ class TestMetabolomicsExpertContract(ToolContractTestMixin):
     factory_name = "metabolomics_expert"
 
     expected_tools = {
+        "import_metabolomics_data",
         "assess_metabolomics_quality",
         "filter_metabolomics_features",
         "handle_missing_values",
@@ -154,6 +169,12 @@ class TestMetabolomicsExpertContract(ToolContractTestMixin):
 
     def tool_cases(self):
         return [
+            ToolCase(
+                "import_metabolomics_data",
+                {"file_path": "study.csv"},
+                _write_table,
+                _imported,
+            ),
             ToolCase(
                 "assess_metabolomics_quality",
                 {"modality_name": MODALITY},
@@ -190,15 +211,7 @@ class TestMetabolomicsExpertContract(ToolContractTestMixin):
                 {"modality_name": MODALITY, "group_column": "group"},
                 _stored,
                 _statistics,
-                writes=(
-                    "var:p_value",
-                    "var:fdr",
-                    "var:test_statistic",
-                    "var:significant",
-                    "var:log2_fold_change",
-                    "var:mean_group",
-                    "var:mean_reference",
-                ),
+                writes=STATISTICS_WRITES,
             ),
             ToolCase(
                 "run_multivariate_analysis",
@@ -233,6 +246,38 @@ class TestMetabolomicsExpertContract(ToolContractTestMixin):
             ),
         ]
 
+    def chain_cases(self):
+        return [
+            ChainCase(
+                "import to statistics",
+                _chain_import,
+                [
+                    ChainStep(
+                        "import_metabolomics_data",
+                        {
+                            "file_path": "study.csv",
+                            "sample_metadata_path": "sheet.csv",
+                        },
+                    ),
+                    ChainStep(
+                        "assess_metabolomics_quality", {"modality_name": "study"}
+                    ),
+                    ChainStep(
+                        "filter_metabolomics_features",
+                        {"modality_name": "study_quality_assessed"},
+                    ),
+                    ChainStep(
+                        "run_metabolomics_statistics",
+                        {
+                            "modality_name": "study_quality_assessed_filtered",
+                            "group_column": "group",
+                        },
+                        writes=STATISTICS_WRITES,
+                    ),
+                ],
+            )
+        ]
+
     def param_effect_cases(self):
         return [
             ParamEffectCase(
@@ -245,6 +290,39 @@ class TestMetabolomicsExpertContract(ToolContractTestMixin):
                 reply_numbers=lambda dm: [_n_vars(dm)],
             )
         ]
+
+
+def _write_table(dm, mp) -> None:
+    """Setup that writes the study table as a features-by-samples CSV in the
+    workspace."""
+    if True:
+        adata = _study()
+        rows = adata.var[["mz", "rt"]].copy()
+        rows["name"] = adata.var["name"].astype(str)
+        table = pd.concat(
+            [rows, pd.DataFrame(adata.X.T, index=rows.index, columns=adata.obs_names)],
+            axis=1,
+        )
+        table.index.name = "feature_id"
+        table.to_csv(Path(dm.workspace_path) / "study.csv")
+        adata.obs[["sample_type", "group", "batch"]].to_csv(
+            Path(dm.workspace_path) / "sheet.csv"
+        )
+
+
+def _imported(reply, dm):
+    adata = dm.get_modality("study")
+    assert adata.shape == (12, 20), adata.shape
+    assert list(adata.obs_names) == [f"s{i}" for i in range(12)]
+    assert "mz" in adata.var
+
+
+def _chain_import(dm, mp):
+    _write_table(dm, mp)
+
+
+def _chain_statistics(reply, dm):
+    assert "Statistics:" in reply or "statistical analysis complete" in reply.lower()
 
 
 def _check(marker):

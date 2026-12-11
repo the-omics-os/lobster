@@ -9,6 +9,7 @@ appropriate defaults.
 Following the same factory pattern as proteomics shared_tools.py.
 """
 
+from pathlib import Path
 from typing import Callable, List, Optional
 
 import numpy as np
@@ -37,9 +38,53 @@ from lobster.services.quality.metabolomics_preprocessing_service import (
 from lobster.services.quality.metabolomics_quality_service import (
     MetabolomicsQualityService,
 )
+from lobster.services.data_management.modality_management_service import (
+    ModalityManagementService,
+)
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+#: Registered adapter of each platform
+PLATFORM_ADAPTERS = {
+    "lc_ms": "metabolomics_lc_ms",
+    "gc_ms": "metabolomics_gc_ms",
+    "nmr": "metabolomics_nmr",
+}
+
+#: Table formats the adapters read
+TABLE_SUFFIXES = (".csv", ".tsv", ".txt", ".xlsx", ".xls", ".h5ad")
+
+#: Raw and exchange formats without a reader; what to export instead
+UNREAD_FORMATS = {
+    ".mzml": "an mzML file",
+    ".raw": "a vendor raw file",
+    ".d": "a vendor raw folder",
+    ".wiff": "a vendor raw file",
+    ".mztab": "an mzTab file",
+    ".mztabm": "an mzTab-M file",
+}
+EXPORT_HINT = (
+    "Export a feature table (MS-DIAL, XCMS, MZmine) as CSV, TSV or "
+    "XLSX and import that."
+)
+ORIENTATIONS = ("auto", "samples_by_features", "features_by_samples")
+
+
+def _platform_from_table(path: Path) -> str:
+    """Platform a feature table belongs to, read from its header row."""
+    import pandas as pd
+
+    if path.suffix.lower() in (".xlsx", ".xls"):
+        header = pd.read_excel(path, nrows=0).columns
+    else:
+        header = pd.read_csv(path, nrows=0, sep=None, engine="python").columns
+    names = {str(c).strip().lower() for c in header}
+    if names & {"ppm", "chemical_shift", "chemical shift (ppm)", "fwhm"}:
+        return "nmr"
+    if names & {"retention_index", "ri", "retention index"}:
+        return "gc_ms"
+    return "lc_ms"
 
 
 def _with_fold_changes(stats_ir: AnalysisStep, fc_ir: AnalysisStep) -> AnalysisStep:
@@ -149,7 +194,183 @@ def create_shared_tools(
             return get_platform_config("lc_ms")
 
     # =========================================================================
-    # Tool 1: Quality Assessment
+    # Tool 1: Import
+    # =========================================================================
+
+    @tool
+    def import_metabolomics_data(
+        file_path: str,
+        modality_name: str = "",
+        platform: str = "auto",
+        orientation: str = "auto",
+        sample_metadata_path: str = "",
+    ) -> str:
+        """
+        Import a metabolomics feature table as a new modality.
+
+        Reads CSV, TSV, TXT and Excel tables whose rows are samples or features,
+        and h5ad files. A column named like m/z, retention time or metabolite
+        name marks feature metadata; text columns named like group, batch or
+        sample_type mark sample metadata.
+
+        Args:
+            file_path: Path to the feature table (relative to the workspace or
+                absolute)
+            modality_name: Name for the new modality; the file name without its
+                suffix when empty
+            platform: "lc_ms" (default), "gc_ms" or "nmr"; "auto" reads the
+                table header (ppm columns mean NMR, retention_index GC-MS)
+            orientation: "auto", "samples_by_features" or "features_by_samples"
+            sample_metadata_path: Optional CSV/TSV sheet keyed by sample name in
+                its first column, joined onto the sample metadata
+
+        Returns:
+            str: Shape of the new modality, the adapter and how the table's
+            orientation was decided
+        """
+        if orientation not in ORIENTATIONS:
+            raise ToolRefusal(
+                f"cannot use orientation '{orientation}'",
+                "the orientation is not one this tool knows.",
+                "Call the tool again with a valid orientation.",
+                valid_values=ORIENTATIONS,
+            )
+        path = Path(file_path)
+        if not path.is_absolute() and data_manager.workspace_path:
+            path = Path(data_manager.workspace_path) / path
+        suffix = path.suffix.lower()
+        if suffix in UNREAD_FORMATS:
+            raise ToolRefusal(
+                f"cannot import {UNREAD_FORMATS[suffix]}",
+                "no reader for this format is installed.",
+                EXPORT_HINT,
+            )
+        if suffix not in TABLE_SUFFIXES and not path.is_dir():
+            raise ToolRefusal(
+                f"cannot import a '{suffix}' file",
+                "the format is not one this tool reads.",
+                EXPORT_HINT,
+                valid_values=TABLE_SUFFIXES,
+            )
+        if not path.exists():
+            raise ToolRefusal(
+                f"cannot import '{file_path}'",
+                "the file does not exist.",
+                "Check the path with the workspace file tools, then import it.",
+            )
+
+        if platform == "auto":
+            detected = (
+                _platform_from_table(path)
+                if suffix not in (".h5ad",) and not path.is_dir()
+                else "lc_ms"
+            )
+        elif platform in PLATFORM_ADAPTERS:
+            detected = platform
+        else:
+            raise ToolRefusal(
+                f"cannot import for platform '{platform}'",
+                "the platform is not one this tool knows.",
+                "Call the tool again with a valid platform.",
+                valid_values=("auto",) + tuple(PLATFORM_ADAPTERS),
+            )
+        adapter = PLATFORM_ADAPTERS[detected]
+
+        name = modality_name.strip() or path.name.split(".")[0]
+        kwargs = {"orientation": orientation}
+        sheet = sample_metadata_path.strip()
+        if sheet:
+            sheet_path = Path(sheet)
+            if not sheet_path.is_absolute() and data_manager.workspace_path:
+                sheet_path = Path(data_manager.workspace_path) / sheet_path
+            kwargs["sample_metadata_path"] = str(sheet_path)
+
+        # The service raises a ValueError when the name is taken or the file
+        # is not where it was said to be; both are refusals.
+        if name in data_manager.list_modalities():
+            raise ToolRefusal(
+                f"cannot import as '{name}'",
+                "a modality with this name is already loaded.",
+                "Pass a new modality_name, or remove the loaded modality first.",
+                valid_values=data_manager.list_modalities(),
+            )
+        try:
+            adata, stats, ir = ModalityManagementService(data_manager).load_modality(
+                modality_name=name,
+                file_path=str(path),
+                adapter=adapter,
+                **kwargs,
+            )
+        except ValueError as error:
+            # The adapter's table guards name what is wrong with the table.
+            if str(error).startswith(
+                ("cannot decide the table's orientation", "sample names are not unique")
+            ):
+                raise ToolRefusal(
+                    "cannot import this table",
+                    str(error),
+                    "Pass orientation='samples_by_features' or "
+                    "'features_by_samples', or make the first column hold one "
+                    "unique sample name per row.",
+                ) from error
+            raise
+
+        load_info = adata.uns.get("load_orientation", {})
+        sample_columns = [
+            c
+            for c in adata.obs.columns
+            if c not in ("n_counts", "n_genes") and adata.obs[c].dtype.kind in "OUSb"
+        ]
+        data_manager.log_tool_usage(
+            tool_name="import_metabolomics_data",
+            parameters={
+                "file_path": str(path),
+                "modality_name": name,
+                "platform": detected,
+                "orientation": orientation,
+                "sample_metadata_path": sheet,
+            },
+            description=(
+                f"Imported {adata.n_obs} samples x {adata.n_vars} features "
+                f"from {path.name} ({detected})"
+            ),
+            ir=ir,
+            agent=agent_name,
+        )
+
+        response = f"Import complete: '{name}'.\n\n"
+        response += "**Imported Data:**\n"
+        response += f"- Samples: {adata.n_obs}\n"
+        response += f"- Features: {adata.n_vars}\n"
+        response += f"- Platform: {detected} (adapter {adapter})\n"
+        response += f"- Table orientation: {load_info.get('orientation', 'unknown')}"
+        if load_info.get("decided_by"):
+            response += f", decided by {load_info['decided_by']}"
+        response += "\n"
+        if sample_columns:
+            response += f"- Sample metadata columns: {', '.join(sample_columns)}\n"
+        else:
+            response += (
+                "- Sample metadata columns: none; pass sample_metadata_path to "
+                "join a sample sheet (group, batch, sample_type)\n"
+            )
+        sheet_info = adata.uns.get("sample_metadata")
+        if sheet_info:
+            response += (
+                f"- Sample sheet: {sheet_info['matched']} of {adata.n_obs} "
+                "samples matched"
+            )
+            if sheet_info.get("unmatched"):
+                response += f"; not matched: {', '.join(sheet_info['unmatched'][:5])}"
+            response += "\n"
+        response += f"\n**New modality created**: '{name}'"
+        return response
+
+    import_metabolomics_data.metadata = {"categories": ["IMPORT"], "provenance": True}
+    import_metabolomics_data.tags = ["IMPORT"]
+
+    # =========================================================================
+    # Tool 2: Quality Assessment
     # =========================================================================
 
     @tool
@@ -934,6 +1155,7 @@ def create_shared_tools(
     # =========================================================================
 
     return [
+        apply_tool_contract(import_metabolomics_data),
         apply_tool_contract(assess_metabolomics_quality),
         apply_tool_contract(filter_metabolomics_features),
         apply_tool_contract(handle_missing_values),
