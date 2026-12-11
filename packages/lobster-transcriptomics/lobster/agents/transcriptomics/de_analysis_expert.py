@@ -3812,11 +3812,11 @@ def de_analysis_expert(
                     "Run DE with raw p-values, or choose ranking_metric='log2fc'.",
                 )
             # score = -log10(raw pvalue) * sign(log2FoldChange)
-            pvals = results_df[pval_col].fillna(1.0).clip(lower=1e-300)
-            scores = -np.log10(pvals) * np.sign(results_df[lfc_col].fillna(0))
+            pvals = results_df[pval_col].clip(lower=1e-300)
+            scores = -np.log10(pvals) * np.sign(results_df[lfc_col])
         else:
             # Default: score = log2FoldChange
-            scores = results_df[lfc_col].fillna(0)
+            scores = results_df[lfc_col]
 
         duplicated = results_df.index[results_df.index.duplicated()].unique()
         if len(duplicated):
@@ -3826,7 +3826,7 @@ def de_analysis_expert(
                 f"{', '.join(map(str, duplicated[:3]))}; one gene would get several ranks.",
                 "Collapse duplicates by gene before ranking, then call the tool again.",
             )
-        not_finite = results_df.index[np.isinf(np.asarray(scores, dtype=float))]
+        not_finite = results_df.index[~np.isfinite(np.asarray(scores, dtype=float))]
         if len(not_finite):
             raise ToolRefusal(
                 f"cannot rank genes of {de_results_key!r}",
@@ -3843,8 +3843,6 @@ def de_analysis_expert(
             }
         )
 
-        # Drop NaN scores and sort descending
-        ranked_df = ranked_df.dropna(subset=["score"])
         ranked_df = ranked_df.sort_values("score", ascending=False).reset_index(
             drop=True
         )

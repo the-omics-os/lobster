@@ -124,3 +124,29 @@ def test_a_ranking_with_duplicates_or_infinite_scores_is_refused(
     assert reason in refusal.why, reply
     assert not calls
     assert "bulk_gsea" not in dm.list_modalities()
+
+
+@pytest.mark.parametrize(
+    "metric, column",
+    [
+        ("log2fc", "log2FoldChange"),
+        ("signed_pvalue", "log2FoldChange"),
+        ("signed_pvalue", "pvalue"),
+    ],
+)
+def test_missing_ranking_values_are_not_silently_replaced_by_zero(
+    context, metric, column
+):
+    dm, tools, calls, results = context
+    table = results.copy()
+    table.loc["G3", column] = np.nan
+    dm.get_modality("bulk").uns["de_results_ctrl_vs_treat"] = {"results_df": table}
+
+    reply = _run(tools, ranking_metric=metric)
+
+    error = parse_tool_error(reply)
+    assert error is not None and error.refused, reply
+    assert "not finite" in error.why
+    assert "G3" in error.why
+    assert not calls
+    assert "bulk_gsea" not in dm.list_modalities()
