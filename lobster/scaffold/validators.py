@@ -1619,12 +1619,33 @@ def _module_tools(
             if not isinstance(target, ast.Name):
                 continue
             key = (id(scope), target.id)
+            source = value
             if (
-                isinstance(value, ast.Name)
+                isinstance(value, ast.Call)
+                and isinstance(value.func, ast.Name)
+                and len(value.args) == 1
+                and not value.keywords
+            ):
+                where = resolve(scope, value.func.id)
+                imported = _top_level(where, value.func.id)
+                if (
+                    isinstance(imported, ast.ImportFrom)
+                    and imported.level == 0
+                    and imported.module == "lobster.tools._async_compat"
+                    and any(
+                        a.name == "enable_sync_fallback"
+                        and (a.asname or a.name) == value.func.id
+                        for a in imported.names
+                    )
+                    and binds(where, value.func.id) == 1
+                ):
+                    source = value.args[0]  # this helper returns the same tool
+            if (
+                isinstance(source, ast.Name)
                 and key not in functions
                 and key not in built
             ):
-                plain.append((scope, key, value.id))
+                plain.append((scope, key, source.id))
             owner = _metadata_owner(value)
             if owner is not None:
                 held[key] = owner
@@ -2398,6 +2419,57 @@ def _check_import_boundaries(plugin_dir: Path) -> List[ValidationResult]:
     return results
 
 
+def _optional_tool_omissions(tree: ast.AST) -> set:
+    """Lines where optional imports control tool creation or the bound inventory."""
+    tools = [t for t in _module_tools("", tree) if t.identified]
+    definitions = {id(t.node) for t in tools if t.node is not None}
+    names = {t.name for t in tools}
+    factories = {
+        n.name
+        for n in ast.walk(tree)
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and id(n) not in definitions
+        and any(id(child) in definitions for child in ast.walk(n))
+    }
+    guards = [
+        n for n in ast.walk(tree)
+        if isinstance(n, (ast.Try, ast.TryStar)) and any(
+            h.type is None or any(
+                isinstance(t, ast.Name) and t.id == "ImportError"
+                for t in ast.walk(h.type)
+            ) for h in n.handlers
+        )
+    ]
+    flags = {
+        target.id
+        for guard in guards for handler in guard.handlers
+        for statement in ast.walk(handler)
+        for target, value in _assignments(statement)
+        if isinstance(target, ast.Name)
+        and isinstance(value, ast.Constant) and value.value is False
+    }
+
+    def binds_tool(nodes):
+        return any(
+            id(n) in definitions
+            or (isinstance(n, ast.Name) and n.id in names | factories)
+            for node in nodes for n in ast.walk(node)
+        )
+
+    lines = {g.lineno for g in guards if binds_tool(g.body)}
+    for scope, node in _scoped_nodes(tree):
+        if id(scope) in definitions or not isinstance(node, (ast.If, ast.IfExp)):
+            continue  # an install refusal inside an already-bound tool is valid
+        if not any(isinstance(n, ast.Name) and n.id in flags for n in ast.walk(node.test)):
+            continue
+        if binds_tool([node]) or (
+            getattr(scope, "name", None) in factories
+            and any(isinstance(n, ast.Return) for n in ast.walk(node))
+        ):
+            lines.add(node.lineno)
+    return lines
+
+
 def _check_no_import_error_guard(plugin_dir: Path) -> List[ValidationResult]:
     """Check 8: Domain __init__.py must not use try/except ImportError.
 
@@ -2409,6 +2481,7 @@ def _check_no_import_error_guard(plugin_dir: Path) -> List[ValidationResult]:
     modules = sorted(
         set(_agent_python_files(plugin_dir))
         | set(_python_files(plugin_dir / "lobster" / "services", skip_tests=True))
+        | set(_python_files(plugin_dir / "lobster" / "tools", skip_tests=True))
     )
     for init_file in modules:
         shown = init_file.relative_to(plugin_dir).as_posix()
@@ -2417,38 +2490,21 @@ def _check_no_import_error_guard(plugin_dir: Path) -> List[ValidationResult]:
         except SyntaxError:
             continue
 
+        if init_file.name != "__init__.py":
+            omissions = _optional_tool_omissions(tree)
+            results.append(ValidationResult(
+                "No ImportError guard", not omissions,
+                f"{shown}: optional dependency controls tool creation or binding at "
+                f"line(s) {', '.join(str(n) for n in sorted(omissions))}; "
+                "keep the tool bound and refuse with an install hint"
+                if omissions else f"{shown}: no optional-import tool omissions found",
+            ))
+            continue
+
         # Walk AST looking for except ImportError handlers
         for node in ast.walk(tree):
             if isinstance(node, ast.ExceptHandler):
                 exc_type = node.type
-                if init_file.name != "__init__.py":
-                    catches_import = (
-                        any(
-                            isinstance(n, ast.Name) and n.id == "ImportError"
-                            for n in ast.walk(exc_type)
-                        )
-                        if exc_type is not None
-                        else True
-                    )
-                    disables = any(
-                        isinstance(value, ast.Constant)
-                        and value.value is False
-                        and isinstance(target, ast.Name)
-                        and target.id.endswith("_AVAILABLE")
-                        for statement in ast.walk(node)
-                        for target, value in _assignments(statement)
-                    )
-                    if catches_import and disables:
-                        results.append(
-                            ValidationResult(
-                                "No ImportError guard",
-                                False,
-                                f"{shown}: optional dependency disabled at line {node.lineno}; "
-                                "keep the tool bound and refuse with an install hint",
-                            )
-                        )
-                        break
-                    continue
                 # Match: except ImportError, except (ImportError, ...), bare except
                 if exc_type is None:
                     # Bare except — flag it
@@ -2520,6 +2576,22 @@ def _declared_tool_categories(plugin_dir: Path) -> dict:
     return out
 
 
+def _contract_nodes(plugin_dir: Path, path: Path, node: ast.AST, seen=None):
+    """Read literal declarations through called recipe helpers, never import them."""
+    seen = set() if seen is None else seen
+    yield from ast.walk(node)
+    for call in ast.walk(node):
+        if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+            continue
+        key = (path, call.func.id)
+        if key in seen:
+            continue
+        seen.add(key)
+        function, source, _ = _function_in(plugin_dir, path, call.func.id, 0)
+        if function is not None:
+            yield from _contract_nodes(plugin_dir, source, function, seen)
+
+
 def _figure_contract_declarations(plugin_dir: Path):
     """``(uses_mixin, literal case names, literal skip names, non-literal count)`` (AST).
 
@@ -2553,10 +2625,12 @@ def _figure_contract_declarations(plugin_dir: Path):
                     attributes["agent_module"],
                     attributes.get("factory_name", ""),
                 )
-            for node in ast.walk(cls):
+            for node in _contract_nodes(plugin_dir, test_file, cls):
                 if isinstance(node, ast.Call):
                     fname = _callee(node.func)
-                    if fname not in ("FigureToolCase", "ToolCase"):
+                    if fname not in (
+                        "FigureToolCase", "ToolCase", "RecordedResponseCase", "ChainStep"
+                    ):
                         continue
                     first = node.args[0] if node.args else None
                     for kw in node.keywords:
@@ -2566,18 +2640,24 @@ def _figure_contract_declarations(plugin_dir: Path):
                         cases.add((identity, first.value))
                     else:
                         dynamic += 1
-                elif isinstance(node, ast.Assign) and any(
-                    getattr(t, "id", None) == "figure_contract_skips"
-                    for t in node.targets
-                ):
-                    if not isinstance(node.value, ast.Dict):
-                        dynamic += 1
+            for statement in cls.body:
+                for target, value in _assignments(statement):
+                    if getattr(target, "id", None) not in (
+                        "figure_contract_skips", "tool_contract_skips"
+                    ):
                         continue
-                    for k in node.value.keys:
-                        if isinstance(k, ast.Constant) and isinstance(k.value, str):
-                            skips.add((identity, k.value))
-                        else:
-                            dynamic += 1
+                    mappings = [
+                        n for n in _contract_nodes(plugin_dir, test_file, value)
+                        if isinstance(n, ast.Dict)
+                    ]
+                    if not mappings:
+                        dynamic += 1
+                    for mapping in mappings:
+                        for key in mapping.keys:
+                            if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                                skips.add((identity, key.value))
+                            else:
+                                dynamic += 1
     return uses_mixin, cases, skips, dynamic
 
 
@@ -2638,7 +2718,7 @@ def _check_figure_contract(plugin_dir: Path) -> List[ValidationResult]:
                 ValidationResult(
                     check=check,
                     passed=True,
-                    message=f"{name}: skipped (reason in figure_contract_skips)",
+                    message=f"{name}: skipped (reason in contract skip declaration)",
                     severity="warning",
                 )
             )
@@ -2647,7 +2727,7 @@ def _check_figure_contract(plugin_dir: Path) -> List[ValidationResult]:
                 ValidationResult(
                     check=check,
                     passed=False,
-                    message=f"{name}: no FigureToolCase and no figure_contract_skips entry",
+                    message=f"{name}: no contract case and no skip declaration",
                 )
             )
     return results
