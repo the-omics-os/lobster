@@ -213,7 +213,7 @@ Cases: `ToolCase` (a `FigureToolCase` plus `writes`, `model_replies` and
 `ToolCase.removes=("name", ...)` declares exact Utility removals; every other modality must stay unchanged, and the coverage report lists the declaration and case label.
 `ToolCase.new_row_axis="why"` declares a Preprocess row union; inputs stay unchanged, X/counts are compared on unambiguously matched row/column labels, and the coverage report lists the reason.
 `RecordedResponseCase.failure_writes=("status/*.json", ...)` permits only declared workspace-relative recovery files on bad replies, is listed in coverage, and never permits modality changes, logged steps, links or file deletion; good replies keep the usual checks.
-Only the DataManager-internal `import_anchor` and `save_dataset` records may have `ir=None`; every tool-logged step still needs IR, and internal records alone do not satisfy a tool's provenance duty.
+Only validated DataManager-internal records may omit IR: `import_anchor` needs a truthy `parameters.loaded_file.anchored` and a modality name; `save_dataset` needs a confirmed anchor for that same name in the same call. Both also require the immediate caller's code to be the corresponding DataManager method; coverage lists these two names. Tool-logged steps still need IR, and internal records alone do not satisfy a tool's provenance duty.
 
 | Test | What fails it |
 |---|---|

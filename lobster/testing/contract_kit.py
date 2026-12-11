@@ -94,8 +94,11 @@ UNKNOWN_MODALITY = "contract_unknown_modality"
 #: Bookkeeping keys the data manager writes on store; no category rule reads them.
 BOOKKEEPING_KEYS = frozenset({"uns:lineage", "uns:provenance"})
 
-#: DataManager-internal records that intentionally carry no executable IR.
-_IRLESS_INTERNAL_RECORDS = frozenset({"import_anchor", "save_dataset"})
+#: Only validated, same-call anchored-import records may omit executable IR.
+_IRLESS_INTERNAL_RECORDS = {
+    "import_anchor": "_log_anchor",
+    "save_dataset": "save_modality",
+}
 
 #: First words that make a snake_case word in a prompt read as a tool name.
 TOOL_VERBS = frozenset(
@@ -719,14 +722,53 @@ def _counts_kept_problems(
     return []
 
 
+def _confirmed_import_record(name, ir, parameters, internal):
+    loaded_file = parameters.get("loaded_file")
+    return (
+        internal
+        and name == "import_anchor"
+        and ir is None
+        and isinstance(parameters.get("name"), str)
+        and bool(parameters["name"])
+        and isinstance(loaded_file, Mapping)
+        and bool(loaded_file.get("anchored"))
+    )
+
+
 def _provenance_problems(metadata: Mapping[str, Any], logged) -> List[str]:
     """Every tool-logged step has executable IR; internal ir-less records do not count."""
     from lobster.core.provenance.analysis_ir import AnalysisStep
 
+    steps = [
+        (
+            record[0],
+            record[1],
+            record[2] if len(record) > 2 and isinstance(record[2], Mapping) else {},
+            len(record) > 3 and record[3] is True,
+        )
+        for record in logged
+    ]
+    anchored_names = {
+        parameters["name"]
+        for name, ir, parameters, internal in steps
+        if _confirmed_import_record(name, ir, parameters, internal)
+    }
     logged = [
         (name, ir)
-        for name, ir in logged
-        if not (name in _IRLESS_INTERNAL_RECORDS and ir is None)
+        for name, ir, parameters, internal in steps
+        if not (
+            internal
+            and name in _IRLESS_INTERNAL_RECORDS
+            and ir is None
+            and (
+                _confirmed_import_record(name, ir, parameters, internal)
+                or (
+                    name == "save_dataset"
+                    and isinstance(parameters.get("name"), str)
+                    and parameters["name"] in anchored_names
+                )
+            )
+        )
     ]
     if not logged:
         return ["logged no provenance step"] if metadata.get("provenance") else []
@@ -785,7 +827,7 @@ class _Outcome:
     content: Any = None
     status: str = "success"
     raised: Optional[BaseException] = None
-    logged: List[Tuple[str, Any]] = field(default_factory=list)
+    logged: List[Tuple[str, Any, Mapping[str, Any], bool]] = field(default_factory=list)
     events: list = field(default_factory=list)
     before: Optional[_Snapshot] = None
     after: Optional[_Snapshot] = None
@@ -822,11 +864,24 @@ def _spy_log(mp, logged: list) -> None:
 
     original = DataManagerV2.log_tool_usage
     signature = inspect.signature(original)
+    internal_callers = {
+        name: getattr(DataManagerV2, method).__code__
+        for name, method in _IRLESS_INTERNAL_RECORDS.items()
+    }
 
     @functools.wraps(original)
     def log_tool_usage(self, *args, **kwargs):
         bound = signature.bind(self, *args, **kwargs)
-        logged.append((bound.arguments.get("tool_name"), bound.arguments.get("ir")))
+        name = bound.arguments.get("tool_name")
+        caller_code = inspect.currentframe().f_back.f_code
+        logged.append(
+            (
+                name,
+                bound.arguments.get("ir"),
+                bound.arguments.get("parameters") or {},
+                caller_code is internal_callers.get(name),
+            )
+        )
         return original(self, *args, **kwargs)
 
     mp.setattr(DataManagerV2, "log_tool_usage", log_tool_usage)
@@ -1266,7 +1321,8 @@ class ToolContractTestMixin(FigureContractTestMixin):
             f"skips {by_reason}. "
             f"Declared removals: {[(c.label or c.tool_name, c.removes) for c in self.tool_cases() if getattr(c, 'removes', ())]}; "
             f"new row axes: {[(c.label or c.tool_name, c.new_row_axis) for c in self.tool_cases() if getattr(c, 'new_row_axis', '')]}; "
-            f"failure writes: {[(c.label or c.tool_name, c.failure_writes) for c in self.recorded_response_cases() if c.failure_writes]}.",
+            f"failure writes: {[(c.label or c.tool_name, c.failure_writes) for c in self.recorded_response_cases() if c.failure_writes]}; "
+            f"ir-less internal records: {sorted(_IRLESS_INTERNAL_RECORDS)} (validated anchored imports only).",
         )
         self._fail(problems, "Tool contract coverage")
 
