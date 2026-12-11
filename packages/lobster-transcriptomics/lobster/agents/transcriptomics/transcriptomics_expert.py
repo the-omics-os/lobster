@@ -2285,11 +2285,18 @@ def transcriptomics_expert(
             if (query_ids[i] if source_type == "ensembl" else g) not in mapping
         ][:10]
 
-        # Store updated modality
+        # Keep the input available for comparisons and downstream count analyses.
+        base_name = f"{modality_name}_converted"
+        result_name = data_manager.unloaded_name(base_name)
+        suffix = 1
+        # unloaded_name protects recorded files; also preserve unsaved loaded results.
+        while result_name in data_manager.list_modalities():
+            suffix += 1
+            result_name = data_manager.unloaded_name(f"{base_name}_{suffix}")
         data_manager.store_modality(
-            name=modality_name,
+            name=result_name,
             adata=adata,
-            parent_name=None,
+            parent_name=modality_name,
             step_summary=f"Converted gene IDs: {source_type} -> {target_type}, {n_converted}/{len(gene_ids)} mapped",
         )
 
@@ -2317,12 +2324,15 @@ def transcriptomics_expert(
                 **conversion_stats,
             },
             parameter_schema={},
+            input_entities=["adata"],
+            output_entities=["adata"],
         )
 
         data_manager.log_tool_usage(
             tool_name="convert_gene_identifiers",
             parameters={
                 "modality_name": modality_name,
+                "result_modality_name": result_name,
                 "source_type": source_type,
                 "target_type": target_type,
                 **conversion_stats,
@@ -2356,6 +2366,7 @@ def transcriptomics_expert(
                 f"\n**Unmapped genes** (first 10): {', '.join(unmapped_genes)}\n"
             )
 
+        response += f"\n**New modality created**: '{result_name}'\n"
         return response
 
 

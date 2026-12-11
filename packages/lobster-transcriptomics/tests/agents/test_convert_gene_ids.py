@@ -2,6 +2,8 @@
 
 import ast
 from importlib.util import find_spec
+import json
+import re
 import sys
 from types import SimpleNamespace
 
@@ -23,7 +25,16 @@ def _array(matrix):
     return matrix.toarray() if sparse.issparse(matrix) else np.asarray(matrix)
 
 
-def _session(tmp_path, monkeypatch, *, estimated=False, sparse_input=False, n_vars=100, excess=1):
+def _session(
+    tmp_path,
+    monkeypatch,
+    *,
+    estimated=False,
+    sparse_input=False,
+    n_vars=100,
+    excess=1,
+    load_source=False,
+):
     from lobster.core.runtime.data_manager import DataManagerV2
 
     genes = [f"ENSG{i:011d}.2" for i in range(n_vars)]
@@ -32,7 +43,8 @@ def _session(tmp_path, monkeypatch, *, estimated=False, sparse_input=False, n_va
         values += 0.25
     matrix = sparse.csr_matrix(values) if sparse_input else values
     var = pd.DataFrame(
-        {"stable": "coding", "nullable": np.nan, "conflicting": np.arange(n_vars)}, index=genes
+        {"stable": "coding", "nullable": np.nan, "conflicting": np.arange(n_vars)},
+        index=genes,
     )
     adata = ad.AnnData(matrix, obs=pd.DataFrame(index=["s1", "s2", "s3"]), var=var)
     adata.layers["counts"] = matrix.copy()
@@ -54,18 +66,33 @@ def _session(tmp_path, monkeypatch, *, estimated=False, sparse_input=False, n_va
 
     monkeypatch.setitem(sys.modules, "mygene", SimpleNamespace(MyGeneInfo=MyGene))
     dm = DataManagerV2(workspace_path=tmp_path / "ws")
-    dm.modalities["bulk"] = adata
+    if load_source:
+        path = tmp_path / "input.h5ad"
+        adata.write_h5ad(path)
+        dm.load_modality("bulk", path, adapter="transcriptomics_bulk")
+    else:
+        dm.modalities["bulk"] = adata
     tool = factory_tools(transcriptomics_expert, MODULE, dm)["convert_gene_identifiers"]
     return dm, tool, seen
 
 
+def _result(dm, reply):
+    match = re.search(r"\*\*New modality created\*\*: '([^']+)'", reply)
+    assert match, reply
+    return match[1], dm.get_modality(match[1])
+
+
 @pytest.mark.parametrize("estimated", [False, True])
 @pytest.mark.parametrize("sparse_input", [False, True])
-def test_duplicate_symbols_are_summed_and_replayed(tmp_path, monkeypatch, estimated, sparse_input):
-    dm, tool, _ = _session(tmp_path, monkeypatch, estimated=estimated, sparse_input=sparse_input)
+def test_duplicate_symbols_are_summed_and_replayed(
+    tmp_path, monkeypatch, estimated, sparse_input
+):
+    dm, tool, _ = _session(
+        tmp_path, monkeypatch, estimated=estimated, sparse_input=sparse_input
+    )
     before = dm.modalities["bulk"].copy()
     answer = tool.invoke({"modality_name": "bulk"})
-    result = dm.modalities["bulk"]
+    _, result = _result(dm, answer)
 
     assert parse_tool_error(answer) is None, answer
     assert result.shape == (3, 99)
@@ -93,7 +120,9 @@ def test_duplicate_symbols_are_summed_and_replayed(tmp_path, monkeypatch, estima
     if sparse_input:
         assert sparse.issparse(result.X)
         assert sparse.issparse(result.layers["counts"])
-    activity = next(a for a in dm.provenance.activities if a["type"] == "convert_gene_identifiers")
+    activity = next(
+        a for a in dm.provenance.activities if a["type"] == "convert_gene_identifiers"
+    )
     ir = AnalysisStep.from_dict(activity["ir"])
     assert ir.parameters["n_groups_collapsed"] == 1
     assert ir.parameters["n_rows_before"] == 100
@@ -103,7 +132,9 @@ def test_duplicate_symbols_are_summed_and_replayed(tmp_path, monkeypatch, estima
     replayed = replay_ir(ir, adata=before.copy())["adata"]
     assert replayed.var_names.equals(result.var_names)
     np.testing.assert_array_equal(_array(replayed.X), _array(result.X))
-    np.testing.assert_array_equal(_array(replayed.layers["counts"]), _array(result.layers["counts"]))
+    np.testing.assert_array_equal(
+        _array(replayed.layers["counts"]), _array(result.layers["counts"])
+    )
     np.testing.assert_array_equal(_array(replayed.raw.X), _array(result.raw.X))
 
 
@@ -127,7 +158,8 @@ def test_duplicate_symbols_are_summed_and_replayed(tmp_path, monkeypatch, estima
 )
 def test_unsafe_collapses_refuse_before_changes(tmp_path, monkeypatch, problem, reason):
     dm, tool, _ = _session(
-        tmp_path, monkeypatch,
+        tmp_path,
+        monkeypatch,
         estimated=problem in {"estimated_logged", "estimated_normalized_layer"},
     )
     adata = dm.modalities["bulk"]
@@ -144,7 +176,11 @@ def test_unsafe_collapses_refuse_before_changes(tmp_path, monkeypatch, problem, 
         adata.layers["other_counts"] = np.log1p(_array(adata.layers["other_counts"]))
     elif problem.endswith("layer"):
         layer = _array(adata.layers["other_counts"]).astype(np.float64, copy=True)
-        layer[0, 0] = {"fractional_layer": 0.5, "negative_layer": -1, "nonfinite_layer": np.inf}[problem]
+        layer[0, 0] = {
+            "fractional_layer": 0.5,
+            "negative_layer": -1,
+            "nonfinite_layer": np.inf,
+        }[problem]
         adata.layers["other_counts"] = layer
     elif problem == "varm":
         adata.varm["loadings"] = np.ones((adata.n_vars, 2))
@@ -178,8 +214,13 @@ def test_unsafe_collapses_refuse_before_changes(tmp_path, monkeypatch, problem, 
     assert not dm.provenance.activities
 
 
-@pytest.mark.parametrize("n_vars, excess, refused", [(100, 1, False), (99, 1, True), (10000, 50, False), (10000, 51, True)])
-def test_duplicate_excess_limits_keep_first(tmp_path, monkeypatch, n_vars, excess, refused):
+@pytest.mark.parametrize(
+    "n_vars, excess, refused",
+    [(100, 1, False), (99, 1, True), (10000, 50, False), (10000, 51, True)],
+)
+def test_duplicate_excess_limits_keep_first(
+    tmp_path, monkeypatch, n_vars, excess, refused
+):
     dm, tool, _ = _session(tmp_path, monkeypatch, n_vars=n_vars, excess=excess)
     before = dm.modalities["bulk"]
     answer = tool.invoke({"modality_name": "bulk"})
@@ -192,7 +233,8 @@ def test_duplicate_excess_limits_keep_first(tmp_path, monkeypatch, n_vars, exces
         assert dm.modalities["bulk"] is before
         assert not dm.provenance.activities
     else:
-        assert dm.modalities["bulk"].n_vars == n_vars - excess
+        _, result = _result(dm, answer)
+        assert result.n_vars == n_vars - excess
 
 
 def test_cell_renders_recorded_values_as_literals(tmp_path, monkeypatch):
@@ -210,7 +252,9 @@ def test_cell_renders_recorded_values_as_literals(tmp_path, monkeypatch):
     assert ast.literal_eval(tree.body[0].test.comparators[0]) == hostile
     call = tree.body[1].value
     assert ast.literal_eval(call.args[1]) == {hostile: hostile}
-    assert {k.arg: ast.literal_eval(k.value) for k in call.keywords}["species"] == hostile
+    assert {k.arg: ast.literal_eval(k.value) for k in call.keywords}[
+        "species"
+    ] == hostile
 
 
 def test_species_argument_preserves_the_human_default(tmp_path, monkeypatch):
@@ -227,7 +271,9 @@ def test_count_sum_overflow_refuses_without_changes(tmp_path, monkeypatch, overf
         tmp_path, monkeypatch, n_vars=1000, excess=2, estimated=overflow == "estimated"
     )
     adata = dm.modalities["bulk"]
-    values = np.zeros(adata.shape, dtype=np.int64 if overflow == "integer" else np.float64)
+    values = np.zeros(
+        adata.shape, dtype=np.int64 if overflow == "integer" else np.float64
+    )
     values[:, :3] = np.iinfo(np.int64).max if overflow == "integer" else 1e308
     adata.X = values
     adata.layers["counts"] = values.copy()
@@ -255,11 +301,12 @@ def test_one_to_one_rename_preserves_prepared_data(tmp_path, monkeypatch):
     adata.varp["similarity"] = sparse.eye(adata.n_vars, format="csr")
     adata.raw = ad.AnnData(
         np.ones((adata.n_obs, adata.n_vars + 1)),
-        obs=adata.obs.copy(), var=pd.DataFrame(index=[*adata.var_names, "extra"]),
+        obs=adata.obs.copy(),
+        var=pd.DataFrame(index=[*adata.var_names, "extra"]),
     )
     before = adata.copy()
     answer = tool.invoke({"modality_name": "bulk"})
-    result = dm.modalities["bulk"]
+    _, result = _result(dm, answer)
 
     assert parse_tool_error(answer) is None, answer
     assert result.var_names[0] == "SYMA"
@@ -271,15 +318,94 @@ def test_one_to_one_rename_preserves_prepared_data(tmp_path, monkeypatch):
     )
     np.testing.assert_array_equal(_array(result.X), _array(before.X))
     for name in ("counts", "other_counts", "logged"):
-        np.testing.assert_array_equal(_array(result.layers[name]), _array(before.layers[name]))
+        np.testing.assert_array_equal(
+            _array(result.layers[name]), _array(before.layers[name])
+        )
     np.testing.assert_array_equal(result.varm["loadings"], before.varm["loadings"])
-    np.testing.assert_array_equal(_array(result.varp["similarity"]), _array(before.varp["similarity"]))
+    np.testing.assert_array_equal(
+        _array(result.varp["similarity"]), _array(before.varp["similarity"])
+    )
     assert result.raw.var_names.equals(before.raw.var_names)
     np.testing.assert_array_equal(_array(result.raw.X), _array(before.raw.X))
 
 
+@pytest.mark.parametrize("collision", [False, True])
+def test_conversion_preserves_source_and_names_a_distinct_result(
+    tmp_path, monkeypatch, collision
+):
+    dm, tool, _ = _session(tmp_path, monkeypatch)
+    original = dm.get_modality("bulk")
+    before = original.copy()
+    if collision:
+        dm.modalities["bulk_converted"] = original.copy()
+    occupied = dm.get_modality("bulk_converted") if collision else None
+
+    reply = tool.invoke({"modality_name": "bulk"})
+
+    name, result = _result(dm, reply)
+    assert name == ("bulk_converted_2" if collision else "bulk_converted")
+    assert dm.get_modality("bulk") is original
+    np.testing.assert_array_equal(original.X, before.X)
+    np.testing.assert_array_equal(original.layers["counts"], before.layers["counts"])
+    np.testing.assert_array_equal(original.raw.X, before.raw.X)
+    pd.testing.assert_frame_equal(original.obs, before.obs)
+    pd.testing.assert_frame_equal(original.var, before.var)
+    assert result.n_vars == 99
+    if collision:
+        assert dm.get_modality("bulk_converted") is occupied
+        np.testing.assert_array_equal(occupied.X, before.X)
+    activity = next(
+        a for a in dm.provenance.activities if a["type"] == "convert_gene_identifiers"
+    )
+    assert activity["parameters"]["modality_name"] == "bulk"
+    assert activity["parameters"]["result_modality_name"] == name
+    assert [entity["name"] for entity in activity["inputs"]] == ["bulk"]
+    assert [entity["name"] for entity in activity["outputs"]] == [name]
+    assert activity["stored_modalities"] == [{"name": name, "parent": "bulk"}]
+
+
+def test_exported_notebook_binds_the_converted_result(tmp_path, monkeypatch):
+    from lobster.core.notebooks.exporter import NotebookExporter
+
+    monkeypatch.chdir(tmp_path)
+    dm, tool, _ = _session(tmp_path, monkeypatch, load_source=True)
+    before = dm.get_modality("bulk").copy()
+    source = tmp_path / "input.h5ad"
+    reply = tool.invoke({"modality_name": "bulk"})
+    name, result = _result(dm, reply)
+    expected = result.copy()
+    dm.save_modality(name, f"{name}.h5ad")
+    exporter = NotebookExporter(dm.provenance, dm)
+    notebook = json.loads(exporter.export("converted_result").read_text())
+    assert exporter.outdated_steps == []
+    namespace = {"input_data": str(source), "output_prefix": str(tmp_path / "replay")}
+    for cell in notebook["cells"]:
+        if cell["cell_type"] != "code":
+            continue
+        code = "".join(cell["source"])
+        exec(compile(code, "<converted-result-notebook>", "exec"), namespace)
+        if "parameters" in cell.get("metadata", {}).get("tags", []):
+            namespace.update(
+                input_data=str(source), output_prefix=str(tmp_path / "replay")
+            )
+    replayed = namespace["adata"]
+    assert name in str(namespace["output_path"])
+    saved = ad.read_h5ad(namespace["output_path"])
+    assert list(saved.var_names) == list(expected.var_names)
+    np.testing.assert_array_equal(_array(saved.X), _array(expected.X))
+    assert list(replayed.var_names) == list(expected.var_names)
+    np.testing.assert_array_equal(_array(replayed.X), _array(expected.X))
+    np.testing.assert_array_equal(
+        _array(replayed.layers["counts"]), _array(expected.layers["counts"])
+    )
+    np.testing.assert_array_equal(_array(dm.get_modality("bulk").X), _array(before.X))
+    assert dm.get_modality("bulk").var_names.equals(before.var_names)
+
+
 def test_missing_mygene_is_a_refusal(tmp_path, monkeypatch):
-    assert find_spec("mygene") is None, "OPTIONAL_DEPENDENCY: update this case when mygene is installed."
+    assert (
+        find_spec("mygene") is None
+    ), "OPTIONAL_DEPENDENCY: update this case when mygene is installed."
     dm, tool, _ = _session(tmp_path, monkeypatch)
     monkeypatch.delitem(sys.modules, "mygene")
     answer = tool.invoke({"modality_name": "bulk"})
