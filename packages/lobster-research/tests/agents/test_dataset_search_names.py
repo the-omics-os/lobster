@@ -14,7 +14,7 @@ from lobster.services.data_access.content_access_service import (
 from lobster.tools.providers.base_provider import DatasetType, ProviderCapability
 
 sys.path.insert(0, str(Path(__file__).parent))
-from agent_tools import agent_tools, call  # noqa: E402
+from research_agent_tools import agent_tools, call  # noqa: E402
 
 
 def _registry():

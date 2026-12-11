@@ -63,7 +63,7 @@ def tools(monkeypatch, tmp_path):
         lambda self, *a, **k: log.append((a, k)),
         raising=False,
     )
-    from agent_tools import agent_tools
+    from metadata_agent_tools import agent_tools
 
     with agent_tools(dm) as bound:
         yield bound | {"log": log, "_dm": dm}
