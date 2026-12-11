@@ -218,6 +218,9 @@ class RecordedResponseCase:
     body of the single response, for clients the HTTP patches do not reach.
     ``failure_writes``: workspace-relative globs for recovery/status files a bad
     reply may write; no other side-effect rule is waived, nor any good-reply rule.
+    ``new_feature_axis``: the ToolCase feature-axis declaration for the good body;
+    assert_success must check exact mapping/count values. Bad replies retain all
+    no-side-effect checks.
     """
 
     tool_name: str
@@ -230,6 +233,7 @@ class RecordedResponseCase:
     writes: Tuple[str, ...] = ()
     model_replies: Tuple[Any, ...] = ()
     failure_writes: Tuple[str, ...] = ()
+    new_feature_axis: str = ""
 
 
 class SkipReason(str, Enum):
@@ -1370,6 +1374,7 @@ class ToolContractTestMixin(FigureContractTestMixin):
             f"new row axes: {[(c.label or c.tool_name, c.new_row_axis) for c in self.tool_cases() if getattr(c, 'new_row_axis', '')]}; "
             f"row aggregations: {[(c.label or c.tool_name, c.row_aggregation) for c in self.tool_cases() if getattr(c, 'row_aggregation', '') != '']}; "
             f"chain row aggregations: {[(f'{c.label}[{i}] {s.tool_name}', s.row_aggregation) for c in self.chain_cases() for i, s in enumerate(c.steps) if getattr(s, 'row_aggregation', '') != '']}; "
+            f"recorded success new feature axes: {[(c.label or c.tool_name, c.new_feature_axis) for c in self.recorded_response_cases() if c.new_feature_axis]}; "
             f"failure writes: {[(c.label or c.tool_name, c.failure_writes) for c in self.recorded_response_cases() if c.failure_writes]}; "
             f"ir-less internal records: {sorted(_IRLESS_INTERNAL_RECORDS)} (validated anchored imports only).",
         )
