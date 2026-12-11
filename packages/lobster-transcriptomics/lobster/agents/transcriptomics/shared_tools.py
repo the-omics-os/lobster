@@ -31,6 +31,7 @@ from lobster.services.quality.quality_service import (
 )
 from lobster.core.tool_contract.apply import apply_tool_contract
 from lobster.core.tool_contract.errors import ToolRefusal, require_modality
+from lobster.core.utils.gene_annotation import count_matrix
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -457,6 +458,15 @@ Proceed with filtering and normalization for downstream analysis."""
 
         # Get the modality and auto-detect type
         adata = require_modality(data_manager, modality_name)
+        # Filtering and normalization start from raw counts: X (unless marked
+        # log1p), layers['counts'] or .raw. Without any, X would be normalized twice.
+        if count_matrix(adata)[0] is None:
+            raise ToolRefusal(
+                f"cannot filter and normalize '{modality_name}'",
+                "X holds non-integer (normalized or log) values and no raw counts "
+                "are kept in layers['counts'] or .raw.",
+                "Start from the counts modality, or load the data with its raw counts.",
+            )
         data_type = detect_data_type(adata)
         defaults = get_qc_defaults(data_type)
 
