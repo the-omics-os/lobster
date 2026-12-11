@@ -85,9 +85,26 @@ def test_installed_factory_uses_supplied_binding_without_settings(
     assert bound.calls[0][1] is context
 
 
+# A factory reaches a model through create_llm directly or through build_expert.
+_MODEL_PATHS = {"create_llm", "build_expert"}
+
+
+def _called_names(function):
+    names = set()
+    for node in ast.walk(function):
+        if isinstance(node, ast.Call):
+            target = node.func
+            if isinstance(target, ast.Attribute):
+                names.add(target.attr)
+            elif isinstance(target, ast.Name):
+                names.add(target.id)
+    return names
+
+
 def test_all_repository_specialist_signatures_support_explicit_pair():
     root = Path(__file__).resolve().parents[3]
     found = []
+    bypass = []
     for path in sorted((root / "packages").rglob("*.py")):
         if "tests" in path.parts:
             continue
@@ -103,15 +120,14 @@ def test_all_repository_specialist_signatures_support_explicit_pair():
                 or "model_override" not in arguments
             ):
                 continue
-            if not any(
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id == "create_llm"
-                for node in ast.walk(function)
-            ):
+            if not _called_names(function) & _MODEL_PATHS:
+                bypass.append(f"{path}:{function.name}")
                 continue
             assert {"inference_context", "model_factory"} <= arguments, str(path)
             found.append((path, function.name))
+    # Every factory that takes a model override must reach a model through one of
+    # the two paths above; a factory that bypasses both is reported here.
+    assert bypass == []
     assert len(found) == 22
 
 
