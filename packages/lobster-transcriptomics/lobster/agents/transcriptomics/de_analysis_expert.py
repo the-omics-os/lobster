@@ -476,6 +476,8 @@ def _replicate_summary_text(validation: Dict[str, Any]) -> str:
 # A DE table is exported in one of these formats. The notebook cell names the
 # writer itself and never renders the format text, which becomes code there.
 DE_EXPORT_FORMATS = ("csv", "xlsx")
+#: DE methods run_differential_expression accepts; any other is refused before work.
+DE_METHODS = ("deseq2", "wilcoxon", "t_test")
 # The publication names export_de_results gives DE table columns
 _DE_COLUMN_RENAMES = {
     "log2FoldChange": "log2FoldChange",
@@ -1516,6 +1518,14 @@ def de_analysis_expert(
             # Ensure group IDs are strings (cluster IDs from Leiden are often integers)
             group1 = str(group1)
             group2 = str(group2)
+
+            if method not in DE_METHODS:
+                raise ToolRefusal(
+                    f"cannot run differential expression with method {method!r}",
+                    "the method is not one of the supported DE methods.",
+                    "Call the tool again with one of the supported methods.",
+                    valid_values=DE_METHODS,
+                )
 
             # Validate modality exists
             require_modality(data_manager, modality_name)
