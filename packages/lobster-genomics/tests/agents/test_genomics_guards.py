@@ -8,6 +8,9 @@ from anndata import AnnData
 pytest.importorskip("sgkit")
 
 from lobster.agents.genomics.genomics_expert import genomics_expert  # noqa: E402
+from lobster.agents.genomics.variant_analysis_expert import (  # noqa: E402
+    variant_analysis_expert as va_variant_analysis_expert,
+)
 from lobster.core.runtime.data_manager import DataManagerV2  # noqa: E402
 from lobster.testing.provenance_replay import factory_tools  # noqa: E402
 
@@ -121,3 +124,219 @@ def test_unknown_modality_refused(tools):
     reply = t["run_gwas"].invoke({"modality_name": "nope", "phenotype": "height"})
     assert reply.startswith(REFUSED)
     assert "Valid values: g" in reply
+
+
+# ===== variant_analysis_expert: GD-08..GD-13 on recorded Ensembl replies =====
+
+import json  # noqa: E402
+from pathlib import Path  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+from unittest.mock import patch  # noqa: E402
+
+from lobster.services.analysis import variant_annotation_service as vas  # noqa: E402
+
+RECORDED = Path(__file__).resolve().parents[4] / "tests" / "fixtures" / "recorded"
+_record = json.loads((RECORDED / "vep_region_rs1042522_mane.json").read_text())
+VEP_STATUS, VEP_BODY = _record["status"], _record["body"]
+
+
+def vep_reply(status=VEP_STATUS, body=VEP_BODY):
+    return SimpleNamespace(status_code=status, json=lambda: json.loads(body))
+
+
+def variant_adata(n=3, build="GRCh38"):
+    adata = AnnData(X=np.zeros((3, n), dtype=float))
+    adata.var = pd.DataFrame(
+        {"CHROM": ["17"] * n, "POS": 7676154 + np.arange(n), "REF": "G", "ALT": "C"},
+        index=[f"v{i}" for i in range(n)],
+    )
+    if build:
+        adata.uns["genome_build"] = build
+    return adata
+
+
+@pytest.fixture
+def vtools(tmp_path):
+    dm = DataManagerV2(workspace_path=tmp_path / "ws")
+    dm.store_modality("v", variant_adata())
+    return dm, factory_tools(
+        va_variant_analysis_expert,
+        "lobster.agents.genomics.variant_analysis_expert",
+        dm,
+    )
+
+
+def vrefused(dm, reply, *parts):
+    assert reply.startswith(REFUSED), reply
+    for label in ("Why: ", "Next step: "):
+        assert label in reply
+    for part in parts:
+        assert part in reply
+    assert [m for m in dm.list_modalities() if m.endswith("_consequences")] == []
+
+
+def test_gd08_build_mismatch_refused(vtools):
+    dm, t = vtools
+    dm.store_modality("v37", variant_adata(build="GRCh37"))
+    reply = t["predict_consequences"].invoke(
+        {"modality_name": "v37", "genome_build": "GRCh38"}
+    )
+    vrefused(
+        dm,
+        reply,
+        "GRCh37",
+        "positions differ between builds",
+        "Valid values: GRCh37, GRCh38",
+    )
+
+
+def test_gd08_no_build_stated_refused(vtools):
+    dm, t = vtools
+    dm.store_modality("v0", variant_adata(build=None))
+    with patch.object(vas.requests, "get") as get:
+        reply = t["predict_consequences"].invoke({"modality_name": "v0"})
+    assert get.call_count == 0
+    vrefused(dm, reply, "states no genome build", "Valid values: GRCh37, GRCh38")
+    with (
+        patch.object(vas.requests, "get", return_value=vep_reply()),
+        patch.object(vas.time, "sleep"),
+    ):
+        t["predict_consequences"].invoke(
+            {"modality_name": "v0", "genome_build": "GRCh38"}
+        )
+    assert "v0_consequences" in dm.list_modalities()
+
+
+def test_gd08_build_from_file_used(vtools):
+    dm, t = vtools
+    dm.store_modality("v37", variant_adata(build="GRCh37"))
+    with (
+        patch.object(vas.requests, "get", return_value=vep_reply()) as get,
+        patch.object(vas.time, "sleep"),
+    ):
+        reply = t["predict_consequences"].invoke({"modality_name": "v37"})
+    assert "grch37.rest.ensembl.org" in get.call_args.args[0]
+    assert "Genome build: hg19" in reply
+
+
+def test_gd09_unknown_population_refused(vtools):
+    dm, t = vtools
+    reply = t["predict_consequences"].invoke(
+        {"modality_name": "v", "population": "martians"}
+    )
+    vrefused(
+        dm,
+        reply,
+        "martians",
+        "gnomade_<pop>, gnomadg_<pop>",
+        "Valid values: afr, amr, eas, eur, sas, gnomade_<pop>, gnomadg_<pop>",
+    )
+
+
+def test_gd10_all_failed_refused(vtools):
+    dm, t = vtools
+    with (
+        patch.object(vas.requests, "get", return_value=vep_reply(503, "[]")),
+        patch.object(vas.time, "sleep"),
+    ):
+        reply = t["predict_consequences"].invoke({"modality_name": "v"})
+    vrefused(dm, reply, "0 of 3", "http_503", "Retry later")
+
+
+def test_gd10_partial_failures_counted(vtools):
+    dm, t = vtools
+    calls = iter([vep_reply(), vep_reply(503, "[]"), vep_reply()])
+    with (
+        patch.object(vas.requests, "get", side_effect=lambda *a, **k: next(calls)),
+        patch.object(vas.time, "sleep"),
+    ):
+        reply = t["predict_consequences"].invoke({"modality_name": "v"})
+    assert "Variants annotated: 2 (66.7%)" in reply
+    assert "Lookup failures: http_503: 1" in reply
+    assert (
+        dm.get_modality("v_consequences").var.loc["v1", "annotation_status"]
+        == "http_503"
+    )
+
+
+def test_gd11_genebe_refused(vtools):
+    dm, t = vtools
+    reply = t["predict_consequences"].invoke(
+        {"modality_name": "v", "annotation_source": "genebe"}
+    )
+    vrefused(dm, reply, "genebe", "Valid values: ensembl_vep")
+
+
+def test_gd12_large_annotation_warns(vtools):
+    dm, t = vtools
+    dm.store_modality("big", variant_adata(n=1001))
+    with (
+        patch.object(vas.requests, "get", return_value=vep_reply()),
+        patch.object(vas.time, "sleep"),
+    ):
+        reply = t["predict_consequences"].invoke({"modality_name": "big"})
+    assert "1,001 variants were annotated one request each (above 1,000)" in reply
+    assert "clump_results" in reply
+
+
+def test_gd13_research_note_on_prioritize_and_lookup(vtools):
+    dm, t = vtools
+    with (
+        patch.object(vas.requests, "get", return_value=vep_reply()),
+        patch.object(vas.time, "sleep"),
+    ):
+        t["predict_consequences"].invoke({"modality_name": "v"})
+    reply = t["prioritize_variants"].invoke({"modality_name": "v_consequences"})
+    assert "Research prioritization, not a diagnosis or an ACMG class." in reply
+
+    entry = json.loads(VEP_BODY)[0]
+    with patch(
+        "lobster.services.data_access.ensembl_service.EnsemblService.get_variant_consequences",
+        return_value=[entry],
+    ):
+        reply = t["lookup_variant"].invoke(
+            {"notation": "17:7676154-7676154:1/C", "notation_type": "region"}
+        )
+    assert "## Comprehensive Variant Report" in reply
+    assert "Research prioritization, not a diagnosis or an ACMG class." in reply
+    with patch(
+        "lobster.services.data_access.ensembl_service.EnsemblService.get_variant_consequences",
+        return_value=[],
+    ):
+        reply = t["lookup_variant"].invoke({"notation": "rs0"})
+    assert reply.startswith(REFUSED)
+    assert "Valid values: id, hgvs, region" in reply
+
+
+def test_r2_r3_query_tools_removed_and_source_named(vtools):
+    """G-20: no query tool re-annotates in silence; the reply names the source."""
+    dm, t = vtools
+    assert not {"query_population_frequencies", "query_clinical_databases"} & set(t)
+    with (
+        patch.object(vas.requests, "get", return_value=vep_reply()) as get,
+        patch.object(vas.time, "sleep"),
+    ):
+        reply = t["predict_consequences"].invoke({"modality_name": "v"})
+    assert get.call_count == 3
+    assert "Annotation source: ensembl_vep (Ensembl VEP REST)" in reply
+    var = dm.get_modality("v_consequences").var
+    assert var.loc["v0", "gnomad_af"] == pytest.approx(0.6268)
+    assert var.loc["v0", "af_source"] == "gnomadg"
+    assert "ClinVar Classes:" in reply and "conflicting" in reply
+
+
+def test_g11_lookup_variant_logs_nothing(tmp_path):
+    from lobster.testing.provenance_replay import RecordingDataManager
+
+    dm = RecordingDataManager(workspace_path=tmp_path)
+    tools = factory_tools(
+        va_variant_analysis_expert,
+        "lobster.agents.genomics.variant_analysis_expert",
+        dm,
+    )
+    with patch(
+        "lobster.services.data_access.ensembl_service.EnsemblService.get_variant_consequences",
+        return_value=[json.loads(VEP_BODY)[0]],
+    ):
+        tools["lookup_variant"].invoke({"notation": "rs1042522"})
+    assert dm.calls == []

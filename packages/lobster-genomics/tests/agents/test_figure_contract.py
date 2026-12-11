@@ -73,9 +73,9 @@ def _check(marker):
         for bad in ("not found", "unavailable", "traceback", "failed to"):
             assert bad not in low, f"reply carries {bad!r}: {text[:400]}"
         # A failure reply leads with the failure; later text may say "are not available".
-        assert not re.match(
-            r"\s*(❌\s*)?(error|not available)", first
-        ), f"reply is an error: {text[:400]}"
+        assert not re.match(r"\s*(❌\s*)?(error|not available)", first), (
+            f"reply is an error: {text[:400]}"
+        )
         assert marker.lower() in low, f"expected {marker!r}: {text[:400]}"
 
     return check
@@ -142,8 +142,6 @@ class TestVariantAnalysisExpertFigureContract(FigureContractTestMixin):
 
     figure_contract_skips = {
         "predict_consequences": "needs network access (sequence-effect service)",
-        "query_population_frequencies": "needs the gnomAD network service",
-        "query_clinical_databases": "needs the ClinVar network service",
     }
 
     def figure_tool_cases(self):
