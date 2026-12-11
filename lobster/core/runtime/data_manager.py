@@ -2998,7 +2998,8 @@ class DataManagerV2:
 
         _close_backed_handle(adata)
         del self.modalities[name]
-        self._modality_dirty.discard(name)
+        # The dirty flag stays: a spill file is not the modality's snapshot, so a
+        # change not yet auto-saved must still be saved once it is restored.
         self._modality_spilled[name] = spill_path
         logger.info(
             f"Spilled modality '{name}' (~{freed / 1024**3:.2f} GiB) to "
@@ -4826,6 +4827,11 @@ class DataManagerV2:
                     else:
                         refused_count += 1
                     continue
+                # The resident save's rule: never over a file this session
+                # loaded, other than the modality's own snapshot.
+                self._assert_not_recorded_input(
+                    modality_name, full_save_path, own_snapshot=True
+                )
                 self._assert_spilled_autosave_allowed(full_save_path)
                 full_save_path.parent.mkdir(parents=True, exist_ok=True)
                 self._assert_save_allowed(full_save_path)
@@ -4838,6 +4844,12 @@ class DataManagerV2:
             except ManagedPathError:  # the target became managed after the plan
                 logger.warning(_AUTOSAVE_REFUSED_LOG)
                 refused_count += 1
+            except RecordedInputError as e:  # stays spilled and dirty
+                logger.warning(f"Autosave skipped '{modality_name}': {e}")
+                saved_items.append(
+                    f"{AUTOSAVE_NOT_SAVED_PREFIX}Modality '{modality_name}': "
+                    "its file is a loaded input"
+                )
             except Exception as e:
                 logger.error(
                     f"Failed to auto-save spilled modality '{modality_name}': {e}"
