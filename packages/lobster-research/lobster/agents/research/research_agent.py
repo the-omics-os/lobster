@@ -1242,7 +1242,7 @@ def research_agent(
             # ------------------------------------------------
             if identifier in data_manager.metadata_store:
                 logger.debug(
-                    f"Metadata already stored for: {identifier}. returning summary"
+                    f"Metadata already stored for: {identifier}. revalidating current request"
                 )
                 cached_data = data_manager.metadata_store[identifier]
                 metadata = cached_data.get("metadata", {})
@@ -1254,8 +1254,31 @@ def research_agent(
                     if entry.dataset_id == identifier
                 ]
 
-                # Add to queue if requested and not already present
-                if add_to_queue and not queue_entries:
+                validation_result = get_metadata_validator().validate_dataset_metadata(
+                    metadata=metadata,
+                    geo_id=identifier,
+                    required_fields=fields_list,
+                    required_values=values_dict,
+                    threshold=threshold,
+                )
+                if not validation_result:
+                    raise ToolFailure(
+                        what=f"Metadata validation of {identifier} did not finish",
+                        why="The metadata validator returned no validation result.",
+                    )
+                report = get_metadata_validator().format_validation_report(
+                    validation_result, identifier
+                )
+                severity = getattr(
+                    validation_result, "severity", ValidationSeverity.WARNING
+                )
+
+                # Apply the same critical-severity queue gate as fresh metadata.
+                if (
+                    add_to_queue
+                    and not queue_entries
+                    and severity != ValidationSeverity.CRITICAL
+                ):
                     try:
                         logger.info(
                             f"Adding cached dataset {identifier} to download queue"
@@ -1289,7 +1312,8 @@ def research_agent(
                     title = title[:100] + "..."
 
                 response_parts = [
-                    f"## Dataset Already Validated: {identifier}",
+                    report,
+                    f"## Cached Metadata: {identifier}",
                     "",
                     "**Status**: ✅ Metadata cached in system",
                     f"**Title**: {title}",
@@ -1331,6 +1355,10 @@ def research_agent(
                                 f"1. Call `validate_dataset_metadata(identifier='{identifier}', add_to_queue=True)` to add to download queue",
                                 "2. Then hand off to data_expert with the entry_id from the response",
                             ]
+                        )
+                    elif severity == ValidationSeverity.CRITICAL:
+                        response_parts.append(
+                            "**Download Queue**: Not added (critical validation issue)"
                         )
                     else:
                         # Should not happen after fix, but handle gracefully
