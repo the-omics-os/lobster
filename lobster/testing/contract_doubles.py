@@ -24,10 +24,25 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Mapping, Sequence, Tuple, Union
+from unittest.mock import NonCallableMock
 
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+
+from lobster.config import llm_factory
+
+# The module-level create_llm, taken at import before any test's mock is in
+# place; what a swapped mock is replaced with on undo.
+_REAL_CREATE_LLM = (
+    None
+    if isinstance(llm_factory.create_llm, NonCallableMock)
+    else llm_factory.create_llm
+)
+_FACTORY_CREATE_LLM = llm_factory.LLMFactory.__dict__.get("create_llm")
+_REAL_FACTORY_CREATE_LLM = (
+    None if isinstance(_FACTORY_CREATE_LLM, NonCallableMock) else _FACTORY_CREATE_LLM
+)
 
 __all__ = [
     "MAX_RECORDED_BYTES",
@@ -363,12 +378,45 @@ def install_fake_models(mp, replies: Sequence[Any] = ()) -> ModelLedger:
     def delegate(*args, **kwargs):
         return LLMFactory.create_llm()
 
-    mp.setattr(LLMFactory, "create_llm", classmethod(create_llm))
+    # A mock is never recorded as the value to restore. A conftest's mock comes
+    # from a fixture undone before MonkeyPatch, so an undo that puts the mock
+    # back leaves it in place for every later test. What was a mock is replaced
+    # without a record and, on undo, by the real function.
+
+    def swap(target, name: str, replacement, real) -> None:
+        if isinstance(vars(target).get(name), NonCallableMock):
+            setattr(target, name, real)
+        mp.setattr(target, name, replacement)
+
+    def restore() -> None:
+        for name, module in tuple(sys.modules.items()):
+            if name.startswith("lobster") and isinstance(module, ModuleType):
+                if vars(module).get("create_llm") is delegate:
+                    setattr(module, "create_llm", _REAL_CREATE_LLM)
+
+    mp.setattr(_RunsOnUndo(restore), "undone", False)
+    swap(LLMFactory, "create_llm", classmethod(create_llm), _REAL_FACTORY_CREATE_LLM)
     for name, module in tuple(sys.modules.items()):
         if name.startswith("lobster") and isinstance(module, ModuleType):
             if isinstance(vars(module).get("create_llm"), NonCallableMock):
-                mp.setattr(module, "create_llm", delegate)
+                swap(module, "create_llm", delegate, _REAL_CREATE_LLM)
     return ledger
+
+
+class _RunsOnUndo:
+    """Run ``restore`` when MonkeyPatch undoes the ``undone`` attribute.
+
+    MonkeyPatch has no undo callback; it sets each recorded attribute back to
+    its earlier value, and this setter runs on that.
+    """
+
+    def __init__(self, restore):
+        object.__setattr__(self, "_restore", restore)
+        object.__setattr__(self, "undone", True)
+
+    def __setattr__(self, name, value):
+        if name == "undone" and value is True:
+            self.__dict__["_restore"]()
 
 
 @dataclass

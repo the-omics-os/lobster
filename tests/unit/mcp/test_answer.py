@@ -23,14 +23,12 @@ from lobster.cli_internal.decision_screens import fallback_prompt
 from lobster.cli_internal.mcp_stdio import McpServer, ThreadRunner
 from lobster.core.runs import runs_for
 from tests.unit.mcp.replay_input import loading
-from tests.unit.mcp.test_run import (  # noqa: F401  (fixtures)
+from tests.unit.mcp.test_run import (
     COMPLETE,
     REPLAY,
     Clock,
     Hold,
     call,
-    data,
-    engine,
     run_args,
     wait_terminal,
 )
