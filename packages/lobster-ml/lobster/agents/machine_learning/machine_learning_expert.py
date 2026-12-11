@@ -21,17 +21,11 @@ from typing import Dict, List, Optional
 import numpy as np
 import pandas as pd
 from langchain_core.tools import tool
-from langgraph.prebuilt import create_react_agent
 
 from lobster.agents.machine_learning.prompts import create_ml_expert_prompt
 from lobster.agents.machine_learning.state import MachineLearningExpertState
-from lobster.config.inference_context import (
-    BoundModelFactory,
-    InferenceContext,
-    validate_inference_binding,
-)
-from lobster.config.llm_factory import create_llm
-from lobster.config.settings import get_settings
+from lobster.agents.expert_builder import build_expert
+from lobster.config.inference_context import BoundModelFactory, InferenceContext
 from lobster.core.export_scope import (
     WORKSPACE_EXPORT_MESSAGE,
     WorkspaceExportError,
@@ -198,7 +192,7 @@ class DataPreparationError(MachineLearningError):
 def machine_learning_expert(
     data_manager: DataManagerV2,
     callback_handler=None,
-    agent_name: str = "machine_learning_expert_agent",
+    agent_name: Optional[str] = None,
     delegation_tools: List = None,
     workspace_path: Optional[Path] = None,
     provider_override: Optional[str] = None,
@@ -216,32 +210,7 @@ def machine_learning_expert(
         delegation_tools: List of delegation tools for child agent handoffs
         workspace_path: Optional workspace path for LLM configuration
     """
-    strict_binding = validate_inference_binding(inference_context, model_factory)
-    model_params = {}
-    if not strict_binding:
-        settings = get_settings()
-        model_params = settings.get_agent_llm_params(agent_name)
-    llm = create_llm(
-        agent_name,
-        model_params,
-        provider_override=provider_override,
-        model_override=model_override,
-        workspace_path=workspace_path,
-        **(
-            {"inference_context": inference_context, "model_factory": model_factory}
-            if strict_binding
-            else {}
-        ),
-    )
-
-    # Normalize callbacks to a flat list
-    if callback_handler and hasattr(llm, "with_config"):
-        callbacks = (
-            callback_handler
-            if isinstance(callback_handler, list)
-            else [callback_handler]
-        )
-        llm = llm.with_config(callbacks=callbacks)
+    agent_name = agent_name or AGENT_CONFIG.name
 
     # Store ML-specific results and metadata
     ml_results = {"summary": "", "details": {}}
@@ -1261,27 +1230,19 @@ The scVI embeddings are now available in modality.obsm['X_scvi'] and can be used
         train_scvi_embedding,
     ]
 
-    tools = base_tools + (delegation_tools or [])
-
-    # -------------------------
-    # SYSTEM PROMPT
-    # -------------------------
-    system_prompt = create_ml_expert_prompt()
-
-    from lobster.tools.code_tool_switch import attach_code_tool
-
-    tools = attach_code_tool(
-        tools,
-        data_manager,
+    return build_expert(
         AGENT_CONFIG.name,
-        default=AGENT_CONFIG.code_tool_default,
-        tool_agent_name=agent_name,
-    )
-
-    return create_react_agent(
-        model=llm,
-        tools=tools,
-        prompt=system_prompt,
-        name=agent_name,
+        data_manager,
+        base_tools,
+        create_ml_expert_prompt(),
+        agent_name=agent_name,
         state_schema=MachineLearningExpertState,
+        callback_handler=callback_handler,
+        delegation_tools=delegation_tools,
+        workspace_path=workspace_path,
+        provider_override=provider_override,
+        model_override=model_override,
+        inference_context=inference_context,
+        model_factory=model_factory,
+        code_tool_default=AGENT_CONFIG.code_tool_default,
     )

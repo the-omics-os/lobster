@@ -15,20 +15,14 @@ from pathlib import Path
 from typing import List, Optional
 
 from langchain_core.tools import tool
-from langgraph.prebuilt import create_react_agent
 
+from lobster.agents.expert_builder import build_expert
 from lobster.agents.machine_learning.prompts import (
     create_survival_analysis_expert_prompt,
 )
 from lobster.agents.machine_learning.shared_tools import create_survival_analysis_tools
 from lobster.agents.machine_learning.state import SurvivalAnalysisExpertState
-from lobster.config.inference_context import (
-    BoundModelFactory,
-    InferenceContext,
-    validate_inference_binding,
-)
-from lobster.config.llm_factory import create_llm
-from lobster.config.settings import get_settings
+from lobster.config.inference_context import BoundModelFactory, InferenceContext
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.utils.logger import get_logger
 
@@ -38,7 +32,7 @@ logger = get_logger(__name__)
 def survival_analysis_expert(
     data_manager: DataManagerV2,
     callback_handler=None,
-    agent_name: str = "survival_analysis_expert_agent",
+    agent_name: Optional[str] = None,
     delegation_tools: List = None,
     workspace_path: Optional[Path] = None,
     provider_override: Optional[str] = None,
@@ -59,32 +53,7 @@ def survival_analysis_expert(
         delegation_tools: List of delegation tools for handoffs
         workspace_path: Optional workspace path
     """
-    strict_binding = validate_inference_binding(inference_context, model_factory)
-    model_params = {}
-    if not strict_binding:
-        settings = get_settings()
-        model_params = settings.get_agent_llm_params(agent_name)
-    llm = create_llm(
-        agent_name,
-        model_params,
-        provider_override=provider_override,
-        model_override=model_override,
-        workspace_path=workspace_path,
-        **(
-            {"inference_context": inference_context, "model_factory": model_factory}
-            if strict_binding
-            else {}
-        ),
-    )
-
-    # Normalize callbacks
-    if callback_handler and hasattr(llm, "with_config"):
-        callbacks = (
-            callback_handler
-            if isinstance(callback_handler, list)
-            else [callback_handler]
-        )
-        llm = llm.with_config(callbacks=callbacks)
+    agent_name = agent_name or AGENT_CONFIG.name
 
     # Get survival analysis tools
     survival_tools = create_survival_analysis_tools(data_manager)
@@ -250,34 +219,20 @@ def survival_analysis_expert(
     }
     check_survival_availability.tags = ["UTILITY"]
 
-    # Combine tools
-    tools = (
-        survival_tools
-        + [
-            check_survival_data,
-            get_hazard_ratios,
-            check_survival_availability,
-        ]
-        + (delegation_tools or [])
-    )
-
-    # System prompt
-    system_prompt = create_survival_analysis_expert_prompt()
-
-    from lobster.tools.code_tool_switch import attach_code_tool
-
-    tools = attach_code_tool(
-        tools,
-        data_manager,
+    return build_expert(
         AGENT_CONFIG.name,
-        default=AGENT_CONFIG.code_tool_default,
-        tool_agent_name=agent_name,
-    )
-
-    return create_react_agent(
-        model=llm,
-        tools=tools,
-        prompt=system_prompt,
-        name=agent_name,
+        data_manager,
+        survival_tools
+        + [check_survival_data, get_hazard_ratios, check_survival_availability],
+        create_survival_analysis_expert_prompt(),
+        agent_name=agent_name,
         state_schema=SurvivalAnalysisExpertState,
+        callback_handler=callback_handler,
+        delegation_tools=delegation_tools,
+        workspace_path=workspace_path,
+        provider_override=provider_override,
+        model_override=model_override,
+        inference_context=inference_context,
+        model_factory=model_factory,
+        code_tool_default=AGENT_CONFIG.code_tool_default,
     )
