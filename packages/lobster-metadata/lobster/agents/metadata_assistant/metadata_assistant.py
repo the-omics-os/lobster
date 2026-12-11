@@ -34,6 +34,7 @@ from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
 from lobster.core.interfaces.validator import ValidationResult
 from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.tool_contract.errors import ToolFailure, ToolRefusal
 
 # Graceful fallback: Import premium DiseaseOntologyService if available
 # Public version (lobster-local) will use hardcoded fallback
@@ -3368,7 +3369,15 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
             Formatted string with ranked Uberon ontology matches and confidence scores
         """
         try:
-            matches = _get_vector_service().match_ontology(term, "uberon", k=k)
+            vector_service = _get_vector_service()
+        except ImportError as e:
+            raise ToolRefusal(
+                "tissue term matching needs the vector-search extra",
+                f"{e}",
+                "Install lobster-metadata[vector-search]; then call again.",
+            ) from e
+        try:
+            matches = vector_service.match_ontology(term, "uberon", k=k)
 
             # Filter by confidence threshold
             filtered = [m for m in matches if m.score >= min_confidence]
@@ -3424,7 +3433,9 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
             return "\n".join(lines)
 
         except Exception as e:
-            return f"Error standardizing tissue term '{term}': {e}"
+            raise ToolFailure.from_exception(
+                e, what=f"cannot standardize tissue term '{term}'"
+            )
 
     standardize_tissue_term.metadata = {"categories": ["ANNOTATE"], "provenance": True}
     standardize_tissue_term.tags = ["ANNOTATE"]
@@ -3454,12 +3465,15 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
             Formatted string with ranked MONDO ontology matches and confidence scores
         """
         if not HAS_ONTOLOGY_SERVICE:
-            return "DiseaseOntologyService not available. Install lobster-metadata package."
+            raise ToolRefusal(
+                "disease term standardization is not available",
+                "the DiseaseOntologyService of lobster-metadata did not load",
+                "Report an incomplete installation to the supervisor.",
+            )
+        service = DiseaseOntologyService.get_instance()
 
         try:
-            matches = DiseaseOntologyService.get_instance().match_disease(
-                term, k=k, min_confidence=min_confidence
-            )
+            matches = service.match_disease(term, k=k, min_confidence=min_confidence)
 
             # Build stats dict
             match_dicts = [
@@ -3467,6 +3481,7 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
                     "disease_id": m.disease_id,
                     "name": m.name,
                     "confidence": m.confidence,
+                    "mondo_id": (m.metadata or {}).get("mondo_id"),
                 }
                 for m in matches
             ]
@@ -3495,25 +3510,39 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
                 parameter_schema={},
             )
 
-            # Log with mandatory IR
+            # Log with mandatory IR, under this agent's name
             data_manager.log_tool_usage(
-                "standardize_disease_term", {"term": term, "k": k}, stats, ir=ir
+                "standardize_disease_term",
+                {"term": term, "k": k, "min_confidence": min_confidence, **stats},
+                description=f"Standardized disease term '{term}': {len(matches)} match(es)",
+                ir=ir,
+                agent=agent_name,
             )
 
+            matcher = getattr(service, "matcher_name", "keyword")
+            n_diseases = getattr(service, "n_diseases", 0)
+            scope = f" (the matcher: {matcher}; the list covers {n_diseases} diseases)"
             if not matches:
                 return (
-                    f"No matches found above confidence {min_confidence} for '{term}'."
+                    f"No matches found above confidence {min_confidence} for '{term}'"
+                    f"{scope}."
                 )
 
-            lines = [f"Disease standardization for '{term}':"]
+            lines = [f"Disease standardization for '{term}'{scope}:"]
             for i, m in enumerate(matches, 1):
+                mondo = (m.metadata or {}).get("mondo_id")
                 lines.append(
-                    f"  {i}. {m.name} ({m.disease_id}) - confidence: {m.confidence:.4f}"
+                    f"  {i}. {m.name} ({m.disease_id}"
+                    f"{', ' + mondo if mondo else ''}) - confidence: {m.confidence:.4f}"
                 )
             return "\n".join(lines)
 
+        except ToolRefusal:
+            raise
         except Exception as e:
-            return f"Error standardizing disease term '{term}': {e}"
+            raise ToolFailure.from_exception(
+                e, what=f"cannot standardize disease term '{term}'"
+            )
 
     standardize_disease_term.metadata = {"categories": ["ANNOTATE"], "provenance": True}
     standardize_disease_term.tags = ["ANNOTATE"]
