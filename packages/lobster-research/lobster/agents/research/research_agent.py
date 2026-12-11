@@ -44,6 +44,7 @@ from lobster.core.exceptions import InferenceRefused, reraise_inference_refusal
 from lobster.core.figures.errors import ManagedPathError
 from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.tool_contract.errors import ToolRefusal
 from lobster.core.schemas.download_queue import (
     DownloadStatus,
     ValidationStatus,
@@ -439,7 +440,8 @@ def research_agent(
 
         Args:
             query: Search query for datasets (keywords, disease names, technology)
-            data_type: Database to search (default: "geo", options: "geo,sra,bioproject,biosample,dbgap,pride,massive")
+            data_type: Repository to search (default: "geo", options: "geo,sra,pride,massive").
+                     Omics types are not repository names; an unknown name is refused.
             max_results: Maximum results to return (default: 5)
             filters: Optional filters as dict or JSON string. Available filters vary by database:
                      Can be passed as:
@@ -480,22 +482,29 @@ def research_agent(
             fast_dataset_search("cancer transcriptome", data_type="sra",
                                filters='{{"platform": "OXFORD_NANOPORE", "strategy": "RNA-Seq"}}')
         """
+        # G-01: a name no discovery provider supports is refused, never
+        # mapped to GEO; the valid set is computed from the registered providers
+        from lobster.services.data_access.content_access_service import (
+            searchable_dataset_types,
+        )
+
+        searchable = searchable_dataset_types(get_content_service().registry)
+        dataset_type = next(
+            (t for t in searchable if t.value == (data_type or "").strip().lower()),
+            None,
+        )
+        if dataset_type is None:
+            valid = sorted(t.value for t in searchable)
+            raise ToolRefusal(
+                f"data_type '{data_type}' is not a searchable repository",
+                "omics types are not repository names; an unknown name would "
+                "otherwise search another repository silently",
+                "Call again with one of the searchable repositories.",
+                valid_values=valid,
+            )
+        data_type = dataset_type.value
+
         try:
-            # Map string to DatasetType
-            type_mapping = {
-                "geo": DatasetType.GEO,
-                "sra": DatasetType.SRA,
-                "bioproject": DatasetType.BIOPROJECT,
-                "biosample": DatasetType.BIOSAMPLE,
-                "dbgap": DatasetType.DBGAP,
-                "arrayexpress": DatasetType.ARRAYEXPRESS,
-                "ena": DatasetType.ENA,
-                "pride": DatasetType.PRIDE,
-                "massive": DatasetType.MASSIVE,
-            }
-
-            dataset_type = type_mapping.get(data_type.lower(), DatasetType.GEO)
-
             # Parse filters with type coercion
             filter_dict = None
             if filters:
@@ -522,19 +531,37 @@ def research_agent(
                 filters=filter_dict,
             )
 
-            # Log to provenance with IR
-            data_manager.log_tool_usage(
-                tool_name="fast_dataset_search",
-                parameters={
-                    "query": query,
-                    "data_type": data_type,
-                    "max_results": max_results,
-                    "filters": filters,
-                },
-                description=f"Dataset search: {query[:50]}",
-                ir=ir,  # Pass IR for provenance tracking
-                agent=agent_name,
-            )
+            # Log to provenance with IR. Each hit becomes an entity, and the
+            # activity's outputs are their ids: Cloud's run record reads the
+            # hits from there (accession and repository in the entity metadata).
+            import re as _re
+
+            hit_ids = sorted(set(_re.findall(r"\bGSE\d+\b", results)))[:max_results]
+            provenance = getattr(data_manager, "provenance", None)
+            outputs = []
+            for accession in hit_ids:
+                if provenance is None:
+                    break
+                outputs.append(
+                    provenance.create_entity(
+                        entity_type="dataset",
+                        metadata={"accession": accession, "repository": "geo"},
+                    )
+                )
+            if provenance is not None:
+                provenance.create_activity(
+                    activity_type="fast_dataset_search",
+                    agent=agent_name,
+                    parameters={
+                        "query": query,
+                        "data_type": data_type,
+                        "max_results": max_results,
+                        "filters": filters,
+                    },
+                    outputs=outputs,
+                    description=f"Dataset search: {query[:50]}",
+                    ir=ir,
+                )
 
             logger.info(
                 f"Direct dataset search completed: {query[:50]}... ({data_type})"

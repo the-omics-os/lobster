@@ -57,6 +57,22 @@ _CACHE_REFUSED_LOG = (
 )
 
 
+def searchable_dataset_types(registry: "ProviderRegistry") -> set:
+    """Dataset types that at least one registered provider can discover.
+
+    A name that no discovery provider supports (an omics type, a retired
+    repository) is not searchable; it must not fall back to another repository.
+    """
+    from lobster.tools.providers.base_provider import ProviderCapability
+
+    types: set = set()
+    for provider in registry.get_providers_for_capability(
+        ProviderCapability.DISCOVER_DATASETS
+    ):
+        types.update(provider.supported_dataset_types)
+    return types
+
+
 class ContentAccessService:
     """
     Unified publication access service with capability-based routing.
@@ -235,8 +251,7 @@ class ContentAccessService:
 
             cmd = get_install_command("pysradb")
             logger.debug(
-                f"pysradb not available - SRA provider disabled. "
-                f"Install with: {cmd}"
+                f"pysradb not available - SRA provider disabled. Install with: {cmd}"
             )
         except Exception as e:
             logger.error(f"Failed to initialize SRAProvider: {e}")
@@ -735,7 +750,9 @@ class ContentAccessService:
         provider = self.registry.get_provider_for_dataset_type(accession_type)
 
         if not provider:
-            return f"No provider available for {accession_type.value} accession lookup."
+            raise ValueError(
+                f"no provider can look up a {accession_type.value} accession"
+            )
 
         # Special handling for GEO accessions
         if accession_type == DatasetType.GEO:
@@ -770,17 +787,6 @@ class ContentAccessService:
             results = provider.search_publications(
                 query=accession, max_results=max_results, filters=filters
             )
-
-        # Log to provenance
-        self.data_manager.log_tool_usage(
-            tool_name="discover_datasets",
-            parameters={
-                "accession": accession,
-                "type": accession_type.value,
-                "provider": type(provider).__name__,
-            },
-            description="Direct accession lookup via ContentAccessService",
-        )
 
         return results
 
@@ -819,7 +825,11 @@ class ContentAccessService:
         ]
 
         if not supporting_providers:
-            return f"No providers support {dataset_type.value} dataset type."
+            valid = sorted(t.value for t in searchable_dataset_types(self.registry))
+            raise ValueError(
+                f"data_type '{dataset_type.value}' is not a searchable repository; "
+                f"searchable: {', '.join(valid)}"
+            )
 
         # Use first provider (highest priority)
         provider = supporting_providers[0]
@@ -828,19 +838,6 @@ class ContentAccessService:
         # Call provider's search method
         results = provider.search_publications(
             query=query, max_results=max_results, filters=filters
-        )
-
-        # Log to provenance
-        self.data_manager.log_tool_usage(
-            tool_name="discover_datasets",
-            parameters={
-                "query": query[:100],
-                "dataset_type": dataset_type.value,
-                "max_results": max_results,
-                "provider": type(provider).__name__,
-                "filters": filters,
-            },
-            description="Text-based dataset search via ContentAccessService",
         )
 
         return results
