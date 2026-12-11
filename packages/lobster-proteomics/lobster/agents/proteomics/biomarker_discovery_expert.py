@@ -60,6 +60,134 @@ from lobster.utils.logger import get_logger
 import numpy as np
 import pandas as pd
 
+#: A panel selection needs this many samples in the smaller class.
+MIN_SAMPLES_PER_CLASS = 10
+
+
+def select_panel_in_fold(X, y, methods, n_features, random_state, rng=None):
+    """Proteins a selection method picks from training data only (indices into X).
+
+    Mirrors the selection of select_biomarker_panel on one training fold:
+    lasso (non-zero LassoCV coefficient), stability (bootstrap LassoCV frequency
+    above 0.6), boruta (random forest against shadow features). The panel is the
+    consensus score's top ``n_features`` with a score above zero; it can be empty.
+    """
+    from sklearn.linear_model import LassoCV
+
+    n_proteins = X.shape[1]
+    scores = np.zeros(n_proteins)
+    for method in methods:
+        if method == "lasso":
+            lasso = LassoCV(cv=3, random_state=random_state, max_iter=5000)
+            lasso.fit(X, y)
+            scores += (np.abs(np.ravel(lasso.coef_)) > 0).astype(float)
+        elif method == "stability":
+            counts = np.zeros(n_proteins)
+            n_iter = 10
+            size = int(0.8 * X.shape[0])
+            for i in range(n_iter):
+                idx = rng.choice(X.shape[0], size=size, replace=False)
+                try:
+                    boot = LassoCV(cv=3, random_state=i, max_iter=5000).fit(X[idx], y[idx])
+                    counts += (np.abs(np.ravel(boot.coef_)) > 0).astype(int)
+                except Exception:  # nosec B112 # a failed bootstrap round is skipped
+                    continue
+            scores += (counts / n_iter > 0.6).astype(float)
+        elif method == "boruta":
+            from sklearn.ensemble import RandomForestClassifier
+
+            hits = np.zeros(n_proteins)
+            n_rounds = 10
+            for r in range(n_rounds):
+                shadow = X.copy()
+                for col in range(shadow.shape[1]):
+                    rng.shuffle(shadow[:, col])
+                rf = RandomForestClassifier(n_estimators=100, random_state=r, n_jobs=-1)
+                try:
+                    rf.fit(np.hstack([X, shadow]), y)
+                    imp = rf.feature_importances_
+                    hits += (imp[:n_proteins] > imp[n_proteins:].max()).astype(int)
+                except Exception:  # nosec B112 # a failed round is skipped
+                    continue
+            scores += (hits > n_rounds * 0.5).astype(float)
+    consensus = scores / max(len(methods), 1)
+    order = np.argsort(consensus)[::-1]
+    return [int(i) for i in order[:n_features] if consensus[i] > 0]
+
+
+def nested_panel_evaluation(
+    X, y, panel_idx, methods, n_features, make_clf, n_outer, n_inner, random_state
+):
+    """Nested CV of a panel with the selection repeated inside each outer fold.
+
+    ``X`` holds every protein; ``panel_idx`` the proteins of the stored panel.
+    Per outer fold the selection methods run on the training samples only, the
+    classifier is fitted on the selected proteins, and the fold is scored on the
+    held-out samples. The stored panel is scored the same way for comparison; its
+    score is optimistic because it was chosen on all samples.
+    """
+    from sklearn.metrics import roc_auc_score
+    from sklearn.model_selection import StratifiedKFold
+    from sklearn.preprocessing import StandardScaler
+
+    scaler = StandardScaler()
+    outer = StratifiedKFold(n_splits=n_outer, shuffle=True, random_state=random_state)
+    rng = np.random.RandomState(random_state)
+    rows, oof_prob = [], np.full(len(y), np.nan)
+    for fold, (train, test) in enumerate(outer.split(X, y)):
+        X_train = scaler.fit_transform(X[train])
+        X_test = scaler.transform(X[test])
+        chosen = select_panel_in_fold(X_train, y[train], methods, n_features, random_state, rng)
+        prob = np.full(len(test), 0.5)
+        if chosen:
+            clf = make_clf().fit(X_train[:, chosen], y[train])
+            prob = clf.predict_proba(X_test[:, chosen])[:, 1]
+            oof_prob[test] = prob
+        auc = float(roc_auc_score(y[test], prob)) if len(np.unique(y[test])) == 2 else np.nan
+        locked = make_clf().fit(X_train[:, panel_idx], y[train])
+        locked_auc = float(
+            roc_auc_score(y[test], locked.predict_proba(X_test[:, panel_idx])[:, 1])
+        )
+        pred = (prob >= 0.5).astype(int)
+        tp = int(((pred == 1) & (y[test] == 1)).sum())
+        tn = int(((pred == 0) & (y[test] == 0)).sum())
+        rows.append(
+            {
+                "fold": fold + 1,
+                "auc": auc,
+                "n_selected": len(chosen),
+                "locked_auc": locked_auc,
+                "sensitivity": tp / int((y[test] == 1).sum()),
+                "specificity": tn / int((y[test] == 0).sum()),
+                "n_train": len(train),
+                "n_test": len(test),
+            }
+        )
+    aucs = np.array([r["auc"] for r in rows], dtype=float)
+    scored = np.isfinite(oof_prob)
+    ci_low = ci_high = np.nan
+    if scored.sum() > 1 and len(np.unique(y[scored])) == 2:
+        boots = []
+        for _ in range(200):
+            idx = rng.choice(np.where(scored)[0], size=int(scored.sum()), replace=True)
+            if len(np.unique(y[idx])) == 2:
+                boots.append(roc_auc_score(y[idx], oof_prob[idx]))
+        if boots:
+            ci_low, ci_high = (float(np.percentile(boots, 2.5)), float(np.percentile(boots, 97.5)))
+    pooled_auc = float(roc_auc_score(y[scored], oof_prob[scored])) if scored.sum() > 1 and len(np.unique(y[scored])) == 2 else np.nan
+    return {
+        "mean_auc": float(np.nanmean(aucs)),
+        "std_auc": float(np.nanstd(aucs)),
+        "aucs": [r["auc"] for r in rows],
+        "per_fold": rows,
+        "locked_mean_auc": float(np.mean([r["locked_auc"] for r in rows])),
+        "locked_std_auc": float(np.std([r["locked_auc"] for r in rows])),
+        "pooled_auc": pooled_auc,
+        "ci_low": ci_low,
+        "ci_high": ci_high,
+        "n_folds_without_panel": int(sum(1 for r in rows if r["n_selected"] == 0)),
+    }
+
 #: A Cox fit needs this many events in all, and this many per parameter.
 MIN_EVENTS = 10
 MIN_EVENTS_PER_PARAMETER = 10
@@ -710,6 +838,23 @@ def biomarker_discovery_expert(
             le = LabelEncoder()
             y = le.fit_transform(y_raw.astype(str).to_numpy(dtype=object))
 
+        class_counts = pd.Series(y).value_counts()
+        if len(class_counts) != 2:
+            raise ToolRefusal(
+                f"cannot select a panel on '{modality_name}'",
+                f"the target '{target_column}' has {len(class_counts)} classes.",
+                "Pick a binary target.",
+                valid_values=[str(c) for c in class_counts.index],
+            )
+        if class_counts.min() < MIN_SAMPLES_PER_CLASS:
+            raise ToolRefusal(
+                f"cannot select a panel on '{modality_name}'",
+                f"the smaller class of '{target_column}' has {int(class_counts.min())} "
+                f"labelled samples.",
+                "Pick a binary target with at least 10 samples per class.",
+                valid_values=[str(c) for c in class_counts.index],
+            )
+
         # Handle NaN in X (median imputation)
         nan_mask = np.isnan(X)
         if nan_mask.any():
@@ -858,12 +1003,7 @@ def biomarker_discovery_expert(
             protein_names[i] for i in panel_idx if consensus_score[i] > 0
         ]
 
-        # Trim to only those with non-zero consensus
-        if not panel_proteins:
-            # Fallback: take top by any single method
-            panel_proteins = [
-                protein_names[i] for i in np.argsort(sort_keys)[-n_features:][::-1]
-            ]
+        # An empty selection stays empty: no protein reached a positive consensus
 
         adata_copy.uns["biomarker_panel"] = {
             "method_results": method_results,
@@ -1031,12 +1171,16 @@ stability_selected = stability_freq > 0.6""",
         n_inner_folds: int = 3,
         classifier: str = "logistic",
         random_state: int = 42,
+        positive_class: Optional[str] = None,
     ) -> str:
         """
-        Evaluate a biomarker panel using nested cross-validation to avoid information leakage.
+        Evaluate a biomarker panel with the selection repeated inside each outer fold.
 
-        Uses an outer loop for performance evaluation and an inner loop for
-        hyperparameter tuning. Reports AUC, sensitivity, and specificity per fold.
+        Scores a logistic (or random forest) classifier on the held-out fold after
+        selecting the panel on the training fold only, so the AUC is not inflated by
+        selecting on the same samples. The stored panel is scored too, as an
+        optimistic comparison. Reports AUC mean +/- SD over folds, a bootstrap 95% CI
+        of the pooled out-of-fold AUC, and sensitivity and specificity.
 
         Args:
             modality_name: Name of the proteomics modality (should contain biomarker_panel in uns)
@@ -1046,14 +1190,12 @@ stability_selected = stability_freq > 0.6""",
             n_inner_folds: Number of inner CV folds for tuning (default: 3)
             classifier: Classifier type: 'logistic' or 'random_forest' (default: 'logistic')
             random_state: Random seed for reproducibility (default: 42)
+            positive_class: Label of the positive class; required when the labels are not 0 and 1
 
         Returns:
             str: Evaluation results with mean AUC, sensitivity, specificity, per-fold breakdown
         """
         import numpy as np
-        from sklearn.metrics import roc_auc_score
-        from sklearn.model_selection import StratifiedKFold, cross_val_score
-        from sklearn.preprocessing import LabelEncoder, StandardScaler
 
         adata = require_modality(data_manager, modality_name)
 
@@ -1088,49 +1230,73 @@ stability_selected = stability_freq > 0.6""",
                 f"using {len(valid_proteins)} valid proteins"
             )
 
-        # Extract X (panel proteins only)
-        protein_mask = adata_copy.var_names.isin(valid_proteins)
-        X = adata_copy[:, protein_mask].X
-        if hasattr(X, "toarray"):
-            X = X.toarray()
-        X = np.asarray(X, dtype=np.float64)
+        # Every protein is a candidate for the in-fold selection; the stored
+        # panel is scored for comparison.
+        X_all = adata_copy.X
+        if hasattr(X_all, "toarray"):
+            X_all = X_all.toarray()
+        X_all = np.asarray(X_all, dtype=float)
+        protein_names = np.asarray(adata_copy.var_names.tolist())
+        # NaN is filled with each protein's median over the labelled samples
+        col_medians = np.nanmedian(X_all, axis=0)
+        nan_rows, nan_cols = np.where(np.isnan(X_all))
+        X_all[nan_rows, nan_cols] = np.take(col_medians, nan_cols)
+        all_nan = np.isnan(X_all).all(axis=0) | ~np.isfinite(X_all).all(axis=0)
+        if all_nan.any():
+            X_all = X_all[:, ~all_nan]
+            protein_names = protein_names[~all_nan]
+        panel_mask = np.isin(protein_names, list(valid_proteins))
+        panel_idx = np.flatnonzero(panel_mask)
 
-        # Encode target — handle pandas Categorical dtype
-        import pandas as pd
-
-        # pandas 3 text columns have a string dtype numpy cannot interpret
+        # Encode target
         y_raw = adata_copy.obs[target_column]
-        # A sample without a label belongs to no group: fit without it
         labelled = y_raw.notna().to_numpy()
         n_unlabelled = int((~labelled).sum())
-        X, y_raw = X[labelled], y_raw[labelled]
-        if pd.api.types.is_numeric_dtype(y_raw) and not pd.api.types.is_bool_dtype(
-            y_raw
-        ):
-            y = np.asarray(y_raw, dtype=np.float64)
-        else:
-            le = LabelEncoder()
-            y = le.fit_transform(y_raw.astype(str).to_numpy(dtype=object))
-
-        # Handle NaN
-        nan_mask = np.isnan(X)
-        if nan_mask.any():
-            col_medians = np.nanmedian(X, axis=0)
-            inds = np.where(nan_mask)
-            X[inds] = np.take(col_medians, inds[1])
-            # Drop all-NaN columns
-            all_nan_cols = np.isnan(col_medians)
-            if all_nan_cols.any():
-                keep_cols = ~all_nan_cols
-                X = X[:, keep_cols]
-                valid_proteins = [
-                    p for p, keep in zip(valid_proteins, keep_cols) if keep
-                ]
-                logger.warning(
-                    f"Dropped {int(all_nan_cols.sum())} all-NaN panel proteins"
+        labels = y_raw[labelled].to_numpy()
+        classes = sorted(pd.unique(pd.Series(labels).astype(str)), key=str)
+        if len(classes) != 2:
+            raise ToolRefusal(
+                f"cannot evaluate a panel on '{modality_name}'",
+                f"the target '{target_column}' has {len(classes)} classes; an AUC "
+                "compares one class with one other.",
+                "Binarize the target column or choose a two-class column.",
+                valid_values=classes,
+            )
+        numeric_01 = pd.api.types.is_numeric_dtype(pd.Series(labels)) and set(
+            np.unique(labels).tolist()
+        ) <= {0, 1}
+        if positive_class is None:
+            if not numeric_01:
+                raise ToolRefusal(
+                    f"cannot evaluate a panel on '{modality_name}'",
+                    f"the labels of '{target_column}' are not 0 and 1, so the "
+                    "positive class is not defined.",
+                    "Call the tool again with positive_class.",
+                    valid_values=classes,
                 )
+            y = pd.Series(labels).to_numpy(dtype=int)
+        else:
+            if str(positive_class) not in classes:
+                raise ToolRefusal(
+                    f"cannot evaluate a panel on '{modality_name}'",
+                    f"positive_class '{positive_class}' is not a label of "
+                    f"'{target_column}'.",
+                    "Call the tool again with one of the labels.",
+                    valid_values=classes,
+                )
+            y = (
+                pd.Series(labels).astype(str).str.replace(r"\.0$", "", regex=True).to_numpy()
+                == str(positive_class)
+            ).astype(int)
+        X_all = X_all[labelled]
+        counts = np.bincount(y, minlength=2)
+        if counts.min() < 2 or len(y) < 10:
+            raise ToolRefusal(
+                f"cannot evaluate a panel on '{modality_name}'",
+                f"the smaller class has {counts.min()} labelled samples.",
+                "Use a target with at least 10 samples per class.",
+            )
 
-        # Select classifier
         if classifier == "logistic":
             from sklearn.linear_model import LogisticRegression
 
@@ -1153,86 +1319,37 @@ stability_selected = stability_freq > 0.6""",
                 valid_values=["logistic", "random_forest"],
             )
 
-        # Nested CV: outer loop for evaluation, inner loop for tuning
-        outer_cv = StratifiedKFold(
-            n_splits=n_outer_folds, shuffle=True, random_state=random_state
+        panel_info = adata_copy.uns.get("biomarker_panel") or {}
+        methods = [str(m) for m in panel_info.get("methods_used") or ["lasso", "stability"]]
+        n_features = int(panel_info.get("n_features") or len(valid_proteins))
+        evaluation = nested_panel_evaluation(
+            X_all,
+            y,
+            panel_idx,
+            methods,
+            n_features,
+            make_clf,
+            n_outer_folds,
+            n_inner_folds,
+            random_state,
         )
-        inner_cv = StratifiedKFold(
-            n_splits=n_inner_folds, shuffle=True, random_state=random_state
-        )
-
-        per_fold_results = []
-        scaler = StandardScaler()
-
-        for fold_idx, (train_idx, test_idx) in enumerate(outer_cv.split(X, y)):
-            X_train, X_test = X[train_idx], X[test_idx]
-            y_train, y_test = y[train_idx], y[test_idx]
-
-            # Scale within fold (no data leakage)
-            X_train_scaled = scaler.fit_transform(X_train)
-            X_test_scaled = scaler.transform(X_test)
-
-            # Inner CV for validation (optional tuning step)
-            clf = make_clf()
-            inner_scores = cross_val_score(
-                clf, X_train_scaled, y_train, cv=inner_cv, scoring="roc_auc"
-            )
-
-            # Refit on full training set
-            clf = make_clf()
-            clf.fit(X_train_scaled, y_train)
-
-            # Evaluate on outer test set
-            if hasattr(clf, "predict_proba"):
-                y_prob = clf.predict_proba(X_test_scaled)[:, 1]
-            else:
-                y_prob = clf.decision_function(X_test_scaled)
-
-            y_pred = clf.predict(X_test_scaled)
-
-            # Metrics
-            try:
-                fold_auc = float(roc_auc_score(y_test, y_prob))
-            except ValueError:
-                fold_auc = 0.5  # Single class in fold
-
-            # Sensitivity and specificity
-            tp = int(((y_pred == 1) & (y_test == 1)).sum())
-            tn = int(((y_pred == 0) & (y_test == 0)).sum())
-            fp = int(((y_pred == 1) & (y_test == 0)).sum())
-            fn = int(((y_pred == 0) & (y_test == 1)).sum())
-
-            sensitivity = tp / (tp + fn) if (tp + fn) > 0 else 0.0
-            specificity = tn / (tn + fp) if (tn + fp) > 0 else 0.0
-
-            per_fold_results.append(
-                {
-                    "fold": fold_idx + 1,
-                    "auc": fold_auc,
-                    "sensitivity": float(sensitivity),
-                    "specificity": float(specificity),
-                    "inner_mean_auc": float(np.mean(inner_scores)),
-                    "n_train": len(train_idx),
-                    "n_test": len(test_idx),
-                }
-            )
-
-        # Aggregate
-        aucs = [r["auc"] for r in per_fold_results]
-        mean_auc = float(np.mean(aucs))
-        std_auc = float(np.std(aucs))
-        mean_sensitivity = float(
-            np.mean([r["sensitivity"] for r in per_fold_results])
-        )
-        mean_specificity = float(
-            np.mean([r["specificity"] for r in per_fold_results])
-        )
+        mean_auc, std_auc = evaluation["mean_auc"], evaluation["std_auc"]
+        mean_sensitivity = float(np.nanmean([r["sensitivity"] for r in evaluation["per_fold"]]))
+        mean_specificity = float(np.nanmean([r["specificity"] for r in evaluation["per_fold"]]))
+        per_fold_results = evaluation["per_fold"]
 
         # Store evaluation results
         adata_copy.uns["biomarker_evaluation"] = {
             "mean_auc": mean_auc,
             "std_auc": std_auc,
-            "per_fold_auc": aucs,
+            "per_fold_auc": [r["auc"] for r in per_fold_results],
+            "locked_mean_auc": evaluation["locked_mean_auc"],
+            "locked_std_auc": evaluation["locked_std_auc"],
+            "pooled_auc": evaluation["pooled_auc"],
+            "ci_low": evaluation["ci_low"],
+            "ci_high": evaluation["ci_high"],
+            "n_folds_without_panel": evaluation["n_folds_without_panel"],
+            "selection_methods": methods,
             "sensitivity": mean_sensitivity,
             "specificity": mean_specificity,
             "n_features": len(valid_proteins),
@@ -1249,7 +1366,7 @@ stability_selected = stability_freq > 0.6""",
             name=result_name,
             adata=adata_copy,
             parent_name=modality_name,
-            step_summary=f"Panel evaluation: AUC={mean_auc:.3f}+/-{std_auc:.3f} ({classifier})",
+            step_summary=f"Panel evaluation: in-fold AUC={mean_auc:.3f}+/-{std_auc:.3f} ({classifier})",
         )
 
         # Log with IR
@@ -1258,45 +1375,42 @@ stability_selected = stability_freq > 0.6""",
             tool_name="evaluate_biomarker_panel",
             description=f"Nested CV biomarker panel evaluation ({classifier})",
             library="sklearn",
-            code_template="""# Nested cross-validation for biomarker panel evaluation
-from sklearn.linear_model import LogisticRegression
-from sklearn.model_selection import StratifiedKFold, cross_val_score
-from sklearn.metrics import roc_auc_score
-from sklearn.preprocessing import StandardScaler, LabelEncoder
+            code_template="""# Nested cross-validation with the panel selected inside each outer fold
 import numpy as np
+import pandas as pd
+from sklearn.linear_model import LogisticRegression
+from lobster.agents.proteomics.biomarker_discovery_expert import nested_panel_evaluation
 
-# Extract panel proteins
-proteins = {{ proteins | tojson }}
-labels = adata.obs[{{ target_column | tojson }}]
-labelled = labels.notna().to_numpy()  # samples without a label are left out
-X = adata[labelled, proteins].X.copy()
-y = LabelEncoder().fit_transform(labels[labelled])
-
-# Nested CV
-outer_cv = StratifiedKFold(n_splits={{ n_outer_folds }}, shuffle=True, random_state={{ random_state }})
-inner_cv = StratifiedKFold(n_splits={{ n_inner_folds }}, shuffle=True, random_state={{ random_state }})
-scaler = StandardScaler()
-aucs = []
-
-for train_idx, test_idx in outer_cv.split(X, y):
-    X_train = scaler.fit_transform(X[train_idx])
-    X_test = scaler.transform(X[test_idx])
-    clf = LogisticRegression(max_iter=1000)  # or RandomForestClassifier
-    clf.fit(X_train, y[train_idx])
-    y_prob = clf.predict_proba(X_test)[:, 1]
-    aucs.append(roc_auc_score(y[test_idx], y_prob))
-
-print(f"AUC: {np.mean(aucs):.3f} +/- {np.std(aucs):.3f}")""",
+labels_all = adata.obs[{{ target_column | tojson }}]
+labelled = labels_all.notna().to_numpy()
+labels = labels_all[labelled].astype(str).str.replace(r"\.0$", "", regex=True).to_numpy()
+X = np.asarray(adata.X, dtype=float)[labelled]
+ok = np.isfinite(X).all(axis=0)
+X, names = X[:, ok], np.asarray(adata.var_names)[ok]
+panel_idx = np.flatnonzero(np.isin(names, {{ proteins | tojson }}))
+y = (labels == {{ positive_class | tojson }}).astype(int)
+methods = {{ methods | tojson }}
+n_features = {{ n_features }}
+make_clf = lambda: LogisticRegression(max_iter=1000)
+result = nested_panel_evaluation(
+    X, y, panel_idx, methods, n_features, make_clf,
+    {{ n_outer_folds }}, {{ n_inner_folds }}, {{ random_state }},
+)
+print(f"In-fold selection AUC: {result['mean_auc']:.3f} +/- {result['std_auc']:.3f}")
+print(f"Locked panel AUC: {result['locked_mean_auc']:.3f} +/- {result['locked_std_auc']:.3f}")
+print(f"Pooled out-of-fold AUC 95% CI: {result['ci_low']:.3f}-{result['ci_high']:.3f}")""",
             imports=[
-                "from sklearn.linear_model import LogisticRegression",
-                "from sklearn.model_selection import StratifiedKFold, cross_val_score",
-                "from sklearn.metrics import roc_auc_score",
-                "from sklearn.preprocessing import StandardScaler, LabelEncoder",
                 "import numpy as np",
+                "import pandas as pd",
+                "from sklearn.linear_model import LogisticRegression",
+                "from lobster.agents.proteomics.biomarker_discovery_expert import nested_panel_evaluation",
             ],
             parameters={
                 "target_column": target_column,
                 "proteins": valid_proteins,
+                "positive_class": str(positive_class) if positive_class is not None else "1",
+                "methods": methods,
+                "n_features": n_features,
                 "n_outer_folds": n_outer_folds,
                 "n_inner_folds": n_inner_folds,
                 "classifier": classifier,
@@ -1309,6 +1423,13 @@ print(f"AUC: {np.mean(aucs):.3f} +/- {np.std(aucs):.3f}")""",
                     default_value=None,
                     required=True,
                     description="Column in obs with group labels",
+                ),
+                "positive_class": ParameterSpec(
+                    param_type="str",
+                    papermill_injectable=True,
+                    default_value=None,
+                    required=False,
+                    description="Label of the positive class",
                 ),
                 "n_outer_folds": ParameterSpec(
                     param_type="int",
@@ -1335,11 +1456,14 @@ print(f"AUC: {np.mean(aucs):.3f} +/- {np.std(aucs):.3f}")""",
                 "modality_name": modality_name,
                 "target_column": target_column,
                 "proteins": valid_proteins,
+                "positive_class": positive_class,
+                "methods": methods,
                 "n_outer_folds": n_outer_folds,
                 "n_inner_folds": n_inner_folds,
                 "classifier": classifier,
+                "random_state": random_state,
             },
-            description=f"Nested CV evaluation: AUC={mean_auc:.3f}+/-{std_auc:.3f}",
+            description=f"Nested CV evaluation: in-fold AUC={mean_auc:.3f}+/-{std_auc:.3f}",
             ir=ir,
             agent=agent_name,
         )
@@ -1350,6 +1474,7 @@ print(f"AUC: {np.mean(aucs):.3f} +/- {np.std(aucs):.3f}")""",
         )
         response += "**Nested Cross-Validation Results:**\n"
         response += f"- Classifier: {classifier}\n"
+        response += f"- Positive class: {positive_class if positive_class is not None else 1}\n"
         response += f"- Panel size: {len(valid_proteins)} proteins\n"
         if n_unlabelled:
             response += (
@@ -1360,14 +1485,35 @@ print(f"AUC: {np.mean(aucs):.3f} +/- {np.std(aucs):.3f}")""",
             f"- Outer folds: {n_outer_folds}, Inner folds: {n_inner_folds}\n\n"
         )
         response += "**Overall Performance:**\n"
-        response += f"- **AUC: {mean_auc:.3f} +/- {std_auc:.3f}**\n"
+        response += (
+            f"- **In-fold selection AUC: {mean_auc:.3f} +/- {std_auc:.3f}** "
+            "(mean +/- SD over folds; the panel is chosen again inside every fold)\n"
+        )
+        if np.isfinite(evaluation["ci_low"]):
+            response += (
+                f"- Pooled out-of-fold AUC: {evaluation['pooled_auc']:.3f} "
+                f"(95% CI: {evaluation['ci_low']:.3f}-{evaluation['ci_high']:.3f}, "
+                "bootstrap)\n"
+            )
+        if evaluation["n_folds_without_panel"]:
+            response += (
+                f"- Folds where no protein was selected: {evaluation['n_folds_without_panel']} "
+                "(scored 0.5, no information)\n"
+            )
+        response += (
+            f"- Locked panel AUC: {evaluation['locked_mean_auc']:.3f} +/- "
+            f"{evaluation['locked_std_auc']:.3f} (optimistic: the panel was chosen "
+            "on all samples)\n"
+        )
+        response += f"- Selection repeated inside folds: {', '.join(methods)}\n"
         response += f"- Sensitivity: {mean_sensitivity:.3f}\n"
         response += f"- Specificity: {mean_specificity:.3f}\n\n"
 
         response += "**Per-Fold Breakdown:**\n"
         for r in per_fold_results:
             response += (
-                f"- Fold {r['fold']}: AUC={r['auc']:.3f}, "
+                f"- Fold {r['fold']}: AUC={r['auc']:.3f} ({r['n_selected']} proteins "
+                f"selected), locked AUC={r['locked_auc']:.3f}, "
                 f"Sens={r['sensitivity']:.3f}, Spec={r['specificity']:.3f} "
                 f"(train={r['n_train']}, test={r['n_test']})\n"
             )
