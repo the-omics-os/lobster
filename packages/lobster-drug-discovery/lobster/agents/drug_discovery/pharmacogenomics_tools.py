@@ -10,6 +10,7 @@ from typing import Callable, Dict, List, Tuple
 
 from langchain_core.tools import tool
 
+from lobster.agents.drug_discovery.guards import require_result
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.core.tool_contract.apply import apply_tool_contract
@@ -424,12 +425,32 @@ def create_pharmacogenomics_tools(
             tool_name="compare_variant_sequences",
             description=f"Compare WT and {len(parsed)} mutant(s) for property changes",
             library="lobster",
-            code_template="# Pure Python variant comparison",
+            code_template=(
+                "# Recorded outcome, not a recomputation of sequence properties.\n"
+                "wt_sequence = {{ wt_sequence | repr }}\n"
+                "mutations = {{ mutations_input | repr }}\n"
+                "comparison_result = {{ comparison_result | repr }}"
+            ),
             imports=[],
-            parameters={"wt_length": len(wt_sequence), "mutations": mutation_list},
+            parameters={
+                "wt_length": len(wt_sequence),
+                "wt_sequence": wt_sequence,
+                "mutations": mutation_list,
+                "mutations_input": mutations,
+                "comparison_result": {
+                    "mt_sequence": mt_sequence,
+                    "wt_composition": wt_comp,
+                    "mt_composition": mt_comp,
+                    "wt_mw": wt_mw,
+                    "mt_mw": mt_mw,
+                    "wt_charge": wt_charge,
+                    "mt_charge": mt_charge,
+                },
+            },
             parameter_schema={},
             input_entities=["wt_sequence", "mutations"],
             output_entities=["comparison_result"],
+            replayable=False,
         )
         data_manager.log_tool_usage(
             "compare_variant_sequences",
@@ -496,12 +517,7 @@ def create_pharmacogenomics_tools(
     def get_pharmacogenomic_evidence(chembl_id: str) -> str:
         """Get pharmacogenomic bioactivity evidence for a compound from ChEMBL. Shows target-specific activity with organism and assay details. Args: chembl_id - ChEMBL molecule ID (e.g. CHEMBL25)."""
         _, stats, ir = chembl_service.get_bioactivity(chembl_id)
-        if "error" in stats:
-            raise ToolRefusal(
-                f"cannot retrieve compound evidence for '{chembl_id}'",
-                str(stats["error"]),
-                "Check the ChEMBL molecule identifier, then call again.",
-            )
+        require_result(stats)
         data_manager.log_tool_usage(
             "get_pharmacogenomic_evidence",
             {"chembl_id": chembl_id},
@@ -534,10 +550,11 @@ def create_pharmacogenomics_tools(
                 target = act.get("target_pref_name", "Unknown")
                 std_type = act.get("standard_type", "")
                 std_value = act.get("standard_value", "N/A")
+                std_relation = act.get("standard_relation") or "?"
                 std_units = act.get("standard_units", "")
                 pchembl = act.get("pchembl_value", "N/A")
                 lines.append(
-                    f"    - {target}: {std_type}={std_value} {std_units} "
+                    f"    - {target}: {std_type}{std_relation}{std_value} {std_units} "
                     f"(pChEMBL={pchembl})"
                 )
         return "\n".join(lines)
