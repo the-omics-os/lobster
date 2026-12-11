@@ -39,7 +39,12 @@ def _same(a, b, where="value"):
         else:
             assert a.tobytes() == b.tobytes(), where
     elif isinstance(a, pd.DataFrame):
-        pd.testing.assert_frame_equal(a, b, check_exact=True, obj=where)
+        # AnnData.copy() keeps an empty column index as object in anndata 0.13 but
+        # makes it str in 0.14; with no columns its type says nothing about the data.
+        no_columns = a.columns.empty and b.columns.empty
+        pd.testing.assert_frame_equal(
+            a, b, check_exact=True, check_column_type=not no_columns, obj=where
+        )
     elif isinstance(a, dict) or hasattr(a, "keys"):
         assert sorted(map(repr, a.keys())) == sorted(map(repr, b.keys())), where
         for key in a.keys():

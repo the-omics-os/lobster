@@ -1533,8 +1533,14 @@ class PublicationProcessingService:
         status_filter: str = "pending",
         max_entries: Optional[int] = None,
         extraction_tasks: str = "resolve_identifiers,ncbi_enrich,metadata,methods,identifiers,validate_provenance,fetch_sra_metadata",
+        *,
+        entry_records: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
-        """Process multiple publication queue entries in sequence."""
+        """Process multiple publication queue entries in sequence.
+
+        ``entry_records``, when given, receives each processed entry's outcome
+        (see ``batch_entry_record``) for the calling tool's single batch record.
+        """
 
         queue = getattr(self.data_manager, "publication_queue", None)
         if queue is None:
@@ -1568,7 +1574,8 @@ class PublicationProcessingService:
         status_counts: Dict[str, int] = {}
         fetch_failures = []
         for idx, entry in enumerate(entries, start=1):
-            if self._entry_refusal(entry.entry_id) is not None:
+            refusal = self._entry_refusal(entry.entry_id)
+            if refusal is not None:
                 summary.append(f"### Entry {idx}: {REFUSED_ENTRY_LABEL}")
                 summary.append(f"- Entry ID: {REFUSED_ENTRY_LABEL}")
             else:
@@ -1580,10 +1587,29 @@ class PublicationProcessingService:
                     entry.entry_id, extraction_tasks=extraction_tasks
                 )
             except ToolFailure as e:
-                fetch_failures.append(f"{entry.entry_id}: {e}")
+                if refusal is None:
+                    label, text = entry.entry_id, str(e)
+                else:  # the failure text may echo the refused id: fixed text only
+                    label, text = REFUSED_ENTRY_LABEL, refusal
+                fetch_failures.append(f"{label}: {text}")
                 status_counts["error"] = status_counts.get("error", 0) + 1
-                summary.extend([str(e), ""])
+                summary.extend([text, ""])
+                if entry_records is not None:
+                    entry_records.append(
+                        batch_entry_record(
+                            entry.entry_id, "error", {}, refusal is not None
+                        )
+                    )
                 continue
+            if entry_records is not None:
+                entry_records.append(
+                    batch_entry_record(
+                        entry.entry_id,
+                        outcome.final_status,
+                        outcome.extracted_identifiers,
+                        entry_refused(outcome),
+                    )
+                )
             summary.append(outcome.response_markdown)
             summary.append("")
             # Track status counts
@@ -1988,6 +2014,32 @@ ENTRY_ID_REFUSED = (
 REFUSED_ENTRY_LABEL = "refused entry"
 _ENTRY_KINDS = ("metadata", "methods", "identifiers")
 _REFUSAL_MESSAGES = frozenset({ENTRY_ID_REFUSED, MANAGED_EXPORT_MESSAGE})
+# An identifier list longer than this is recorded as its count.
+_RECORD_ID_LIMIT = 20
+
+
+def batch_entry_record(
+    entry_id: str,
+    status: str,
+    identifiers: Optional[Dict[str, List[str]]],
+    refused: bool,
+) -> Dict[str, Any]:
+    """One entry's outcome in a queue batch's single provenance record.
+
+    A refused entry is recorded only as refused, never with its id (which may be
+    hostile). Identifiers are sorted, so the sequential and parallel batches
+    record the same value.
+    """
+    if refused:
+        return {"entry_id": REFUSED_ENTRY_LABEL, "status": "refused"}
+    return {
+        "entry_id": entry_id,
+        "status": status,
+        "identifiers": {
+            kind: sorted(ids) if len(ids) <= _RECORD_ID_LIMIT else len(ids)
+            for kind, ids in sorted((identifiers or {}).items())
+        },
+    }
 
 
 def _publication_queue_paths(data_manager):
@@ -2125,6 +2177,22 @@ class ParallelProcessingResult:
     failed: int
     total_time: float
     entries_per_minute: float
+
+    def entry_records(self, entry_ids: List[str]) -> List[Dict[str, Any]]:
+        """Each entry's outcome (see ``batch_entry_record``) in ``entry_ids`` order."""
+        order = {entry_id: i for i, entry_id in enumerate(entry_ids)}
+        results = sorted(
+            self.entry_results, key=lambda r: order.get(r.entry_id, len(order))
+        )
+        return [
+            batch_entry_record(
+                r.entry_id,
+                r.status,
+                r.extracted_identifiers,
+                r.status == "failed" and r.response in _REFUSAL_MESSAGES,
+            )
+            for r in results
+        ]
 
     def to_summary_string(self) -> str:
         """

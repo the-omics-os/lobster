@@ -2631,8 +2631,13 @@ def research_agent(
                 max_workers=parallel_workers,
                 show_progress=True,
             )
-            record_params = {"status_filter": status_filter, "max_entries": max_entries}
-            record_text = f"Batch processing: {len(entry_ids)} entries (parallel)"
+            # One batch record holding each entry's outcome (no per-entry records)
+            record_params = {
+                "status_filter": status_filter,
+                "max_entries": max_entries,
+                "entries": result.entry_records(entry_ids),
+            }
+            record_text = f"Batch processing: {len(entry_ids)} publication entries"
             record = lookup_step("process_publication_queue", record_params, record_text)
             if record is not None:  # None: no provenance tracker
                 record_ir, record_outputs = record
@@ -2649,13 +2654,22 @@ def research_agent(
             # Sequential processing
             # Force reprocess mode: pass None to process all entries
             final_status_filter = None if force_reprocess else status_filter
+            entries = []
             result = publication_processing_service.process_queue_entries(
                 status_filter=final_status_filter,
                 max_entries=max_entries,
                 extraction_tasks=extraction_tasks,
+                entry_records=entries,
             )
-            record_params = {"status_filter": status_filter, "max_entries": max_entries}
-            record_text = f"Batch processing: sequential (status={final_status_filter})"
+            if not entries:  # nothing processed: no record, as in the parallel path
+                return result
+            # The same batch record as the parallel path
+            record_params = {
+                "status_filter": status_filter,
+                "max_entries": max_entries,
+                "entries": entries,
+            }
+            record_text = f"Batch processing: {len(entries)} publication entries"
             record = lookup_step("process_publication_queue", record_params, record_text)
             if record is not None:  # None: no provenance tracker
                 record_ir, record_outputs = record

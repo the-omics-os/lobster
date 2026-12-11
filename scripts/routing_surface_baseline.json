@@ -1,31 +1,41 @@
 {
-  "commit": "467624c8f8377eb50ae4aea94340406c71277cfe",
-  "total_tools": 219,
-  "total_unreachable": 15,
-  "total_mis_anchored": 13,
+  "commit": "69acc3d23c053adb9d3209e0566d49592d32f0e2",
+  "total_tools": 213,
+  "total_unreachable": 5,
+  "total_mis_anchored": 5,
   "per_agent": {
     "data_expert_agent": {
       "total": 20,
       "unreachable": 1,
       "mis_anchored": 1
     },
+    "de_analysis_expert": {
+      "total": 15,
+      "unreachable": 0,
+      "mis_anchored": 0
+    },
     "drug_discovery_expert": {
-      "total": 35,
+      "total": 32,
       "unreachable": 0,
       "mis_anchored": 0
     },
     "genomics_expert": {
-      "total": 17,
+      "total": 15,
       "unreachable": 1,
       "mis_anchored": 1
     },
     "machine_learning_expert": {
-      "total": 18,
-      "unreachable": 8,
-      "mis_anchored": 6
+      "total": 16,
+      "unreachable": 1,
+      "mis_anchored": 1
     },
     "metabolomics_expert": {
       "total": 10,
+      "unreachable": 0,
+      "mis_anchored": 0
+    },
+    "peptide_expert": {
+      "total": 8,
       "unreachable": 0,
       "mis_anchored": 0
     },
@@ -35,7 +45,7 @@
       "mis_anchored": 0
     },
     "proteomics_expert": {
-      "total": 42,
+      "total": 33,
       "unreachable": 1,
       "mis_anchored": 1
     },
@@ -44,15 +54,20 @@
       "unreachable": 0,
       "mis_anchored": 0
     },
+    "survival_analysis_expert": {
+      "total": 9,
+      "unreachable": 0,
+      "mis_anchored": 0
+    },
     "transcriptomics_expert": {
-      "total": 49,
-      "unreachable": 3,
-      "mis_anchored": 3
+      "total": 34,
+      "unreachable": 1,
+      "mis_anchored": 1
     },
     "visualization_expert_agent": {
       "total": 11,
-      "unreachable": 1,
-      "mis_anchored": 1
+      "unreachable": 0,
+      "mis_anchored": 0
     }
   }
 }
