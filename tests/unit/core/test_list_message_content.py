@@ -150,7 +150,7 @@ def test_reasoning_only_handoff_does_not_publish_private_content():
     agent = SimpleNamespace(ainvoke=AsyncMock(return_value={"messages": [message]}))
     assert (
         asyncio.run(_invoke_and_store(agent, "test_agent", "task", None))
-        == "Agent test_agent returned no text response."
+        == "Handoff status: no_text\nAgent test_agent returned no text response."
     )
 
 
