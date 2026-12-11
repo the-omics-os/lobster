@@ -158,7 +158,7 @@ class ToolRecord:
     """One implemented capability.
 
     A tool is counted ONCE even when several agents expose it: a helper module like
-    ``machine_learning/shared_tools.py`` is imported by both ``feature_selection_expert``
+    ``machine_learning/shared_tools.py`` is imported by both ``machine_learning_expert``
     and ``survival_analysis_expert``, but that is one capability, not two. ``owners``
     therefore holds every agent exposing it, and ``roots`` every supervisor-accessible
     ancestor whose surface could legitimately advertise it.
