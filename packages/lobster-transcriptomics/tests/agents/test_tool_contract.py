@@ -5,8 +5,12 @@ import pytest
 from lobster.testing.contract_kit import Skip, SkipReason, ToolContractTestMixin
 
 from .contract_cases import (
+    annotation_recorded_cases,
+    annotation_tool_cases,
     de_recorded_cases,
     de_tool_cases,
+    parent_chain_cases,
+    parent_param_effect_cases,
     parent_recorded_cases,
     parent_tool_cases,
 )
@@ -52,6 +56,43 @@ class TestTranscriptomicsToolContract(ToolContractTestMixin):
 
     def recorded_response_cases(self):
         return parent_recorded_cases()
+
+    def chain_cases(self):
+        return parent_chain_cases()
+
+    def param_effect_cases(self):
+        return parent_param_effect_cases()
+
+
+@pytest.mark.contract
+class TestAnnotationToolContract(ToolContractTestMixin):
+    agent_module = "lobster.agents.transcriptomics.annotation_expert"
+    factory_name = "annotation_expert"
+    expected_tools = {
+        "annotate_cell_types_auto",
+        "score_gene_set",
+        "manually_annotate_clusters",
+        "collapse_clusters_to_celltype",
+        "mark_clusters_as_debris",
+        "suggest_debris_clusters",
+        "review_annotation_assignments",
+        "apply_annotation_template",
+        "export_annotation_mapping",
+        "import_annotation_mapping",
+        "annotate_cell_types_semantic",
+    }
+    optional_tools = {"annotate_cell_types_semantic": "lobster.vector.service"}
+    tool_contract_skips = {
+        "annotate_cell_types_semantic": Skip(
+            SkipReason.NETWORK, "Covered by the recorded vector-backend response case."
+        )
+    }
+
+    def tool_cases(self):
+        return annotation_tool_cases()
+
+    def recorded_response_cases(self):
+        return annotation_recorded_cases()
 
 
 @pytest.mark.contract

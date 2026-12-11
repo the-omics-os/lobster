@@ -11,6 +11,9 @@ import pandas as pd
 from lobster.core.tool_contract.protocol import parse_tool_error
 from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.testing.contract_kit import (
+    ChainCase,
+    ChainStep,
+    ParamEffectCase,
     RecordedResponse,
     RecordedResponseCase,
     ToolCase,
@@ -67,6 +70,9 @@ def setup_pseudobulk_source(dm, monkeypatch):
 
 
 def assert_pseudobulk_grouped_sums(reply, dm):
+    from .test_figure_contract import _check
+
+    _check("pseudobulk")(reply, dm)
     assert parse_tool_error(reply) is None, reply
     before = dm._pseudobulk_source_before
     source = dm.get_modality(PSEUDOBULK_SOURCE)
@@ -188,12 +194,12 @@ def _assert_de_data(name, args, reply, dm):
 def de_tool_cases():
     from .test_figure_contract import (
         PSEUDO,
-        TestDEAnalysisExpertFigureContract,
+        DEAnalysisRecipes,
         _store_pseudobulk_with_de,
     )
 
     cases = [pseudobulk_case()]
-    for recipe in TestDEAnalysisExpertFigureContract().figure_tool_cases():
+    for recipe in DEAnalysisRecipes().figure_tool_cases():
         if recipe.tool_name == "create_pseudobulk_matrix":
             continue  # the saved-count grouped-sum recipe above covers aggregation
 
@@ -559,12 +565,12 @@ def _assert_parent_data(name, args, reply, dm):
 def parent_tool_cases():
     from .test_figure_contract import (
         SC,
-        TestTranscriptomicsExpertFigureContract,
+        TranscriptomicsRecipes,
         _store_sc,
     )
 
     cases = []
-    for recipe in TestTranscriptomicsExpertFigureContract().figure_tool_cases():
+    for recipe in TranscriptomicsRecipes().figure_tool_cases():
 
         def check(reply, dm, recipe=recipe):
             recipe.assert_success(reply, dm)
@@ -655,5 +661,277 @@ def parent_recorded_cases():
                     / "fixtures/recorded/mygene_synthetic.json",
                 )
             ],
+            new_feature_axis="MyGene maps Ensembl labels to symbols; original_id and exact X/counts assertions preserve feature identity.",
         )
+    ]
+
+
+def setup_review_source(dm, monkeypatch):
+    from .test_figure_contract import SC, _store_sc
+
+    _store_sc(dm, monkeypatch)
+    adata = dm.get_modality(SC)
+    adata.obs["cell_type_manual"] = adata.obs["cell_type"].astype(str)
+
+
+def _assert_annotation_data(name, args, reply, dm):
+    from .test_figure_contract import SC
+
+    assert parse_tool_error(reply) is None, reply
+    source = dm.get_modality(SC)
+    outputs = {
+        "apply_annotation_template": "_template_pbmc",
+        "import_annotation_mapping": "_imported_annotations",
+        "annotate_cell_types_auto": "_annotated",
+        "score_gene_set": "_scored",
+        "manually_annotate_clusters": "_manually_annotated",
+        "collapse_clusters_to_celltype": "_collapsed",
+        "mark_clusters_as_debris": "_debris_marked",
+    }
+    result = dm.get_modality(SC + outputs[name]) if name in outputs else source
+    np.testing.assert_array_equal(result.X, source.X)
+    assert result.obs_names.equals(source.obs_names)
+    assert result.var_names.equals(source.var_names)
+    if name == "apply_annotation_template":
+        # The fixture has only synthetic GENE labels, none of the PBMC markers.
+        assert set(result.obs["cell_type_template"]) == {"Unknown"}
+    elif name == "import_annotation_mapping":
+        mapping = json.loads(Path(args["mapping_file"]).read_text())[
+            "cluster_to_celltype"
+        ]
+        expected = source.obs["cluster"].astype(str).map(mapping)
+        assert result.obs["cell_type_imported"].tolist() == expected.tolist()
+    elif name == "annotate_cell_types_auto":
+        assert set(result.obs["cell_type"]) == {"Unassigned"}
+        np.testing.assert_array_equal(
+            result.obs["cell_type_confidence"], np.zeros(source.n_obs)
+        )
+    elif name == "score_gene_set":
+        import scanpy as sc
+
+        expected = source.copy()
+        sc.tl.score_genes(
+            expected,
+            gene_list=args["gene_list"],
+            score_name="expected_score",
+            ctrl_size=50,
+            use_raw=False,
+        )
+        np.testing.assert_array_equal(
+            result.obs["gene_set_score"], expected.obs["expected_score"]
+        )
+    elif name == "manually_annotate_clusters":
+        expected = source.obs["cluster"].astype(str).map(args["annotations"])
+        assert result.obs["cell_type_manual"].tolist() == expected.tolist()
+    elif name == "collapse_clusters_to_celltype":
+        assert set(result.obs["cell_type_manual"]) == {args["cell_type_name"]}
+    elif name == "mark_clusters_as_debris":
+        expected = source.obs["cluster"].astype(str).isin(args["debris_clusters"])
+        np.testing.assert_array_equal(result.obs["is_debris"], expected)
+    elif name == "suggest_debris_clusters":
+        assert (source.obs["n_genes"] >= 200).all()
+        assert (source.obs["pct_counts_mt"] < 50).all()
+        assert (source.obs["total_counts"] >= 500).all()
+        assert "No debris clusters" in reply
+        assert dm.list_modalities() == [SC]
+    elif name == "review_annotation_assignments":
+        assert source.obs["cell_type_manual"].value_counts().to_dict() == {
+            "T cell": 60,
+            "B cell": 60,
+        }
+        assert "T cell" in reply and "B cell" in reply and "60" in reply
+        assert dm.list_modalities() == [SC]
+    elif name == "export_annotation_mapping":
+        exported = json.loads((dm.exports_dir / args["output_filename"]).read_text())
+        assert exported["total_cells"] == source.n_obs == 120
+        assert exported["cell_type_counts"] == {"T cell": 60, "B cell": 60}
+        assert exported["cluster_to_celltype"] == {"0": "T cell", "1": "B cell"}
+        assert dm.list_modalities() == [SC]
+    else:
+        raise AssertionError(f"No data assertion for {name}")
+
+
+def annotation_tool_cases():
+    from .test_figure_contract import SC, AnnotationRecipes
+
+    cases = []
+    for recipe in AnnotationRecipes().figure_tool_cases():
+
+        def check(reply, dm, recipe=recipe):
+            recipe.assert_success(reply, dm)
+            _assert_annotation_data(recipe.tool_name, recipe.args, reply, dm)
+
+        cases.append(
+            ToolCase(
+                recipe.tool_name,
+                recipe.args,
+                recipe.setup,
+                check,
+                writes=(
+                    ("obs:gene_set_score",)
+                    if recipe.tool_name == "score_gene_set"
+                    else ()
+                ),
+            )
+        )
+    for name in ("review_annotation_assignments", "export_annotation_mapping"):
+        args = {"modality_name": SC}
+        if name == "export_annotation_mapping":
+            args["output_filename"] = "kit_annotations.json"
+
+        def check_management(reply, dm, name=name, args=args):
+            _assert_annotation_data(name, args, reply, dm)
+
+        cases.append(ToolCase(name, args, setup_review_source, check_management))
+    return cases
+
+
+def setup_semantic_source(dm, monkeypatch):
+    from types import SimpleNamespace
+
+    import requests
+    from lobster.core.component_registry import component_registry
+    from .test_figure_contract import SC, _store_sc
+
+    _store_sc(dm, monkeypatch)
+    dm._semantic_before = dm.get_modality(SC).copy()
+    original_get_service = component_registry.get_service
+
+    class RecordedVectorBackend:
+        def match_ontology(self, query, ontology, k):
+            assert ontology == "cell_ontology"
+            response = requests.post(
+                "https://ontology-backend.invalid/matches",
+                json={"query": query, "ontology": ontology, "k": k},
+                timeout=10,
+            )
+            response.raise_for_status()
+            return [SimpleNamespace(**entry) for entry in response.json()["matches"]]
+
+    def get_service(name):
+        return (
+            RecordedVectorBackend
+            if name == "vector_search"
+            else original_get_service(name)
+        )
+
+    monkeypatch.setattr(component_registry, "get_service", get_service)
+
+
+def assert_semantic_result(reply, dm):
+    from .test_figure_contract import SC
+
+    assert parse_tool_error(reply) is None, reply
+    source = dm.get_modality(SC)
+    before = dm._semantic_before
+    pd.testing.assert_frame_equal(source.obs, before.obs)
+    pd.testing.assert_frame_equal(source.var, before.var)
+    np.testing.assert_array_equal(source.X, before.X)
+    result = dm.get_modality(SC + "_semantic_annotated")
+    assert set(result.obs["cell_type"]) == {"Synthetic T cell"}
+    np.testing.assert_array_equal(result.obs["cell_type_confidence"], np.full(120, 0.9))
+    np.testing.assert_array_equal(result.X, before.X)
+    assert result.obs_names.equals(before.obs_names)
+    assert result.var_names.equals(before.var_names)
+
+
+def annotation_recorded_cases():
+    return [
+        RecordedResponseCase(
+            "annotate_cell_types_semantic",
+            {
+                "modality_name": "scrna",
+                "cluster_key": "cluster",
+                "validate_graph": False,
+            },
+            setup_semantic_source,
+            assert_semantic_result,
+            [
+                RecordedResponse(
+                    r"ontology-backend\.invalid/matches",
+                    Path(__file__).parents[1]
+                    / "fixtures/recorded/ontology_synthetic.json",
+                )
+            ],
+        )
+    ]
+
+
+def _assert_bulk_chain(reply, dm):
+    assert parse_tool_error(reply) is None, reply
+    counts = dm.get_modality("bulk").X
+    table = pd.read_csv(
+        Path(__file__).parents[1] / "fixtures/bulk_counts.csv", index_col=0
+    )
+    np.testing.assert_array_equal(counts, table.T.to_numpy())
+    if "bulk_quality_assessed" in dm.list_modalities():
+        quality = dm.get_modality("bulk_quality_assessed")
+        np.testing.assert_array_equal(quality.X, counts)
+        np.testing.assert_allclose(
+            np.diag(quality.uns["sample_correlation_matrix"]), np.ones(6)
+        )
+    if "bulk_quality_assessed_normalized" in dm.list_modalities():
+        result = dm.get_modality("bulk_quality_assessed_normalized")
+        np.testing.assert_array_equal(result.layers["counts"], counts)
+        with np.errstate(divide="ignore"):
+            logs = np.log(np.asarray(counts, dtype=np.float64))
+        means = logs.mean(axis=0)
+        usable = np.isfinite(means)
+        factors = np.exp(np.median(logs[:, usable] - means[usable], axis=1))
+        np.testing.assert_allclose(result.X, counts / factors[:, None], rtol=1e-12)
+
+
+def parent_chain_cases():
+    path = Path(__file__).parents[1] / "fixtures/bulk_counts.csv"
+    return [
+        ChainCase(
+            "import counts, assess quality, normalize the assessed result",
+            lambda dm, mp: None,
+            [
+                ChainStep(
+                    "import_bulk_counts",
+                    {"file_path": str(path), "modality_name": "bulk", "source": "csv"},
+                    _assert_bulk_chain,
+                ),
+                ChainStep(
+                    "assess_bulk_sample_quality",
+                    {"modality_name": "bulk"},
+                    _assert_bulk_chain,
+                ),
+                ChainStep(
+                    "normalize_bulk_counts",
+                    {"modality_name": "bulk_quality_assessed"},
+                    _assert_bulk_chain,
+                ),
+            ],
+        )
+    ]
+
+
+def parent_param_effect_cases():
+    from .test_figure_contract import BULK, SC, _store_bulk, _store_sc
+
+    return [
+        ParamEffectCase(
+            "select_variable_features",
+            {"modality_name": SC},
+            "n_top_genes",
+            (5, 10),
+            _store_sc,
+            lambda dm, reply: int(
+                dm.get_modality(SC + "_hvg_selected").var["highly_deviant"].sum()
+            ),
+            lambda dm: (
+                int(dm.get_modality(SC + "_hvg_selected").var["highly_deviant"].sum()),
+            ),
+        ),
+        ParamEffectCase(
+            "filter_bulk_genes",
+            {"modality_name": BULK},
+            "min_counts",
+            (10, 240),
+            _store_bulk,
+            lambda dm, reply: dm.get_modality(BULK + "_filtered").n_vars,
+            lambda dm: (dm.get_modality(BULK + "_filtered").n_vars,),
+        ),
     ]
