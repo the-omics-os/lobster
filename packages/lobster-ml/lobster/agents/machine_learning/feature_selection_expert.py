@@ -15,13 +15,16 @@ from pathlib import Path
 from typing import List, Optional
 
 from langchain_core.tools import tool
-
-from lobster.agents.expert_builder import build_expert
 from lobster.agents.machine_learning.prompts import (
     create_feature_selection_expert_prompt,
 )
-from lobster.agents.machine_learning.shared_tools import create_feature_selection_tools
+from lobster.agents.machine_learning.shared_tools import (
+    create_feature_selection_tools,
+    with_tool_contract,
+)
 from lobster.agents.machine_learning.state import FeatureSelectionExpertState
+
+from lobster.agents.expert_builder import build_expert
 from lobster.config.inference_context import BoundModelFactory, InferenceContext
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.tools.workspace_tool import create_list_modalities_tool
@@ -110,7 +113,9 @@ def feature_selection_expert(
     return build_expert(
         AGENT_CONFIG.name,
         data_manager,
-        fs_tools + [list_available_modalities, get_feature_selection_results],
+        with_tool_contract(
+            fs_tools + [list_available_modalities, get_feature_selection_results]
+        ),
         create_feature_selection_expert_prompt(),
         agent_name=agent_name,
         state_schema=FeatureSelectionExpertState,

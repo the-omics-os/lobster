@@ -13,7 +13,11 @@ from langchain_core.tools import tool
 from lobster.core.figures.errors import ManagedPathError
 from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
 from lobster.core.runtime.data_manager import DataManagerV2
-from lobster.core.tool_contract.errors import ToolRefusal, require_modality
+from lobster.core.tool_contract.errors import (
+    ToolFailure,
+    ToolRefusal,
+    require_modality,
+)
 from lobster.services.analysis.pathway_enrichment_bridge_service import (
     PathwayEnrichmentBridgeService,
     PathwayEnrichmentError,
@@ -25,7 +29,15 @@ logger = get_logger(__name__)
 __all__ = [
     "create_feature_selection_tools",
     "create_survival_analysis_tools",
+    "with_tool_contract",
 ]
+
+
+def with_tool_contract(tools: List) -> List:
+    """Every tool answers with the one error reply (refused or failed)."""
+    from lobster.core.tool_contract.apply import apply_tool_contract
+
+    return [apply_tool_contract(tool) for tool in tools]
 
 
 def create_feature_selection_tools(
@@ -305,10 +317,7 @@ def create_feature_selection_tools(
             )
         """
         try:
-            if modality_name not in data_manager.list_modalities():
-                return f"Error: Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
-
-            adata = data_manager.get_modality(modality_name)
+            adata = require_modality(data_manager, modality_name)
 
             result, stats, ir = pathway_bridge_service.enrich_selected_features(
                 adata=adata,
@@ -370,14 +379,18 @@ def create_feature_selection_tools(
             # The CSV target is inside the managed figure folder: nothing was written.
             return MANAGED_EXPORT_MESSAGE
         except ValueError as e:
-            # User-facing errors (no selection, multiple selections without specifying)
-            return f"Error: {str(e)}"
+            # No selection, or several without choosing one
+            raise ToolRefusal(
+                "cannot run the pathway enrichment",
+                str(e),
+                "Select features first, or pass selection_method.",
+            ) from e
         except PathwayEnrichmentError as e:
-            # API errors (timeout, unavailable)
-            return f"Error: {str(e)}"
-        except Exception as e:
-            logger.error(f"Pathway enrichment failed: {e}")
-            return f"Error: Pathway enrichment failed. {str(e)}"
+            # The INDRA Discovery service did not answer (timeout, unavailable)
+            raise ToolFailure(
+                "cannot run the pathway enrichment",
+                f"INDRA Discovery did not answer: {str(e)}",
+            ) from e
 
     enrich_pathways_for_selected_features.metadata = {
         "categories": ["ANALYZE"],

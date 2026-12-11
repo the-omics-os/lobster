@@ -19,7 +19,10 @@ from langchain_core.tools import tool
 from lobster.agents.machine_learning.prompts import (
     create_survival_analysis_expert_prompt,
 )
-from lobster.agents.machine_learning.shared_tools import create_survival_analysis_tools
+from lobster.agents.machine_learning.shared_tools import (
+    create_survival_analysis_tools,
+    with_tool_contract,
+)
 from lobster.agents.machine_learning.state import SurvivalAnalysisExpertState
 
 from lobster.agents.expert_builder import build_expert
@@ -227,8 +230,10 @@ def survival_analysis_expert(
     return build_expert(
         AGENT_CONFIG.name,
         data_manager,
-        survival_tools
-        + [check_survival_data, get_hazard_ratios, check_survival_availability],
+        with_tool_contract(
+            survival_tools
+            + [check_survival_data, get_hazard_ratios, check_survival_availability]
+        ),
         create_survival_analysis_expert_prompt(),
         agent_name=agent_name,
         state_schema=SurvivalAnalysisExpertState,
