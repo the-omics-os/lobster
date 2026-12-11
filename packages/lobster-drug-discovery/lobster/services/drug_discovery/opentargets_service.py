@@ -181,10 +181,10 @@ query = \"\"\"
 query DrugIndications($chemblId: String!) {
   drug(chemblId: $chemblId) {
     id name
-    maximumClinicalTrialPhase
+    maximumClinicalStage
     indications {
       count
-      rows { disease { id name } maxPhaseForIndication references { source ids } }
+      rows { disease { id name } maxClinicalStage }
     }
   }
 }
@@ -197,7 +197,7 @@ response = httpx.post(
 )
 response.raise_for_status()
 data = response.json()["data"]["drug"]
-print(f"Drug: {data['name']}, max phase: {data['maximumClinicalTrialPhase']}")""",
+print(f"Drug: {data['name']}, max clinical stage: {data['maximumClinicalStage']}")""",
             imports=["import httpx"],
             parameters={
                 "chembl_id": chembl_id,
@@ -696,10 +696,10 @@ print(f"Tractability for {data['approvedSymbol']}: {len(data.get('tractability',
         limit: int = 25,
     ) -> Tuple[None, Dict[str, Any], AnalysisStep]:
         """
-        Get known indications and max clinical trial phase for a drug.
+        Get known indications and the maximum clinical stage for a drug.
 
-        Queries the Open Targets drug entity for approved and
-        investigational indications with supporting references.
+        Queries the Open Targets drug entity for approved and investigational
+        indications, each with its maximum clinical stage as Open Targets names it.
 
         Args:
             chembl_id: ChEMBL drug ID (e.g., "CHEMBL25" for aspirin).
@@ -717,7 +717,7 @@ print(f"Tractability for {data['approvedSymbol']}: {len(data.get('tractability',
           drug(chemblId: $chemblId) {
             id
             name
-            maximumClinicalTrialPhase
+            maximumClinicalStage
             drugType
             mechanismsOfAction {
               rows {
@@ -735,11 +735,7 @@ print(f"Tractability for {data['approvedSymbol']}: {len(data.get('tractability',
                   id
                   name
                 }
-                maxPhaseForIndication
-                references {
-                  source
-                  ids
-                }
+                maxClinicalStage
               }
             }
           }
@@ -772,30 +768,20 @@ print(f"Tractability for {data['approvedSymbol']}: {len(data.get('tractability',
         indications_data = drug_data.get("indications", {})
         indication_rows = indications_data.get("rows", [])[:limit]
         indications: List[Dict[str, Any]] = []
-        phase_distribution: Dict[int, int] = {}
+        # Open Targets names clinical stages (APPROVAL, PHASE_3, PHASE_1_2, ...)
+        # rather than phase numbers; they are kept as given.
+        stage_distribution: Dict[str, int] = {}
 
         for row in indication_rows:
             disease = row.get("disease", {})
-            phase = row.get("maxPhaseForIndication", 0)
-            phase_int = int(phase) if phase is not None else 0
-            phase_distribution[phase_int] = phase_distribution.get(phase_int, 0) + 1
-
-            refs = row.get("references", [])
-            reference_list = []
-            for ref in refs:
-                reference_list.append(
-                    {
-                        "source": ref.get("source", ""),
-                        "ids": ref.get("ids", []),
-                    }
-                )
+            stage = row.get("maxClinicalStage") or "UNKNOWN"
+            stage_distribution[stage] = stage_distribution.get(stage, 0) + 1
 
             indications.append(
                 {
                     "disease_id": disease.get("id", ""),
                     "disease_name": disease.get("name", ""),
-                    "max_phase": phase_int,
-                    "references": reference_list,
+                    "max_clinical_stage": stage,
                 }
             )
 
@@ -821,19 +807,19 @@ print(f"Tractability for {data['approvedSymbol']}: {len(data.get('tractability',
             "chembl_id": chembl_id,
             "drug_name": drug_data.get("name", ""),
             "drug_type": drug_data.get("drugType", ""),
-            "max_clinical_trial_phase": drug_data.get("maximumClinicalTrialPhase", 0),
+            "max_clinical_stage": drug_data.get("maximumClinicalStage"),
             "total_indications": indications_data.get("count", 0),
             "n_indications": len(indications),
             "indications": indications,
-            "phase_distribution": phase_distribution,
+            "stage_distribution": stage_distribution,
             "mechanisms_of_action": mechanisms,
             "analysis_type": "opentargets_drug_indications",
         }
 
         logger.info(
             f"Drug indications complete for {chembl_id}: "
-            f"{len(indications)} indications, max phase "
-            f"{drug_data.get('maximumClinicalTrialPhase', 'N/A')}"
+            f"{len(indications)} indications, max clinical stage "
+            f"{drug_data.get('maximumClinicalStage', 'N/A')}"
         )
         return None, stats, ir
 

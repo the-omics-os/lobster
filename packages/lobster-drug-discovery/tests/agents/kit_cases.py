@@ -420,7 +420,7 @@ def drug_recorded_cases():
             checked(
                 "get_drug_indications",
                 {"chembl_id": "CHEMBL25", "limit": 25},
-                "max_clinical_trial_phase: 4",
+                "max_clinical_stage: APPROVAL",
                 "n_indications: 1",
                 "hypertension",
                 "Cyclooxygenase inhibitor",
