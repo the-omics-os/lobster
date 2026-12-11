@@ -17,7 +17,13 @@ import pytest
 from lobster.agents.research.research_agent import research_agent
 from lobster.core.data_manager_v2 import DataManagerV2
 from lobster.services.data_access.content_access_service import ContentAccessService
-from lobster.tools.providers.base_provider import PublicationMetadata
+from types import SimpleNamespace
+
+from lobster.tools.providers.base_provider import (
+    DatasetType,
+    ProviderCapability,
+    PublicationMetadata,
+)
 from tests.mock_data.base import SMALL_DATASET_CONFIG
 from tests.mock_data.factories import SingleCellDataFactory
 
@@ -481,8 +487,14 @@ class TestContentAccessIntegration:
         mock_agent = Mock()
         mock_create_agent.return_value = mock_agent
 
-        # Mock ContentAccessService
+        # Mock ContentAccessService, with the searchable repositories the tool reads
         mock_content_service = Mock()
+        mock_content_service.registry.get_providers_for_capability.return_value = [
+            SimpleNamespace(
+                supported_dataset_types=[DatasetType.GEO],
+                get_capabilities=lambda: {ProviderCapability.DISCOVER_DATASETS: True},
+            )
+        ]
         mock_content_service_class.return_value = mock_content_service
 
         agent = research_agent(mock_data_manager)
@@ -808,6 +820,14 @@ class TestFilterTypeCoercion:
             {"count": 3},
             Mock(),  # IR mock
         )
+        # fast_dataset_search reads the searchable repositories from the
+        # service's registry before it searches
+        mock_content_service.registry.get_providers_for_capability.return_value = [
+            SimpleNamespace(
+                supported_dataset_types=[DatasetType.GEO, DatasetType.SRA],
+                get_capabilities=lambda: {ProviderCapability.DISCOVER_DATASETS: True},
+            )
+        ]
         mock_content_service_class.return_value = mock_content_service
 
         agent = research_agent(mock_data_manager)
@@ -857,6 +877,14 @@ class TestFilterTypeCoercion:
             {"count": 3},
             Mock(),  # IR mock
         )
+        # fast_dataset_search reads the searchable repositories from the
+        # service's registry before it searches
+        mock_content_service.registry.get_providers_for_capability.return_value = [
+            SimpleNamespace(
+                supported_dataset_types=[DatasetType.GEO, DatasetType.SRA],
+                get_capabilities=lambda: {ProviderCapability.DISCOVER_DATASETS: True},
+            )
+        ]
         mock_content_service_class.return_value = mock_content_service
 
         agent = research_agent(mock_data_manager)
@@ -897,8 +925,14 @@ class TestFilterTypeCoercion:
         mock_agent_instance = Mock()
         mock_create_agent.return_value = mock_agent_instance
 
-        # Mock ContentAccessService
+        # Mock ContentAccessService, with the searchable repositories the tool reads
         mock_content_service = Mock()
+        mock_content_service.registry.get_providers_for_capability.return_value = [
+            SimpleNamespace(
+                supported_dataset_types=[DatasetType.GEO],
+                get_capabilities=lambda: {ProviderCapability.DISCOVER_DATASETS: True},
+            )
+        ]
         mock_content_service_class.return_value = mock_content_service
 
         agent = research_agent(mock_data_manager)
@@ -937,8 +971,14 @@ class TestFilterTypeCoercion:
         mock_agent_instance = Mock()
         mock_create_agent.return_value = mock_agent_instance
 
-        # Mock ContentAccessService
+        # Mock ContentAccessService, with the searchable repositories the tool reads
         mock_content_service = Mock()
+        mock_content_service.registry.get_providers_for_capability.return_value = [
+            SimpleNamespace(
+                supported_dataset_types=[DatasetType.GEO],
+                get_capabilities=lambda: {ProviderCapability.DISCOVER_DATASETS: True},
+            )
+        ]
         mock_content_service_class.return_value = mock_content_service
 
         agent = research_agent(mock_data_manager)
