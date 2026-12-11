@@ -56,6 +56,30 @@ def test_an_auto_loaded_file_is_never_saved_over(ws):
     assert _sha(target) == before
 
 
+def test_a_save_of_another_modality_names_the_file_as_the_way_out(ws):
+    dm = DataManagerV2(workspace_path=ws)
+    dm.modalities["y"] = _adata(shift=1.0)
+    with pytest.raises(RecordedInputError) as caught:
+        dm.save_modality("y", "x.h5ad")
+    assert str(caught.value) == (
+        "data/x.h5ad is a file this session loaded (as modality 'x'); saving 'y' "
+        "there would overwrite it. Save under another file name."
+    )
+
+
+def test_a_save_to_a_file_of_its_own_name_elsewhere_names_the_file(ws):
+    (ws / "data" / "sub").mkdir()
+    _adata().write_h5ad(ws / "data" / "sub" / "z.h5ad")
+    dm = DataManagerV2(workspace_path=ws)
+    source = ws / "data" / "sub" / "z.h5ad"
+    dm.load_modality("z", str(source), adapter="transcriptomics_bulk", validate=False)
+    with pytest.raises(RecordedInputError) as caught:
+        dm.save_modality("z", "sub/z.h5ad")
+    assert str(caught.value).endswith(
+        "there would overwrite it. Save under another file name."
+    )
+
+
 def test_a_restart_protects_the_same_file(ws):
     DataManagerV2(workspace_path=ws)
     dm = DataManagerV2(workspace_path=ws)

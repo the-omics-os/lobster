@@ -34,6 +34,8 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from lobster.config.agent_registry import config_error
+
 logger = logging.getLogger(__name__)
 
 
@@ -122,7 +124,7 @@ class AgentConfigResolver:
                 logger.debug(f"Using runtime preset '{runtime_preset}': {expanded}")
                 return expanded, f"runtime --preset {runtime_preset}"
             else:
-                logger.warning(
+                config_error(
                     f"Unknown preset '{runtime_preset}', falling back to defaults"
                 )
 
@@ -148,7 +150,7 @@ class AgentConfigResolver:
                 )
                 return expanded, f"workspace config.toml [preset={self._config.preset}]"
             else:
-                logger.warning(
+                config_error(
                     f"Unknown workspace preset '{self._config.preset}', "
                     "falling back to defaults"
                 )

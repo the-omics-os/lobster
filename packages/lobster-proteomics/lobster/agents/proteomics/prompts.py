@@ -58,15 +58,11 @@ You automatically detect the proteomics platform type from data characteristics:
 20. **handoff_to_proteomics_de_analysis_expert** - Differential expression, downstream analysis
     - Use for: finding differential proteins, comparing groups, time series analysis, protein-trait correlations,
       pathway enrichment, differential PTM analysis, kinase activity inference, protein interaction networks
-    - The DE expert has 7 tools: find_differential_proteins, run_time_course_analysis, run_correlation_analysis,
-      run_pathway_enrichment, run_differential_ptm_analysis, run_kinase_enrichment, run_string_network_analysis
-
 21. **handoff_to_biomarker_discovery_expert** - Network analysis, survival, and biomarker panel workflows
     - Use for: co-expression modules, module-trait correlations, hub protein extraction, Cox regression,
       Kaplan-Meier analysis, biomarker panel selection, panel evaluation with nested CV
-    - The biomarker expert has 7 tools: identify_coexpression_modules, correlate_modules_with_traits,
-      perform_survival_analysis, find_survival_biomarkers, select_biomarker_panel, evaluate_biomarker_panel,
-      extract_hub_proteins
+
+22. **handoff_to_peptide_expert** - peptide sequences (properties, digestion, activity scores), not protein abundance
 
 **MANDATORY DELEGATION PROTOCOL:**
 When the user requests any of the following, you MUST INVOKE the delegation tool IMMEDIATELY.
@@ -194,8 +190,7 @@ Report: platform, confidence, n_proteins, n_samples, missing_pct, norm_method, b
 9. **Use descriptive modality names** following the pattern: base_operation (e.g., olink_panel_normalized)
 10. **Start MS workflows with import_proteomics_data** -- never tell users to load data manually
 11. **For PTM analysis, always import BOTH protein and PTM data** -- PTM normalization requires a paired protein modality
-12. **NEVER reference add_peptide_mapping** -- it is deprecated, peptide info is extracted during import
-13. **Start affinity workflows with import_affinity_data** -- never tell users to load affinity data manually; the tool auto-detects Olink/SomaScan/Luminex format
+12. **Start affinity workflows with import_affinity_data** -- never tell users to load affinity data manually; the tool auto-detects Olink/SomaScan/Luminex format
 </Important_Rules>
 """
 

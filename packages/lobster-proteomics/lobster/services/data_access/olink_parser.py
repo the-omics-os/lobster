@@ -272,9 +272,13 @@ class OlinkParser(ProteomicsParser):
             df_filtered = df
             qc_stats = {"samples_removed_qc": 0, "measurements_removed_qc": 0}
 
-        # Pivot long → wide (samples × proteins)
+        # Pivot long → wide (samples × proteins). An assay measured on more
+        # than one panel repeats per sample; OlinkID is unique per panel.
+        feature_col = "Assay"
+        if olink_id_col and df_filtered.duplicated([sample_col, "Assay"]).any():
+            feature_col = olink_id_col
         npx_matrix, sample_order, protein_order = self._pivot_npx_matrix(
-            df_filtered, sample_col
+            df_filtered, sample_col, feature_col
         )
 
         # Build obs (sample metadata)
@@ -282,7 +286,12 @@ class OlinkParser(ProteomicsParser):
 
         # Build var (protein metadata)
         var_df = self._build_var_dataframe(
-            df_filtered, protein_order, uniprot_col, olink_id_col, use_gene_names
+            df_filtered,
+            protein_order,
+            uniprot_col,
+            olink_id_col,
+            use_gene_names,
+            feature_col,
         )
 
         # Filter proteins by minimum detection
@@ -373,7 +382,7 @@ class OlinkParser(ProteomicsParser):
         }
 
     def _pivot_npx_matrix(
-        self, df: pd.DataFrame, sample_col: str
+        self, df: pd.DataFrame, sample_col: str, feature_col: str = "Assay"
     ) -> Tuple[np.ndarray, List[str], List[str]]:
         """
         Pivot long-format data to wide NPX matrix.
@@ -381,6 +390,8 @@ class OlinkParser(ProteomicsParser):
         Args:
             df: Long-format DataFrame
             sample_col: Sample ID column name
+            feature_col: Column naming one feature ("Assay", or OlinkID when
+                an assay is measured on more than one panel)
 
         Returns:
             Tuple of (npx_matrix, sample_order, protein_order)
@@ -388,7 +399,7 @@ class OlinkParser(ProteomicsParser):
         logger.info("Pivoting long format to wide matrix...")
 
         # Pivot: samples as rows, proteins as columns
-        pivot_df = df.pivot(index=sample_col, columns="Assay", values="NPX")
+        pivot_df = df.pivot(index=sample_col, columns=feature_col, values="NPX")
 
         npx_matrix = pivot_df.values
         sample_order = pivot_df.index.tolist()
@@ -453,12 +464,17 @@ class OlinkParser(ProteomicsParser):
         uniprot_col: Optional[str],
         olink_id_col: Optional[str],
         use_gene_names: bool,
+        feature_col: str = "Assay",
     ) -> pd.DataFrame:
         """Build protein metadata DataFrame for AnnData.var."""
         # Get first occurrence of each protein's metadata
-        protein_meta = df.groupby("Assay").first().reindex(protein_order)
+        protein_meta = (
+            df.groupby(feature_col).first().reindex(protein_order)
+        )
+        protein_meta[feature_col] = protein_order
+        assays = protein_meta["Assay"].astype(str).tolist()
 
-        var_data = {"assay": protein_order}
+        var_data = {"assay": assays}
 
         # Add UniProt IDs
         if uniprot_col:
@@ -495,7 +511,15 @@ class OlinkParser(ProteomicsParser):
         var_df = pd.DataFrame(var_data)
 
         # Set index (gene names or UniProt IDs)
-        if use_gene_names:
+        if use_gene_names and feature_col != "Assay":
+            # An assay on several panels is named <assay>_<panel>.
+            repeated = pd.Series(assays).duplicated(keep=False).values
+            panels = var_data.get("panel", var_data.get("olink_id", protein_order))
+            var_df.index = [
+                f"{a}_{p}" if rep else a
+                for a, p, rep in zip(assays, panels, repeated)
+            ]
+        elif use_gene_names:
             var_df.index = protein_order  # Assay names (gene symbols)
         elif uniprot_col:
             var_df.index = var_data["uniprot_id"]

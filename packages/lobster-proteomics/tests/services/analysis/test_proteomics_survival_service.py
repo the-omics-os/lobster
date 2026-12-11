@@ -105,10 +105,6 @@ class TestProteomicsSurvivalService:
         # Check lifelines detection
         assert isinstance(service._lifelines_available, bool)
 
-    @pytest.mark.skipif(
-        not ProteomicsSurvivalService()._lifelines_available,
-        reason="lifelines not installed",
-    )
     def test_cox_regression_basic(self, service, sample_adata_with_survival):
         """Test basic Cox regression functionality."""
         adata_cox, stats, ir = service.perform_cox_regression(
@@ -135,10 +131,6 @@ class TestProteomicsSurvivalService:
         assert "cox_fdr" in adata_cox.var.columns
         assert "cox_regression" in adata_cox.uns
 
-    @pytest.mark.skipif(
-        not ProteomicsSurvivalService()._lifelines_available,
-        reason="lifelines not installed",
-    )
     def test_cox_regression_with_covariates(self, service, sample_adata_with_survival):
         """Test Cox regression with covariates."""
         adata_cox, stats, ir = service.perform_cox_regression(
@@ -152,10 +144,6 @@ class TestProteomicsSurvivalService:
         assert isinstance(adata_cox, anndata.AnnData)
         assert stats["n_proteins_tested"] > 0
 
-    @pytest.mark.skipif(
-        not ProteomicsSurvivalService()._lifelines_available,
-        reason="lifelines not installed",
-    )
     def test_cox_regression_stores_results(self, service, sample_adata_with_survival):
         """Test that Cox results are properly stored."""
         adata_cox, stats, ir = service.perform_cox_regression(
@@ -178,10 +166,6 @@ class TestProteomicsSurvivalService:
         assert "hazard_ratio" in first_result
         assert "p_value" in first_result
 
-    @pytest.mark.skipif(
-        not ProteomicsSurvivalService()._lifelines_available,
-        reason="lifelines not installed",
-    )
     def test_kaplan_meier_basic(self, service, sample_adata_with_survival):
         """Test basic Kaplan-Meier analysis."""
         adata_km, stats, ir = service.kaplan_meier_analysis(
@@ -206,10 +190,6 @@ class TestProteomicsSurvivalService:
         assert "kaplan_meier" in adata_km.uns
         assert "survival_curves" in adata_km.uns["kaplan_meier"]
 
-    @pytest.mark.skipif(
-        not ProteomicsSurvivalService()._lifelines_available,
-        reason="lifelines not installed",
-    )
     def test_kaplan_meier_tertile_stratification(
         self, service, sample_adata_with_survival
     ):
@@ -225,10 +205,6 @@ class TestProteomicsSurvivalService:
         assert stats["n_groups"] == 3
         assert len(stats["survival_curves"]) == 3
 
-    @pytest.mark.skipif(
-        not ProteomicsSurvivalService()._lifelines_available,
-        reason="lifelines not installed",
-    )
     def test_kaplan_meier_quartile_stratification(
         self, service, sample_adata_with_survival
     ):
@@ -243,10 +219,6 @@ class TestProteomicsSurvivalService:
 
         assert stats["n_groups"] == 4
 
-    @pytest.mark.skipif(
-        not ProteomicsSurvivalService()._lifelines_available,
-        reason="lifelines not installed",
-    )
     def test_batch_kaplan_meier(self, service, small_adata_with_survival):
         """Test batch Kaplan-Meier analysis."""
         adata_batch, stats, ir = service.batch_kaplan_meier(
@@ -289,10 +261,6 @@ class TestProteomicsSurvivalService:
                 protein="nonexistent_protein",
             )
 
-    @pytest.mark.skipif(
-        not ProteomicsSurvivalService()._lifelines_available,
-        reason="lifelines not installed",
-    )
     def test_insufficient_samples(self, service):
         """Test error handling for insufficient samples."""
         # Create very small dataset
@@ -329,10 +297,6 @@ class TestProteomicsSurvivalService:
         fdr = service._benjamini_hochberg([])
         assert fdr == []
 
-    @pytest.mark.skipif(
-        not ProteomicsSurvivalService()._lifelines_available,
-        reason="lifelines not installed",
-    )
     def test_ir_generation(self, service, small_adata_with_survival):
         """Test that IR is properly generated."""
         _, _, ir = service.perform_cox_regression(
@@ -348,10 +312,6 @@ class TestProteomicsSurvivalService:
         assert "duration_col" in ir.parameters
         assert "event_col" in ir.parameters
 
-    @pytest.mark.skipif(
-        not ProteomicsSurvivalService()._lifelines_available,
-        reason="lifelines not installed",
-    )
     def test_handles_missing_values_in_expression(self, service):
         """Test handling of missing values in expression data."""
         np.random.seed(42)
@@ -379,10 +339,6 @@ class TestProteomicsSurvivalService:
 
         assert stats["n_proteins_tested"] > 0
 
-    @pytest.mark.skipif(
-        not ProteomicsSurvivalService()._lifelines_available,
-        reason="lifelines not installed",
-    )
     def test_survival_curve_data_structure(self, service, sample_adata_with_survival):
         """Test survival curve data structure for plotting."""
         adata_km, stats, _ = service.kaplan_meier_analysis(
@@ -405,10 +361,6 @@ class TestProteomicsSurvivalService:
             assert "n_samples" in curve_data
             assert "n_events" in curve_data
 
-    @pytest.mark.skipif(
-        not ProteomicsSurvivalService()._lifelines_available,
-        reason="lifelines not installed",
-    )
     def test_optimal_cutpoint_method(self, service, sample_adata_with_survival):
         """Test optimal cutpoint selection method."""
         adata_km, stats, _ = service.kaplan_meier_analysis(
@@ -480,10 +432,6 @@ class TestProteomicsSurvivalServiceEdgeCases:
             # Low variance proteins should be skipped
             assert "n_low_variance_skipped" in stats
 
-    @pytest.mark.skipif(
-        not ProteomicsSurvivalService()._lifelines_available,
-        reason="lifelines not installed",
-    )
     def test_integer_var_names_handling(self, service):
         """Test Cox regression with integer var_names (AnnData default without explicit var).
 
@@ -519,10 +467,6 @@ class TestProteomicsSurvivalServiceEdgeCases:
         assert len(adata_cox.var["cox_hazard_ratio"]) == 10
         assert stats["n_proteins_tested"] > 0
 
-    @pytest.mark.skipif(
-        not ProteomicsSurvivalService()._lifelines_available,
-        reason="lifelines not installed",
-    )
     def test_cox_regression_parallel(self, service):
         """Test Cox regression with parallel execution (n_jobs > 1)."""
         np.random.seed(42)
@@ -561,10 +505,6 @@ class TestProteomicsSurvivalServiceEdgeCases:
         assert "cox_hazard_ratio" in adata_cox.var.columns
         assert "cox_regression" in adata_cox.uns
 
-    @pytest.mark.skipif(
-        not ProteomicsSurvivalService()._lifelines_available,
-        reason="lifelines not installed",
-    )
     def test_cox_regression_parallel_matches_sequential(self, service):
         """Test that parallel and sequential execution produce consistent results."""
         np.random.seed(42)
@@ -611,10 +551,6 @@ class TestProteomicsSurvivalServiceEdgeCases:
             stats_seq["n_low_variance_skipped"] == stats_par["n_low_variance_skipped"]
         )
 
-    @pytest.mark.skipif(
-        not ProteomicsSurvivalService()._lifelines_available,
-        reason="lifelines not installed",
-    )
     def test_fit_single_protein_cox_helper(self, service):
         """Test the helper method directly."""
         np.random.seed(42)
@@ -645,10 +581,6 @@ class TestProteomicsSurvivalServiceEdgeCases:
         assert "p_value" in result
         assert "converged" in result
 
-    @pytest.mark.skipif(
-        not ProteomicsSurvivalService()._lifelines_available,
-        reason="lifelines not installed",
-    )
     def test_fit_single_protein_cox_low_variance(self, service):
         """Test helper method skips low variance proteins."""
         np.random.seed(42)

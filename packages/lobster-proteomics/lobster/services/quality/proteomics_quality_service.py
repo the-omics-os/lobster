@@ -482,9 +482,15 @@ print(f"Replicate correlation: {stats['median_replicate_correlation']:.3f}, CV: 
         replicate_column: Optional[str] = None,
         cv_threshold: float = 0.2,
         min_observations: int = 3,
+        space: str = "auto",
+        refuse_unknown: bool = False,
     ) -> Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]:
         """
         Assess coefficient of variation (CV) for proteins with optional replicate grouping.
+
+        A CV is a ratio of linear intensities, so log2 values are back-transformed
+        first. When the scale is unknown and ``refuse_unknown`` is set, the stats
+        hold ``cv_refused`` and no CV is computed.
 
         CV is calculated as std/mean and returned as fractional values (0.0 to 1.0),
         where 0.2 represents 20% variation.
@@ -521,7 +527,28 @@ print(f"Replicate correlation: {stats['median_replicate_correlation']:.3f}, CV: 
                 f"Input data shape: {original_shape[0]} samples × {original_shape[1]} proteins"
             )
 
-            X = adata_qc.X.copy()
+            from lobster.services.quality.intensity_space import intensity_space
+
+            verdict = intensity_space(adata_qc, space)
+            if verdict.space == "unknown":
+                if refuse_unknown:
+                    return (
+                        adata_qc,
+                        {
+                            "cv_refused": (
+                                "cannot compute CVs: the matrix scale is not known; "
+                                "CV on log values is compressed"
+                            ),
+                            "input_space_reason": verdict.reason,
+                        },
+                        self._cv_refused_ir(verdict.reason),
+                    )
+                logger.warning(
+                    f"CV computed on a matrix of unknown scale: {verdict.reason}"
+                )
+            X = np.asarray(adata_qc.X.copy(), dtype=float)
+            if verdict.space == "log":
+                X = np.power(2.0, X)
             sample_cvs = []
             for sample_values in X:
                 valid_values = sample_values[np.isfinite(sample_values)]
@@ -550,10 +577,7 @@ print(f"Replicate correlation: {stats['median_replicate_correlation']:.3f}, CV: 
                         protein_values = X[group_mask, i]
 
                         # Remove missing values
-                        if hasattr(protein_values, "isnan"):
-                            valid_values = protein_values[~np.isnan(protein_values)]
-                        else:
-                            valid_values = protein_values[protein_values > 0]
+                        valid_values = protein_values[np.isfinite(protein_values)]
 
                         if len(valid_values) >= min_observations:
                             mean_val = np.mean(valid_values)
@@ -623,10 +647,7 @@ print(f"Replicate correlation: {stats['median_replicate_correlation']:.3f}, CV: 
                     protein_values = X[:, i]
 
                     # Remove missing values
-                    if hasattr(protein_values, "isnan"):
-                        valid_values = protein_values[~np.isnan(protein_values)]
-                    else:
-                        valid_values = protein_values[protein_values > 0]
+                    valid_values = protein_values[np.isfinite(protein_values)]
 
                     if len(valid_values) >= min_observations:
                         mean_val = np.mean(valid_values)
@@ -687,6 +708,22 @@ print(f"Replicate correlation: {stats['median_replicate_correlation']:.3f}, CV: 
             raise ProteomicsQualityError(
                 f"Coefficient of variation assessment failed: {str(e)}"
             )
+
+    def _cv_refused_ir(self, reason: str) -> AnalysisStep:
+        """IR of a refused CV assessment: the guard, with no computation."""
+        return AnalysisStep(
+            operation="proteomics.qc.cv_refused",
+            tool_name="assess_proteomics_quality",
+            description="CV not computed: the matrix scale is not known",
+            library="lobster",
+            code_template=(
+                f"# CV refused: {{ {{ {reason!r} }} }}\n"
+                "print('CV not computed: the matrix scale is not known')"
+            ),
+            imports=[],
+            parameters={"reason": reason},
+            parameter_schema={},
+        )
 
     def detect_contaminants(
         self,
@@ -1144,10 +1181,7 @@ print(f"Replicate correlation: {stats['median_replicate_correlation']:.3f}, CV: 
                 group_cvs_per_protein = []
                 for j in range(adata_qc.n_vars):
                     protein_values = group_samples[:, j]
-                    if hasattr(protein_values, "isnan"):
-                        valid_values = protein_values[~np.isnan(protein_values)]
-                    else:
-                        valid_values = protein_values[protein_values > 0]
+                    valid_values = protein_values[np.isfinite(protein_values)]
 
                     if len(valid_values) >= 2:
                         mean_val = np.mean(valid_values)

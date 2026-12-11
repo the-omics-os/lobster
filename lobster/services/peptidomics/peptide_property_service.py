@@ -182,7 +182,7 @@ class PeptidePropertyService:
             operation="peptidomics.calculate_properties",
             tool_name="calculate_peptide_properties",
             description=f"Computed {len(all_props)} physicochemical properties for {n_seqs} peptides",
-            library="peptides",
+            library="peptides" if use_peptides_lib else "lobster builtin",
             imports=[
                 "from lobster.services.peptidomics.peptide_property_service import PeptidePropertyService"
             ],

@@ -23,14 +23,12 @@ from lobster.cli_internal.decision_screens import fallback_prompt
 from lobster.cli_internal.mcp_stdio import McpServer, ThreadRunner
 from lobster.core.runs import runs_for
 from tests.unit.mcp.replay_input import loading
-from tests.unit.mcp.test_run import (  # noqa: F401  (fixtures)
+from tests.unit.mcp.test_run import (
     COMPLETE,
     REPLAY,
     Clock,
     Hold,
     call,
-    data,
-    engine,
     run_args,
     wait_terminal,
 )
@@ -528,8 +526,9 @@ def test_a_typed_request_is_answered_in_words_and_asked_again_by_version(
     assert decision["fallback_prompt"] == fallback_prompt(ask1()["data"])
     assert "- tmm — TMM" in decision["fallback_prompt"]
     assert decision["answer_shapes"] == [
-        "the answer in words, covering every field in fallback_prompt"
+        "the answer in words, covering every field in fields"
     ]
+    assert decision["fields"] == ask1()["data"]["fields"]
     assert not {"options", "min", "max", "default"} & set(decision)
     refused = call(server, "lobster_answer", answer_args(run_id, first, {"m": 1}))
     assert refused["error_text"].startswith("bad_answer")
