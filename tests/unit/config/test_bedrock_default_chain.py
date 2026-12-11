@@ -21,7 +21,7 @@ ACCESS = "AWS_BEDROCK_ACCESS_KEY"
 SECRET = "AWS_BEDROCK_SECRET_ACCESS_KEY"
 BEARER = "AWS_BEARER_TOKEN_BEDROCK"
 MODEL = "global.anthropic.claude-sonnet-5-5"
-ACCESS_VALUE = "AKIASENTINELACCESS0042"
+ACCESS_VALUE = "sentinel-access-value-0042"
 SECRET_VALUE = "sentinel/secret+value/0099xyz"
 
 # Today's messages, pinned: with the flag off they must not change.
