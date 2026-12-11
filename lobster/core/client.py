@@ -328,6 +328,20 @@ class AgentClient(BaseClient):
         self.aquadif_monitor = AquadifMonitor(tool_metadata_map={})
         self.token_tracker.aquadif_monitor = self.aquadif_monitor
 
+        # Tool-call log in this session's folder (opt-in, fail-open).
+        self.tool_call_recorder = None
+        if os.getenv("LOBSTER_TOOL_CALL_LOG") == "1":
+            from lobster.testing.tool_call_recorder import open_tool_call_log
+
+            try:
+                self.tool_call_recorder = open_tool_call_log(
+                    self.workspace_path, self.session_id, monitor=self.aquadif_monitor
+                )
+            except Exception as exc:  # noqa: BLE001 - the log never stops a session
+                logger.warning(f"tool-call log not started: {exc}")
+            else:
+                self.callbacks.append(self.tool_call_recorder)
+
         # Routing telemetry records the ordered tool sequence and splits code
         # execution into pre- vs post-handoff, so the escalation claim can be checked on
         # real sessions instead of assumed. Observational and fail-open, attached at the
