@@ -38,8 +38,8 @@
     "name": "get_modality_details"
    },
    {
-    "args_schema_sha256": "6a7c7102c0336029e147dca55eba29173d526bfd5a1341b30f1a039e0c751b9a",
-    "description_sha256": "622b693726229c52cbb7cc579af59280d87f457d3b7fa3a9b0a59d7f6485363c",
+    "args_schema_sha256": "07c90b0d05a5537f76cb2c85f473989a545af2eba075c26eb1b622c2c6b276a2",
+    "description_sha256": "028c9cb6e5ff629859ac8a88982e0a473253578e49054bd06b8b1cb50cefd98e",
     "name": "load_modality"
    },
    {
