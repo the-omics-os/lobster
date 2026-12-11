@@ -399,14 +399,23 @@ Dataset: {entry.dataset_id}
                     return f"Entry '{entry_id}' is currently being downloaded by another agent"
 
                 # Provenance: logged as soon as the modality is stored.
+                parameters = {
+                    "entry_id": entry_id,
+                    "database": entry.database,
+                    "dataset_id": entry.dataset_id,
+                    "strategy_override": strategy_override_dict or {},
+                }
+                # What the archive held but the import did not load.
+                not_loaded = (
+                    data_manager.get_modality(modality_name)
+                    .uns.get("geo_import", {})
+                    .get("not_loaded")
+                )
+                if not_loaded is not None and len(not_loaded):
+                    parameters["not_loaded"] = [str(line) for line in not_loaded]
                 data_manager.log_tool_usage(
                     tool_name="execute_download_from_queue",
-                    parameters={
-                        "entry_id": entry_id,
-                        "database": entry.database,
-                        "dataset_id": entry.dataset_id,
-                        "strategy_override": strategy_override_dict or {},
-                    },
+                    parameters=parameters,
                     description=f"Downloaded {entry.dataset_id} → {modality_name}",
                     ir=download_ir,
                     agent=agent_name,
