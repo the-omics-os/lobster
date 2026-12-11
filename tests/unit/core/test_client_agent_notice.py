@@ -137,6 +137,7 @@ def test_stream_without_failures_keeps_the_event_shape(tmp_path):
         "last_agent",
         "response",
     }
+    assert events[0]["delta"] == "the answer"  # byte-identical, no notice prefix
     assert events[1]["response"] == "the answer"
 
 
