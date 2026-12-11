@@ -2487,22 +2487,18 @@ def de_analysis_expert(
                 response_prefix = "Using provided formula:\n"
                 stored_info = None
 
-            # Auto-detect contrast if not provided
+            # The order samples appear in must not pick the reference level.
             if contrast is None and stored_info:
                 main_var = stored_info["main_variable"]
-                levels = list(adata.obs[main_var].unique())
-                if len(levels) == 2:
-                    contrast = [main_var, str(levels[1]), str(levels[0])]
-                    response_prefix += (
-                        f"Auto-detected contrast: {contrast[1]} vs {contrast[2]}\n"
-                    )
-                else:
-                    raise ToolRefusal(
-                        "cannot choose the contrast",
-                        f"'{main_var}' has {len(levels)} levels.",
-                        f"Call the tool again with contrast=['{main_var}', <test level>, <reference level>].",
-                        valid_values=levels,
-                    )
+                levels = [str(level) for level in adata.obs[main_var].unique()]
+                raise ToolRefusal(
+                    "cannot choose the contrast",
+                    f"no contrast was given, and the order of '{main_var}' levels "
+                    "in the samples does not say which is the reference.",
+                    f"Call the tool again with contrast=['{main_var}', <test level>, "
+                    "<reference level>].",
+                    valid_values=levels,
+                )
             elif contrast is None:
                 raise ToolRefusal(
                     "cannot run DE without a contrast",
