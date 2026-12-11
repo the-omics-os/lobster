@@ -60,7 +60,9 @@ def mock_data_manager(mock_provider_config, tmp_path):
     mock_dm = Mock(spec=DataManagerV2)
     mock_dm.log_tool_usage = Mock()
     mock_dm.workspace_path = tmp_path / "test_workspace"
-    mock_dm.list_modalities = Mock(return_value=[])
+    mock_dm.list_modalities = Mock(
+        return_value=["dataset", "dataset1", "dataset2", "geo_gse12345"]
+    )
     mock_dm.get_modality = Mock()
     return mock_dm
 
@@ -896,10 +898,11 @@ class TestReadSampleMetadata:
         read_tool = next(t for t in tools if t.name == "read_sample_metadata")
 
         # Call the tool with non-existent modality
-        result = read_tool.func(source="nonexistent", source_type="modality")
+        result = _error_reply(read_tool, source="nonexistent", source_type="modality")
 
-        # Verify error message (tool checks list_modalities() before accessing modality)
-        assert "❌ Error: Modality 'nonexistent' not found" in result
+        assert "Tool error (refused):" in result
+        assert "no modality named 'nonexistent' is loaded" in result
+        assert "Load or import the data first" in result
 
 
 class TestStandardizeSampleMetadata:
@@ -2020,6 +2023,8 @@ class TestToolRouting:
             source_identifier="geo_gse12345",
             target_identifier="geo_gse67890",
             strategies=None,  # "all" → None in tool logic
+            source_samples=mock_adata.obs,
+            target_samples=mock_adata.obs,
         )
 
         # Verify provenance logged

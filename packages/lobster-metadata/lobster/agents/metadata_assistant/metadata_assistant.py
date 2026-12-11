@@ -35,7 +35,12 @@ from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
 from lobster.core.interfaces.validator import ValidationResult
 from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.core.runtime.data_manager import DataManagerV2
-from lobster.core.tool_contract.errors import ToolFailure, ToolRefusal
+from lobster.core.tool_contract.errors import (
+    ToolCallError,
+    ToolFailure,
+    ToolRefusal,
+    require_modality,
+)
 
 # Graceful fallback: Import premium DiseaseOntologyService if available
 # Public version (lobster-local) will use hardcoded fallback
@@ -367,6 +372,10 @@ def metadata_assistant(
             map_samples_by_id(source="geo_gse1", target="geo_gse2",
                             source_type="modality", target_type="metadata_store")
         """
+        if source_type == "modality":
+            require_modality(data_manager, source)
+        if target_type == "modality":
+            require_modality(data_manager, target)
         try:
             logger.info(
                 f"Mapping samples: {source} → {target} "
@@ -399,10 +408,6 @@ def metadata_assistant(
 
             def get_samples(identifier: str, id_type: str) -> pd.DataFrame:
                 if id_type == "modality":
-                    if identifier not in data_manager.list_modalities():
-                        raise ValueError(
-                            f"Modality '{identifier}' not found. Available: {', '.join(data_manager.list_modalities())}"
-                        )
                     adata = data_manager.get_modality(identifier)
                     return adata.obs  # Returns sample metadata DataFrame
 
@@ -468,6 +473,8 @@ def metadata_assistant(
         except ValueError as e:
             logger.error(f"Mapping error: {e}")
             return f"❌ Mapping failed: {str(e)}"
+        except ToolCallError:
+            raise
         except Exception as e:
             logger.error(f"Unexpected mapping error: {e}", exc_info=True)
             raise ToolFailure.from_exception(e, what='map_samples_by_id did not finish') from e
@@ -513,6 +520,8 @@ def metadata_assistant(
             # Read from cached metadata (pre-download)
             read_sample_metadata(source="geo_gse180759", source_type="metadata_store")
         """
+        if source_type == "modality":
+            require_modality(data_manager, source)
         try:
             logger.info(
                 f"Reading metadata for {source} (source_type={source_type}, format: {return_format})"
@@ -531,8 +540,6 @@ def metadata_assistant(
             import pandas as pd
 
             if source_type == "modality":
-                if source not in data_manager.list_modalities():
-                    return f"❌ Error: Modality '{source}' not found. Available: {', '.join(data_manager.list_modalities())}"
                 adata = data_manager.get_modality(source)
                 sample_df = adata.obs
             elif source_type == "metadata_store":
@@ -658,6 +665,8 @@ def metadata_assistant(
         except ValueError as e:
             logger.error(f"Metadata read error: {e}")
             return f"❌ Failed to read metadata: {str(e)}"
+        except ToolCallError:
+            raise
         except Exception as e:
             logger.error(f"Unexpected metadata read error: {e}", exc_info=True)
             raise ToolFailure.from_exception(e, what='read_sample_metadata did not finish') from e
@@ -703,6 +712,8 @@ def metadata_assistant(
             standardize_sample_metadata(source="geo_gse12345", source_type="metadata_store",
                                        target_schema="transcriptomics")
         """
+        if source_type == "modality":
+            require_modality(data_manager, source)
         try:
             logger.info(
                 f"Standardizing metadata for {source} (source_type={source_type}) with {target_schema} schema"
@@ -789,6 +800,8 @@ def metadata_assistant(
         except ValueError as e:
             logger.error(f"Standardization error: {e}")
             return f"❌ Standardization failed: {str(e)}"
+        except ToolCallError:
+            raise
         except Exception as e:
             logger.error(f"Unexpected standardization error: {e}", exc_info=True)
             raise ToolFailure.from_exception(e, what='standardize_sample_metadata did not finish') from e
@@ -842,6 +855,8 @@ def metadata_assistant(
             # Pre-download validation (before loading dataset)
             validate_dataset_content(source="geo_gse180759", source_type="metadata_store")
         """
+        if source_type == "modality":
+            require_modality(data_manager, source)
         try:
             logger.info(
                 f"Validating dataset content for {source} (source_type={source_type})"
@@ -861,12 +876,6 @@ def metadata_assistant(
             # Branch based on source_type
             if source_type == "modality":
                 # EXISTING BEHAVIOR: Validate from loaded modality
-                if source not in data_manager.list_modalities():
-                    return (
-                        f"❌ Error: Modality '{source}' not found in DataManager. "
-                        f"Available modalities: {', '.join(data_manager.list_modalities())}"
-                    )
-
                 # Call validation service
                 result, stats, ir = (
                     metadata_standardization_service.validate_dataset_content(
@@ -1022,6 +1031,8 @@ def metadata_assistant(
         except ValueError as e:
             logger.error(f"Validation error: {e}")
             return f"❌ Validation failed: {str(e)}"
+        except ToolCallError:
+            raise
         except Exception as e:
             logger.error(f"Unexpected validation error: {e}", exc_info=True)
             raise ToolFailure.from_exception(e, what='validate_dataset_content did not finish') from e
@@ -1496,6 +1507,8 @@ Which approach would you prefer?"""
         except ValueError as e:
             logger.error(f"Filtering error: {e}")
             return f"❌ Filtering failed: {str(e)}"
+        except ToolCallError:
+            raise
         except Exception as e:
             logger.error(f"Unexpected filtering error: {e}", exc_info=True)
             raise ToolFailure.from_exception(e, what='filter_samples_by did not finish') from e
@@ -1759,6 +1772,8 @@ Which approach would you prefer?"""
                         shown_count += 1
 
             return response
+        except ToolCallError:
+            raise
         except Exception as e:
             logger.error(f"Error processing entry {entry_id}: {e}")
             raise ToolFailure.from_exception(e, what='process_metadata_entry did not finish') from e
@@ -2697,6 +2712,8 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
             return response
         except ManagedPathError:
             return _queue_refusal(dispatched)
+        except ToolCallError:
+            raise
         except Exception as e:
             logger.error(f"Error processing queue: {e}")
             raise ToolFailure.from_exception(e, what='process_metadata_queue did not finish') from e
@@ -2739,6 +2756,8 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
             return (
                 f"✓ Updated {entry_id}: handoff_status={handoff_status or 'unchanged'}"
             )
+        except ToolCallError:
+            raise
         except Exception as e:
             logger.error(f"Error updating status: {e}")
             raise ToolFailure.from_exception(e, what='update_metadata_status did not finish') from e
@@ -3454,6 +3473,8 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
                 )
             return "\n".join(lines)
 
+        except ToolCallError:
+            raise
         except Exception as e:
             raise ToolFailure.from_exception(
                 e, what=f"cannot standardize tissue term '{term}'"
@@ -3559,7 +3580,7 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
                 )
             return "\n".join(lines)
 
-        except ToolRefusal:
+        except ToolCallError:
             raise
         except Exception as e:
             raise ToolFailure.from_exception(
