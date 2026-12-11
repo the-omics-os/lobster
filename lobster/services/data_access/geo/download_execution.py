@@ -192,7 +192,9 @@ class DownloadExecutor:
                     clean_geo_id
                 )
                 if metadata is None:
-                    return f"Failed to fetch metadata for {clean_geo_id}"
+                    raise GEOServiceError(
+                        f"Failed to fetch metadata for {clean_geo_id}"
+                    )
 
             # Safety check: Verify platform compatibility (Phase 2: Early Validation)
             stored_metadata = self.service.data_manager.metadata_store.get(clean_geo_id)
