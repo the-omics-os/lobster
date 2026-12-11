@@ -16,7 +16,8 @@
     "export_for_ml_framework",
     "create_ml_analysis_summary",
     "check_scvi_availability",
-    "train_scvi_embedding"
+    "train_scvi_embedding",
+    "cross_validate_classifier"
   ],
   "tools": [
     {
@@ -53,6 +54,11 @@
       "args_schema_sha256": "38ddb2fcb52054c7f80690631a8974a3d27467a376b21f31387f2b37cb723be0",
       "description_sha256": "a5abf9a663d5bb5dd09a83c41d3ddd23e8aa87481ac1e5684423c9ff79324bef",
       "name": "train_scvi_embedding"
+    },
+    {
+      "args_schema_sha256": "121895505009764fc9239c3810a97d43394212acdcd3373e411bd19f8f10e2ed",
+      "description_sha256": "fe2c42cc8d531ea0301ca8e4c3c5bc9342123279d835b13e7d5d8ece2dd4a44e",
+      "name": "cross_validate_classifier"
     }
   ]
 }
