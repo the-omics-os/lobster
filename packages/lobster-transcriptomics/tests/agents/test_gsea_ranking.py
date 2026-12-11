@@ -96,3 +96,31 @@ def test_signed_pvalue_requires_raw_p(context):
     assert "raw p-value" in refusal.why, reply
     assert calls == []
     assert list(dm.list_modalities()) == ["bulk"]
+
+
+@pytest.mark.parametrize(
+    "change, reason",
+    [
+        ("duplicate", "duplicate gene"),
+        ("infinite", "not finite"),
+    ],
+)
+def test_a_ranking_with_duplicates_or_infinite_scores_is_refused(
+    context, change, reason
+):
+    dm, tools, calls, results = context
+    table = results.copy()
+    if change == "duplicate":
+        table.index = ["G0", *table.index[:-1]]
+    else:
+        table.iloc[3, table.columns.get_loc("log2FoldChange")] = np.inf
+    adata = dm.get_modality("bulk")
+    adata.uns["de_results_ctrl_vs_treat"] = {"results_df": table}
+
+    reply = _run(tools)
+
+    refusal = parse_tool_error(reply)
+    assert refusal is not None and refusal.refused, reply
+    assert reason in refusal.why, reply
+    assert not calls
+    assert "bulk_gsea" not in dm.list_modalities()

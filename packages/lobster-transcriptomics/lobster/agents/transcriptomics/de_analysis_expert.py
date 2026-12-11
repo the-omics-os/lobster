@@ -3818,6 +3818,24 @@ def de_analysis_expert(
             # Default: score = log2FoldChange
             scores = results_df[lfc_col].fillna(0)
 
+        duplicated = results_df.index[results_df.index.duplicated()].unique()
+        if len(duplicated):
+            raise ToolRefusal(
+                f"cannot rank genes of {de_results_key!r}",
+                f"the table has {len(duplicated)} duplicate gene name(s), e.g. "
+                f"{', '.join(map(str, duplicated[:3]))}; one gene would get several ranks.",
+                "Collapse duplicates by gene before ranking, then call the tool again.",
+            )
+        not_finite = results_df.index[np.isinf(np.asarray(scores, dtype=float))]
+        if len(not_finite):
+            raise ToolRefusal(
+                f"cannot rank genes of {de_results_key!r}",
+                f"{len(not_finite)} ranking score(s) are not finite, e.g. "
+                f"{', '.join(map(str, not_finite[:3]))}.",
+                "Rerun the differential expression so every fold change is finite, "
+                "then call the tool again.",
+            )
+
         ranked_df = pd.DataFrame(
             {
                 "gene": results_df.index.tolist(),
