@@ -1,11 +1,11 @@
 """Enrichr calls: the organism is passed as given, and a failed library is never
-hidden (T-05, T-32 / G-09).
+hidden.
 
-Evidence for the organism: gseapy 1.3.2 `enrichr.py:61` lowercases the name,
-then validates it against its own list, so `enrichr(organism="Human")` raised
-"Invalid organism 'Human'" and `organism="human"` was accepted (run in the
-package venv on 2026-12-11; no request is sent for the check). The tests below
-replace gseapy with a fake that applies the same rule, so they run offline.
+Evidence for the organism: gseapy 1.3.2 `enrichr.py:61` lowercases the name
+and validates it against its own list. In the package venv, with no request
+sent, `enrichr(organism="Human")` raised "Invalid organism 'Human'" and
+`organism="human"` was accepted. The tests below replace gseapy with a fake
+that applies the same rule, so they run offline.
 """
 
 from types import SimpleNamespace
@@ -34,6 +34,13 @@ ROW = {
 }
 
 
+class Raw:
+    """A reply returned as it is, for replies that are not well formed."""
+
+    def __init__(self, reply):
+        self.reply = reply
+
+
 class FakeEnrichr:
     """Stands in for gseapy.enrichr. ``outcome(library)`` decides each call."""
 
@@ -49,6 +56,8 @@ class FakeEnrichr:
         result = self.outcome(library)
         if isinstance(result, Exception):
             raise result
+        if isinstance(result, Raw):
+            return result.reply
         return SimpleNamespace(results=result)
 
 
@@ -58,6 +67,18 @@ def _rows(library):
 
 def _failure(library):
     return RuntimeError(f"<html>Enrichr said no for {library}</html>")
+
+
+def _html(library):
+    return Raw(SimpleNamespace(results="<html>service unavailable</html>"))
+
+
+def _no_results_attribute(library):
+    return Raw(object())
+
+
+def _missing_p_value(library):
+    return pd.DataFrame([{"Term": "pathway A", "Overlap": "3/10"}])
 
 
 @pytest.fixture
@@ -260,3 +281,71 @@ def test_tool_mixed_result_says_it_is_incomplete(fake_gseapy, tmp_path, monkeypa
 
     assert "results are incomplete" in reply
     assert "GO_Cellular_Component_2023" in reply
+
+
+# --- malformed replies count as failed, not completed -----------------------
+
+
+@pytest.mark.parametrize("reply", [_html, _no_results_attribute, _missing_p_value])
+def test_bulk_malformed_replies_only_is_an_error(fake_gseapy, tmp_path, reply):
+    fake_gseapy.side_effect = FakeEnrichr(reply)
+
+    with pytest.raises(BulkRNASeqError, match="Every enrichment library failed"):
+        BulkRNASeqService(results_dir=tmp_path).run_pathway_enrichment(
+            GENES, analysis_type="GO"
+        )
+
+
+@pytest.mark.parametrize("reply", [_html, _no_results_attribute, _missing_p_value])
+def test_ora_malformed_replies_only_writes_nothing(fake_gp, reply):
+    fake_gp.enrichr.side_effect = FakeEnrichr(reply)
+    adata = _adata()
+
+    with pytest.raises(PathwayEnrichmentError, match="Every enrichment library"):
+        PathwayEnrichmentService().over_representation_analysis(
+            adata, GENES, store_in_uns=True
+        )
+
+    assert "pathway_enrichment" not in adata.uns
+
+
+def _malformed_plus_valid(library):
+    if library == "GO_Cellular_Component_2023":
+        return _html(library)
+    return _rows(library)
+
+
+def test_bulk_malformed_plus_valid_keeps_valid_and_names_the_bad_library(
+    fake_gseapy, tmp_path
+):
+    fake_gseapy.side_effect = FakeEnrichr(_malformed_plus_valid)
+
+    df, stats, _ = BulkRNASeqService(results_dir=tmp_path).run_pathway_enrichment(
+        GENES, analysis_type="GO"
+    )
+
+    assert set(df["gene_set_library"]) == {
+        "GO_Biological_Process_2023",
+        "GO_Molecular_Function_2023",
+    }
+    assert stats["failed_gene_set_libraries"] == ["GO_Cellular_Component_2023"]
+
+
+def test_ora_malformed_plus_valid_keeps_valid_and_names_the_bad_library(fake_gp):
+    fake_gp.enrichr.side_effect = FakeEnrichr(
+        lambda library: (
+            _missing_p_value(library) if library == "Reactome_2022" else _rows(library)
+        )
+    )
+    adata = _adata()
+
+    result, stats, _ = PathwayEnrichmentService().over_representation_analysis(
+        adata,
+        GENES,
+        databases=["GO_Biological_Process_2023", "Reactome_2022"],
+        store_in_uns=True,
+    )
+
+    stored = result.uns["pathway_enrichment"]["results"]
+    assert {row["database"] for row in stored} == {"GO_Biological_Process_2023"}
+    assert stats["failed_libraries"] == ["Reactome_2022"]

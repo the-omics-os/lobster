@@ -185,7 +185,7 @@ class TestErrorHandling:
 
     @patch("lobster.services.analysis.pathway_enrichment_service.gp")
     def test_network_error_handled_gracefully(self, mock_gp):
-        """A network error on every library is an error, not an empty result (G-09).
+        """A network error on every library is an error, not an empty result.
 
         Partial failures still return the libraries that answered; see
         test_pathway_enrichment_failures.py for the mixed case.
