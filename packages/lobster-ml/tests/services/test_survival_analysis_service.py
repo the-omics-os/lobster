@@ -112,6 +112,19 @@ class TestMedianSurvival:
         assert median == 2.0  # First time survival <= 0.5
 
 
+def test_median_interval_runs_from_lower_to_upper(service):
+    """The 95% CI of the median is (lower, upper) and contains the median."""
+    times = np.arange(1.0, 41.0)
+    events = np.ones(40, dtype=bool)
+    km_time = times
+    km_survival = 1.0 - np.arange(1, 41) / 40.0
+
+    median, ci = service._median_with_ci(events, times, km_time, km_survival)
+
+    assert median == 20.0
+    assert ci is not None and ci[0] < median < ci[1], ci
+
+
 class TestCensoringAwareness:
     """Tests for censored-before-horizon handling (SAV-05)."""
 
