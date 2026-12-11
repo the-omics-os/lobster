@@ -240,17 +240,19 @@ class TestVarianceFilter:
         assert "variance" in adata_result.var.columns
         assert "variance_selected" in adata_result.var.columns
 
-    def test_variance_full_adata_return(self, feature_selection_service, sample_adata):
-        """Variance filter returns full adata with selection columns."""
-        n_original_features = sample_adata.shape[1]
-
+    def test_variance_removes_columns(self, feature_selection_service, sample_adata):
+        """Variance filter keeps only the features above the cut (a FILTER)."""
         adata_result, stats, ir = feature_selection_service.variance_filter(
             sample_adata,
             percentile=20.0,
         )
 
-        # Must return full adata (not filtered)
-        assert adata_result.shape[1] == n_original_features
+        assert adata_result.shape[1] == stats["n_selected_features"]
+        assert (
+            adata_result.shape[1] == sample_adata.shape[1] - stats["n_removed_features"]
+        )
+        assert stats["percentile_used"] == 20.0
+        assert adata_result.var["variance_selected"].all()
 
 
 class TestGetSelectedFeatures:

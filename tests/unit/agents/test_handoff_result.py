@@ -24,7 +24,6 @@ from lobster.agents.graph import (
     _build_supervisor_tools,
     _create_agents_single_pass,
     _invoke_and_store,
-    _one_tool_at_a_time,
     _run_handoff,
 )
 from lobster.agents.supervisor import _supervisor_accessible_agents
@@ -73,6 +72,12 @@ class RecordingAgent:
         return {"messages": [AIMessage(content=self.reply)]}
 
 
+def _unexpected_tool_failure():
+    error = ValueError("cannot read x\nsecond line")
+    graph._name_failed_tool(error, "break_down")
+    raise error
+
+
 def handoff(agent, task="Your task is to go.", store=None, data_manager=None):
     return asyncio.run(_run_handoff(agent, "toy_expert", task, store, data_manager))
 
@@ -94,9 +99,7 @@ def test_an_ok_reply_is_the_agent_text_and_is_stored():
 
 
 def test_an_exception_in_a_tool_is_a_failed_result_naming_tool_and_type():
-    model = ScriptedModel(messages=iter([call("break_down", {"modality_name": "x"})]))
-    expert = create_react_agent(model, [break_down], name="toy_expert")
-    _one_tool_at_a_time(expert)
+    expert = RecordingAgent(act=_unexpected_tool_failure)
     store = graph.InMemoryStore()
 
     result = handoff(expert, store=store)
@@ -246,9 +249,7 @@ def test_graph_prompt_and_handoff_check_agree_on_who_is_reachable(data_manager):
 def test_the_user_visible_handoff_lines_are_translated(monkeypatch):
     from lobster.i18n import use_lang
 
-    model = ScriptedModel(messages=iter([call("break_down", {"modality_name": "x"})]))
-    expert = create_react_agent(model, [break_down], name="toy_expert")
-    _one_tool_at_a_time(expert)
+    expert = RecordingAgent(act=_unexpected_tool_failure)
     with use_lang("zh"):
         failed = handoff(expert).render()
         endless = (call("count_cells", {"n": i}, i) for i in itertools.count())

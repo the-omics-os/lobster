@@ -12,6 +12,7 @@ import pytest
 
 from lobster.core.figures.ids import FigureRef
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.tool_contract.protocol import parse_tool_error
 from lobster.services.execution.custom_code_execution_service import (
     CustomCodeExecutionService,
 )
@@ -29,7 +30,7 @@ def env(tmp_path):
     return dm, tool
 
 
-def _run(tool, code, call_id="call_1", **args):
+def _message(tool, code, call_id="call_1", **args):
     async def go():
         msg = await tool.ainvoke(
             {
@@ -39,9 +40,13 @@ def _run(tool, code, call_id="call_1", **args):
                 "type": "tool_call",
             }
         )
-        return json.loads(msg.content)
+        return msg
 
     return asyncio.run(go())
+
+
+def _run(tool, code, call_id="call_1", **args):
+    return json.loads(_message(tool, code, call_id, **args).content)
 
 
 def test_only_submitted_figures_are_saved_and_unsubmitted_are_named(env):
@@ -93,9 +98,11 @@ def test_failed_code_saves_nothing_even_after_submit(env):
         FIG
         + "submit_figure(go.Figure(go.Bar(x=['a'], y=[1])))\nraise RuntimeError('boom')\n"
     )
-    out = _run(tool, code)
-    assert out["success"] is False
-    assert out["figures"].startswith("No figure saved: the code failed")
+    message = _message(tool, code)
+    reply = parse_tool_error(message.content)
+    assert message.status == "error" and reply.kind == "failed"
+    assert "boom" in reply.why
+    assert "No figure saved: the code failed" in reply.what
     assert dm.figure_store.list().items == []
 
 

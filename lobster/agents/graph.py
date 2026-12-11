@@ -57,6 +57,7 @@ from lobster.config.settings import get_settings
 from lobster.config.supervisor_config import SupervisorConfig
 from lobster.core.data_manager_v2 import DataManagerV2
 from lobster.core.exceptions import InferenceRefused, reraise_inference_refusal
+from lobster.core.tool_contract.apply import apply_tool_contract
 from lobster.core.tool_contract.errors import ToolFailure
 from lobster.i18n import t as _t
 from lobster.tools.code_tool_switch import (
@@ -217,6 +218,7 @@ def _one_tool_at_a_time(agent) -> None:
             t.func = _plan_first(t.name, func)
         if coroutine is not None and not getattr(coroutine, "plan_first", False):
             t.coroutine = _plan_first_async(t.name, coroutine)
+        apply_tool_contract(t)
 
 
 # =============================================================================

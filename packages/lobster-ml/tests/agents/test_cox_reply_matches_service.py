@@ -88,7 +88,7 @@ def test_a_cross_validated_c_index_has_no_pair_counts(context, monkeypatch):
 def test_the_docstring_does_not_promise_regularization(context):
     _, tool = context
     text = tool.description.lower()
-    assert "unregularized" in text and "training" in text
+    assert "unpenalized" in text and "training" in text
     assert "elastic net regularization" not in text
 
 
