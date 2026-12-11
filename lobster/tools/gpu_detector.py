@@ -100,7 +100,7 @@ class GPUDetector:
         """
         from lobster.core.component_registry import get_install_command
 
-        install_cmd = get_install_command("ml", is_extra=True)
+        install_cmd = get_install_command("lobster-ml[ml]")
         nvidia_available, gpu_info = GPUDetector.check_nvidia_gpu()
         apple_silicon = GPUDetector.check_apple_silicon()
 
