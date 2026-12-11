@@ -1,6 +1,7 @@
 """`log_tool_usage(outputs=...)` records entity ids; without it nothing changes."""
 
 from datetime import datetime, timezone
+from inspect import Parameter, signature
 
 import pytest
 
@@ -31,6 +32,10 @@ def _ir():
 
 def _activity(dm, activity_id):
     return next(a for a in dm.provenance.activities if a["id"] == activity_id)
+
+
+def test_outputs_are_keyword_only():
+    assert signature(DataManagerV2.log_tool_usage).parameters["outputs"].kind is Parameter.KEYWORD_ONLY
 
 
 def test_outputs_keyword_records_exactly_those_ids(dm):
