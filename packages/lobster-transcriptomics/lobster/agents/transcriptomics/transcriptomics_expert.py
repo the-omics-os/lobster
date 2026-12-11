@@ -2371,8 +2371,8 @@ def transcriptomics_expert(
 
 
     # AQUADIF metadata
-    convert_gene_identifiers.metadata = {"categories": ["ANNOTATE"], "provenance": True}
-    convert_gene_identifiers.tags = ["ANNOTATE"]
+    convert_gene_identifiers.metadata = {"categories": ["PREPROCESS"], "provenance": True}
+    convert_gene_identifiers.tags = ["PREPROCESS"]
 
     @tool
     def prepare_bulk_for_de(
