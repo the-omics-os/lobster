@@ -23,7 +23,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 GLOBAL_ENV_VAR = "LOBSTER_CODE_TOOL"
-CODE_EXEC = {"categories": ["CODE_EXEC"], "provenance": False}
+CODE_EXEC = {"categories": ["CODE_EXEC"], "provenance": True}
 
 #: Every first-party agent (entry point name), installed or not. A release install
 #: must provide all of them.
