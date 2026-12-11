@@ -3242,12 +3242,8 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
                 output_entities=[],
             )
 
-        # Combine code templates
         combined_code = "\n\n".join(
-            [
-                f"# Step {i + 1}: {ir.description}\n{ir.code_template}"
-                for i, ir in enumerate(irs)
-            ]
+            f"# Step {i + 1}\n{ir.render()}" for i, ir in enumerate(irs)
         )
 
         # Combine imports (deduplicate)
@@ -3260,13 +3256,15 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
         combined_params = {}
         for i, ir in enumerate(irs):
             combined_params[f"step_{i + 1}"] = ir.parameters
+        combined_params["rendered_code"] = combined_code
 
         return AnalysisStep(
             operation=operation,
             tool_name="filter_samples_by",
             description=description,
             library="lobster.agents.metadata_assistant",
-            code_template=combined_code,
+            # Insert child code as data; never re-render template-like sample text.
+            code_template="{{ rendered_code }}",
             imports=combined_imports,
             parameters=combined_params,
             parameter_schema={},
