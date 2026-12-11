@@ -35,8 +35,8 @@
    "name": "perform_survival_analysis"
   },
   {
-   "args_schema_sha256": "402baa43594bf61c68bc022e2c0148647929412f3eac78ba351248d1df874e07",
-   "description_sha256": "20de3aaae6443cd3931f822991f92dd5b59c0b3ad92b14e8b8543fa1a1ea1a1d",
+   "args_schema_sha256": "9cbef2c91dc530d199518de8062f215b943326abacfc555a3e68cff46484d76d",
+   "description_sha256": "b84e97acf0de7ed5fb164f7980cd4fe02aedd7d446ef19e7ef40874af7d5dfe2",
    "name": "find_survival_biomarkers"
   },
   {
