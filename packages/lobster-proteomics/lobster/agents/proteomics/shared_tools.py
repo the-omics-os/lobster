@@ -166,6 +166,20 @@ def create_shared_tools(
                 valid_values=[f"{modality_name}_{n}"],
             )
 
+    def _input_path(path: str) -> str:
+        """A relative input path names a workspace file first, then one in the
+        working directory; a path found in neither names the workspace file, so a
+        refusal shows where the tool looked."""
+        if not path:
+            return path
+        given = Path(path).expanduser()
+        if given.is_absolute():
+            return str(given)
+        in_workspace = Path(data_manager.workspace_path) / given
+        if in_workspace.exists() or not given.exists():
+            return str(in_workspace)
+        return path
+
     def _removed_lines(stats: Dict[str, Any]) -> str:
         """Reply lines naming what the parser's default filters removed."""
         removed = stats.get("removed_ids") or {}
@@ -1434,6 +1448,8 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
 
         what = f"cannot import '{Path(file_path).name}'"
         _refuse_loaded_name(modality_name, what)
+        file_path = _input_path(file_path)
+        sample_metadata_path = _input_path(sample_metadata_path)
         file_p = Path(file_path)
         if not file_p.exists():
             raise ToolRefusal(
@@ -1621,6 +1637,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
             str: Import summary with site count, sample count, PTM type details
         """
         _refuse_loaded_name(modality_name, f"cannot import '{Path(file_path).name}'")
+        file_path = _input_path(file_path)
         adata, stats, ir = preprocessing_service.import_ptm_site_data(
             file_path=file_path,
             ptm_type=ptm_type,
@@ -1997,6 +2014,8 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
 
         what = f"cannot import '{Path(file_path).name}'"
         _refuse_loaded_name(modality_name, what)
+        file_path = _input_path(file_path)
+        sample_metadata_path = _input_path(sample_metadata_path)
         file_p = Path(file_path)
         if not file_p.exists():
             raise ToolRefusal(

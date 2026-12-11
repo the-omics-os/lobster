@@ -162,6 +162,35 @@ def test_import_refuses_existing_name(agent_tools, tool, file_name):
     assert after.shape == before.shape and list(after.var_names) == list(before.var_names)
 
 
+@pytest.mark.parametrize(
+    "tool, file_name",
+    [
+        ("import_proteomics_data", "proteinGroups.txt"),
+        ("import_ptm_sites", "Phospho (STY)Sites.txt"),
+        ("import_affinity_data", "olink_npx.csv"),
+    ],
+)
+def test_relative_name_finds_the_workspace_file(
+    agent_tools, tmp_path, monkeypatch, tool, file_name
+):
+    """A bare file name finds the file in the workspace from any working directory."""
+    dm, call = agent_tools("proteomics", _copy_exports)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    text, status = call(tool, file_path=file_name, modality_name="x", save_result=False)
+    assert status == "success", text
+
+
+@pytest.mark.parametrize("tool", ["import_proteomics_data", "import_affinity_data"])
+def test_missing_relative_name_refusal_names_the_workspace_path(agent_tools, tool):
+    """The refusal shows where the tool looked, so the next call can fix the path."""
+    dm, call = agent_tools("proteomics", _copy_exports)
+    text, status = call(tool, file_path="missing.csv", save_result=False)
+    assert status == "error" and text.startswith(REFUSED_PREFIX), text
+    assert str(dm.workspace_path / "missing.csv") in text
+
+
 @pytest.mark.parametrize("adapter", ["proteomics_ms", "proteomics_affinity"])
 def test_load_modality_from_dataframe(tmp_path, adapter):
     """P-37: a pandas DataFrame source loads through both proteomics adapters."""
