@@ -68,7 +68,10 @@ class TestFeatureSelectionExpertFigureContract(FigureContractTestMixin):
     factory_name = "feature_selection_expert"
 
     figure_contract_skips = {
-        "enrich_pathways_for_selected_features": "network tool: recorded reply in test_enrich_recorded.py",
+        "enrich_pathways_for_selected_features": (
+            "HTTP recorded contract: test_enrich_recorded.py::"
+            "test_indra_http_recorded_case[feature_selection_expert]"
+        ),
     }
 
     def figure_tool_cases(self):
@@ -105,7 +108,10 @@ class TestMachineLearningExpertFigureContract(FigureContractTestMixin):
 
     figure_contract_skips = {
         "train_scvi_embedding": "needs the optional scvi-tools package and a model fit",
-        "enrich_pathways_for_selected_features": "network tool: recorded reply in test_enrich_recorded.py",
+        "enrich_pathways_for_selected_features": (
+            "HTTP recorded contract: test_enrich_recorded.py::"
+            "test_indra_http_recorded_case[machine_learning_expert]"
+        ),
     }
 
     def figure_tool_cases(self):
