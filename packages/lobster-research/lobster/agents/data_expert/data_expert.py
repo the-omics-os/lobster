@@ -59,7 +59,7 @@ from lobster.core.exceptions import HdfReadRefusal, reraise_inference_refusal
 from lobster.core.figures.errors import ManagedPathError
 from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
 from lobster.core.runtime.data_manager import DataManagerV2, RecordedInputError
-from lobster.core.tool_contract.errors import ToolFailure, ToolRefusal
+from lobster.core.tool_contract.errors import ToolFailure, ToolRefusal, require_modality
 from lobster.core.runtime.workspace import WORKSPACE_FOLDER_NAME
 from lobster.core.schemas.download_queue import DownloadStatus, ValidationStatus
 
@@ -566,6 +566,7 @@ You can now analyze this dataset using the appropriate analysis tools.
         Returns:
             str: Detailed modality information
         """
+        require_modality(data_manager, modality_name)
         try:
             info, stats, ir = modality_service.get_modality_info(modality_name)
 
@@ -619,20 +620,9 @@ You can now analyze this dataset using the appropriate analysis tools.
                 f"Error getting modality details for '{modality_name}': {e}",
                 exc_info=True,
             )
-            try:
-                available = data_manager.list_modalities()
-            except Exception:
-                available = "(unavailable)"
-            if isinstance(available, list) and modality_name not in available:
-                return (
-                    f"Error: Modality '{modality_name}' not found. "
-                    f"Available modalities: {available[:15] if available else '(none)'}"
-                )
-            return (
-                f"Error getting modality details for '{modality_name}': {str(e)}\n"
-                f"The modality exists but inspection failed. "
-                f"Try list_available_modalities() for a summary."
-            )
+            raise ToolFailure.from_exception(
+                e, what="get_modality_details did not finish"
+            ) from e
 
     get_modality_details.metadata = {"categories": ["UTILITY"], "provenance": False}
     get_modality_details.tags = ["UTILITY"]
@@ -648,6 +638,7 @@ You can now analyze this dataset using the appropriate analysis tools.
         Returns:
             str: Status of removal operation
         """
+        require_modality(data_manager, modality_name)
         try:
             success, stats, ir = modality_service.remove_modality(modality_name)
 
