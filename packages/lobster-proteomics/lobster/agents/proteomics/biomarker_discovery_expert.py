@@ -24,7 +24,7 @@ AGENT_CONFIG = AgentRegistryConfig(
     description="Network analysis (WGCNA), survival analysis (Cox, Kaplan-Meier), biomarker identification",
     factory_function="lobster.agents.proteomics.biomarker_discovery_expert.biomarker_discovery_expert",
     handoff_tool_name=None,
-    handoff_tool_description=None,
+    handoff_tool_description="Co-expression modules (WGCNA), hub proteins, per-protein Cox and Kaplan-Meier screens, biomarker panel selection and cross-validated evaluation.",
     supervisor_accessible=False,
     tier_requirement="free",
 )

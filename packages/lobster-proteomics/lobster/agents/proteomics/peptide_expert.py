@@ -11,11 +11,11 @@ from lobster.config.agent_registry import AgentRegistryConfig
 AGENT_CONFIG = AgentRegistryConfig(
     name="peptide_expert",
     display_name="Peptide Expert",
-    description="Peptide sequence analysis: property calculation, activity prediction, enzymatic digestion, variant generation",
+    description="Peptide sequence analysis: property calculation, heuristic activity ranking, enzymatic digestion, variant generation",
     factory_function="lobster.agents.proteomics.peptide_expert.peptide_expert",
     handoff_tool_name="handoff_to_peptide_expert",
-    handoff_tool_description="Assign peptide analysis: property calculation (MW, pI, charge, GRAVY), activity prediction (antimicrobial/CPP/toxicity), enzymatic digestion, variant generation, and bioactive peptide annotation",
-    supervisor_accessible=False,
+    handoff_tool_description="Assign peptide sequence tasks: import peptide sequences, calculate properties (MW, pI, charge, GRAVY), rank activity with a heuristic score, simulate enzymatic digestion, filter, generate variants, annotate bioactive peptides (DBAASP), and export a report. Use when the user asks about peptide sequences, not protein abundance.",
+    supervisor_accessible=True,
     tier_requirement="free",
 )
 
