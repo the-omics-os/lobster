@@ -584,6 +584,17 @@ adata.obs['predicted_doublet'] = predicted_doublets
 
             adata = adata.copy()
 
+            # PCA takes at most min(cells, genes) - 1 components; a smaller
+            # matrix gets fewer PCs and the stats say so.
+            n_pcs_requested = n_pcs
+            n_pcs = min(n_pcs, min(adata.n_obs, adata.n_vars) - 1)
+            if n_pcs < 2:
+                raise SingleCellError(
+                    f"Batch integration needs at least 2 principal components, but "
+                    f"'{batch_key}' data is too small ({adata.n_obs} cells x "
+                    f"{adata.n_vars} genes)."
+                )
+
             # Ensure PCA is computed
             if "X_pca" not in adata.obsm:
                 logger.info(f"Computing PCA with n_comps={n_pcs}")
@@ -652,6 +663,8 @@ adata.obs['predicted_doublet'] = predicted_doublets
                 "batch_silhouette": batch_sil,
                 "median_lisi": median_lisi,
                 "integrated_key": integrated_key,
+                "n_pcs_requested": n_pcs_requested,
+                "n_pcs_used": n_pcs,
             }
 
             logger.info(

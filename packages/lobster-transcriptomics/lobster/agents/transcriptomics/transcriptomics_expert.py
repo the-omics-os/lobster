@@ -1226,13 +1226,20 @@ def transcriptomics_expert(
             batch_silhouette = stats.get("batch_silhouette", 0)
             median_lisi = stats.get("median_lisi", 0)
             integrated_key = stats.get("integrated_key", "X_pca_harmony")
+            n_pcs_used = stats.get("n_pcs_used", n_pcs)
+            pcs_line = (
+                f"**PCs used**: {n_pcs_used} (requested {stats['n_pcs_requested']}; "
+                f"the data has too few cells or genes for more)\n"
+                if n_pcs_used < stats.get("n_pcs_requested", n_pcs_used)
+                else ""
+            )
 
             response = f"""Batch integration complete for '{modality_name}'!
 
 **Method**: {method}
 **Batches integrated**: {n_batches}
 **Integrated representation**: '{integrated_key}' (use for downstream clustering)
-
+{pcs_line}
 **Quality Metrics:**
 - **Batch silhouette score**: {batch_silhouette:.3f} (closer to 0 = better batch mixing; >0.3 suggests residual batch effects)
 - **Median LISI**: {median_lisi:.2f} (closer to {n_batches} = better mixing; <1.5 suggests poor integration)
