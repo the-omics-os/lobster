@@ -104,9 +104,10 @@ def no_ambient(monkeypatch):
     def forbidden(*args, **kwargs):
         raise AssertionError("Ambient generation resolution is forbidden")
 
-    from lobster.agents import context_management, graph
+    from lobster.agents import context_management, expert_builder, graph
 
     monkeypatch.setattr(graph, "get_settings", forbidden)
+    monkeypatch.setattr(expert_builder, "get_settings", forbidden)
     monkeypatch.setattr(context_management, "resolve_context_window", forbidden)
     for name in AGENTS:
         config = get_agent_registry_config(name)
@@ -115,9 +116,11 @@ def no_ambient(monkeypatch):
             # actually needs them, not by this configuration-poisoning fixture.
             continue
         factory = import_agent_factory(config.factory_function)
-        monkeypatch.setattr(
-            importlib.import_module(factory.__module__), "get_settings", forbidden
-        )
+        module = importlib.import_module(factory.__module__)
+        # Factories built by expert_builder resolve settings there (poisoned
+        # above); only a module that still binds the name can resolve it itself.
+        if hasattr(module, "get_settings"):
+            monkeypatch.setattr(module, "get_settings", forbidden)
     modules = ["lobster.services.metadata.metadata_validation_service"]
     if get_agent_registry_config("data_expert_agent") is not None:
         modules.append("lobster.agents.data_expert.assistant")
