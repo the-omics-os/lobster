@@ -1,0 +1,92 @@
+{
+ "metadata_assistant": {
+  "create_llm_names": [
+   "metadata_assistant"
+  ],
+  "factory": "lobster.agents.metadata_assistant.metadata_assistant.metadata_assistant",
+  "graph_name": "metadata_assistant",
+  "graph_nodes": [
+   "agent",
+   "tools"
+  ],
+  "prompt_sha256_normalized": "262965d789d685e4c7c89fba84ca3975604ef580a68c72bedaa49b150d25b321",
+  "state_class": "lobster.agents.metadata_assistant.state.MetadataAssistantState",
+  "tools": [
+   {
+    "args_schema_sha256": "8050586bf40634c1ec8f574e0267a0dc6702d1cd826ac339d240b100ca689819",
+    "description_sha256": "fb00e690b73ea9a3f88d8db4f2d7820e215c713f596856bcbefe849be8c50642",
+    "name": "map_samples_by_id"
+   },
+   {
+    "args_schema_sha256": "364cfba745546a9319b3158dee60540c8a52e80b33c8c5cf30153413304bd39b",
+    "description_sha256": "3e63f00d3b3516010672bce07bd8dd78921a233c48d0e4e66b455b6de9d815ec",
+    "name": "read_sample_metadata"
+   },
+   {
+    "args_schema_sha256": "a9de2f0787217c1919d7500b3a7714f117866983a7c3eb5ef8c1d8f5490cffc8",
+    "description_sha256": "dc16640f1693fec8bff15492bc8deed951ba5c4cbefad4ceba6c52e618df7fd3",
+    "name": "standardize_sample_metadata"
+   },
+   {
+    "args_schema_sha256": "c75b810521d622ba9308c56c283129d349aae708690ed9ea84f809ba330d5a15",
+    "description_sha256": "929d3f4be3b94ce4ff58d84e06b73fc3d8a77c179eabdeed03bfe010b74d0a3c",
+    "name": "validate_dataset_content"
+   },
+   {
+    "args_schema_sha256": "355e040d12188da8f77f099f7fc6420e38d0f9f9d522935c2e999c024f5778b6",
+    "description_sha256": "c1cfb4f94d760562b7f2649290d5381d27081d95df90870e403929bf37ce73b3",
+    "name": "process_metadata_entry"
+   },
+   {
+    "args_schema_sha256": "ae8509ef4b6ab1ce3a97a3f1bf358c86e2f4eafbcbdb7e8d941a1b1051eaea61",
+    "description_sha256": "9a76d56a7657eb4f4f0376b95b55c2f4f761d2f010e127fba6db2f9abae0226a",
+    "name": "process_metadata_queue"
+   },
+   {
+    "args_schema_sha256": "16e210008d518f553318c84d4964a3bae9fabe5eb318ac7b4b22702d38a0ee62",
+    "description_sha256": "7425d8d6aaaf1e5fa4c2cd8de50c600359d2a284c6f574c7a04f2b37e612a056",
+    "name": "update_metadata_status"
+   },
+   {
+    "args_schema_sha256": "ab8f80e0c232780d842378febe61f7514ac8423fd51bd62419fe6671818e7ab2",
+    "description_sha256": "f43d0933e25361e405f24f191415edbda5ddeac287833e1903f0d4066daf1c4b",
+    "name": "enrich_samples_with_disease"
+   },
+   {
+    "args_schema_sha256": "1589eb400c9c3a2235f1a7d3c7bbf4e31ab521b2f83da5ad373aa9bff884185b",
+    "description_sha256": "6f002c6031ec3492156ee6b3f46ca35fc4d14c4c989769d0fe1be39508cea9d8",
+    "name": "get_content_from_workspace"
+   },
+   {
+    "args_schema_sha256": "da732cdfb026173da5deef10a31ae99d309925ecc7c7cd644eef091437f06351",
+    "description_sha256": "251807822d74623d4c0906b367b78a9240cd3f8ae9bbe80f64a62eed6e56fd09",
+    "name": "write_to_workspace"
+   },
+   {
+    "args_schema_sha256": "aa0c059abf0f7c7050d8ae1fae79e10245e8fdc975dd90bfcce7f1f958a6fcc1",
+    "description_sha256": "150b03c395249953a5f12340728fa4119c738582225b639769e82eba50b85f6c",
+    "name": "execute_custom_code"
+   },
+   {
+    "args_schema_sha256": "afffb8ca49bb05c0432314787cf9451ddc8563dbb9e2f60f84a333245f6f3ea8",
+    "description_sha256": "78cf907a6c0d46e3d391b35db3e42be79f21a289021a6567553956b51bda35ef",
+    "name": "map_cross_database_ids"
+   },
+   {
+    "args_schema_sha256": "d4eccb9a78d651afbf2b74215f08ee76c1080da91132f8f55084768d2bf16109",
+    "description_sha256": "b87c62a466c36f073f88a3335c578b70386818d0354da2c1be3c0c95bc9f2418",
+    "name": "filter_samples_by"
+   },
+   {
+    "args_schema_sha256": "7fa182a3347070a2ad99d914775d7f7b034f02509427c326eb21593c80762493",
+    "description_sha256": "d27f3e98141677ea8797a46b0bc2fe67bf181084dc985c72ab0ac8642c9830fc",
+    "name": "standardize_tissue_term"
+   },
+   {
+    "args_schema_sha256": "2f1d2f6df5add096b19aedca7a3fa8d00fb4a676206e5dc42ae3bd5d493e962a",
+    "description_sha256": "6124f7f3048c54856275d3cb23bec5c6d8c452894c2d6802aea3666219125552",
+    "name": "standardize_disease_term"
+   }
+  ]
+ }
+}

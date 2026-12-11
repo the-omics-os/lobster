@@ -767,13 +767,7 @@ class PMCProvider:
 
             # Log provenance if DataManager available
             if self.data_manager:
-                self.data_manager.log_tool_usage(
-                    tool_name="extract_pmc_full_text",
-                    parameters={"identifier": identifier, "pmc_id": pmc_id},
-                    description=f"PMC full text extraction: {len(full_text.full_text)} chars, "
-                    f"{len(full_text.software_tools)} tools, "
-                    f"{len(full_text.tables)} tables",
-                )
+                pass  # provenance: the caller's step is the record
 
             return full_text
 

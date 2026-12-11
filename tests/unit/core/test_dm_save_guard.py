@@ -1281,9 +1281,19 @@ def test_a6_cache_file_alias_behind_a_missing_folder_creates_nothing(s, fmt):
 
 @pytest.mark.parametrize("fmt", ["markdown", "json"])
 def test_a6_ordinary_cache_is_unchanged(s, fmt):
-    activities = _activities(s)
+    activities = list(s.dm.provenance.activities)
+    entities_before = set(s.dm.provenance.entities)
     assert _cache(s, fmt) == _cache_file(s, fmt) and _cache_file(s, fmt).is_file()
-    assert _activities(s) == activities + (1 if s.dm.provenance else 0)
+    assert s.dm.provenance.activities == activities
+    cache_file = _cache_file(s, fmt)
+    added = [
+        entity
+        for entity_id, entity in s.dm.provenance.entities.items()
+        if entity_id not in entities_before
+        and entity["uri"] == str(cache_file)
+        and Path(entity["uri"]).name == cache_file.name
+    ]
+    assert len(added) == 1
 
 
 def test_a6_unsupported_format_keeps_its_error(s):
@@ -1394,6 +1404,7 @@ def _content_route(tmp_path, monkeypatch, caplog, calls, source, key=None):
     monkeypatch.setattr(s.dm, "get_cached_publication", lookup)
     monkeypatch.setattr(s.dm, "log_tool_usage", record)
     names = set(os.listdir(folder))
+    entities_before = set(s.dm.provenance.entities)
     calls.clear()
     first = len(caplog.records)
     with caplog.at_level(logging.INFO):
@@ -1407,6 +1418,7 @@ def _content_route(tmp_path, monkeypatch, caplog, calls, source, key=None):
         tools=tools,
         warned=warned,
         written=sorted(set(os.listdir(folder)) - names),
+        entities_before=entities_before,
     )
 
 
@@ -1420,7 +1432,16 @@ def test_a6_content_cache_refusal_returns_the_same_content_with_no_other_route(
     )
     [key] = ordinary.written  # the route's actual cache file
     assert "error" not in ordinary.result and ordinary.lookups == [None]
-    assert "cache_publication_content" in ordinary.tools
+    assert "cache_publication_content" not in ordinary.tools
+    cache_file = ordinary.s.dm.literature_cache_dir / "publications" / key
+    ordinary_entities = [
+        entity
+        for entity_id, entity in ordinary.s.dm.provenance.entities.items()
+        if entity_id not in ordinary.entities_before
+        and entity["uri"] == str(cache_file)
+        and Path(entity["uri"]).name == key
+    ]
+    assert len(ordinary_entities) == 1
     refused = _content_route(
         tmp_path / "refused", monkeypatch, caplog, providers, source, key=key
     )
@@ -1428,8 +1449,14 @@ def test_a6_content_cache_refusal_returns_the_same_content_with_no_other_route(
     assert refused.lookups == [None]  # a miss: the route ran (also the 5th route)
     assert refused.calls == ordinary.calls  # no retry, no other route
     assert refused.result == ordinary.result  # the same content is returned
-    assert refused.tools == [
-        t for t in ordinary.tools if t != "cache_publication_content"
+    assert refused.tools == ordinary.tools
+    refused_cache_file = s.dm.literature_cache_dir / "publications" / key
+    assert not [
+        entity
+        for entity_id, entity in s.dm.provenance.entities.items()
+        if entity_id not in refused.entities_before
+        and entity["uri"] == str(refused_cache_file)
+        and Path(entity["uri"]).name == key
     ]
     assert [m for m in refused.warned if m not in ordinary.warned] == [CACHE_LOG]
     assert not (s.rev.directory / "cached.bin").exists() and s.rev.unchanged()

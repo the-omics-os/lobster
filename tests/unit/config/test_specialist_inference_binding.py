@@ -16,6 +16,7 @@ from lobster.config.providers.bedrock_builder import build_bedrock_converse
 from lobster.config.providers.gateway_bedrock_stub import StubBedrockControlClient
 from lobster.core.runtime.data_manager import DataManagerV2
 from tests.unit.config._native_inference_helpers import (
+    OFFICIAL_AGENT_NAMES,
     official_agents,
 )
 from tests.unit.config._native_inference_helpers import (
@@ -24,6 +25,32 @@ from tests.unit.config._native_inference_helpers import (
 from tests.unit.config._native_inference_helpers import require_agents, require_bedrock
 
 pytestmark = pytest.mark.no_auto_config
+
+# Source factories that take a model override, listed by hand. de_analysis_expert
+# exists twice (transcriptomics and proteomics); feature_selection_expert stays as
+# an importable alias after its registration was retired.
+SOURCE_FACTORY_NAMES = (
+    "annotation_expert",
+    "biomarker_discovery_expert",
+    "cheminformatics_expert",
+    "data_expert",
+    "de_analysis_expert",
+    "de_analysis_expert",
+    "drug_discovery_expert",
+    "feature_selection_expert",
+    "genomics_expert",
+    "machine_learning_expert",
+    "metabolomics_expert",
+    "metadata_assistant",
+    "peptide_expert",
+    "protein_structure_visualization_expert",
+    "proteomics_expert",
+    "research_agent",
+    "survival_analysis_expert",
+    "transcriptomics_expert",
+    "variant_analysis_expert",
+    "visualization_expert",
+)
 
 
 class Runtime:
@@ -128,7 +155,7 @@ def test_all_repository_specialist_signatures_support_explicit_pair():
     # Every factory that takes a model override must reach a model through one of
     # the two paths above; a factory that bypasses both is reported here.
     assert bypass == []
-    assert len(found) == 22
+    assert sorted(name for _, name in found) == sorted(SOURCE_FACTORY_NAMES)
 
 
 def test_all_official_installed_factories_build_in_one_real_graph(
@@ -142,7 +169,7 @@ def test_all_official_installed_factories_build_in_one_real_graph(
     from lobster.config.agent_registry import get_worker_agents
 
     configs = get_worker_agents()
-    assert len(configs) == 22
+    assert len(configs) == len(OFFICIAL_AGENT_NAMES)
 
     def no_settings():
         raise AssertionError("Strict graph consulted ambient generation settings")
@@ -173,6 +200,6 @@ def test_all_official_installed_factories_build_in_one_real_graph(
         model_factory=bound,
     )
     assert compiled is not None
-    assert metadata.agent_count == 22
+    assert metadata.agent_count == len(OFFICIAL_AGENT_NAMES)
     assert {component for component, _ in bound.calls} == {"supervisor", *configs}
     assert all(captured is context for _, captured in bound.calls)

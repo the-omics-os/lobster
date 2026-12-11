@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<article>
+  <front>
+    <article-meta>
+      <article-id pub-id-type="pmc">PMC8765432</article-id>
+      <article-id pub-id-type="pmid">35042229</article-id>
+      <article-id pub-id-type="doi">10.1038/s41586-021-03852-1</article-id>
+      <title-group><article-title>Single-cell atlas of the lung</article-title></title-group>
+      <abstract><p>We profile lung cells from 12 donors.</p></abstract>
+    </article-meta>
+  </front>
+  <body>
+    <sec sec-type="methods">
+      <title>Methods</title>
+      <p>Single-cell RNA sequencing data was analyzed using scanpy version 1.9.3.
+      Quality control filtering used min_genes=200. Clustering used the Leiden algorithm.</p>
+    </sec>
+    <sec sec-type="results">
+      <title>Results</title>
+      <p>We identified 12 cell populations in the lung.</p>
+    </sec>
+    <sec sec-type="discussion">
+      <title>Discussion</title>
+      <p>Our data describe lung cell heterogeneity.</p>
+    </sec>
+  </body>
+</article>
