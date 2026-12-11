@@ -27,17 +27,10 @@ AGENT_CONFIG = AgentRegistryConfig(
 from pathlib import Path
 from typing import Optional
 
-from langgraph.prebuilt import create_react_agent
-
+from lobster.agents.expert_builder import build_expert
 from lobster.agents.metabolomics.shared_tools import create_shared_tools
 from lobster.agents.metabolomics.state import MetabolomicsExpertState
-from lobster.config.inference_context import (
-    BoundModelFactory,
-    InferenceContext,
-    validate_inference_binding,
-)
-from lobster.config.llm_factory import create_llm
-from lobster.config.settings import get_settings
+from lobster.config.inference_context import BoundModelFactory, InferenceContext
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.services.analysis.metabolomics_analysis_service import (
     MetabolomicsAnalysisService,
@@ -93,6 +86,7 @@ def metabolomics_expert(
         agent_name: Name identifier for the agent instance
         delegation_tools: List of delegation tools (for future sub-agent support)
         force_platform_type: Override auto-detection ("lc_ms", "gc_ms", or "nmr")
+            for direct callers; the agent graph does not pass it
         workspace_path: Optional workspace path for LLM operations
         provider_override: Optional LLM provider override
         model_override: Optional model override
@@ -103,79 +97,29 @@ def metabolomics_expert(
     # Lazy prompt import (D17 pattern - allows AGENT_CONFIG discovery before prompt exists)
     from lobster.agents.metabolomics.prompts import create_metabolomics_expert_prompt
 
-    strict_binding = validate_inference_binding(inference_context, model_factory)
-    model_params = {}
-    if not strict_binding:
-        settings = get_settings()
-        model_params = settings.get_agent_llm_params("metabolomics_expert")
-    llm = create_llm(
-        "metabolomics_expert",
-        model_params,
-        provider_override=provider_override,
-        model_override=model_override,
-        workspace_path=workspace_path,
-        **(
-            {"inference_context": inference_context, "model_factory": model_factory}
-            if strict_binding
-            else {}
-        ),
-    )
-
-    # Normalize callbacks to a flat list (fix double-nesting bug)
-    if callback_handler and hasattr(llm, "with_config"):
-        callbacks = (
-            callback_handler
-            if isinstance(callback_handler, list)
-            else [callback_handler]
-        )
-        llm = llm.with_config(callbacks=callbacks)
-
-    # Initialize stateless services
-    quality_service = MetabolomicsQualityService()
-    preprocessing_service = MetabolomicsPreprocessingService()
-    analysis_service = MetabolomicsAnalysisService()
-    annotation_service = MetabolomicsAnnotationService()
-
-    # =========================================================================
-    # GET SHARED TOOLS (10 metabolomics tools)
-    # =========================================================================
-
-    shared_tools = create_shared_tools(
+    tools = create_shared_tools(
         data_manager,
-        quality_service,
-        preprocessing_service,
-        analysis_service,
-        annotation_service,
+        MetabolomicsQualityService(),
+        MetabolomicsPreprocessingService(),
+        MetabolomicsAnalysisService(),
+        MetabolomicsAnnotationService(),
         force_platform_type=force_platform_type,
         agent_name=agent_name,
     )
 
-    # =========================================================================
-    # COLLECT ALL TOOLS
-    # =========================================================================
-
-    # Combine: shared tools + delegation tools (if any)
-    tools = shared_tools
-    if delegation_tools:
-        tools = tools + delegation_tools
-
-    # Create system prompt
-    system_prompt = create_metabolomics_expert_prompt()
-
-    from lobster.tools.code_tool_switch import attach_code_tool
-
-    tools = attach_code_tool(
-        tools,
-        data_manager,
+    return build_expert(
         AGENT_CONFIG.name,
-        default=AGENT_CONFIG.code_tool_default,
-        tool_agent_name=agent_name,
-    )
-
-    return create_react_agent(
-        model=llm,
-        tools=tools,
-        prompt=system_prompt,
-        name=agent_name,
+        data_manager,
+        tools,
+        create_metabolomics_expert_prompt(),
+        agent_name=agent_name,
         state_schema=MetabolomicsExpertState,
+        callback_handler=callback_handler,
+        delegation_tools=delegation_tools,
+        workspace_path=workspace_path,
+        provider_override=provider_override,
+        model_override=model_override,
+        inference_context=inference_context,
+        model_factory=model_factory,
+        code_tool_default=AGENT_CONFIG.code_tool_default,
     )
