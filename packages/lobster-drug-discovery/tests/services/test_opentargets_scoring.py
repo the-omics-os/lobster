@@ -105,6 +105,29 @@ def test_absent_safety_data_is_not_called_safe(service):
     )
 
 
+def test_scoring_ir_replays_the_scored_dimensions(monkeypatch):
+    from lobster.testing.provenance_replay import replay_ir
+
+    import httpx
+    from types import SimpleNamespace
+
+    body = recorded("opentargets_score_braf.json")
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda *args, **kwargs: SimpleNamespace(
+            json=lambda: body, raise_for_status=lambda: None
+        ),
+    )
+    monkeypatch.setattr(
+        OpenTargetsService, "_post_graphql", lambda *args: (body["data"], None)
+    )
+    _, stats, ir = OpenTargetsService().score_target("ENSG00000157764")
+    scope = replay_ir(ir)
+    assert scope["stats"]["component_scores"] == stats["component_scores"]
+    assert scope["stats"]["component_basis"] == stats["component_basis"]
+
+
 def test_the_composite_still_adds_up(service):
     """The weights are unchanged, so the composite is the weighted sum."""
     service.serve("body", recorded("opentargets_score_braf.json"))

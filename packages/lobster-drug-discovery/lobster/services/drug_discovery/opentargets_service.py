@@ -137,32 +137,16 @@ print(f"Target: {data['approvedSymbol']} ({data['approvedName']})")""",
             tool_name="score_target",
             description=f"Compute composite druggability score for target {ensembl_id}",
             library="httpx",
-            code_template="""# Score target druggability via Open Targets
-import httpx
-
-query = \"\"\"
-query TargetScore($ensemblId: String!) {
-  target(ensemblId: $ensemblId) {
-    id
-    approvedSymbol
-    tractability { label modality value }
-    safetyLiabilities { event }
-    associatedDiseases(page: {size: 5, index: 0}) {
-      count
-      rows { score datatypeScores { id score } }
-    }
-  }
-}
-\"\"\"
-response = httpx.post(
-    {{ graphql_url | string | repr }},
-    json={"query": query, "variables": {"ensemblId": {{ ensembl_id | tojson }}}},
-    timeout={{ timeout }},
-)
-response.raise_for_status()
-data = response.json()["data"]["target"]
-print(f"Druggability score computed for {data['approvedSymbol']}")""",
-            imports=["import httpx"],
+            code_template="""from lobster.services.drug_discovery.opentargets_service import OpenTargetsService
+_, stats, _ = OpenTargetsService().score_target({{ ensembl_id | tojson }})
+if stats.get("error"):
+    raise RuntimeError(stats["error"])
+print(f"Druggability score for {stats['approved_symbol']}: {stats['druggability_score']}")
+for dimension, basis in stats['component_basis'].items():
+    print(f"{dimension}: {basis}")""",
+            imports=[
+                "from lobster.services.drug_discovery.opentargets_service import OpenTargetsService"
+            ],
             parameters={
                 "ensembl_id": ensembl_id,
                 "graphql_url": OPENTARGETS_GRAPHQL,
@@ -178,7 +162,7 @@ print(f"Druggability score computed for {data['approvedSymbol']}")""",
                 ),
             },
             input_entities=[],
-            output_entities=["druggability_score"],
+            output_entities=["stats"],
         )
 
     def _create_ir_get_drug_indications(

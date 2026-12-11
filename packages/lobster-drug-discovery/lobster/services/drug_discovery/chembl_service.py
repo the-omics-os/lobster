@@ -264,21 +264,18 @@ print(f"Read {len(activities)} of {total} bioactivity records for { {{ chembl_id
                 f"with {activity_type} data"
             ),
             library="httpx",
-            code_template="""# Find compounds tested against a ChEMBL target
-import httpx
-
-params = {
-    "target_chembl_id": {{ target_chembl_id | tojson }},
-    "standard_type": {{ activity_type | tojson }},
-    "format": "json",
-    "limit": {{ limit }},
-}
-response = httpx.get({{ (base_url ~ '/activity') | repr }}, params=params, timeout={{ timeout }})
-response.raise_for_status()
-data = response.json()
-activities = data.get("activities", [])
-print(f"Found {len(activities)} { {{ activity_type | repr }} } records for target { {{ target_chembl_id | repr }} }")""",
-            imports=["import httpx"],
+            code_template="""from lobster.services.drug_discovery.chembl_service import ChEMBLService
+_, stats, _ = ChEMBLService().get_target_compounds(
+    {{ target_chembl_id | tojson }}, activity_type={{ activity_type | tojson }}, limit={{ limit }}
+)
+if stats.get("error"):
+    raise RuntimeError(stats["error"])
+for compound in stats['compounds']:
+    print(compound['molecule_chembl_id'], compound['best_value_nM'], 'nM')
+print('Censored:', stats['n_censored'], 'not comparable:', stats['n_not_comparable'])""",
+            imports=[
+                "from lobster.services.drug_discovery.chembl_service import ChEMBLService"
+            ],
             parameters={
                 "target_chembl_id": target_chembl_id,
                 "activity_type": activity_type,
@@ -311,7 +308,7 @@ print(f"Found {len(activities)} { {{ activity_type | repr }} } records for targe
                 ),
             },
             input_entities=[],
-            output_entities=["target_compound_results"],
+            output_entities=["stats"],
         )
 
     # =========================================================================

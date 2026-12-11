@@ -128,6 +128,28 @@ def test_invalid_or_uncertain_measurement_is_not_ranked(value, relation):
     assert not reading["comparable"]
 
 
+def test_target_compound_ir_replays_the_converted_ranking(monkeypatch):
+    from types import SimpleNamespace
+
+    import httpx
+    from lobster.testing.provenance_replay import replay_ir
+
+    body = recorded("chembl_activity_target_chembl369.json")
+    monkeypatch.setattr(
+        httpx,
+        "get",
+        lambda *args, **kwargs: SimpleNamespace(
+            json=lambda: body, raise_for_status=lambda: None
+        ),
+    )
+    monkeypatch.setattr(
+        ChEMBLService, "_get_json", lambda *args, **kwargs: (body, None)
+    )
+    _, stats, ir = ChEMBLService().get_target_compounds("CHEMBL369")
+    scope = replay_ir(ir)
+    assert scope["stats"]["compounds"] == stats["compounds"]
+
+
 def test_a_micromolar_measurement_is_converted():
     reading = activity_in_nanomolar(
         {"standard_value": "2", "standard_units": "uM", "standard_relation": "="}
