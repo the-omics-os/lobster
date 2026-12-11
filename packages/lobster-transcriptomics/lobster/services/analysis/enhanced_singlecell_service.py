@@ -1759,7 +1759,9 @@ from scipy import sparse
 if log_normalize_counts_for_ranking(adata) != {{ normalized_for_ranking | repr }}:
     raise ValueError(
         "The ranked matrix was not normalized for ranking as in the session "
-        "({{ normalized_for_ranking }}): this is not the session's input."
+        "({}): this is not the session's input.".format(
+            {{ normalized_for_ranking | repr }}
+        )
     )
 
 # Rank on .raw when it exists (Scanpy's use_raw default).

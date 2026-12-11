@@ -1,5 +1,7 @@
 """The exported marker cell ranks the same log-normalized values the session ranked."""
 
+import ast
+
 import anndata as ad
 import numpy as np
 import pandas as pd
@@ -80,6 +82,40 @@ def test_a_prepared_raw_is_not_normalized_twice():
     np.testing.assert_array_equal(replayed.raw.X, adata.raw.X)
     np.testing.assert_array_equal(session.raw.X, adata.raw.X)
     assert ir.parameters["normalized_for_ranking"] is None
+
+
+@pytest.mark.parametrize(
+    "normalized_for_ranking",
+    [None, ".X", ".raw.X", "x'\");\n__import__('os').getcwd()#){{ 7 * 191 }}"],
+)
+def test_ranking_normalization_text_stays_a_literal(normalized_for_ranking):
+    ir = EnhancedSingleCellService()._create_marker_genes_ir(
+        groupby="leiden",
+        method="wilcoxon",
+        n_genes=5,
+        min_fold_change=0.0,
+        min_pct=0.0,
+        max_out_pct=1.0,
+        normalized_for_ranking=normalized_for_ranking,
+    )
+    tree = ast.parse(ir.render())
+    assert not any(
+        isinstance(node, ast.Name) and node.id == "__import__"
+        for node in ast.walk(tree)
+    )
+    guard = next(node for node in tree.body if isinstance(node, ast.If))
+    with pytest.raises(ValueError) as error:
+        exec(
+            compile(ast.Module(body=[guard], type_ignores=[]), "marker_guard", "exec"),
+            {
+                "adata": object(),
+                "log_normalize_counts_for_ranking": lambda _: "other matrix",
+            },
+        )
+    assert str(error.value) == (
+        "The ranked matrix was not normalized for ranking as in the session "
+        f"({normalized_for_ranking}): this is not the session's input."
+    )
 
 
 @pytest.mark.parametrize("prepared_raw", [False, True])
