@@ -12,7 +12,6 @@ All tools follow the Lobster AI tool pattern:
 - Return human-readable summary strings
 """
 
-import json
 from typing import Callable, List
 
 from langchain_core.tools import tool
@@ -276,7 +275,6 @@ def create_clinical_tools(
             symbol = stats.get("approved_symbol", "")
             n_events = stats.get("n_safety_events", 0)
             risk = stats.get("risk_level", "unknown")
-            events = stats.get("events", [])
             categories = stats.get("event_categories", {})
             tissues = stats.get("affected_tissues", {})
 
@@ -457,7 +455,7 @@ def create_clinical_tools(
 
             if phase_dist:
                 lines.append(
-                    f"  Phase distribution: "
+                    "  Phase distribution: "
                     + ", ".join(f"Phase {p}={c}" for p, c in sorted(phase_dist.items()))
                 )
 
@@ -524,8 +522,12 @@ def create_clinical_tools(
                 activities = stats.get("activities", [])
                 type_counts = stats.get("activity_type_counts", {})
 
-                # Find best IC50 and pChEMBL
-                best_ic50 = None
+                # The IC50 column is in nM, so only records that are a molar
+                # concentration measurement can fill it. The service counts
+                # the rest; a '>' bound and a ug.mL-1 record are reported
+                # under the table instead of competing for the best value.
+                ic50 = stats.get("potency_summary", {}).get("IC50", {})
+
                 best_pchembl = None
                 n_targets = set()
                 for act in activities:
@@ -538,22 +540,17 @@ def create_clinical_tools(
                                 best_pchembl = pval_f
                         except (ValueError, TypeError):
                             pass
-                    if act.get("standard_type") == "IC50":
-                        sval = act.get("standard_value")
-                        if sval is not None:
-                            try:
-                                sval_f = float(sval)
-                                if best_ic50 is None or sval_f < best_ic50:
-                                    best_ic50 = sval_f
-                            except (ValueError, TypeError):
-                                pass
 
                 comparison.append(
                     {
                         "chembl_id": chembl_id,
                         "n_activities": len(activities),
                         "n_targets": len(n_targets),
-                        "best_ic50_nM": best_ic50,
+                        "best_ic50_nM": ic50.get("best_value_nM"),
+                        "n_ic50_comparable": ic50.get("n_comparable", 0),
+                        "n_ic50_censored": ic50.get("n_censored", 0),
+                        "n_ic50_other_units": ic50.get("n_not_comparable", 0),
+                        "ic50_other_units": ic50.get("units_not_comparable", []),
                         "best_pchembl": best_pchembl,
                         "activity_types": type_counts,
                         "partial": stats["coverage"] if stats.get("truncated") else "",
@@ -575,7 +572,7 @@ def create_clinical_tools(
                 ic50_str = (
                     f"{comp['best_ic50_nM']:.1f}"
                     if comp["best_ic50_nM"] is not None
-                    else "N/A"
+                    else "none in nM"
                 )
                 pchembl_str = (
                     f"{comp['best_pchembl']:.2f}"
@@ -587,6 +584,28 @@ def create_clinical_tools(
                     f"  {comp['chembl_id']:<20} {comp['n_activities']:>10} "
                     f"{comp['n_targets']:>8} {ic50_str:>15} {pchembl_str:>13}"
                 )
+
+            for comp in comparison:
+                if "error" in comp:
+                    continue
+                left_out = []
+                if comp["n_ic50_censored"]:
+                    left_out.append(
+                        f"{comp['n_ic50_censored']} censored (> or <), which are "
+                        f"bounds rather than measurements"
+                    )
+                if comp["n_ic50_other_units"]:
+                    units = ", ".join(comp["ic50_other_units"]) or "no unit"
+                    left_out.append(
+                        f"{comp['n_ic50_other_units']} in {units}, which needs a "
+                        f"molecular weight to reach nM"
+                    )
+                if left_out:
+                    lines.append(
+                        f"  {comp['chembl_id']}: best IC50 from "
+                        f"{comp['n_ic50_comparable']} nM record(s); "
+                        f"{'; '.join(left_out)}."
+                    )
 
             for comp in comparison:
                 if comp.get("partial"):

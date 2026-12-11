@@ -14,6 +14,8 @@ __all__ = [
     "TARGET_MODALITY_NAMES",
     "DRUGGED_MODALITIES",
     "SYNERGY_THRESHOLDS",
+    "CONCENTRATION_UNITS_TO_NM",
+    "CENSORED_RELATIONS",
     "LIPINSKI_RULES",
     "ADMET_THRESHOLDS",
     "DEFAULT_HTTP_TIMEOUT",
@@ -64,6 +66,30 @@ TARGET_MODALITY_NAMES = {
 
 # The modalities that count as "this target has been drugged".
 DRUGGED_MODALITIES = frozenset(TARGET_MODALITY_NAMES)
+
+# =============================================================================
+# Activity Units
+# =============================================================================
+
+# Molar concentration units ChEMBL reports, and what one of them is in nM.
+# Anything absent is not a molar concentration: mass concentration
+# (``ug.mL-1``) needs the compound's molecular weight, which the activity
+# endpoint does not carry; a dose (``mg kg-1``) and a per-cell normalised
+# value are not concentrations at all. Those records cannot enter a potency
+# ranking, so they are reported beside it rather than ordered with it.
+CONCENTRATION_UNITS_TO_NM = {
+    "M": 1e9,
+    "mM": 1e6,
+    "uM": 1e3,
+    "μM": 1e3,
+    "nM": 1.0,
+    "pM": 1e-3,
+    "fM": 1e-6,
+}
+
+# A relation that makes the value a bound instead of a measurement. '> 500'
+# says the compound is weaker than 500, so it is nobody's best value.
+CENSORED_RELATIONS = frozenset({">", "<", ">=", "<=", ">>", "<<"})
 
 # =============================================================================
 # Synergy Model Thresholds
