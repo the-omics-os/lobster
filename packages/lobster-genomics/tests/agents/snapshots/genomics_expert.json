@@ -1,0 +1,88 @@
+{
+  "create_llm_names": [
+    "genomics_expert"
+  ],
+  "graph_name": "genomics_expert",
+  "graph_nodes": [
+    "agent",
+    "tools"
+  ],
+  "prompt_sha256_normalized": "6d3d9cc4a709e072e89d10c155bd49d188978c41178bad05421687b72e92a09c",
+  "state_class": null,
+  "tool_names": [
+    "load_vcf",
+    "load_plink",
+    "assess_quality",
+    "filter_samples",
+    "filter_variants",
+    "ld_prune",
+    "compute_kinship",
+    "run_gwas",
+    "calculate_pca",
+    "clump_results",
+    "annotate_variants",
+    "summarize_modality"
+  ],
+  "tools": [
+    {
+      "args_schema_sha256": "0a5165abe42e377440652525edfbd859fdfe58e6526a276650c2551ae012539e",
+      "description_sha256": "cbf7636abdbfcfa326d1b64fc298433c9797a9d23974edfb2f663eccd7762d81",
+      "name": "load_vcf"
+    },
+    {
+      "args_schema_sha256": "a7c6c10c98b06d44ed9e19f0631289457b4ba7489d4aeea4a7e78f6f8fcd9815",
+      "description_sha256": "451dcee22ac8d8f6313f79a65b27e019d97bbdd4b1c856a9aad8791d776d2496",
+      "name": "load_plink"
+    },
+    {
+      "args_schema_sha256": "e87efa3a16022e8e8afe0fddea411e3d3e1c6311801edd81bb0493ac210eb16a",
+      "description_sha256": "b5c7a0f6f9bb96eed463852b5b757e418ef34f8017b95c8a879c0582e2071506",
+      "name": "assess_quality"
+    },
+    {
+      "args_schema_sha256": "3d25a8de6896283a9a58129361925fca789dc7ea340cc7331dae71defafa7137",
+      "description_sha256": "8e9d9d8a0cf9aafa08ec36e24a60691c29339946e78e678f70bd3c74582812d6",
+      "name": "filter_samples"
+    },
+    {
+      "args_schema_sha256": "c706f7569c7bca24916869d2d0042e75da0198a661c94b5aec06c7efa025d2a0",
+      "description_sha256": "e2d9b7ba57af73d47882d6649a9ea610e1f645a945e2f3de200f10a608795aed",
+      "name": "filter_variants"
+    },
+    {
+      "args_schema_sha256": "0636a0b73ad8c70f5b9c69a9ca439f189df8bd4c621c0faf33d91ed4d96d922a",
+      "description_sha256": "c97d3ee4e5ea460e844e47bb0b98b2bed6d73c9f34e4d6824583240b0def1390",
+      "name": "ld_prune"
+    },
+    {
+      "args_schema_sha256": "58b9c42ddec5b74cdd521d31de188ff1abdb00a4c28fb109c919e2b4507e2d56",
+      "description_sha256": "d77b665d164d5fce0a2ac481fd11c1ff780da5b9aeb104ae7ee63149eccf09c9",
+      "name": "compute_kinship"
+    },
+    {
+      "args_schema_sha256": "045eada48a7c093998b43aea6ad4de3ba4df0883ebe3b3dd00ff75914350a532",
+      "description_sha256": "55d4bf69b588419c576baa20678496b095b6318230b29aef355933d26ba379f4",
+      "name": "run_gwas"
+    },
+    {
+      "args_schema_sha256": "c949966d629b270235525e2e0ecdbc89a83207972e4097319dff8ce26d2a010c",
+      "description_sha256": "022a6f9c0f7c0570528870df5e81ebc245dc09fefa9bffee6a4eabfa3cbd9a3b",
+      "name": "calculate_pca"
+    },
+    {
+      "args_schema_sha256": "4a4ca02880d2d44ea7dfa4c74369e4c71418df249b04f0e172b96e6f18f59a3f",
+      "description_sha256": "17ce74412cef0e0015eea81121d5d7be95c692757b8a7705d57f42082a15777e",
+      "name": "clump_results"
+    },
+    {
+      "args_schema_sha256": "40a9073e635bafed87395b8c0780dd184769d21d550768607ac31a937bce24e1",
+      "description_sha256": "6af7196a01c3c67c32e2aeb66f05ac39369f21ae47af7bbeb61c753bf4ce7931",
+      "name": "annotate_variants"
+    },
+    {
+      "args_schema_sha256": "2a484e7c8567deca645e53ff2189cecae4648c75c252e529f1a38dc792ed1f54",
+      "description_sha256": "856025f4308738dc852fb06ca8bc525edb5eb7656440c9c32668f769fa10873f",
+      "name": "summarize_modality"
+    }
+  ]
+}
