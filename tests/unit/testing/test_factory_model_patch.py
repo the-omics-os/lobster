@@ -1,6 +1,6 @@
-"""factory_tools and AgentContractTestMixin build an agent whose factory goes
-through build_expert, whose module has no create_llm, with no provider
-configured."""
+"""factory_tools, AgentContractTestMixin and the figure case guard build an agent
+whose factory goes through build_expert, whose module has no create_llm, with no
+provider configured."""
 
 import sys
 import types
@@ -79,3 +79,10 @@ def test_the_contract_mixin_builds_an_agent_built_through_build_expert():
     tools = ToyContract()._get_tools_from_factory()
 
     assert [t.name for t in tools] == ["count_toy_cells"]
+
+
+def test_the_figure_case_guard_builds_an_agent_built_through_build_expert(tmp_path):
+    from lobster.testing.contract_mixins import _fresh_case_context
+
+    with _fresh_case_context(toy_expert, MODULE, tmp_path) as (_, _, tools):
+        assert [t.name for t in tools] == ["count_toy_cells"]

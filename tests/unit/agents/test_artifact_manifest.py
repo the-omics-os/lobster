@@ -394,7 +394,8 @@ class TestInvokeAndStoreIntegration:
             store=None,
             data_manager=fake_dm(),
         )
-        assert out == "Agent a returned no response."
+        assert out.startswith("Handoff status: no_text\nAgent a returned no response.")
+        assert MANIFEST_OPEN in out
 
 
 class TestSupervisorPolicyHalf:

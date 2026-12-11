@@ -8,15 +8,12 @@ paper analysis, and research workflow management.
 Test coverage target: 95%+ with meaningful tests for research operations.
 """
 
-import json
-from typing import Any, Dict, List, Optional
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock, patch
 
 import pytest
 
 from lobster.agents.research.research_agent import research_agent
 from lobster.core.data_manager_v2 import DataManagerV2
-from lobster.services.data_access.content_access_service import ContentAccessService
 from types import SimpleNamespace
 
 from lobster.tools.providers.base_provider import (
@@ -24,8 +21,6 @@ from lobster.tools.providers.base_provider import (
     ProviderCapability,
     PublicationMetadata,
 )
-from tests.mock_data.base import SMALL_DATASET_CONFIG
-from tests.mock_data.factories import SingleCellDataFactory
 
 # ===============================================================================
 # Mock Objects and Fixtures
@@ -197,11 +192,6 @@ class TestResearchAgentIntegration:
         agent = research_agent(mock_data_manager)
 
         # Create a simple state for testing
-        test_state = {
-            "messages": [
-                {"role": "human", "content": "Find papers about T cell exhaustion"}
-            ]
-        }
 
         # Just verify the agent can be invoked without errors
         # The actual functionality depends on the LLM and is integration-level
@@ -310,7 +300,7 @@ class TestErrorHandling:
         # Test with None data manager - this might not raise an exception
         # depending on the implementation, so let's just verify it handles None
         try:
-            agent = research_agent(None)
+            research_agent(None)
             # If no exception is raised, the agent should still be None or handle it gracefully
         except (TypeError, AttributeError, ValueError):
             # Exception is acceptable for None input
@@ -570,7 +560,7 @@ class TestContentAccessIntegration:
         }
         mock_content_service_class.return_value = mock_content_service
 
-        agent = research_agent(mock_data_manager)
+        research_agent(mock_data_manager)
 
         # Verify abstract retrieval
         result = mock_content_service.get_abstract("PMID:35042229")
@@ -612,7 +602,7 @@ class TestContentAccessIntegration:
         }
         mock_content_service_class.return_value = mock_content_service
 
-        agent = research_agent(mock_data_manager)
+        research_agent(mock_data_manager)
 
         # Verify full content retrieval
         result = mock_content_service.get_full_content("PMID:35042229")
@@ -773,7 +763,7 @@ Use exact and pattern matching strategies. Return mapping report with:
         mock_delegate_to_metadata_assistant.name = "delegate_to_metadata_assistant"
 
         # Create agent
-        agent = research_agent(
+        research_agent(
             mock_data_manager, delegation_tools=[mock_delegate_to_metadata_assistant]
         )
 
@@ -830,7 +820,7 @@ class TestFilterTypeCoercion:
         ]
         mock_content_service_class.return_value = mock_content_service
 
-        agent = research_agent(mock_data_manager)
+        research_agent(mock_data_manager)
 
         # Extract tools to test directly
         tools = mock_create_agent.call_args[1]["tools"]
@@ -887,7 +877,7 @@ class TestFilterTypeCoercion:
         ]
         mock_content_service_class.return_value = mock_content_service
 
-        agent = research_agent(mock_data_manager)
+        research_agent(mock_data_manager)
 
         # Extract tools
         tools = mock_create_agent.call_args[1]["tools"]
@@ -935,7 +925,7 @@ class TestFilterTypeCoercion:
         ]
         mock_content_service_class.return_value = mock_content_service
 
-        agent = research_agent(mock_data_manager)
+        research_agent(mock_data_manager)
 
         # Extract tools
         tools = mock_create_agent.call_args[1]["tools"]
@@ -981,7 +971,7 @@ class TestFilterTypeCoercion:
         ]
         mock_content_service_class.return_value = mock_content_service
 
-        agent = research_agent(mock_data_manager)
+        research_agent(mock_data_manager)
 
         # Extract tools
         tools = mock_create_agent.call_args[1]["tools"]
@@ -1023,7 +1013,7 @@ class TestFilterTypeCoercion:
         )
         mock_content_service_class.return_value = mock_content_service
 
-        agent = research_agent(mock_data_manager)
+        research_agent(mock_data_manager)
 
         # Extract tools
         tools = mock_create_agent.call_args[1]["tools"]
@@ -1070,7 +1060,7 @@ class TestFilterTypeCoercion:
         )
         mock_content_service_class.return_value = mock_content_service
 
-        agent = research_agent(mock_data_manager)
+        research_agent(mock_data_manager)
 
         # Extract tools
         tools = mock_create_agent.call_args[1]["tools"]
