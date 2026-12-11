@@ -53,8 +53,8 @@ class TestContentAccessRealAPI:
     """
 
     @pytest.mark.skip(reason="Requires real API access - run with pytest -m real_api")
-    @patch("lobster.agents.research.research_agent.create_react_agent")
-    @patch("lobster.agents.research.research_agent.create_llm")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
     def test_real_literature_search(
         self, mock_create_llm, mock_create_agent, mock_data_manager
     ):
@@ -105,8 +105,8 @@ class TestContentAccessRealAPI:
         time.sleep(0.5)
 
     @pytest.mark.skip(reason="Requires real API access - run with pytest -m real_api")
-    @patch("lobster.agents.research.research_agent.create_react_agent")
-    @patch("lobster.agents.research.research_agent.create_llm")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
     def test_real_abstract_retrieval(
         self, mock_create_llm, mock_create_agent, mock_data_manager
     ):

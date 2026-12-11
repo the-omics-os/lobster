@@ -497,13 +497,13 @@ class TestConditionalRegistration:
         # We need to mock out the LLM to avoid needing API keys
         with (
             patch(
-                "lobster.agents.metadata_assistant.metadata_assistant.create_llm"
+                "lobster.agents.expert_builder.create_llm"
             ) as mock_llm,
             patch(
-                "lobster.agents.metadata_assistant.metadata_assistant.get_settings"
+                "lobster.agents.expert_builder.get_settings"
             ) as mock_settings,
             patch(
-                "lobster.agents.metadata_assistant.metadata_assistant.create_react_agent"
+                "lobster.agents.expert_builder.create_react_agent"
             ) as mock_create_agent,
         ):
             mock_settings.return_value.get_agent_llm_params.return_value = {}

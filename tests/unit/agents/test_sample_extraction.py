@@ -40,10 +40,10 @@ class TestExtractSamplesFromWorkspace:
         # Create metadata_assistant to access helper function
         with (
             patch(
-                "lobster.agents.metadata_assistant.metadata_assistant.create_react_agent"
+                "lobster.agents.expert_builder.create_react_agent"
             ),
-            patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm"),
-            patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings"),
+            patch("lobster.agents.expert_builder.create_llm"),
+            patch("lobster.agents.expert_builder.get_settings"),
             patch(
                 "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
             ),
