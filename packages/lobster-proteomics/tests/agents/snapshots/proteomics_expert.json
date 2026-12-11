@@ -37,8 +37,8 @@
    "name": "check_proteomics_status"
   },
   {
-   "args_schema_sha256": "61e46755e7c70fd5df8116243e969862a6119c6443bc525a7049c9697ef98828",
-   "description_sha256": "7efbbe8afa121caa8b37343547539b4ce5d89ddba1dd1293c8e02b2cd5c6670b",
+   "args_schema_sha256": "d8729ac51221a9985b200606b5e52e9cee6494ab913869c96fef01c74f782c40",
+   "description_sha256": "87d472f5ddfd8fc4b5b69ad9a8403e2799ca5f1a6a44cae2574dfd6250295016",
    "name": "assess_proteomics_quality"
   },
   {
