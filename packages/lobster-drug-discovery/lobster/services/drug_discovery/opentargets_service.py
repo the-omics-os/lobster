@@ -15,8 +15,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from lobster.agents.drug_discovery.config import (
     DEFAULT_HTTP_TIMEOUT,
+    DRUGGED_MODALITIES,
     OPENTARGETS_GRAPHQL,
     TARGET_EVIDENCE_WEIGHTS,
+    TARGET_MODALITY_NAMES,
 )
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.services.drug_discovery.base_api_service import BaseAPIService
@@ -135,32 +137,16 @@ print(f"Target: {data['approvedSymbol']} ({data['approvedName']})")""",
             tool_name="score_target",
             description=f"Compute composite druggability score for target {ensembl_id}",
             library="httpx",
-            code_template="""# Score target druggability via Open Targets
-import httpx
-
-query = \"\"\"
-query TargetScore($ensemblId: String!) {
-  target(ensemblId: $ensemblId) {
-    id
-    approvedSymbol
-    tractability { label modality value }
-    safetyLiabilities { event }
-    associatedDiseases(page: {size: 5, index: 0}) {
-      count
-      rows { score datatypeScores { id score } }
-    }
-  }
-}
-\"\"\"
-response = httpx.post(
-    {{ graphql_url | string | repr }},
-    json={"query": query, "variables": {"ensemblId": {{ ensembl_id | tojson }}}},
-    timeout={{ timeout }},
-)
-response.raise_for_status()
-data = response.json()["data"]["target"]
-print(f"Druggability score computed for {data['approvedSymbol']}")""",
-            imports=["import httpx"],
+            code_template="""from lobster.services.drug_discovery.opentargets_service import OpenTargetsService
+_, stats, _ = OpenTargetsService().score_target({{ ensembl_id | tojson }})
+if stats.get("error"):
+    raise RuntimeError(stats["error"])
+print(f"Druggability score for {stats['approved_symbol']}: {stats['druggability_score']}")
+for dimension, basis in stats['component_basis'].items():
+    print(f"{dimension}: {basis}")""",
+            imports=[
+                "from lobster.services.drug_discovery.opentargets_service import OpenTargetsService"
+            ],
             parameters={
                 "ensembl_id": ensembl_id,
                 "graphql_url": OPENTARGETS_GRAPHQL,
@@ -176,7 +162,7 @@ print(f"Druggability score computed for {data['approvedSymbol']}")""",
                 ),
             },
             input_entities=[],
-            output_entities=["druggability_score"],
+            output_entities=["stats"],
         )
 
     def _create_ir_get_drug_indications(
@@ -511,6 +497,16 @@ print(f"Tractability for {data['approvedSymbol']}: {len(data.get('tractability',
         - pathogenicity (0.15): absence of broad safety liabilities
         - literature (0.10): number of associated diseases as evidence proxy
 
+        Two of those components do not measure what they are named after:
+        expression_specificity is a constant because no expression source is
+        wired, and literature counts associated diseases. A third, with no
+        curated liability, reads absent data as a clean safety record. The
+        returned ``component_basis`` says this per component, so a reader is
+        not left to take the five numbers for five measurements. Which
+        components belong in the composite, and at what weight, is a
+        scientific decision that is still open; the arithmetic here is
+        unchanged.
+
         Args:
             ensembl_id: Ensembl gene ID for the target.
 
@@ -580,16 +576,17 @@ print(f"Tractability for {data['approvedSymbol']}: {len(data.get('tractability',
         if assoc_rows:
             genetic_score = max(r.get("score", 0.0) for r in assoc_rows)
 
-        # 2. Known drug: whether tractability entries include drug modalities
+        # 2. Known drug: whether tractability entries include drug modalities.
+        # The modality is a two-letter code in the reply (SM, AB, PR, OC).
         tractability_entries = target_data.get("tractability") or []
-        drug_modalities = {"Small molecule", "Antibody", "PROTAC", "Other modalities"}
-        has_drug_modality = any(
-            t.get("modality", "") in drug_modalities and t.get("value", False)
+        drugged_buckets = [
+            t
             for t in tractability_entries
-        )
-        known_drug_score = 1.0 if has_drug_modality else 0.0
+            if t.get("modality", "") in DRUGGED_MODALITIES and t.get("value", False)
+        ]
+        known_drug_score = 1.0 if drugged_buckets else 0.0
 
-        # 3. Expression specificity: placeholder (0.5 default)
+        # 3. Expression specificity: a constant. No expression source is wired.
         expression_score = 0.5
 
         # 4. Pathogenicity / safety: inverse of safety liability count
@@ -626,10 +623,44 @@ print(f"Tractability for {data['approvedSymbol']}: {len(data.get('tractability',
         # Clamp to [0, 1]
         composite = max(0.0, min(1.0, composite))
 
-        # Tractability summary
+        # What each number above actually rests on, in the reply's own terms.
+        component_basis = {
+            "genetic_association": (
+                f"best of {len(assoc_rows)} disease association score(s) in this reply"
+            ),
+            "known_drug": (
+                "tractability buckets that are true for a drug modality: "
+                + (
+                    ", ".join(
+                        f"{TARGET_MODALITY_NAMES.get(b.get('modality', ''), b.get('modality', ''))}"
+                        f" / {b.get('label', '')}"
+                        for b in drugged_buckets
+                    )
+                    if drugged_buckets
+                    else "none"
+                )
+            ),
+            "expression_specificity": (
+                f"not measured: a constant {expression_score}, because no "
+                "expression source is read anywhere in this package"
+            ),
+            "pathogenicity": (
+                "no curated safety liability in Open Targets for this target, "
+                "which is absent evidence rather than a clean safety record"
+                if n_safety_issues == 0
+                else f"{n_safety_issues} curated safety liability event(s)"
+            ),
+            "literature": (
+                f"{total_diseases} associated disease(s), normalised at 50; a "
+                "count of diseases, not a measure of literature support"
+            ),
+        }
+
+        # Tractability summary, under modality names a reader can use
         tractability_summary = {}
         for t in tractability_entries:
-            modality = t.get("modality", "unknown")
+            code = t.get("modality", "unknown")
+            modality = TARGET_MODALITY_NAMES.get(code, code)
             if modality not in tractability_summary:
                 tractability_summary[modality] = []
             tractability_summary[modality].append(
@@ -645,6 +676,7 @@ print(f"Tractability for {data['approvedSymbol']}: {len(data.get('tractability',
             "approved_name": target_data.get("approvedName", ""),
             "druggability_score": round(composite, 4),
             "component_scores": component_scores,
+            "component_basis": component_basis,
             "weights": TARGET_EVIDENCE_WEIGHTS,
             "tractability_summary": tractability_summary,
             "n_safety_liabilities": n_safety_issues,
@@ -1016,10 +1048,11 @@ print(f"Tractability for {data['approvedSymbol']}: {len(data.get('tractability',
 
         tractability_raw = target_data.get("tractability") or []
 
-        # Group assessments by modality
+        # Group assessments by modality, under names a reader can use
         modality_map: Dict[str, List[Dict[str, Any]]] = {}
         for entry in tractability_raw:
-            modality = entry.get("modality", "unknown")
+            code = entry.get("modality", "unknown")
+            modality = TARGET_MODALITY_NAMES.get(code, code)
             if modality not in modality_map:
                 modality_map[modality] = []
             modality_map[modality].append(

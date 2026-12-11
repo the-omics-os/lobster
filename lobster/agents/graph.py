@@ -40,7 +40,11 @@ from lobster.agents.artifact_manifest import (
 )
 from lobster.agents.state import OverallState
 from lobster.agents.supervisor import create_supervisor_prompt
-from lobster.config.agent_registry import import_agent_factory, is_supervisor_accessible
+from lobster.config.agent_registry import (
+    canonical_agent_names,
+    import_agent_factory,
+    is_supervisor_accessible,
+)
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,
@@ -268,6 +272,8 @@ class GraphMetadata:
     filtered_out_agents: List[str] = field(default_factory=list)
     # The config's experts when none of them is installed (the session has none).
     uninstalled_experts: List[str] = field(default_factory=list)
+    # Agent name -> one of the REASON_* values, for each agent left out of the graph.
+    failed_agents: Dict[str, str] = field(default_factory=dict)
 
     @property
     def agent_count(self) -> int:
@@ -286,6 +292,7 @@ class GraphMetadata:
             "available_agents": [a.to_dict() for a in self.available_agents],
             "supervisor_accessible_agents": self.supervisor_accessible_agents,
             "filtered_out_agents": self.filtered_out_agents,
+            "failed_agents": self.failed_agents,
             "agent_count": len(self.available_agents),
             "supervisor_accessible_count": len(self.supervisor_accessible_agents),
         }
@@ -801,6 +808,62 @@ def uninstalled_experts_text(names: List[str]) -> str:
     ).format(names=", ".join(names))
 
 
+# Why an agent is missing from the graph (GraphMetadata.failed_agents).
+REASON_NOT_INSTALLED = "not installed"
+REASON_IMPORT_FAILED = "import failed"
+REASON_FACTORY_RAISED = "factory raised"
+REASON_TIER = "filtered by tier"
+REASON_NOT_IN_CONFIG = "not in config"
+
+
+_REASON_KEYS = {
+    REASON_NOT_INSTALLED: "not_installed",
+    REASON_IMPORT_FAILED: "import_failed",
+    REASON_FACTORY_RAISED: "factory_raised",
+    REASON_TIER: "tier",
+    REASON_NOT_IN_CONFIG: "not_in_config",
+}
+_AGENT_NAME = re.compile(r"[a-z0-9_]+")
+
+
+def failed_agents_notice(failed: Dict[str, str]) -> str:
+    """The first-reply notice for agents left out of the graph; "" when none.
+
+    Names come from a plain-name pattern and reasons from the fixed table, one
+    line per reason in table order, so every reply reads the same.
+    """
+    names_by_reason: Dict[str, List[str]] = {}
+    for name, reason in sorted(failed.items()):
+        if reason in _REASON_KEYS and _AGENT_NAME.fullmatch(name):
+            names_by_reason.setdefault(reason, []).append(name)
+    lines = [
+        f"- {_t('agents.reason.' + _REASON_KEYS[reason])}: {', '.join(names_by_reason[reason])}"
+        for reason in _REASON_KEYS
+        if reason in names_by_reason
+    ]
+    if not lines:
+        return ""
+    return _t("agents.failed_notice", agents="\n".join(lines))
+
+
+def _missing_agent_reasons(
+    requested: List[str],
+    all_agents: Dict,
+    worker_agents: Dict,
+    filtered_out_agents: List[str],
+) -> Dict[str, str]:
+    """Reasons for the agents left out before any factory runs."""
+    reasons = {
+        name: REASON_NOT_INSTALLED for name in requested if name not in all_agents
+    }
+    reasons.update({name: REASON_TIER for name in filtered_out_agents})
+    if requested:  # a config list is active; installed agents it omits
+        for name in all_agents:
+            if name not in requested and name not in worker_agents:
+                reasons.setdefault(name, REASON_NOT_IN_CONFIG)
+    return reasons
+
+
 def _uninstalled_experts(
     enabled_agents: Optional[List[str]],
     config: Optional["WorkspaceAgentConfig"],
@@ -854,7 +917,7 @@ def _resolve_worker_agents(
     # `is not None` (not truthiness) so enabled_agents=[] means "zero agents"
     # the config's agents use truthiness because [] is their default (= no preference)
     if enabled_agents is not None:
-        enabled_set = set(enabled_agents)
+        enabled_set = set(canonical_agent_names(enabled_agents))
         logger.debug(f"Using enabled_agents param: {enabled_set}")
     elif config and config.effective_agents():
         enabled_set = set(config.effective_agents())
@@ -948,6 +1011,7 @@ def _create_agents_single_pass(
     workspace_path: Optional[Path],
     inference_context: Optional[InferenceContext] = None,
     model_factory: Optional[BoundModelFactory] = None,
+    failures: Optional[Dict[str, str]] = None,
 ) -> Dict:
     """Create all agents in a single pass with lazy delegation tools.
 
@@ -957,6 +1021,7 @@ def _create_agents_single_pass(
 
     Args:
         worker_agents: Dict of agent configs to create (from _resolve_worker_agents)
+        failures: Optional dict, filled with a REASON_* value per failed agent
         created_agents: Empty dict to populate with compiled agents (mutated in-place)
         data_manager: DataManagerV2 for agent factories
         callback_handler: Callback for streaming
@@ -973,6 +1038,8 @@ def _create_agents_single_pass(
     failed_agents = set()
     # Installed agents that failed only because the Visual C++ runtime is missing.
     runtime_failed = set()
+    if failures is None:
+        failures = {}
 
     for agent_name, agent_config in worker_agents.items():
         try:
@@ -998,6 +1065,7 @@ def _create_agents_single_pass(
                     f"Skipping agent '{agent_name}': factory import failed: {reason or e}"
                 )
             failed_agents.add(agent_name)
+            failures[agent_name] = REASON_IMPORT_FAILED
             continue
 
         # Explicit parameters are required; catch-all kwargs may discard bindings.
@@ -1072,6 +1140,7 @@ def _create_agents_single_pass(
                 f"Skipping agent '{agent_name}': factory execution failed: {e}"
             )
             failed_agents.add(agent_name)
+            failures[agent_name] = REASON_FACTORY_RAISED
             continue
 
         logger.debug(
@@ -1452,10 +1521,25 @@ def create_bioinformatics_graph(
     uninstalled = _uninstalled_experts(
         enabled_agents, config, worker_agents, filtered_out_agents, workspace_path
     )
+    from lobster.core.component_registry import component_registry
+
+    requested = (
+        canonical_agent_names(enabled_agents)
+        if enabled_agents is not None
+        else (config.effective_agents() if config else [])
+    )
+    failed_reasons = _missing_agent_reasons(
+        requested,
+        component_registry.list_agents(),
+        worker_agents,
+        filtered_out_agents,
+    )
 
     # Create all agents in a single pass with lazy delegation tools
     created_agents: Dict[str, Any] = {}
+    create_failures: Dict[str, str] = {}
     worker_agents = _create_agents_single_pass(
+        failures=create_failures,
         worker_agents=worker_agents,
         created_agents=created_agents,  # Mutated in-place (lazy tools capture by reference)
         data_manager=data_manager,
@@ -1578,6 +1662,7 @@ def create_bioinformatics_graph(
         subscription_tier=subscription_tier,
     )
     metadata.uninstalled_experts = uninstalled
+    metadata.failed_agents = {**failed_reasons, **create_failures}
 
     # ==========================================================================
     # AQUADIF Monitoring: build tool_metadata_map and wire monitor

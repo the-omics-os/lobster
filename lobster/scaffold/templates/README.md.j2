@@ -2,6 +2,12 @@
 
 {{ description }}
 
+This generated package starts with working matrix examples: H5AD import, dimension
+inspection, per-feature means and modality listing. These are not domain-specific
+QC or statistical inference. Replace the operations and their executed contract
+assertions together before claiming domain capabilities. Generated children start
+with their own modality-listing tool, state, prompt and contract file.
+
 ## Installation
 
 ```bash
@@ -47,7 +53,7 @@ lobster validate-plugin .
 ├── lobster/                                # PEP 420 namespace (NO __init__.py)
 │   └── agents/                             # PEP 420 namespace (NO __init__.py)
 │       └── {{ domain }}/
-│           ├── __init__.py                 # Graceful imports
+│           ├── __init__.py                 # State exports only
 │           ├── {{ agent_name }}.py         # AGENT_CONFIG + factory
 │           ├── shared_tools.py             # AQUADIF-categorized tools
 │           ├── state.py                    # LangGraph state
@@ -55,5 +61,8 @@ lobster validate-plugin .
 │           └── prompts.py                  # System prompt
 └── tests/
     ├── conftest.py                         # Test fixtures
-    └── test_contract.py                    # Contract compliance tests
+    └── test_contract.py                    # Agent checks and executed tool-kit cases
 ```
+
+With `--children`, the domain also contains `<child>.py` and `<child>_tools.py`, and
+`tests/` contains a separate `test_<child>_contract.py` for each child.

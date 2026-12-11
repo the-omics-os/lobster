@@ -1,0 +1,58 @@
+{
+ "create_llm_names": [
+  "proteomics_de_analysis_expert"
+ ],
+ "graph_name": "proteomics_de_analysis_expert",
+ "graph_nodes": [
+  "agent",
+  "tools"
+ ],
+ "prompt_sha256_normalized": "8fdf4ffee35fd023f869dbaeda21f0258150a8b3964eedb9ebd21c610dd8cec2",
+ "state_class": "lobster.agents.proteomics.state.DEAnalysisExpertState",
+ "tool_names": [
+  "find_differential_proteins",
+  "run_time_course_analysis",
+  "run_correlation_analysis",
+  "run_pathway_enrichment",
+  "run_differential_ptm_analysis",
+  "run_kinase_enrichment",
+  "run_string_network_analysis"
+ ],
+ "tools": [
+  {
+   "args_schema_sha256": "2a8b7afa5890ed83e58049f2914af26ad1dc242d56cb4e137b36d60855a903fe",
+   "description_sha256": "e7c89509d81f0df7da3b66b26606ff471775404efe6ad39d909450337435a91d",
+   "name": "find_differential_proteins"
+  },
+  {
+   "args_schema_sha256": "ec5a88020b8b8b2a57d706396d0a521bf5ed71ba3917e237206e9aebddd5019e",
+   "description_sha256": "0e7ec7dbdda04ad29bbb55ad221744e5f1c585a0f288b22bcd3fac4e0c9b7fa3",
+   "name": "run_time_course_analysis"
+  },
+  {
+   "args_schema_sha256": "13a227e590e9675475ef2a4090df59b86cc85f2bd7fbe562cc374b58215fd1a0",
+   "description_sha256": "48268783b1107f2f9aad2cf7e1da25397d4438d0cfe15ad8be6e3d46992c2c7f",
+   "name": "run_correlation_analysis"
+  },
+  {
+   "args_schema_sha256": "6c48f4f9688616df51851e125a11a52e267a007b1e634c2205245a53f41f2d61",
+   "description_sha256": "1ee70c2ac8cdbea19075017f5b601f9d421d49b4c044ccb4f73f8029015e47fe",
+   "name": "run_pathway_enrichment"
+  },
+  {
+   "args_schema_sha256": "7110471bf034cb8b2bd0c910a75c8cd139ea139697858bda2d70f4be4558fef9",
+   "description_sha256": "228ce190a6c5c124768be5255f041ffc2b64401038808954a698853ce7356fa3",
+   "name": "run_differential_ptm_analysis"
+  },
+  {
+   "args_schema_sha256": "b4bce696f1de6fcb4ba628a81abfc3f03834790a900105e8fba3e51de10ac195",
+   "description_sha256": "91d3b3ae6b46e4e41c5d0ed1473a91d2ba11d05a2e66d4a21f5807c81881ba2c",
+   "name": "run_kinase_enrichment"
+  },
+  {
+   "args_schema_sha256": "1469a0cb4ec6e3d3daabd3fbf253152796252dd4101e97d9246dd428e2dc30b1",
+   "description_sha256": "3db058420177dc1f77a1e0ac1b9d35e988e5cca13dde70df0b6fbc9c53e29520",
+   "name": "run_string_network_analysis"
+  }
+ ]
+}

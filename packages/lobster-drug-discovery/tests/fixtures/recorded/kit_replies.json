@@ -1,0 +1,52 @@
+{
+  "_notes": {
+    "target_associations": "Projection of a public Open Targets BRAF reply: the first association and its scores are unchanged; count is the source total.",
+    "pubchem_aspirin": "Public PubChem aspirin property reply, unchanged.",
+    "compound_search": "Synthetic ChEMBL-schema reply using public aspirin identity and structure; not a recorded search result.",
+    "aspirin_activity": "Synthetic ChEMBL-schema assay records for exercising unit and censoring rules; these are NOT experimental aspirin measurements.",
+    "vemurafenib_activity": "Synthetic ChEMBL-schema assay record for comparing converted units; NOT an experimental measurement.",
+    "indications": "Synthetic Open Targets-schema indication reply for aspirin; not clinical evidence.",
+    "cas_ethanol": "Synthetic PubChem-schema reply using the real ethanol SMILES, formula and molecular weight.",
+    "similarity_waiting": "Synthetic PubChem async reply; list key is a test token, not a public job identifier."
+  },
+  "target_associations": {
+    "data": {
+      "target": {
+        "id": "ENSG00000157764",
+        "approvedSymbol": "BRAF",
+        "approvedName": "B-Raf proto-oncogene, serine/threonine kinase",
+        "associatedDiseases": {
+          "count": 2928,
+          "rows": [{"disease": {"id": "MONDO_0015280", "name": "cardiofaciocutaneous syndrome"}, "score": 0.8769907574145904, "datatypeScores": [{"id": "genetic_association", "score": 0.9441994301206501}]}]
+        }
+      }
+    }
+  },
+  "pubchem_aspirin": {
+    "PropertyTable": {"Properties": [{"CID": 2244, "MolecularFormula": "C9H8O4", "MolecularWeight": "180.16", "XLogP": 1.2, "TPSA": 63.6, "HBondDonorCount": 1, "HBondAcceptorCount": 4, "RotatableBondCount": 3, "HeavyAtomCount": 13}]}
+  },
+  "compound_search": {
+    "molecules": [{"molecule_chembl_id": "CHEMBL25", "pref_name": "ASPIRIN", "molecule_type": "Small molecule", "max_phase": 4, "molecule_properties": {"full_mwt": "180.16", "alogp": "1.2", "hba": 4, "hbd": 1}, "molecule_structures": {"canonical_smiles": "CC(=O)Oc1ccccc1C(=O)O"}}],
+    "page_meta": {"total_count": 1, "next": null}
+  },
+  "aspirin_activity": {
+    "activities": [
+      {"activity_id": 1, "molecule_chembl_id": "CHEMBL25", "target_chembl_id": "CHEMBL203", "target_pref_name": "Epidermal growth factor receptor", "target_organism": "Homo sapiens", "standard_type": "IC50", "standard_value": "0.05", "standard_units": "uM", "standard_relation": "=", "pchembl_value": "7.30103", "assay_type": "B", "assay_description": "Synthetic binding assay"},
+      {"activity_id": 2, "molecule_chembl_id": "CHEMBL25", "target_chembl_id": "CHEMBL203", "target_pref_name": "Epidermal growth factor receptor", "target_organism": "Homo sapiens", "standard_type": "IC50", "standard_value": "70", "standard_units": "nM", "standard_relation": "=", "assay_type": "B"},
+      {"activity_id": 3, "molecule_chembl_id": "CHEMBL25", "target_chembl_id": "CHEMBL203", "target_pref_name": "Epidermal growth factor receptor", "target_organism": "Homo sapiens", "standard_type": "IC50", "standard_value": "1", "standard_units": "nM", "standard_relation": ">", "assay_type": "B"},
+      {"activity_id": 4, "molecule_chembl_id": "CHEMBL25", "target_chembl_id": "CHEMBL203", "target_pref_name": "Epidermal growth factor receptor", "target_organism": "Homo sapiens", "standard_type": "IC50", "standard_value": "0.001", "standard_units": "ug.mL-1", "standard_relation": "=", "assay_type": "B"}
+    ],
+    "page_meta": {"total_count": 4, "next": null}
+  },
+  "vemurafenib_activity": {
+    "activities": [{"activity_id": 5, "molecule_chembl_id": "CHEMBL1229517", "target_chembl_id": "CHEMBL203", "target_pref_name": "Epidermal growth factor receptor", "target_organism": "Homo sapiens", "standard_type": "IC50", "standard_value": "0.02", "standard_units": "uM", "standard_relation": "=", "assay_type": "B"}],
+    "page_meta": {"total_count": 1, "next": null}
+  },
+  "indications": {
+    "data": {"drug": {"id": "CHEMBL25", "name": "ASPIRIN", "maximumClinicalTrialPhase": 4, "drugType": "Small molecule", "mechanismsOfAction": {"rows": [{"mechanismOfAction": "Cyclooxygenase inhibitor", "targets": [{"id": "ENSG00000073756", "approvedSymbol": "PTGS2"}]}]}, "indications": {"count": 1, "rows": [{"disease": {"id": "EFO_0000537", "name": "hypertension"}, "maxPhaseForIndication": 2, "references": []}]}}}
+  },
+  "cas_ethanol": {
+    "PropertyTable": {"Properties": [{"CID": 702, "CanonicalSMILES": "CCO", "ConnectivitySMILES": "CCO", "MolecularFormula": "C2H6O", "MolecularWeight": "46.07", "IUPACName": "ethanol"}]}
+  },
+  "similarity_waiting": {"Waiting": {"ListKey": "kit-list-key", "Message": "Your request is running"}}
+}

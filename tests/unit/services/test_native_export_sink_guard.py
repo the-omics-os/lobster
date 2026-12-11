@@ -15,6 +15,7 @@ import os
 import subprocess
 import types
 from pathlib import Path
+from unittest.mock import Mock
 
 import anndata as ad
 import numpy as np
@@ -687,6 +688,18 @@ def _chem_tools(dm):
     return {t.name: t for t in tools}
 
 
+@pytest.fixture
+def fake_chemistry_dependency(monkeypatch):
+    """Injected computation doubles need no optional chemistry installation."""
+    dependency_probe = Mock(return_value=None)
+    monkeypatch.setattr(
+        "lobster.agents.drug_discovery.cheminformatics_tools.require_extra",
+        dependency_probe,
+    )
+    yield
+    dependency_probe.assert_called_once_with("rdkit", "chemistry")
+
+
 def _sdf(s) -> Path:
     import hashlib
 
@@ -694,6 +707,7 @@ def _sdf(s) -> Path:
     return s.ws / "data" / f"molecule_{digest}.sdf"
 
 
+@pytest.mark.usefixtures("fake_chemistry_dependency")
 def test_chem_sdf_alias_is_skipped_with_the_fixed_note(session):
     from lobster.core.figures.export_guard import MANAGED_EXPORT_REASON
 
@@ -706,6 +720,7 @@ def test_chem_sdf_alias_is_skipped_with_the_fixed_note(session):
     assert workspace_tree(s.ws) == before and s.rev.unchanged()
 
 
+@pytest.mark.usefixtures("fake_chemistry_dependency")
 def test_chem_ordinary_sdf_is_unchanged(session):
     s = session
     response = _chem_tools(s.dm)["prepare_molecule_3d"].invoke({"smiles": SMILES})
@@ -713,6 +728,7 @@ def test_chem_ordinary_sdf_is_unchanged(session):
     assert _sdf(s).read_text() == MOL_BLOCK
 
 
+@pytest.mark.usefixtures("fake_chemistry_dependency")
 def test_chem_similarity_into_an_aliased_metadata_folder_is_refused(session):
     s = session
     alias(s.ws / "metadata", s.rev.directory)
@@ -725,6 +741,7 @@ def test_chem_similarity_into_an_aliased_metadata_folder_is_refused(session):
     _assert_nothing_changed(s, before)
 
 
+@pytest.mark.usefixtures("fake_chemistry_dependency")
 def test_chem_ordinary_similarity_is_unchanged(session):
     s = session
     response = _chem_tools(s.dm)["fingerprint_similarity"].invoke(
@@ -1172,6 +1189,7 @@ def test_b3_pymol_rejected_highlight_value_is_not_logged(session, pymol, field, 
     assert s.rev.unchanged()
 
 
+@pytest.mark.usefixtures("fake_chemistry_dependency")
 def test_b3_chem_refusal_logs_no_workspace_path(session, caplog):
     import logging
 

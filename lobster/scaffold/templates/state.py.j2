@@ -11,6 +11,9 @@ from langgraph.prebuilt.chat_agent_executor import AgentState
 
 __all__ = [
     "{{ state_class }}",
+{% for child_state in child_state_classes %}
+    "{{ child_state }}",
+{% endfor %}
 ]
 
 
@@ -27,9 +30,15 @@ class {{ state_class }}(AgentState):
     task_description: str = ""
 
     # Analysis state
-    quality_metrics: Dict[str, Any] = {}
-    analysis_results: Dict[str, Any] = {}
+    quality_metrics: Dict[str, Any]
+    analysis_results: Dict[str, Any]
 
     # Cross-cutting
-    file_paths: List[str] = []
-    intermediate_outputs: Dict[str, Any] = {}
+    file_paths: List[str]
+    intermediate_outputs: Dict[str, Any]
+{% for child_state in child_state_classes %}
+
+
+class {{ child_state }}({{ state_class }}):
+    """State for a generated child; each instance has its own context."""
+{% endfor %}

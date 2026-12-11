@@ -44,6 +44,7 @@ def build_expert(
     inference_context: Any = None,
     model_factory: Any = None,
     capture_binding: bool = False,
+    store: Any = None,
     code_tool: bool = True,
     code_tool_default: bool = False,
     code_tool_post_processor: Optional[Callable] = None,
@@ -72,6 +73,7 @@ def build_expert(
         model_factory: Bound model factory (strict binding).
         capture_binding: Record the binding on the data manager for the
             agent's services (``capture_inference_binding``, ``inherit=False``).
+        store: Optional graph store; omitted from graph construction when None.
         code_tool: Whether the agent has the switchable code tool at all.
         code_tool_default: The code tool's default when no switch is set.
         code_tool_post_processor: Post-processor passed to the code tool.
@@ -130,4 +132,5 @@ def build_expert(
         prompt=prompt,
         name=agent_name or registry_name,
         state_schema=state_schema,
+        **({"store": store} if store is not None else {}),
     )
