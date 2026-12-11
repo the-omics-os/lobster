@@ -49,6 +49,14 @@ def test_download_logged_once_with_service_ir(tmp_path):
     assert [c.tool_name for c in dm.calls] == ["execute_download_from_queue"]
 
 
+def test_geo_service_does_not_write_a_second_download_activity():
+    import inspect
+
+    from lobster.services.data_access.geo.download_execution import DownloadExecutor
+
+    assert "download_geo_dataset_strategic" not in inspect.getsource(DownloadExecutor)
+
+
 def test_lost_claim_logs_nothing(tmp_path):
     """Another worker claimed the entry: nothing stored, so nothing is logged."""
     dm = RecordingDataManager(workspace_path=tmp_path)

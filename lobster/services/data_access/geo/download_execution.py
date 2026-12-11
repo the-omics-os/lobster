@@ -469,54 +469,16 @@ class DownloadExecutor:
 
             # Save to workspace
             save_path = f"{modality_name}_raw.h5ad"
-            saved_file = self.service.data_manager.save_modality(
+            self.service.data_manager.save_modality(
                 modality_name, save_path, geo_import=True
             )
 
-            # Check if this was a multi-modal dataset and log exclusions
+            # Check whether the reply needs to describe multi-modal exclusions.
             multimodal_info = None
             if clean_geo_id in self.service.data_manager.metadata_store:
                 stored_entry = self.service.data_manager._get_geo_metadata(clean_geo_id)
                 if stored_entry:
                     multimodal_info = stored_entry.get("multimodal_info")
-
-            # Log successful download and save (with multi-modal info if applicable)
-            log_params = {
-                "geo_id": clean_geo_id,
-                "download_source": geo_result.source.value,
-                "processing_method": geo_result.processing_info.get(
-                    "method", "unknown"
-                ),
-            }
-
-            if not_loaded:
-                log_params["not_loaded"] = not_loaded
-
-            log_description = f"Downloaded GEO dataset {clean_geo_id} using strategic approach ({geo_result.source.value}), saved to {saved_file}"
-
-            if multimodal_info and multimodal_info.get("is_multimodal"):
-                log_params["is_multimodal"] = True
-                log_params["loaded_modalities"] = multimodal_info.get(
-                    "supported_types", []
-                )
-                log_params["excluded_modalities"] = multimodal_info.get(
-                    "unsupported_types", []
-                )
-
-                sample_types = multimodal_info.get("sample_types", {})
-                excluded_count = sum(
-                    len(samples)
-                    for modality, samples in sample_types.items()
-                    if modality != "rna"
-                )
-
-                log_description += f" | Multi-modal dataset: loaded {len(sample_types.get('rna', []))} RNA samples, excluded {excluded_count} unsupported samples"
-
-            self.service.data_manager.log_tool_usage(
-                tool_name="download_geo_dataset_strategic",
-                parameters=log_params,
-                description=log_description,
-            )
 
             # Auto-save current state
             self.service.data_manager.auto_save_state()
@@ -689,15 +651,6 @@ Multi-Modal Dataset Detected:
         )
         save_path = f"{modality_name}_raw.h5ad"
         manager.save_modality(modality_name, save_path, geo_import=True)
-        manager.log_tool_usage(
-            tool_name="download_geo_dataset_strategic",
-            parameters={
-                "geo_id": clean_geo_id,
-                "data_requirement": "gene_counts",
-                "accepted_file": result.processing_info["file"],
-            },
-            description="Imported whole-number counts (numeric check), not verification of raw-count provenance",
-        )
         manager.auto_save_state()
         return (
             f"Successfully downloaded and loaded GEO dataset {clean_geo_id}!\n"

@@ -177,6 +177,19 @@ def test_complete_tool_import_actual_parser_h5_and_rendered_ir_replay(
     ir = calls[0].kwargs["ir"]
     assert ir.execution_context["data_requirement"] == "gene_counts"
     assert ir.output_entities == [CANONICAL]
+    activities = [
+        activity
+        for activity in manager.provenance.activities
+        if activity["type"]
+        in {
+            "execute_download_from_queue",
+            "download_geo_dataset_strategic",
+            "download_orchestrator.execute_download",
+        }
+    ]
+    assert len(activities) == 1
+    assert activities[0]["type"] == "execute_download_from_queue"
+    assert activities[0]["ir"] is not None
     monkeypatch.chdir(manager.workspace_path)
     raw_file = manager.data_dir / (CANONICAL + "_raw.h5ad")
     replayed = replay_ir(ir, input_data=str(raw_file))["adata"]
