@@ -6,6 +6,7 @@ clinical_dev_expert, and pharmacogenomics_expert have correct AQUADIF metadata.
 
 Run with: pytest -m contract tests/agents/test_aquadif_drug_discovery.py -v
 """
+
 import pytest
 from lobster.testing.contract_mixins import AgentContractTestMixin
 
@@ -16,7 +17,11 @@ class TestAquadifDrugDiscoveryExpert(AgentContractTestMixin):
 
     agent_module = "lobster.agents.drug_discovery.drug_discovery_expert"
     factory_name = "drug_discovery_expert"
-    is_parent_agent = False  # No IMPORT/QUALITY lifecycle tools — query/analysis-centric parent (like machine_learning_expert)
+    expected_tier = "free"
+    is_parent_agent = False
+    parent_minimum_waiver = (
+        "query parent: works on external databases, holds no data of its own"
+    )
 
 
 @pytest.mark.contract
@@ -25,6 +30,7 @@ class TestAquadifCheminformaticsExpert(AgentContractTestMixin):
 
     agent_module = "lobster.agents.drug_discovery.cheminformatics_expert"
     factory_name = "cheminformatics_expert"
+    expected_tier = "free"
     is_parent_agent = False
 
 
@@ -34,6 +40,7 @@ class TestAquadifClinicalDevExpert(AgentContractTestMixin):
 
     agent_module = "lobster.agents.drug_discovery.clinical_dev_expert"
     factory_name = "clinical_dev_expert"
+    expected_tier = "free"
     is_parent_agent = False
 
 
@@ -43,4 +50,5 @@ class TestAquadifPharmacogenomicsExpert(AgentContractTestMixin):
 
     agent_module = "lobster.agents.drug_discovery.pharmacogenomics_expert"
     factory_name = "pharmacogenomics_expert"
+    expected_tier = "free"
     is_parent_agent = False
