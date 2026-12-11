@@ -35,7 +35,7 @@ from typing import Optional
 
 import numpy as np
 from langchain_core.tools import tool
-from langgraph.prebuilt import create_react_agent
+from lobster.agents.expert_builder import build_expert
 
 from lobster.agents.proteomics.prompts import create_proteomics_expert_prompt
 from lobster.agents.proteomics.shared_tools import create_shared_tools
@@ -43,10 +43,7 @@ from lobster.agents.proteomics.state import ProteomicsExpertState
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,
-    validate_inference_binding,
 )
-from lobster.config.llm_factory import create_llm
-from lobster.config.settings import get_settings
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.agents.proteomics.guards import require_obs_column
@@ -82,7 +79,6 @@ def proteomics_expert(
     callback_handler=None,
     agent_name: str = "proteomics_expert",
     delegation_tools: list = None,
-    force_platform_type: Optional[str] = None,
     workspace_path: Optional[Path] = None,
     provider_override: Optional[str] = None,
     model_override: Optional[str] = None,
@@ -102,7 +98,6 @@ def proteomics_expert(
         callback_handler: Optional callback handler for LLM interactions
         agent_name: Name identifier for the agent instance
         delegation_tools: List of delegation tools for sub-agents (de_analysis_expert, biomarker_discovery_expert)
-        force_platform_type: Override auto-detection ("mass_spec" or "affinity")
         workspace_path: Optional workspace path for LLM operations
         provider_override: Optional LLM provider override
         model_override: Optional model override
@@ -110,32 +105,6 @@ def proteomics_expert(
     Returns:
         Configured ReAct agent with proteomics analysis capabilities
     """
-    strict_binding = validate_inference_binding(inference_context, model_factory)
-    model_params = {}
-    if not strict_binding:
-        settings = get_settings()
-        model_params = settings.get_agent_llm_params("proteomics_expert")
-    llm = create_llm(
-        "proteomics_expert",
-        model_params,
-        provider_override=provider_override,
-        model_override=model_override,
-        workspace_path=workspace_path,
-        **(
-            {"inference_context": inference_context, "model_factory": model_factory}
-            if strict_binding
-            else {}
-        ),
-    )
-
-    # Normalize callbacks to a flat list (fix double-nesting bug)
-    if callback_handler and hasattr(llm, "with_config"):
-        callbacks = (
-            callback_handler
-            if isinstance(callback_handler, list)
-            else [callback_handler]
-        )
-        llm = llm.with_config(callbacks=callbacks)
 
     # Initialize stateless services
     preprocessing_service = ProteomicsPreprocessingService()
@@ -151,7 +120,6 @@ def proteomics_expert(
         quality_service,
         preprocessing_service,
         analysis_service,
-        force_platform_type=force_platform_type,
         agent_name=agent_name,
     )
 
@@ -529,28 +497,24 @@ for i, j, _ in cross_reactive_pairs:
     # Combine: shared tools + platform tools
     direct_tools = shared_tools + platform_tools
 
-    # Add delegation tools if provided (de_analysis_expert, biomarker_discovery_expert)
     tools = direct_tools
-    if delegation_tools:
-        tools = tools + delegation_tools
 
     # Create system prompt
     system_prompt = create_proteomics_expert_prompt()
 
-    from lobster.tools.code_tool_switch import attach_code_tool
-
-    tools = attach_code_tool(
-        tools,
-        data_manager,
+    return build_expert(
         AGENT_CONFIG.name,
-        default=AGENT_CONFIG.code_tool_default,
-        tool_agent_name=agent_name,
-    )
-
-    return create_react_agent(
-        model=llm,
-        tools=tools,
-        prompt=system_prompt,
-        name=agent_name,
+        data_manager,
+        tools,
+        system_prompt,
+        agent_name=agent_name,
         state_schema=ProteomicsExpertState,
+        callback_handler=callback_handler,
+        delegation_tools=delegation_tools,
+        workspace_path=workspace_path,
+        provider_override=provider_override,
+        model_override=model_override,
+        inference_context=inference_context,
+        model_factory=model_factory,
+        code_tool_default=AGENT_CONFIG.code_tool_default,
     )

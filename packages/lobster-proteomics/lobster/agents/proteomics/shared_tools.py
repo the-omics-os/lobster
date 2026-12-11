@@ -116,7 +116,6 @@ def create_shared_tools(
     quality_service: ProteomicsQualityService,
     preprocessing_service: ProteomicsPreprocessingService,
     analysis_service: ProteomicsAnalysisService,
-    force_platform_type: Optional[str] = None,
     agent_name: str = "proteomics_expert",
 ) -> List[Callable]:
     """
@@ -130,7 +129,6 @@ def create_shared_tools(
         quality_service: ProteomicsQualityService for QC operations
         preprocessing_service: ProteomicsPreprocessingService for normalization/imputation
         analysis_service: ProteomicsAnalysisService for PCA/clustering
-        force_platform_type: Override auto-detection ("mass_spec" or "affinity")
 
     Returns:
         List of tool functions to be added to agent tools
@@ -138,14 +136,8 @@ def create_shared_tools(
     # Analysis results storage (shared across tools)
     analysis_results: Dict[str, Any] = {"summary": "", "details": {}}
 
-    # Store forced platform type for tools to access
-    _forced_platform_type = force_platform_type
-
     def _get_platform_for_modality(modality_name: str) -> PlatformConfig:
-        """Get platform config for a modality, using detection or forced type."""
-        if _forced_platform_type:
-            return get_platform_config(_forced_platform_type)
-
+        """Get platform config for a modality, using detection."""
         try:
             adata = data_manager.get_modality(modality_name)
             detected_type = detect_platform_type(adata)

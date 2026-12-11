@@ -34,17 +34,14 @@ from pathlib import Path
 from typing import List, Optional
 
 from langchain_core.tools import tool
-from langgraph.prebuilt import create_react_agent
+from lobster.agents.expert_builder import build_expert
 
 from lobster.agents.proteomics.prompts import create_biomarker_discovery_expert_prompt
 from lobster.agents.proteomics.state import BiomarkerDiscoveryExpertState
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,
-    validate_inference_binding,
 )
-from lobster.config.llm_factory import create_llm
-from lobster.config.settings import get_settings
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.agents.proteomics.guards import require_obs_column
@@ -239,32 +236,6 @@ def biomarker_discovery_expert(
     Returns:
         Configured ReAct agent with biomarker discovery capabilities
     """
-    strict_binding = validate_inference_binding(inference_context, model_factory)
-    model_params = {}
-    if not strict_binding:
-        settings = get_settings()
-        model_params = settings.get_agent_llm_params("biomarker_discovery_expert")
-    llm = create_llm(
-        "biomarker_discovery_expert",
-        model_params,
-        provider_override=provider_override,
-        model_override=model_override,
-        workspace_path=workspace_path,
-        **(
-            {"inference_context": inference_context, "model_factory": model_factory}
-            if strict_binding
-            else {}
-        ),
-    )
-
-    # Normalize callbacks to a flat list (fix double-nesting bug)
-    if callback_handler and hasattr(llm, "with_config"):
-        callbacks = (
-            callback_handler
-            if isinstance(callback_handler, list)
-            else [callback_handler]
-        )
-        llm = llm.with_config(callbacks=callbacks)
 
     # Initialize stateless services
     network_service = WGCNALiteService()
@@ -1770,27 +1741,23 @@ for module in target_modules:
     ]
     tools = [apply_tool_contract(t) for t in tools]
 
-    # Add delegation tools if provided by parent agent
-    if delegation_tools:
-        tools = tools + delegation_tools
 
     # Create system prompt
     system_prompt = create_biomarker_discovery_expert_prompt()
 
-    from lobster.tools.code_tool_switch import attach_code_tool
-
-    tools = attach_code_tool(
-        tools,
-        data_manager,
+    return build_expert(
         AGENT_CONFIG.name,
-        default=AGENT_CONFIG.code_tool_default,
-        tool_agent_name=agent_name,
-    )
-
-    return create_react_agent(
-        model=llm,
-        tools=tools,
-        prompt=system_prompt,
-        name=agent_name,
+        data_manager,
+        tools,
+        system_prompt,
+        agent_name=agent_name,
         state_schema=BiomarkerDiscoveryExpertState,
+        callback_handler=callback_handler,
+        delegation_tools=delegation_tools,
+        workspace_path=workspace_path,
+        provider_override=provider_override,
+        model_override=model_override,
+        inference_context=inference_context,
+        model_factory=model_factory,
+        code_tool_default=AGENT_CONFIG.code_tool_default,
     )

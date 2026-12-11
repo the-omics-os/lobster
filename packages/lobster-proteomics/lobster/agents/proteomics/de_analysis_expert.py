@@ -31,7 +31,7 @@ from typing import Optional
 
 import numpy as np
 from langchain_core.tools import tool
-from langgraph.prebuilt import create_react_agent
+from lobster.agents.expert_builder import build_expert
 
 from lobster.agents.proteomics.config import detect_platform_type, get_platform_config
 from lobster.agents.proteomics.prompts import create_de_analysis_expert_prompt
@@ -39,10 +39,7 @@ from lobster.agents.proteomics.state import DEAnalysisExpertState
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,
-    validate_inference_binding,
 )
-from lobster.config.llm_factory import create_llm
-from lobster.config.settings import get_settings
 from lobster.core import session_inputs
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.agents.proteomics.guards import require_obs_column
@@ -248,32 +245,6 @@ def de_analysis_expert(
     Returns:
         Configured ReAct agent with proteomics DE analysis capabilities
     """
-    strict_binding = validate_inference_binding(inference_context, model_factory)
-    model_params = {}
-    if not strict_binding:
-        settings = get_settings()
-        model_params = settings.get_agent_llm_params("proteomics_de_analysis_expert")
-    llm = create_llm(
-        "proteomics_de_analysis_expert",
-        model_params,
-        provider_override=provider_override,
-        model_override=model_override,
-        workspace_path=workspace_path,
-        **(
-            {"inference_context": inference_context, "model_factory": model_factory}
-            if strict_binding
-            else {}
-        ),
-    )
-
-    # Normalize callbacks to a flat list (fix double-nesting bug)
-    if callback_handler and hasattr(llm, "with_config"):
-        callbacks = (
-            callback_handler
-            if isinstance(callback_handler, list)
-            else [callback_handler]
-        )
-        llm = llm.with_config(callbacks=callbacks)
 
     # Initialize stateless services
     differential_service = ProteomicsDifferentialService()
@@ -1439,8 +1410,6 @@ def de_analysis_expert(
     ]
     tools = [apply_tool_contract(t) for t in tools]
 
-    if delegation_tools:
-        tools += delegation_tools
 
     # =========================================================================
     # CREATE AGENT
@@ -1449,20 +1418,19 @@ def de_analysis_expert(
     system_prompt = create_de_analysis_expert_prompt()
 
     # Shared execution boundary; figure guidance belongs to this tool, not prompts.
-    from lobster.tools.code_tool_switch import attach_code_tool
-
-    tools = attach_code_tool(
-        tools,
-        data_manager,
+    return build_expert(
         AGENT_CONFIG.name,
-        default=AGENT_CONFIG.code_tool_default,
-        tool_agent_name=agent_name,
-    )
-
-    return create_react_agent(
-        model=llm,
-        tools=tools,
-        prompt=system_prompt,
-        name=agent_name,
+        data_manager,
+        tools,
+        system_prompt,
+        agent_name=agent_name,
         state_schema=DEAnalysisExpertState,
+        callback_handler=callback_handler,
+        delegation_tools=delegation_tools,
+        workspace_path=workspace_path,
+        provider_override=provider_override,
+        model_override=model_override,
+        inference_context=inference_context,
+        model_factory=model_factory,
+        code_tool_default=AGENT_CONFIG.code_tool_default,
     )
