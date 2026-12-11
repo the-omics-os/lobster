@@ -864,21 +864,14 @@ You can now analyze this dataset using the appropriate analysis tools.
 
             return response
 
-        except HdfReadRefusal:
+        except (HdfReadRefusal, ToolCallError):
             raise
         except Exception as e:
+            reraise_inference_refusal(e)
             logger.error(f"Error loading modality {modality_name}: {e}", exc_info=True)
-            try:
-                available = data_manager.list_modalities()
-            except Exception:
-                available = "(unavailable)"
-            return (
-                f"Error loading modality: {str(e)}\n"
-                f"Parameters: file_path='{resolved_file_path if 'resolved_file_path' in locals() else file_path}', adapter='{adapter}', dataset_type='{dataset_type}'\n"
-                f"Existing modalities: {available[:15] if isinstance(available, list) else available if available else '(none)'}\n"
-                f"Hints: verify file exists with list_files or glob_files. "
-                f"Check adapter name with get_adapter_info()."
-            )
+            raise ToolFailure.from_exception(
+                e, what="load_modality did not finish"
+            ) from e
 
     load_modality.metadata = {"categories": ["IMPORT"], "provenance": True}
     load_modality.tags = ["IMPORT"]
@@ -980,7 +973,7 @@ You can now analyze this dataset using the appropriate analysis tools.
             # Genes before and after: an inner join can drop most of them when
             # the samples use different gene identifiers
             gene_sets = [
-                set(data_manager.get_modality(m).var_names) for m in sample_modalities
+                set(require_modality(data_manager, m).var_names) for m in sample_modalities
             ]
             union_genes = len(set().union(*gene_sets))
             intersect_genes = len(gene_sets[0].intersection(*gene_sets[1:]))
@@ -1066,27 +1059,14 @@ Strategy: {statistics["strategy_used"]}{gene_warning}
 
 The modality is kept for analysis in this session. To write it to a file, call save_modality('{output_modality_name}', <file name>)."""
 
+        except ToolCallError:
+            raise
         except Exception as e:
+            reraise_inference_refusal(e)
             logger.error(f"Error concatenating samples: {e}", exc_info=True)
-            try:
-                available = data_manager.list_modalities()
-            except Exception:
-                available = "(unavailable)"
-            samples_str = (
-                str(sample_modalities)
-                if sample_modalities
-                else "(auto-detect failed or not provided)"
-            )
-            output_str = (
-                output_modality_name if output_modality_name else "(not yet determined)"
-            )
-            return (
-                f"Error concatenating samples: {str(e)}\n"
-                f"Parameters: sample_modalities={samples_str}, "
-                f"output_name='{output_str}', geo_id={geo_id}\n"
-                f"Available modalities: {available[:15] if isinstance(available, list) else available if available else '(none)'}\n"
-                f"Hint: verify sample modalities exist with list_available_modalities()."
-            )
+            raise ToolFailure.from_exception(
+                e, what="concatenate_samples did not finish"
+            ) from e
 
     concatenate_samples.metadata = {"categories": ["PREPROCESS"], "provenance": True}
     concatenate_samples.tags = ["PREPROCESS"]

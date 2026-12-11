@@ -1224,8 +1224,12 @@ def research_agent(
             if required_values:
                 try:
                     values_dict = json.loads(required_values)
-                except json.JSONDecodeError:
-                    return f"Error: Invalid JSON for required_values: {required_values}"
+                except json.JSONDecodeError as error:
+                    raise ToolRefusal(
+                        what="Cannot parse required_values",
+                        why=str(error),
+                        next_step="Provide a valid JSON object mapping fields to required values.",
+                    ) from error
 
             # Use GEOService to fetch metadata only
             from lobster.services.data_access.geo_service import GEOService
@@ -1465,7 +1469,10 @@ def research_agent(
                         )
                         return report
                     else:
-                        return f"Error: Failed to validate metadata for {identifier}"
+                        raise ToolFailure(
+                            what=f"Metadata validation of {identifier} did not finish",
+                            why="The metadata validator returned no validation result.",
+                        )
                 else:
                     # Non-GEO identifier — suggest using prepare_dataset_download
                     return (
@@ -1473,14 +1480,16 @@ def research_agent(
                         f"For '{identifier}', use `prepare_dataset_download(accession='{identifier}')` instead."
                     )
 
-            except (InferenceRefused, ManagedPathError):
+            except (InferenceRefused, ManagedPathError, ToolCallError):
                 raise
             except Exception as e:
                 reraise_inference_refusal(e)
                 logger.error(f"Error accessing dataset {identifier}: {e}")
-                return f"Error accessing dataset {identifier}: {str(e)}"
+                raise ToolFailure.from_exception(
+                    e, what=f"Metadata lookup for {identifier} did not finish"
+                ) from e
 
-        except InferenceRefused:
+        except (InferenceRefused, ToolCallError):
             raise
         except ManagedPathError:
             # Refused at the download queue: nothing was added.
@@ -1488,7 +1497,9 @@ def research_agent(
         except Exception as e:
             reraise_inference_refusal(e)
             logger.error(f"Error in metadata validation: {e}")
-            return f"Error validating dataset metadata: {str(e)}"
+            raise ToolFailure.from_exception(
+                e, what="validate_dataset_metadata did not finish"
+            ) from e
 
     validate_dataset_metadata.metadata = {
         "categories": ["UTILITY"],

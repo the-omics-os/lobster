@@ -16,12 +16,25 @@ sys.path.insert(0, str(Path(__file__).parent))
 from research_agent_tools import agent_tools, call  # noqa: E402
 
 
-@pytest.mark.parametrize("name", ["get_modality_details", "remove_modality"])
-def test_unknown_modality_refuses_with_loaded_names(tmp_path, name):
+@pytest.mark.parametrize(
+    "name,args",
+    [
+        ("get_modality_details", {"modality_name": "missing"}),
+        ("remove_modality", {"modality_name": "missing"}),
+        (
+            "concatenate_samples",
+            {
+                "sample_modalities": ["missing", "cells"],
+                "output_modality_name": "joined",
+            },
+        ),
+    ],
+)
+def test_unknown_modality_refuses_with_loaded_names(tmp_path, name, args):
     dm = DataManagerV2(workspace_path=tmp_path)
     dm.store_modality("cells", ad.AnnData(np.ones((2, 3))))
     with agent_tools(dm, factory_name="data_expert_agent") as tools:
-        text, status = call(tools[name], modality_name="missing")
+        text, status = call(tools[name], **args)
     assert status == "error", text
     error = parse_tool_error(text)
     assert error is not None and error.kind == "refused"
