@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from lobster.agents import expert_builder
 from lobster.config.agent_registry import (
     get_agent_registry_config,
     import_agent_factory,
@@ -63,7 +64,9 @@ def test_installed_factory_uses_supplied_binding_without_settings(
     def no_settings():
         raise AssertionError("Strict specialist consulted ambient settings")
 
-    monkeypatch.setattr(module, "get_settings", no_settings)
+    settings_owner = module if hasattr(module, "get_settings") else expert_builder
+    assert hasattr(settings_owner, "get_settings")
+    monkeypatch.setattr(settings_owner, "get_settings", no_settings)
     context = InferenceContext(
         provider="bedrock",
         model_id="us.anthropic.claude-sonnet-4-5-20250929-v1:0",
@@ -131,9 +134,11 @@ def test_all_official_installed_factories_build_in_one_real_graph(
     monkeypatch.setattr(graph, "get_settings", no_settings)
     for config in configs.values():
         function = import_agent_factory(config.factory_function)
-        monkeypatch.setattr(
-            importlib.import_module(function.__module__), "get_settings", no_settings
-        )
+        module = importlib.import_module(function.__module__)
+        # A factory built by build_expert reads settings in expert_builder.
+        settings_owner = module if hasattr(module, "get_settings") else expert_builder
+        assert hasattr(settings_owner, "get_settings")
+        monkeypatch.setattr(settings_owner, "get_settings", no_settings)
     context = InferenceContext(
         "bedrock",
         "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
