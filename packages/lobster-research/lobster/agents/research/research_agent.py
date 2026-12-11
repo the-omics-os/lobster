@@ -1768,6 +1768,12 @@ def research_agent(
                     max_paragraphs=100,
                 )
 
+                if content.get("error"):
+                    # No text to read: say why, with the service's next step
+                    raise ToolFailure(
+                        "extract_methods did not finish",
+                        f"{content['error']}. {content.get('suggestions', '')}".rstrip(". "),
+                    )
                 # Extract methods section
                 methods = get_content_service().extract_methods(content)
 
@@ -1810,15 +1816,13 @@ def research_agent(
 
                 return f"## Extracted Methods from Paper\n\n{formatted}\n\n**Source Type**: {content.get('source_type')}\n**Extraction Time**: {content.get('extraction_time', 0):.2f}s"
 
+        except ToolCallError:
+            raise
         except Exception as e:
             logger.error(f"Error extracting paper methods: {e}")
-            error_msg = str(e)
-
-            # Check if it's a paywalled paper with suggestions
-            if "not openly accessible" in error_msg or "paywalled" in error_msg.lower():
-                return f"## Paper Access Issue\n\n{error_msg}"
-            else:
-                return f"Error extracting methods from paper: {error_msg}"
+            raise ToolFailure.from_exception(
+                e, what="extract_methods did not finish"
+            ) from e
 
     extract_methods.metadata = {"categories": ["UTILITY"], "provenance": False}
     extract_methods.tags = ["UTILITY"]
@@ -2018,6 +2022,12 @@ def research_agent(
                 keywords=["methods", "materials", "analysis"],
                 max_paragraphs=100,
             )
+            if content_result.get("error"):
+                # Nothing to read: the reason and the service's next step
+                raise ToolFailure(
+                    "read_full_publication did not finish",
+                    f"{content_result['error']}. {content_result.get('suggestions', '')}".rstrip(". "),
+                )
 
             # Format response with extracted content
             content = content_result.get("content", "")
@@ -2025,6 +2035,11 @@ def research_agent(
             tier_used = content_result.get("tier_used", "unknown")
             source_type = content_result.get("source_type", "unknown")
             metadata = content_result.get("metadata", {})
+            if not (content or methods_text):
+                raise ToolFailure(
+                    "read_full_publication did not finish",
+                    f"no text came back for {identifier}",
+                )
 
             response = f"""## Publication Overview ({tier_used.replace("_", " ").title()})
 
@@ -2046,35 +2061,13 @@ def research_agent(
             )
             return response
 
+        except ToolCallError:
+            raise
         except Exception as e:
             logger.error(f"Error getting publication overview: {e}")
-            error_msg = str(e)
-
-            # Check if it's a paywalled paper
-            if "not openly accessible" in error_msg or "paywalled" in error_msg.lower():
-                return f"""## Publication Access Issue
-
-{error_msg}
-
-**Suggestions:**
-1. Try fast_abstract_search("{identifier}") to get the abstract without full text
-2. Check if a preprint version exists on bioRxiv/medRxiv
-3. Search for author's institutional repository
-4. Contact corresponding author for access
-"""
-            else:
-                return f"""## Error Extracting Publication
-
-Could not extract content for: {identifier}
-
-**Error:** {error_msg}
-
-**Troubleshooting:**
-- Verify identifier is correct (PMID, DOI, or URL)
-- Try fast_abstract_search() for basic information
-- Check if paper is freely accessible
-- For webpage URLs, ensure they're not behind paywall
-"""
+            raise ToolFailure.from_exception(
+                e, what="read_full_publication did not finish"
+            ) from e
 
     read_full_publication.metadata = {"categories": ["UTILITY"], "provenance": False}
     read_full_publication.tags = ["UTILITY"]

@@ -100,3 +100,38 @@ def test_an_accession_no_repository_knows_is_refused_with_the_known_ones(tmp_pat
     )
     assert "geo" in text and "pride" in text
     assert dm.provenance.activities == []
+
+
+def test_a_paywalled_paper_is_a_failure_with_the_reason(tmp_path, monkeypatch):
+    from lobster.services.data_access import content_access_service as module
+
+    def paywalled(self, source, **kwargs):
+        return {
+            "error": f"Paper is paywalled: {source}",
+            "suggestions": "Try institutional access or preprint servers",
+        }
+
+    monkeypatch.setattr(module.ContentAccessService, "get_full_content", paywalled)
+    dm = DataManagerV2(workspace_path=tmp_path)
+    with agent_tools(dm) as bound:
+        text, status = call(bound["extract_methods"], identifier="PMID:35042229")
+    assert status == "error", text
+    parsed = parse_tool_error(text)
+    assert parsed is not None and parsed.kind == "failed"
+    assert "paywalled" in parsed.why and "institutional access" in parsed.why
+
+
+def test_a_publication_with_no_text_is_a_failure(tmp_path, monkeypatch):
+    from lobster.services.data_access import content_access_service as module
+
+    def empty(self, source, **kwargs):
+        return {"content": "", "methods_text": "", "tier_used": "unknown"}
+
+    monkeypatch.setattr(module.ContentAccessService, "get_full_content", empty)
+    dm = DataManagerV2(workspace_path=tmp_path)
+    with agent_tools(dm) as bound:
+        text, status = call(bound["read_full_publication"], identifier="PMID:35042229")
+    assert status == "error", text
+    parsed = parse_tool_error(text)
+    assert parsed is not None and parsed.kind == "failed"
+    assert "no text came back" in parsed.why
