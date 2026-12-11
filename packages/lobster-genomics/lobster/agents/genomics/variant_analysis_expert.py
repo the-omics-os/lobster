@@ -34,15 +34,12 @@ from pathlib import Path
 from typing import Optional
 
 from langchain_core.tools import tool
-from langgraph.prebuilt import create_react_agent
 
+from lobster.agents.expert_builder import build_expert
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,
-    validate_inference_binding,
 )
-from lobster.config.llm_factory import create_llm
-from lobster.config.settings import get_settings
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.services.analysis.variant_annotation_service import (
     VariantAnnotationService,
@@ -98,32 +95,6 @@ def variant_analysis_expert(
     Returns:
         Configured ReAct agent with variant analysis capabilities
     """
-    strict_binding = validate_inference_binding(inference_context, model_factory)
-    model_params = {}
-    if not strict_binding:
-        settings = get_settings()
-        model_params = settings.get_agent_llm_params("variant_analysis_expert")
-    llm = create_llm(
-        "variant_analysis_expert",
-        model_params,
-        provider_override=provider_override,
-        model_override=model_override,
-        workspace_path=workspace_path,
-        **(
-            {"inference_context": inference_context, "model_factory": model_factory}
-            if strict_binding
-            else {}
-        ),
-    )
-
-    # Normalize callbacks to a flat list
-    if callback_handler and hasattr(llm, "with_config"):
-        callbacks = (
-            callback_handler
-            if isinstance(callback_handler, list)
-            else [callback_handler]
-        )
-        llm = llm.with_config(callbacks=callbacks)
 
     # Initialize services
     annotation_service = VariantAnnotationService()
@@ -196,10 +167,10 @@ def variant_analysis_expert(
             response = f"""Variant normalization completed: '{norm_modality_name}'
 
 **Normalization Summary:**
-- Variants before: {stats['n_variants_before']:,}
-- Variants after: {stats['n_variants_after']:,}
-- Alleles trimmed: {stats['n_trimmed']:,}
-- Multiallelic split: {stats['n_multiallelic_split']:,}
+- Variants before: {stats["n_variants_before"]:,}
+- Variants after: {stats["n_variants_after"]:,}
+- Alleles trimmed: {stats["n_trimmed"]:,}
+- Multiallelic split: {stats["n_multiallelic_split"]:,}
 
 **New modality created**: '{norm_modality_name}'
 **Next steps**: Run predict_consequences("{norm_modality_name}") to annotate variant consequences
@@ -288,10 +259,10 @@ def variant_analysis_expert(
             response = f"""Consequence prediction completed: '{cons_modality_name}'
 
 **Annotation Summary:**
-- Annotation source: {stats['annotation_source']}
-- Genome build: {stats['genome_build']}
-- Variants: {stats['n_variants']:,}
-- Variants annotated: {stats['n_variants_annotated']:,} ({stats['annotation_rate_pct']:.1f}%)
+- Annotation source: {stats["annotation_source"]}
+- Genome build: {stats["genome_build"]}
+- Variants: {stats["n_variants"]:,}
+- Variants annotated: {stats["n_variants_annotated"]:,} ({stats["annotation_rate_pct"]:.1f}%)
 
 **Annotations Added to adata.var:**
 - gene_symbol, gene_id, consequence, biotype
@@ -384,14 +355,14 @@ def variant_analysis_expert(
             response = f"""Population frequency query completed: '{freq_modality_name}'
 
 **Frequency Summary:**
-- Variants queried: {stats['n_variants']:,}
-- Variants with frequency: {stats['n_with_frequency']:,}
-- Mean allele frequency: {stats['mean_af']:.6f}
-- Median allele frequency: {stats['median_af']:.6f}
+- Variants queried: {stats["n_variants"]:,}
+- Variants with frequency: {stats["n_with_frequency"]:,}
+- Mean allele frequency: {stats["mean_af"]:.6f}
+- Median allele frequency: {stats["median_af"]:.6f}
 
 **Variant Classification by Frequency:**
-- Rare (AF < 0.01): {stats['n_rare']:,}
-- Common (AF > 0.05): {stats['n_common']:,}"""
+- Rare (AF < 0.01): {stats["n_rare"]:,}
+- Common (AF > 0.05): {stats["n_common"]:,}"""
 
             if stats.get("population_note"):
                 response += f"\n\n**Note:** {stats['population_note']}"
@@ -469,11 +440,11 @@ def variant_analysis_expert(
             response = f"""Clinical database query completed: '{clin_modality_name}'
 
 **Clinical Annotation Summary:**
-- Variants queried: {stats['n_variants']:,}
-- Variants with ClinVar: {stats['n_with_clinvar']:,}
-- Pathogenic/Likely pathogenic: {stats['n_pathogenic']:,}
-- Benign/Likely benign: {stats['n_benign']:,}
-- Uncertain significance: {stats['n_uncertain']:,}"""
+- Variants queried: {stats["n_variants"]:,}
+- Variants with ClinVar: {stats["n_with_clinvar"]:,}
+- Pathogenic/Likely pathogenic: {stats["n_pathogenic"]:,}
+- Benign/Likely benign: {stats["n_benign"]:,}
+- Uncertain significance: {stats["n_uncertain"]:,}"""
 
             # Add significance distribution
             if stats.get("significance_counts"):
@@ -559,10 +530,10 @@ def variant_analysis_expert(
             response = f"""Variant prioritization completed: '{pri_modality_name}'
 
 **Prioritization Summary:**
-- Variants scored: {stats['n_variants_scored']:,}
-- High priority (score > 0.6): {stats['n_high_priority']:,}
-- Medium priority (0.3-0.6): {stats['n_medium_priority']:,}
-- Low priority (< 0.3): {stats['n_low_priority']:,}
+- Variants scored: {stats["n_variants_scored"]:,}
+- High priority (score > 0.6): {stats["n_high_priority"]:,}
+- Medium priority (0.3-0.6): {stats["n_medium_priority"]:,}
+- Low priority (< 0.3): {stats["n_low_priority"]:,}
 
 **Top Variants:**"""
 
@@ -789,28 +760,21 @@ def variant_analysis_expert(
         summarize_modality,
     ]
 
-    tools = variant_tools
-    if delegation_tools:
-        tools = tools + delegation_tools
-
-    # Create system prompt (lazy import to allow AGENT_CONFIG discovery before prompt exists)
+    # Lazy import to allow AGENT_CONFIG discovery before the prompt module loads
     from lobster.agents.genomics.prompts import create_variant_analysis_expert_prompt
 
-    system_prompt = create_variant_analysis_expert_prompt()
-
-    from lobster.tools.code_tool_switch import attach_code_tool
-
-    tools = attach_code_tool(
-        tools,
-        data_manager,
+    return build_expert(
         AGENT_CONFIG.name,
-        default=AGENT_CONFIG.code_tool_default,
-        tool_agent_name=agent_name,
-    )
-
-    return create_react_agent(
-        model=llm,
-        tools=tools,
-        prompt=system_prompt,
-        name=agent_name,
+        data_manager,
+        variant_tools,
+        create_variant_analysis_expert_prompt(),
+        agent_name=agent_name,
+        callback_handler=callback_handler,
+        delegation_tools=delegation_tools,
+        workspace_path=workspace_path,
+        provider_override=provider_override,
+        model_override=model_override,
+        inference_context=inference_context,
+        model_factory=model_factory,
+        code_tool_default=AGENT_CONFIG.code_tool_default,
     )

@@ -29,16 +29,13 @@ from pathlib import Path
 from typing import Optional
 
 from langchain_core.tools import tool
-from langgraph.prebuilt import create_react_agent
 
 from lobster.agents.genomics.prompts import create_genomics_expert_prompt
+from lobster.agents.expert_builder import build_expert
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,
-    validate_inference_binding,
 )
-from lobster.config.llm_factory import create_llm
-from lobster.config.settings import get_settings
 from lobster.core import session_inputs
 from lobster.core.adapters.genomics.plink_adapter import PLINKAdapter
 from lobster.core.adapters.genomics.vcf_adapter import VCFAdapter
@@ -96,32 +93,6 @@ def genomics_expert(
     Returns:
         Configured ReAct agent with genomics analysis capabilities
     """
-    strict_binding = validate_inference_binding(inference_context, model_factory)
-    model_params = {}
-    if not strict_binding:
-        settings = get_settings()
-        model_params = settings.get_agent_llm_params("genomics_expert")
-    llm = create_llm(
-        "genomics_expert",
-        model_params,
-        provider_override=provider_override,
-        model_override=model_override,
-        workspace_path=workspace_path,
-        **(
-            {"inference_context": inference_context, "model_factory": model_factory}
-            if strict_binding
-            else {}
-        ),
-    )
-
-    # Normalize callbacks to a flat list
-    if callback_handler and hasattr(llm, "with_config"):
-        callbacks = (
-            callback_handler
-            if isinstance(callback_handler, list)
-            else [callback_handler]
-        )
-        llm = llm.with_config(callbacks=callbacks)
 
     # Initialize services
     qc_service = GenomicsQualityService()
@@ -1161,10 +1132,10 @@ Lambda GC > 1.1 suggests uncorrected population structure.
             response = f"""LD pruning completed: '{pruned_modality_name}'
 
 **Pruning Summary:**
-- Variants before: {stats['n_variants_before']:,}
-- Variants after: {stats['n_variants_after']:,}
-- Variants removed: {stats['n_variants_removed']:,}
-- Retention rate: {stats['n_variants_after'] / stats['n_variants_before']:.1%}
+- Variants before: {stats["n_variants_before"]:,}
+- Variants after: {stats["n_variants_after"]:,}
+- Variants removed: {stats["n_variants_removed"]:,}
+- Retention rate: {stats["n_variants_after"] / stats["n_variants_before"]:.1%}
 
 **Parameters:**
 - r² threshold: {threshold}
@@ -1262,10 +1233,10 @@ Lambda GC > 1.1 suggests uncorrected population structure.
             response = f"""Kinship analysis completed: '{kinship_modality_name}'
 
 **Kinship Summary:**
-- Samples: {stats['n_samples']:,}
-- Related pairs (kinship > {kinship_threshold}): {stats['n_related_pairs']:,}
-- Mean kinship: {stats['mean_kinship']:.4f}
-- Max kinship: {stats['max_kinship']:.4f}
+- Samples: {stats["n_samples"]:,}
+- Related pairs (kinship > {kinship_threshold}): {stats["n_related_pairs"]:,}
+- Mean kinship: {stats["mean_kinship"]:.4f}
+- Max kinship: {stats["max_kinship"]:.4f}
 {related_info}
 **Kinship matrix stored in**: adata.obsm['kinship']
 **New modality created**: '{kinship_modality_name}'
@@ -1379,8 +1350,8 @@ variant_analysis_expert."""
             response = f"""GWAS clumping completed: '{clumped_modality_name}'
 
 **Clumping Summary:**
-- Significant variants (p < {pvalue_threshold}): {stats['n_significant']:,}
-- Independent loci (clumps): {stats['n_clumps']:,}
+- Significant variants (p < {pvalue_threshold}): {stats["n_significant"]:,}
+- Independent loci (clumps): {stats["n_clumps"]:,}
 - Clumping window: {clump_kb} kb
 - P-value column: {pvalue_col}
 {clump_info}
@@ -1429,27 +1400,18 @@ variant_analysis_expert."""
         summarize_modality,
     ]
 
-    # Add delegation tools if provided (not used in Phase 1)
-    tools = genomics_tools
-    if delegation_tools:
-        tools = tools + delegation_tools
-
-    # Create system prompt
-    system_prompt = create_genomics_expert_prompt()
-
-    from lobster.tools.code_tool_switch import attach_code_tool
-
-    tools = attach_code_tool(
-        tools,
-        data_manager,
+    return build_expert(
         AGENT_CONFIG.name,
-        default=AGENT_CONFIG.code_tool_default,
-        tool_agent_name=agent_name,
-    )
-
-    return create_react_agent(
-        model=llm,
-        tools=tools,
-        prompt=system_prompt,
-        name=agent_name,
+        data_manager,
+        genomics_tools,
+        create_genomics_expert_prompt(),
+        agent_name=agent_name,
+        callback_handler=callback_handler,
+        delegation_tools=delegation_tools,
+        workspace_path=workspace_path,
+        provider_override=provider_override,
+        model_override=model_override,
+        inference_context=inference_context,
+        model_factory=model_factory,
+        code_tool_default=AGENT_CONFIG.code_tool_default,
     )

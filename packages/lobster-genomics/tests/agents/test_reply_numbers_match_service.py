@@ -16,6 +16,7 @@ pytest.importorskip("sgkit")
 from lobster.core.runtime.data_manager import DataManagerV2  # noqa: E402
 
 agent_module = importlib.import_module("lobster.agents.genomics.genomics_expert")
+builder_module = importlib.import_module("lobster.agents.expert_builder")
 gwas_module = importlib.import_module("lobster.services.analysis.gwas_service")
 
 
@@ -42,8 +43,8 @@ class Recorder:
 @pytest.fixture
 def context(tmp_path, monkeypatch):
     dm = DataManagerV2(workspace_path=tmp_path / "workspace")
-    monkeypatch.setattr(agent_module, "create_llm", lambda *a, **k: object())
-    monkeypatch.setattr(agent_module, "create_react_agent", lambda **kw: kw)
+    monkeypatch.setattr(builder_module, "create_llm", lambda *a, **k: object())
+    monkeypatch.setattr(builder_module, "create_react_agent", lambda **kw: kw)
     switch = importlib.import_module("lobster.tools.code_tool_switch")
     monkeypatch.setattr(switch, "attach_code_tool", lambda tools, *a, **k: tools)
     graph = agent_module.genomics_expert(dm)
