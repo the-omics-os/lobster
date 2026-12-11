@@ -233,6 +233,8 @@ class ProteomicsPathwayService:
                 "n_total_terms": len(results),
                 "top_terms": top_terms,
                 "databases_queried": enrichr_dbs,
+                # Libraries that failed: their results are absent, the others stand
+                "failed_libraries": list(ora_stats.get("failed_libraries", [])),
                 "fdr_threshold": fdr_threshold,
                 "analysis_type": "proteomics_pathway_enrichment",
             }

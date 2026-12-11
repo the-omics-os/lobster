@@ -899,6 +899,12 @@ def de_analysis_expert(
         response = "## Pathway Enrichment Analysis Complete\n\n"
         response += f"**Modality**: '{modality_name}'\n"
         response += f"**Databases**: {', '.join(enrich_stats.get('databases_queried', []))}\n\n"
+        failed = enrich_stats.get("failed_libraries", [])
+        if failed:
+            response += (
+                "**Warning**: these libraries failed, so their terms are missing from the results: "
+                f"{', '.join(failed)}. The results above cover the other libraries only.\n\n"
+            )
 
         response += "**Summary:**\n"
         n_input = enrich_stats.get("n_genes_input", 0)
