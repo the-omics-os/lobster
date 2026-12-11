@@ -6,26 +6,15 @@ and tolerance 0 are untouched. Skipped without scanpy and the transcriptomics pa
 (PYTHONPATH=<repo>/packages/lobster-transcriptomics, plus scanpy).
 """
 
-import ast
-import inspect
 import json
 import os
 import sys
-import textwrap
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from tests.unit.cli import test_replay_commands as _base
-
-globals().update(
-    {
-        k: v
-        for k, v in vars(_base).items()
-        if not k.startswith("test_") and not k.startswith("__")
-    }
-)
+from tests.unit.cli.test_replay_commands import _clean_env, _verify_real, needs_kernel
 
 pytest.importorskip("scanpy")
 tools_module = pytest.importorskip("lobster.agents.transcriptomics.shared_tools")
