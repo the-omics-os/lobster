@@ -467,6 +467,12 @@ class DownloadExecutor:
             # Inject clinical metadata from GEO characteristics_ch1 into adata.obs
             self.service._inject_clinical_metadata(adata, clean_geo_id)
 
+            # Keep what the import did not load on the modality itself (a table
+            # carries it only in its attrs), so the caller's single download
+            # activity and the saved file both record it.
+            if not_loaded:
+                adata.uns.setdefault("geo_import", {})["not_loaded"] = not_loaded
+
             # Save to workspace
             save_path = f"{modality_name}_raw.h5ad"
             self.service.data_manager.save_modality(
