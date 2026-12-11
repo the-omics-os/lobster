@@ -1,0 +1,76 @@
+{
+ "create_llm_names": [
+  "metabolomics_expert"
+ ],
+ "graph_name": "metabolomics_expert",
+ "graph_nodes": [
+  "agent",
+  "tools"
+ ],
+ "prompt_sha256_normalized": "fb6c254cf11e34e2aeffac486bdac7e73f74abb7facdd81dc770498d41d6f32c",
+ "state_class": "lobster.agents.metabolomics.state.MetabolomicsExpertState",
+ "tool_names": [
+  "assess_metabolomics_quality",
+  "filter_metabolomics_features",
+  "handle_missing_values",
+  "normalize_metabolomics",
+  "correct_batch_effects",
+  "run_metabolomics_statistics",
+  "run_multivariate_analysis",
+  "annotate_metabolites",
+  "analyze_lipid_classes",
+  "run_pathway_enrichment"
+ ],
+ "tools": [
+  {
+   "args_schema_sha256": "d544927cca4fbff7c0192da8ee5349cb67591e020e49e397f0158372f1445ce0",
+   "description_sha256": "6eb01d3b4e54b50c5647b56b5a827cbafd398e51ee6e92464b09f7c91b943ac5",
+   "name": "assess_metabolomics_quality"
+  },
+  {
+   "args_schema_sha256": "ab61d189d06f9e8d7eb4b54125edecccc725067b76d2339b4c4c7f2f57f35290",
+   "description_sha256": "46bdebaf2f43e7f481a465dea7b85176cfc687760b29cca627c687f6bfcdb9f3",
+   "name": "filter_metabolomics_features"
+  },
+  {
+   "args_schema_sha256": "509cb1a7c1c10a6e953f5661e8af7b04dcf0614e5c97b7b22577dc3469d201a8",
+   "description_sha256": "ba5aceadf26da51956ac2b7fe8141b4fd8ebe551d96b29de15cdab0a24e062dd",
+   "name": "handle_missing_values"
+  },
+  {
+   "args_schema_sha256": "663876457a7b941be90b163837c73776018845d8dfcc4c2f1038c9b7e5060b8b",
+   "description_sha256": "86d2d130b398caa39e679a1e6476cbe6eb446dfb31c0b37919ef860745b82a2d",
+   "name": "normalize_metabolomics"
+  },
+  {
+   "args_schema_sha256": "ed580a0a4514f8d16d7426f1198489e72d56fbdcda9fa8002d003854f34c5aa0",
+   "description_sha256": "90f91347f8e9cea5fae88b2d5070eb32e974760d93591af75f458bc4cc533d6b",
+   "name": "correct_batch_effects"
+  },
+  {
+   "args_schema_sha256": "7d379402921fd897acf8054d4565169d42fe47ee94f3f4377472a0cb23a8611f",
+   "description_sha256": "97f8ba85ad2ec38867ea7e94f35ae3bd98b061b0b828ae537ac1358e5a00216f",
+   "name": "run_metabolomics_statistics"
+  },
+  {
+   "args_schema_sha256": "4fbcfe74a745e4f9649973ba7ef0f27e1056f437a7c39d6d017c3f70488ac4d0",
+   "description_sha256": "06f25844a2cf8971ffaa40f42d6125d5a7bb9df2e3c9e4a13898b4f896d3dd7c",
+   "name": "run_multivariate_analysis"
+  },
+  {
+   "args_schema_sha256": "064a6e7d261efad57a6c64b1ba5e643d476057c6dfb721ceee97f8a6487da32b",
+   "description_sha256": "0ff8f4de7d2f9ca1a104ba779a14675a00278122e54840b0fa594742d85d72ae",
+   "name": "annotate_metabolites"
+  },
+  {
+   "args_schema_sha256": "a90edd8e99f05546aa8dbb55a66bcdf5e77cf08d67a489d1523fb26eae3dd326",
+   "description_sha256": "ccffa61f86af88ef69f10a1ff0588b14d6f0306d8780d220aad67205349f45cd",
+   "name": "analyze_lipid_classes"
+  },
+  {
+   "args_schema_sha256": "22e31194d606010dfbed4782d8274d022f6c6714bd29ed706016d32962db7398",
+   "description_sha256": "0c4b6c3378500519b21682a6fbf18e6936030619c46f2c1c39a321e0ffc5e7a1",
+   "name": "run_pathway_enrichment"
+  }
+ ]
+}
