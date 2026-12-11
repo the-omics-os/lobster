@@ -27,7 +27,7 @@ from lobster.tools.code_tool_switch import (
 )
 
 AGENT = "proteomics_expert"
-CODE_EXEC = {"categories": ["CODE_EXEC"], "provenance": False}
+CODE_EXEC = {"categories": ["CODE_EXEC"], "provenance": True}
 
 
 @pytest.fixture(autouse=True)
