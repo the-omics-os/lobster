@@ -16,6 +16,7 @@ import pandas as pd
 
 from lobster.core.adapters.base import BaseAdapter
 from lobster.core.interfaces.validator import ValidationResult
+from lobster.core.provenance.provenance import provenance_uns
 from lobster.core.schemas.protein_structure import ProteinStructureSchema
 
 logger = logging.getLogger(__name__)
@@ -434,10 +435,7 @@ class ProteinStructureAdapter(BaseAdapter):
         Returns:
             anndata.AnnData: Data with provenance information
         """
-        if "provenance" not in adata.uns:
-            adata.uns["provenance"] = {}
-
-        adata.uns["provenance"]["adapter"] = {
+        provenance_uns(adata)["adapter"] = {
             "name": self.name,
             "source": source_info,
             "parameters": processing_params,
