@@ -73,7 +73,7 @@ def cohort_input():
 def test_service_ir_replays(tool, args, input_name, output_name):
     dm, tools = build("genomics_expert", variants=data.cohort())
     if input_name == "variants_qc":
-        data.store_with_qc(dm)
+        data.store_called_qc(dm)
     source = dm.get_modality(input_name).copy()
     reply = tools[tool].invoke({"modality_name": input_name, **args})
     stored = dm.get_modality(output_name)

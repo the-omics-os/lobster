@@ -119,6 +119,29 @@ def test_gd05_truncated_input_warning(tools):
     assert "Do not call these results genome-wide" in reply
 
 
+def test_pca_refuses_uncalled_genotypes_with_next_step(tools):
+    """PCA refuses a modality with an uncalled genotype: no new modality, the source
+    unchanged, and the reply names the next step. A fully called modality still runs."""
+    dm, t = tools
+    partial = dm.get_modality("g").copy()
+    partial.X[0, 0] = -1
+    partial.layers["GT"][0, 0] = -1
+    dm.store_modality("gm", partial)
+    before = np.array(dm.get_modality("gm").layers["GT"], copy=True)
+
+    reply = t["calculate_pca"].invoke({"modality_name": "gm"})
+    assert reply.startswith(REFUSED), reply
+    assert "'gm' has 1 uncalled genotypes in 1 variants" in reply, reply
+    assert "Why: " in reply and "Next step: " in reply
+    assert "filter_variants" in reply and "min_call_rate=1.0" in reply
+    assert "gm_pca" not in dm.list_modalities()
+    np.testing.assert_array_equal(dm.get_modality("gm").layers["GT"], before)
+
+    ok = t["calculate_pca"].invoke({"modality_name": "g"})
+    assert "PCA completed: 'g_pca'" in ok, ok
+    assert "g_pca" in dm.list_modalities()
+
+
 def test_gd06_multiallelic_split_reported(tmp_path):
     """GD-06: the load reply says how many multiallelic sites became biallelic rows."""
     vcf = tmp_path / "multi.vcf"

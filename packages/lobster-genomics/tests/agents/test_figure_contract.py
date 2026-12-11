@@ -34,11 +34,12 @@ HAS_CYVCF2 = importlib.util.find_spec("cyvcf2") is not None
 HAS_BED_READER = importlib.util.find_spec("bed_reader") is not None
 
 
-def cohort(n=200, m=40, seed=11):
-    """A synthetic cohort: a quantitative trait driven by variant 0, and 2% missing calls."""
+def cohort(n=200, m=40, seed=11, missing=0.02):
+    """A synthetic cohort: a quantitative trait driven by variant 0, and ``missing``
+    uncalled genotypes (2% by default; 0 gives a fully called cohort)."""
     rng = np.random.default_rng(seed)
     g = rng.binomial(2, 0.3, size=(n, m)).astype(float)
-    g[rng.random((n, m)) < 0.02] = -1
+    g[rng.random((n, m)) < missing] = -1
     adata = ad.AnnData(X=g.copy())
     adata.obs_names = [f"s{i}" for i in range(n)]
     adata.var_names = [f"v{j}" for j in range(m)]
@@ -62,6 +63,22 @@ def store_with_qc(dm, mp=None):
     from lobster.services.quality.genomics_quality_service import GenomicsQualityService
 
     store_cohort(dm)
+    qc_adata, _, _ = GenomicsQualityService().assess_quality(
+        dm.get_modality(MOD).copy()
+    )
+    dm.store_modality(QC, qc_adata, parent_name=MOD)
+
+
+def store_called(dm, mp=None):
+    """A fully called cohort: PCA refuses any uncalled genotype, so its cases use this."""
+    dm.store_modality(MOD, cohort(missing=0.0))
+
+
+def store_called_qc(dm, mp=None):
+    """The fully called cohort and its assess_quality result."""
+    from lobster.services.quality.genomics_quality_service import GenomicsQualityService
+
+    store_called(dm)
     qc_adata, _, _ = GenomicsQualityService().assess_quality(
         dm.get_modality(MOD).copy()
     )
@@ -305,7 +322,7 @@ class TestGenomicsExpertContract(ToolContractTestMixin):
             ToolCase(
                 "calculate_pca",
                 {"modality_name": QC},
-                store_with_qc,
+                store_called_qc,
                 stored(QC + "_pca"),
                 writes=("obs:PC*", "obsm:X_pca", "uns:pca_variance_ratio"),
             ),
@@ -354,7 +371,7 @@ class TestGenomicsExpertContract(ToolContractTestMixin):
         return [
             ChainCase(
                 "quality, filter, structure, association, clump",
-                store_cohort,
+                store_called,
                 [
                     ChainStep("assess_quality", {"modality_name": MOD}),
                     ChainStep("filter_variants", {"modality_name": QC}),
