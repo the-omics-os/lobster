@@ -13,6 +13,7 @@ import warnings
 from typing import Any, Dict, List, Optional, Tuple
 
 import anndata
+from anndata import AnnData
 import numpy as np
 import pandas as pd
 import xarray as xr
@@ -402,6 +403,22 @@ class GWASService:
                 )
             n_variants_pruned = adata_used.n_vars
 
+            # PCA takes called genotypes only: an uncalled genotype (-1 or NaN,
+            # how load_vcf writes ./.) takes the variant's mean observed dosage
+            gt_filled, n_missing_calls = self._fill_uncalled_with_mean(
+                adata_used, genotype_layer
+            )
+            if n_missing_calls:
+                # A second AnnData over the same X and annotations; the input
+                # stays as it is
+                adata_used = AnnData(
+                    X=adata_used.X,
+                    obs=adata_used.obs,
+                    var=adata_used.var,
+                    layers={genotype_layer: gt_filled},
+                    uns=adata_used.uns,
+                )
+
             # Convert to sgkit Dataset
             logger.info("Converting AnnData to xarray Dataset for sgkit")
             ds = self._adata_to_sgkit(adata_used, None, None, genotype_layer)
@@ -434,6 +451,8 @@ class GWASService:
                 "n_variants_used": n_variants_pruned,
                 "ld_pruned": ld_prune,
                 "ld_threshold": ld_threshold if ld_prune else None,
+                "n_missing_calls": n_missing_calls,
+                "missing_call_rule": "mean dosage of the variant",
                 "variance_explained_per_pc": variance_ratio.tolist(),
                 "cumulative_variance_explained": cumsum_variance.tolist(),
                 "pc_columns": [f"PC{i + 1}" for i in range(projection.shape[1])],
@@ -886,6 +905,23 @@ class GWASService:
             raise GWASError(f"GWAS clumping failed: {str(e)}")
 
     # Helper methods
+
+    @staticmethod
+    @staticmethod
+    def _fill_uncalled_with_mean(adata, genotype_layer: str):
+        """The genotype layer with uncalled genotypes (-1, NaN) replaced by the
+        variant's mean observed dosage, and how many were replaced."""
+        gt = np.asarray(adata.layers[genotype_layer], dtype=np.float64).copy()
+        uncalled = (gt == -1) | np.isnan(gt)
+        n_uncalled = int(uncalled.sum())
+        if n_uncalled:
+            observed = np.where(uncalled, np.nan, gt)
+            with np.errstate(invalid="ignore"):
+                means = np.nanmean(observed, axis=0)
+            means = np.where(np.isnan(means), 0.0, means)
+            col = np.nonzero(uncalled)[1]
+            gt[uncalled] = means[col]
+        return gt, n_uncalled
 
     def _adata_to_sgkit(
         self,

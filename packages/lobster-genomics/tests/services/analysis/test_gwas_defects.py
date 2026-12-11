@@ -140,3 +140,50 @@ def test_duplicate_pair_kinship_half():
     assert pair["kinship_coeff"] == pytest.approx(grm / 2)
     assert 0.4 < pair["kinship_coeff"] < 0.6  # a duplicate's kinship is 0.5
     assert stats["matrix"] == "GRM"
+
+
+def structured_cohort():
+    """300 samples in 3 populations whose allele frequencies differ by 0.2."""
+    rng = np.random.default_rng(7)
+    n, m = 300, 200
+    group = np.arange(n) % 3
+    af = 0.2 + 0.2 * group[:, None] + 0.0 * rng.random((n, m))
+    gt = rng.binomial(2, af).astype(float)
+    adata = AnnData(X=gt.copy())
+    adata.obs_names = [f"s{i}" for i in range(n)]
+    adata.var = pd.DataFrame(
+        {
+            "CHROM": ["22"] * m,
+            "POS": 16050000 + 1000 * np.arange(m),
+            "REF": ["A"] * m,
+            "ALT": ["G"] * m,
+        },
+        index=[f"v{j}" for j in range(m)],
+    )
+    adata.layers["GT"] = gt.copy()
+    return adata
+
+
+def test_pca_on_missing_calls():
+    """A cohort with uncalled genotypes gets PCs: an uncalled genotype takes the
+    variant's mean observed dosage, the stats count them, and the input is unchanged."""
+    adata = structured_cohort()
+    rng = np.random.default_rng(3)
+    missing = rng.random(adata.X.shape) < 0.05
+    gt = np.asarray(adata.X, dtype=float).copy()
+    gt[missing] = -1
+    adata.X = gt.copy()
+    adata.layers["GT"] = gt.copy()
+    n_missing = int(missing.sum())
+
+    adata_pca, stats, _ = GWASService().calculate_pca(adata, ld_prune=False)
+    assert stats["n_missing_calls"] == n_missing
+    assert stats["missing_call_rule"] == "mean dosage of the variant"
+    assert "PC1" in adata_pca.obs
+    assert np.asarray(adata_pca.obsm["X_pca"]).shape == (adata.n_obs, 10)
+    assert (np.asarray(adata.layers["GT"]) == -1).sum() == n_missing
+
+    complete, _, _ = GWASService().calculate_pca(structured_cohort(), ld_prune=False)
+    pc1 = np.asarray(adata_pca.obsm["X_pca"])[:, 0]
+    ref = np.asarray(complete.obsm["X_pca"])[:, 0]
+    assert abs(np.corrcoef(pc1, ref)[0, 1]) > 0.95

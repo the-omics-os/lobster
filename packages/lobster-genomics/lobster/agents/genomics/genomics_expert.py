@@ -965,6 +965,12 @@ Lambda GC > 1.1 suggests uncorrected population structure.
         else:
             response += "\n- LD pruning: Not performed"
 
+        if stats.get("n_missing_calls"):
+            response += (
+                f"\n- Uncalled genotypes: {stats['n_missing_calls']:,}, each taken as the "
+                "variant's mean observed dosage"
+            )
+
         response += f"""
 
 **Variance Explained:**
