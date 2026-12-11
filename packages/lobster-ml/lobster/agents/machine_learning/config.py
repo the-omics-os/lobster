@@ -20,7 +20,7 @@ ML_EXPERT_CONFIG = AgentRegistryConfig(
     factory_function="lobster.agents.machine_learning.machine_learning_expert.machine_learning_expert",
     handoff_tool_name="handoff_to_machine_learning_expert",
     handoff_tool_description="Assign ML preparation tasks: feature selection, data splitting, PyTorch/TensorFlow export",
-    child_agents=["feature_selection_expert", "survival_analysis_expert"],
+    child_agents=["survival_analysis_expert"],
     supervisor_accessible=True,
     tier_requirement="free",  # All agents free — commercial value in Omics-OS Cloud
 )

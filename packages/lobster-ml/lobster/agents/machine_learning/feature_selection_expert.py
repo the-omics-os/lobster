@@ -14,13 +14,13 @@ AGENT_CONFIG = FEATURE_SELECTION_EXPERT_CONFIG
 from pathlib import Path
 from typing import List, Optional
 
-from langchain_core.tools import tool
-from lobster.agents.machine_learning.prompts import (
-    create_feature_selection_expert_prompt,
-)
-from lobster.agents.machine_learning.shared_tools import (
+from lobster.agents.machine_learning.machine_learning_expert import (
+    create_feature_selection_results_tool,
     create_feature_selection_tools,
     with_tool_contract,
+)
+from lobster.agents.machine_learning.prompts import (
+    create_feature_selection_expert_prompt,
 )
 from lobster.agents.machine_learning.state import FeatureSelectionExpertState
 
@@ -61,48 +61,12 @@ def feature_selection_expert(
     # Get feature selection tools
     fs_tools = create_feature_selection_tools(data_manager, agent_name=agent_name)
 
-    @tool
-    def get_feature_selection_results(modality_name: str) -> str:
-        """Get feature selection results from a processed modality."""
-        if modality_name not in data_manager.list_modalities():
-            return f"Modality '{modality_name}' not found."
-
-        adata = data_manager.get_modality(modality_name)
-
-        response = f"Feature selection results for '{modality_name}':\n\n"
-
-        # Check for selection results in var
-        selection_cols = [
-            col
-            for col in adata.var.columns
-            if "select" in col.lower() or "importance" in col.lower()
-        ]
-
-        if not selection_cols:
-            return f"No feature selection results found in '{modality_name}'. Run selection first."
-
-        for col in selection_cols:
-            response += f"- {col}: {adata.var[col].dtype}\n"
-
-        # Show top features if importance available
-        if "feature_mean_importance" in adata.var.columns:
-            top_features = adata.var.nlargest(10, "feature_mean_importance")
-            response += "\n**Top 10 Features by Importance**:\n"
-            for i, (feat, row) in enumerate(top_features.iterrows(), 1):
-                response += f"  {i}. {feat}: {row['feature_mean_importance']:.4f}\n"
-
-        return response
-
-    get_feature_selection_results.metadata = {
-        "categories": ["UTILITY"],
-        "provenance": False,
-    }
-    get_feature_selection_results.tags = ["UTILITY"]
-
     return build_expert(
         AGENT_CONFIG.name,
         data_manager,
-        with_tool_contract(fs_tools + [get_feature_selection_results]),
+        with_tool_contract(
+            fs_tools + [create_feature_selection_results_tool(data_manager)]
+        ),
         create_feature_selection_expert_prompt(),
         agent_name=agent_name,
         state_schema=FeatureSelectionExpertState,

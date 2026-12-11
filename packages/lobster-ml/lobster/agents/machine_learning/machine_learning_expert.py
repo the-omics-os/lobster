@@ -23,7 +23,10 @@ import numpy as np
 import pandas as pd
 from langchain_core.tools import tool
 from lobster.agents.machine_learning.prompts import create_ml_expert_prompt
-from lobster.agents.machine_learning.shared_tools import with_tool_contract
+from lobster.agents.machine_learning.shared_tools import (
+    create_feature_selection_tools,
+    with_tool_contract,
+)
 from lobster.agents.machine_learning.state import MachineLearningExpertState
 from lobster.services.ml.ml_preparation_service import (
     FEATURE_SELECTIONS,
@@ -177,6 +180,49 @@ def _fit_rows_line(modality_name: str, adata) -> str:
         f"{' and '.join(parts)}; scores on those rows are not held out. Prepare "
         f"the train split ('{modality_name}_train') instead."
     )
+
+
+def create_feature_selection_results_tool(data_manager: DataManagerV2):
+    """Read back the selection stored on a modality (the parent's selection tool)."""
+
+    @tool
+    def get_feature_selection_results(modality_name: str) -> str:
+        """Get feature selection results from a processed modality."""
+        if modality_name not in data_manager.list_modalities():
+            return f"Modality '{modality_name}' not found."
+
+        adata = data_manager.get_modality(modality_name)
+
+        response = f"Feature selection results for '{modality_name}':\n\n"
+
+        # Check for selection results in var
+        selection_cols = [
+            col
+            for col in adata.var.columns
+            if "select" in col.lower() or "importance" in col.lower()
+        ]
+
+        if not selection_cols:
+            return f"No feature selection results found in '{modality_name}'. Run selection first."
+
+        for col in selection_cols:
+            response += f"- {col}: {adata.var[col].dtype}\n"
+
+        # Show top features if importance available
+        if "feature_mean_importance" in adata.var.columns:
+            top_features = adata.var.nlargest(10, "feature_mean_importance")
+            response += "\n**Top 10 Features by Importance**:\n"
+            for i, (feat, row) in enumerate(top_features.iterrows(), 1):
+                response += f"  {i}. {feat}: {row['feature_mean_importance']:.4f}\n"
+
+        return response
+
+    get_feature_selection_results.metadata = {
+        "categories": ["UTILITY"],
+        "provenance": False,
+    }
+    get_feature_selection_results.tags = ["UTILITY"]
+    return get_feature_selection_results
 
 
 def _cv_model_factory(model_class: str):
@@ -1361,16 +1407,22 @@ The scVI embeddings are now available in modality.obsm['X_scvi'] and can be used
     # -------------------------
     # TOOL REGISTRY
     # -------------------------
-    base_tools = [
-        check_ml_ready_modalities,
-        prepare_ml_features,
-        create_ml_splits,
-        export_for_ml_framework,
-        create_ml_analysis_summary,
-        check_scvi_availability,
-        train_scvi_embedding,
-        cross_validate_classifier,
-    ]
+    # Feature selection is part of this agent (ST-1): the selection tools run on *_train
+    fs_tools = create_feature_selection_tools(data_manager, agent_name=agent_name)
+    base_tools = (
+        [
+            check_ml_ready_modalities,
+            prepare_ml_features,
+            create_ml_splits,
+            export_for_ml_framework,
+            create_ml_analysis_summary,
+            check_scvi_availability,
+            train_scvi_embedding,
+            cross_validate_classifier,
+        ]
+        + fs_tools
+        + [create_feature_selection_results_tool(data_manager)]
+    )
 
     return build_expert(
         AGENT_CONFIG.name,
