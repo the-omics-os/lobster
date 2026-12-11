@@ -675,10 +675,16 @@ def test_lane_b_parallel_tool_never_sends_or_shows_a_refused_entry(lane_b, net, 
     assert not [r for r in net if "11111111" in r]
     assert [r for r in net if "22222222" in r]  # the ordinary entry was enriched
     assert _record(s, hostile) == record
-    # One per-entry log (the ordinary entry) and the batch log; none for the refused.
-    assert sorted(k["tool_name"] for k in s.logged) == [
-        "process_publication_entry",
-        "process_publication_queue",
+    # One batch record holding each entry's outcome; the refused entry only as refused.
+    from lobster.services.orchestration.publication_processing_service import (
+        REFUSED_ENTRY_LABEL,
+    )
+
+    [batch] = s.logged
+    assert batch["tool_name"] == "process_publication_queue"
+    assert sorted(batch["parameters"]["entries"], key=lambda e: e["entry_id"]) == [
+        {"entry_id": "pub_queue_ok", "status": "metadata_enriched", "identifiers": {}},
+        {"entry_id": REFUSED_ENTRY_LABEL, "status": "refused"},
     ]
     assert not [k for k in s.logged if hostile in repr(k) or "11111111" in repr(k)]
     assert s.rev.unchanged()

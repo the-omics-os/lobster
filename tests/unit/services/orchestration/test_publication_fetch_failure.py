@@ -204,3 +204,65 @@ def test_successful_methods_extraction_keeps_the_transition_and_file(processing)
     assert f"{ENTRY}_methods.json" in outcome.workspace_keys
     # The calling tool owns the real IR; the service must not duplicate it.
     assert dm.provenance.activities == []
+
+
+@pytest.mark.parametrize("mode", ["sequential", "parallel"])
+def test_queue_tool_records_each_entry_outcome_in_one_batch_record(processing, mode):
+    from lobster.agents.research.research_agent import research_agent
+    from lobster.testing.provenance_replay import factory_tools
+
+    dm, _, content = processing
+    hostile = "pub_queue_x/../y"
+    dm.publication_queue.add_entry(
+        PublicationQueueEntry(
+            entry_id=hostile, pmid="11111111", title="t", status="pending"
+        )
+    )
+    text = "Counts are in GSE123457 and GSE123456."
+    content.get_full_content.return_value = {"content": text}
+    content.extract_methods.return_value = {"methods_text": text}
+    tools = factory_tools(
+        research_agent,
+        "lobster.agents.research.research_agent",
+        dm,
+        agent_name="research_agent",
+    )
+
+    tools["process_publication_queue"].invoke(
+        {
+            "extraction_tasks": "methods,identifiers",
+            "parallel_workers": 2 if mode == "parallel" else 1,
+        }
+    )
+
+    # Both paths: one batch record with every entry's outcome, nothing per entry.
+    [step] = dm.provenance.activities
+    assert step["type"] == "process_publication_queue"
+    assert step["description"] == "Batch processing: 2 publication entries"
+    assert step["ir"]["parameters"] == {
+        "status_filter": "pending",
+        "max_entries": 0,
+        "entries": [
+            {
+                "entry_id": ENTRY,
+                "status": "metadata_enriched",
+                "identifiers": {"geo": ["GSE123456", "GSE123457"]},
+            },
+            {"entry_id": module.REFUSED_ENTRY_LABEL, "status": "refused"},
+        ],
+    }
+    assert hostile not in repr(dm.provenance.activities)
+
+
+def test_batch_entry_record_counts_long_identifier_lists():
+    geo = [f"GSE{100000 + i}" for i in range(21)]
+
+    record = module.batch_entry_record(
+        "pub_queue_1", "handoff_ready", {"sra": ["SRP2", "SRP1"], "geo": geo}, False
+    )
+
+    assert record == {
+        "entry_id": "pub_queue_1",
+        "status": "handoff_ready",
+        "identifiers": {"geo": 21, "sra": ["SRP1", "SRP2"]},
+    }
