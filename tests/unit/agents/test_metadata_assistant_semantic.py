@@ -15,7 +15,7 @@ import pytest
 
 try:
     from lobster.core.schemas.search import OntologyMatch
-    from lobster.services.vector.service import VectorSearchService
+    from lobster.services.vector.service import VectorSearchService as VectorSearchService
 
     HAS_VECTOR_SEARCH = True
 except ImportError:
@@ -24,7 +24,7 @@ except ImportError:
 try:
     from lobster.core.schemas.ontology import DiseaseMatch
     from lobster.services.metadata.disease_ontology_service import (
-        DiseaseOntologyService,
+        DiseaseOntologyService as DiseaseOntologyService,
     )
 
     HAS_ONTOLOGY_SERVICE = True
@@ -111,9 +111,6 @@ def _build_tissue_tool(mock_data_manager, mock_vector_service_instance):
     """Build the standardize_tissue_term tool with mocked vector service."""
     from langchain_core.tools import tool
 
-    from lobster.agents.metadata_assistant.metadata_assistant import (
-        metadata_assistant as _factory,
-    )
     from lobster.core.provenance.analysis_ir import AnalysisStep
 
     # We don't build the full agent -- we extract the tool by directly
@@ -385,9 +382,6 @@ class TestStandardizeDiseaseTerm:
         # by using a simplified version that checks the flag
         from langchain_core.tools import tool
 
-        from lobster.core.provenance.analysis_ir import AnalysisStep
-
-        dm = mock_data_manager
 
         @tool
         def standardize_disease_term_no_svc(term: str) -> str:
@@ -497,13 +491,13 @@ class TestConditionalRegistration:
         # We need to mock out the LLM to avoid needing API keys
         with (
             patch(
-                "lobster.agents.metadata_assistant.metadata_assistant.create_llm"
+                "lobster.agents.expert_builder.create_llm"
             ) as mock_llm,
             patch(
-                "lobster.agents.metadata_assistant.metadata_assistant.get_settings"
+                "lobster.agents.expert_builder.get_settings"
             ) as mock_settings,
             patch(
-                "lobster.agents.metadata_assistant.metadata_assistant.create_react_agent"
+                "lobster.agents.expert_builder.create_react_agent"
             ) as mock_create_agent,
         ):
             mock_settings.return_value.get_agent_llm_params.return_value = {}

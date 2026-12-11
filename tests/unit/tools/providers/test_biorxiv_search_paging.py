@@ -257,3 +257,25 @@ def test_malformed_date_range_gives_clear_error(date_range):
     assert reply.startswith("bioRxiv/medRxiv search error:")
     assert "date_range" in reply
     provider.session.get.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "date_range",
+    [
+        "2024-13-01/2024-01-31",
+        "2024-03-15/2024-03-01",
+        "last month",
+        "2024-01-01",
+        "2030-01-01/2030-02-01",
+    ],
+)
+def test_string_date_range_is_validated_like_the_dict(date_range):
+    provider = _provider(total=10)
+
+    reply = provider.search_publications(
+        "CRISPR", max_results=5, filters={"date_range": date_range}
+    )
+
+    assert reply.startswith("bioRxiv/medRxiv search error:")
+    assert "date_range" in reply
+    provider.session.get.assert_not_called()

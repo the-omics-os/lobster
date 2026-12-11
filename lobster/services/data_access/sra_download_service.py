@@ -38,6 +38,7 @@ Example Usage:
 import hashlib
 import os
 import time
+import warnings
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -918,14 +919,36 @@ class FASTQLoader:
             "fastq_path": [],
             "file_size_bytes": [],
             "file_size_mb": [],
-            "read_type": [],  # "R1", "R2", or "single"
+            "read_type": [],  # "R1", "R2", "single", or "unknown"
             "layout": [],
             "platform": [],
         }
 
+        # A run with more than two files (single-cell: _1 index, _2 barcode,
+        # _3 cDNA) has read roles that file names do not give.
+        files_per_run: Dict[str, int] = {}
         for path in fastq_paths:
             run_id = self._extract_run_id(path.name)
-            read_type = self._detect_read_type(path.name)
+            files_per_run[run_id] = files_per_run.get(run_id, 0) + 1
+        unknown_runs = {run for run, n in files_per_run.items() if n > 2}
+        read_roles_note = None
+        if unknown_runs:
+            read_roles_note = (
+                f"Run(s) {', '.join(f'{run} has {files_per_run[run]} FASTQ files' for run in sorted(unknown_runs))}: "
+                "read roles are unknown. This looks like a single-cell run (_1 index, "
+                "_2 barcode, _3 cDNA): set the read roles per file from the run's read "
+                "lengths or the library layout, then quantify with a single-cell "
+                "pipeline; do not pair _1 with _2."
+            )
+            warnings.warn(read_roles_note, UserWarning, stacklevel=2)
+
+        for path in fastq_paths:
+            run_id = self._extract_run_id(path.name)
+            read_type = (
+                "unknown"
+                if run_id in unknown_runs
+                else self._detect_read_type(path.name)
+            )
             file_size = path.stat().st_size
 
             obs_data["run_accession"].append(run_id)
@@ -938,9 +961,13 @@ class FASTQLoader:
 
         obs = pd.DataFrame(obs_data)
 
-        # Create index: {run_accession}_{read_type}
+        # Create index: {run_accession}_{read_type}, or the file name when the
+        # read roles are unknown
         obs.index = [
-            f"{acc}_{rt}" for acc, rt in zip(obs["run_accession"], obs["read_type"])
+            path.name.split(".")[0] if rt == "unknown" else f"{acc}_{rt}"
+            for acc, rt, path in zip(
+                obs["run_accession"], obs["read_type"], fastq_paths
+            )
         ]
 
         # Create minimal AnnData (FASTQ is raw data, no expression matrix yet)
@@ -973,7 +1000,10 @@ class FASTQLoader:
             "layout": metadata.get("layout"),
             "total_size_mb": round(sum(p.stat().st_size for p in fastq_paths) / 1e6, 2),
             "n_files": len(fastq_paths),
+            "read_roles": "unknown" if unknown_runs else "from_file_names",
         }
+        if read_roles_note:
+            adata.uns["fastq_files"]["read_roles_note"] = read_roles_note
 
         logger.info(
             f"Created FASTQ metadata AnnData: {n_obs} file(s), "

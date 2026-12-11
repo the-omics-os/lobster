@@ -1,0 +1,1 @@
+{"header":{"type":"esummary","version":"0.3"},"result":{"uids":["200123456"],"200123456":{"uid":"200123456","accession":"GSE123456","title":"Single-cell atlas of the lung","summary":"RNA sequencing of lung cells from 12 donors.","taxon":"Homo sapiens","GPL":"GPL24676","n_samples":12,"PDAT":"2022/01/01"}}}

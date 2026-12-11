@@ -19,7 +19,7 @@ from langchain_core.tools import tool
 
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.core.tool_contract.apply import apply_tool_contract
-from lobster.core.tool_contract.errors import require_modality
+from lobster.core.tool_contract.errors import ToolFailure, require_modality
 from lobster.core.utils.layer_keys import layer_names
 from lobster.utils.logger import get_logger
 
@@ -323,7 +323,9 @@ def create_cross_database_id_mapping_tool(data_manager: DataManagerV2):
 
         except Exception as e:
             logger.error(f"Cross-database ID mapping error: {e}")
-            return f"Error mapping IDs: {str(e)}"
+            raise ToolFailure.from_exception(
+                e, what="map_cross_database_ids did not finish"
+            ) from e
 
     from lobster.tools._async_compat import enable_sync_fallback
 

@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from lobster.core.tool_contract.apply import apply_tool_contract
 from lobster.core.tool_contract.protocol import parse_tool_error
 from lobster.tools.knowledgebase_tools import (
     _lazy,
@@ -182,16 +183,21 @@ class TestCrossDatabaseIdMappingTool:
                     if backend == "uniprot"
                     else []
                 )
-            output = create_cross_database_id_mapping_tool(mock_data_manager).invoke(
+            output = apply_tool_contract(
+                create_cross_database_id_mapping_tool(mock_data_manager)
+            ).invoke(
                 {
                     "ids": "TP53" if backend == "uniprot" else "ENSG00000141510",
                     "from_db": "Gene_Name" if backend == "uniprot" else "Ensembl",
                     "to_db": "UniProtKB_AC-ID",
                 }
             )
-            assert output.startswith(
-                "Error mapping IDs:" if outcome == "error" else "No "
-            )
+            if outcome == "error":
+                error = parse_tool_error(output)
+                assert error is not None and error.kind == "failed"
+                assert error.why == "RuntimeError: backend unavailable"
+            else:
+                assert output.startswith("No ")
             mock_data_manager.log_tool_usage.assert_not_called()
 
     def test_factory_returns_langchain_tool(self, mock_data_manager):
@@ -463,7 +469,7 @@ class TestCrossDatabaseIdMappingTool:
         MockUniProtClass.return_value = mock_service
         mock_service.map_ids.side_effect = RuntimeError("API timeout")
 
-        tool = create_cross_database_id_mapping_tool(mock_data_manager)
+        tool = apply_tool_contract(create_cross_database_id_mapping_tool(mock_data_manager))
         result = tool.invoke(
             {
                 "ids": "TP53",
@@ -472,8 +478,9 @@ class TestCrossDatabaseIdMappingTool:
             }
         )
 
-        assert "Error mapping IDs" in result
-        assert "API timeout" in result
+        error = parse_tool_error(result)
+        assert error is not None and error.kind == "failed"
+        assert error.why == "RuntimeError: API timeout"
         mock_data_manager.log_tool_usage.assert_not_called()
 
     @patch("lobster.services.data_access.ensembl_service.EnsemblService")
@@ -483,7 +490,7 @@ class TestCrossDatabaseIdMappingTool:
         MockEnsemblClass.return_value = mock_service
         mock_service.get_xrefs.side_effect = ConnectionError("Ensembl down")
 
-        tool = create_cross_database_id_mapping_tool(mock_data_manager)
+        tool = apply_tool_contract(create_cross_database_id_mapping_tool(mock_data_manager))
         result = tool.invoke(
             {
                 "ids": "ENSG00000141510",
@@ -492,8 +499,9 @@ class TestCrossDatabaseIdMappingTool:
             }
         )
 
-        assert "Error mapping IDs" in result
-        assert "Ensembl down" in result
+        error = parse_tool_error(result)
+        assert error is not None and error.kind == "failed"
+        assert error.why == "ConnectionError: Ensembl down"
 
     @patch("lobster.services.data_access.uniprot_service.UniProtService")
     def test_ensembl_from_db_multiple_ids_uses_uniprot(

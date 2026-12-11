@@ -35,6 +35,7 @@ def _m5_adata():
 
 def _tool(dm, tmp_path, name="get_modality_details"):
     from lobster.agents.data_expert import data_expert as module
+    from lobster.agents import expert_builder
 
     captured = {}
 
@@ -47,9 +48,9 @@ def _tool(dm, tmp_path, name="get_modality_details"):
     llm = MagicMock()
     llm.with_config.return_value = llm
     with (
-        patch.object(module, "create_llm", return_value=llm),
-        patch.object(module, "get_settings", return_value=settings),
-        patch.object(module, "create_react_agent", side_effect=capture_agent),
+        patch.object(expert_builder, "create_llm", return_value=llm),
+        patch.object(expert_builder, "get_settings", return_value=settings),
+        patch.object(expert_builder, "create_react_agent", side_effect=capture_agent),
     ):
         module.data_expert(data_manager=dm, workspace_path=tmp_path)
     return next(t for t in captured["tools"] if t.name == name)

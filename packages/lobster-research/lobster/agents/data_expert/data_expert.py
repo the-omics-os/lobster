@@ -42,27 +42,29 @@ from typing import List, Optional
 
 import pandas as pd
 from langchain_core.tools import tool
-from langgraph.prebuilt import create_react_agent
 
 # Agent-specific imports (new modular structure)
 from lobster.agents.data_expert.prompts import create_data_expert_prompt
 from lobster.agents.data_expert.state import DataExpertState
+from lobster.agents.expert_builder import CODE_TOOL, build_expert
 
 # Core Lobster imports
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,
-    validate_inference_binding,
 )
-from lobster.config.inference_runtime import capture_inference_binding
-from lobster.config.llm_factory import create_llm
-from lobster.config.settings import get_settings
 from lobster.core.exceptions import HdfReadRefusal, reraise_inference_refusal
 
 # A queue write refused in the managed figure folder (fixed reason and message)
 from lobster.core.figures.errors import ManagedPathError
 from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
 from lobster.core.runtime.data_manager import DataManagerV2, RecordedInputError
+from lobster.core.tool_contract.errors import (
+    ToolCallError,
+    ToolFailure,
+    ToolRefusal,
+    require_modality,
+)
 from lobster.core.runtime.workspace import WORKSPACE_FOLDER_NAME
 from lobster.core.schemas.download_queue import DownloadStatus, ValidationStatus
 
@@ -80,7 +82,6 @@ from lobster.services.execution.registry import (
 )
 
 # Tool imports
-from lobster.tools.code_tool_switch import attach_code_tool
 from lobster.tools.download_orchestrator import DownloadOrchestrator
 from lobster.tools.filesystem_tools import create_filesystem_tools
 from lobster.tools.workspace_tool import create_list_modalities_tool
@@ -177,52 +178,12 @@ def data_expert(
         Configured ReAct agent with comprehensive data management capabilities
     """
 
-    strict_binding = validate_inference_binding(inference_context, model_factory)
-    capture_inference_binding(
-        data_manager, inference_context, model_factory, inherit=False
-    )
-    model_params = {}
-    if not strict_binding:
-        settings = get_settings()
-        model_params = settings.get_agent_llm_params("data_expert_agent")
-    llm = create_llm(
-        "data_expert_agent",
-        model_params,
-        provider_override=provider_override,
-        model_override=model_override,
-        workspace_path=workspace_path,
-        **(
-            {"inference_context": inference_context, "model_factory": model_factory}
-            if strict_binding
-            else {}
-        ),
-    )
-
-    # Normalize callbacks to a flat list (fix double-nesting bug)
-    if callback_handler and hasattr(llm, "with_config"):
-        callbacks = (
-            callback_handler
-            if isinstance(callback_handler, list)
-            else [callback_handler]
-        )
-        llm = llm.with_config(callbacks=callbacks)
-
     # Initialize modality management service
     from lobster.services.data_management.modality_management_service import (
         ModalityManagementService,
     )
 
     modality_service = ModalityManagementService(data_manager)
-
-    # Shared execute_custom_code tool, switchable per agent (lobster.tools.code_tool_switch).
-    # Its code activities keep recording the agent as "data_expert".
-    code_tools = attach_code_tool(
-        [],
-        data_manager,
-        AGENT_CONFIG.name,
-        default=AGENT_CONFIG.code_tool_default,
-        tool_agent_name="data_expert",
-    )
 
     # Try to initialize SDK delegation service (may fail if SDK not available)
     # SDKDelegationService may be None in open-core distribution
@@ -261,7 +222,15 @@ def data_expert(
                 report it; do not retry the same entry unchanged.
         """
         try:
-            requirement = ImportRequirement.parse(data_requirement)
+            try:
+                requirement = ImportRequirement.parse(data_requirement)
+            except ValueError as error:
+                raise ToolRefusal(
+                    what="Cannot use this download requirement",
+                    why=str(error),
+                    next_step="Use an empty data_requirement or 'gene_counts'.",
+                    valid_values=["", "gene_counts"],
+                ) from error
             # 1. RETRIEVE QUEUE ENTRY
             if entry_id not in [
                 e.entry_id for e in data_manager.download_queue.list_entries()
@@ -269,8 +238,11 @@ def data_expert(
                 available = [
                     e.entry_id for e in data_manager.download_queue.list_entries()
                 ]
-                return (
-                    f"Error: Queue entry '{entry_id}' not found. Available: {available}"
+                raise ToolRefusal(
+                    what=f"Cannot download queue entry '{entry_id}'",
+                    why="The entry does not exist in the download queue.",
+                    next_step="Call get_queue_status and use an available entry ID, or prepare a new download first.",
+                    valid_values=available,
                 )
 
             entry = data_manager.download_queue.get_entry(entry_id)
@@ -284,8 +256,11 @@ def data_expert(
 
             if requirement.active:
                 if entry.database.lower() != "geo":
-                    raise ValueError(
-                        "data_requirement='gene_counts' is supported only for GEO queue entries."
+                    raise ToolRefusal(
+                        what=f"Cannot apply gene_counts to a {entry.database} download",
+                        why="data_requirement='gene_counts' is supported only for GEO queue entries.",
+                        next_step="Use a GEO queue entry, or leave data_requirement empty.",
+                        valid_values=["geo"],
                     )
                 if entry.status == DownloadStatus.COMPLETED:
                     stored = data_manager.modalities.get(entry.modality_name)
@@ -540,48 +515,35 @@ You can now analyze this dataset using the appropriate analysis tools.
                 return MANAGED_EXPORT_MESSAGE  # nothing downloaded; not a failure
             except ImportRequirementNotMet as download_error:
                 logger.error(f"Import refused for {entry.dataset_id}: {download_error}")
-                return reclaimed + (
-                    f"## Import Refused: {entry.dataset_id}\n\n"
-                    f"- **Queue entry**: `{entry_id}` (FAILED)\n\n"
-                    f"{download_error.to_message()}"
-                )
+                raise ToolRefusal(
+                    what=f"Import refused for {entry.dataset_id}",
+                    why=download_error.to_message(),
+                    next_step=(
+                        "choose another dataset, or report that this series has no "
+                        "file that meets the requirement. Do not retry this entry unchanged."
+                    ),
+                ) from download_error
+            except ToolCallError:
+                raise
             except Exception as download_error:
                 reraise_inference_refusal(download_error)
                 logger.error(
                     f"Download failed for {entry.dataset_id}: {download_error}"
                 )
-
-                response = f"## Download Failed: {entry.dataset_id}\n\n"
-                response += "❌ **Status**: Download failed\n"
-                response += f"- **Error**: {download_error}\n"
-                response += f"- **Database**: {entry.database}\n"
-                response += f"- **Queue entry**: `{entry_id}` (FAILED)\n"
-                response += "\n**Troubleshooting**:\n"
-                response += f"1. Check dataset availability: {entry.dataset_id}\n"
-                response += "2. Verify URLs are accessible\n"
-                response += "3. Try a different download strategy:\n"
-                response += '   - strategy_override="MATRIX_FIRST"\n'
-                response += '   - strategy_override="SUPPLEMENTARY_FIRST"\n'
-                response += '   - strategy_override="H5_FIRST"\n'
-                response += "4. Try different concatenation mode:\n"
-                response += (
-                    '   - concatenation_strategy="union" (preserves all genes)\n'
-                )
-                response += (
-                    '   - concatenation_strategy="intersection" (only common genes)\n'
-                )
-                response += (
-                    "5. Review error log: `get_queue_status(status_filter='FAILED')`\n"
-                )
-
-                return reclaimed + response
+                raise ToolFailure.from_exception(
+                    download_error, what=f"Download of {entry.dataset_id} did not finish"
+                ) from download_error
 
         except ManagedPathError:
             return MANAGED_EXPORT_MESSAGE
+        except ToolCallError:
+            raise
         except Exception as e:
             reraise_inference_refusal(e)
             logger.error(f"Error in execute_download_from_queue: {e}")
-            return f"Error processing queue entry '{entry_id}': {str(e)}"
+            raise ToolFailure.from_exception(
+                e, what="execute_download_from_queue did not finish"
+            ) from e
 
     execute_download_from_queue.metadata = {
         "categories": ["IMPORT"],
@@ -610,6 +572,7 @@ You can now analyze this dataset using the appropriate analysis tools.
         Returns:
             str: Detailed modality information
         """
+        require_modality(data_manager, modality_name)
         try:
             info, stats, ir = modality_service.get_modality_info(modality_name)
 
@@ -663,20 +626,9 @@ You can now analyze this dataset using the appropriate analysis tools.
                 f"Error getting modality details for '{modality_name}': {e}",
                 exc_info=True,
             )
-            try:
-                available = data_manager.list_modalities()
-            except Exception:
-                available = "(unavailable)"
-            if isinstance(available, list) and modality_name not in available:
-                return (
-                    f"Error: Modality '{modality_name}' not found. "
-                    f"Available modalities: {available[:15] if available else '(none)'}"
-                )
-            return (
-                f"Error getting modality details for '{modality_name}': {str(e)}\n"
-                f"The modality exists but inspection failed. "
-                f"Try list_available_modalities() for a summary."
-            )
+            raise ToolFailure.from_exception(
+                e, what="get_modality_details did not finish"
+            ) from e
 
     get_modality_details.metadata = {"categories": ["UTILITY"], "provenance": False}
     get_modality_details.tags = ["UTILITY"]
@@ -692,6 +644,7 @@ You can now analyze this dataset using the appropriate analysis tools.
         Returns:
             str: Status of removal operation
         """
+        require_modality(data_manager, modality_name)
         try:
             success, stats, ir = modality_service.remove_modality(modality_name)
 
@@ -712,7 +665,9 @@ You can now analyze this dataset using the appropriate analysis tools.
 
         except Exception as e:
             logger.error(f"Error removing modality {modality_name}: {e}")
-            return f"Error removing modality: {str(e)}"
+            raise ToolFailure.from_exception(
+                e, what="remove_modality did not finish"
+            ) from e
 
     remove_modality.metadata = {"categories": ["UTILITY"], "provenance": False}
     remove_modality.tags = ["UTILITY"]
@@ -754,9 +709,31 @@ You can now analyze this dataset using the appropriate analysis tools.
 
         except RecordedInputError as e:
             return f"Not saved: {e}"
+        except ValueError as e:
+            # the store refuses an unknown modality or a file name outside data/
+            if "not found" in str(e):
+                try:
+                    valid = list(data_manager.list_modalities()[:15])
+                except Exception:
+                    valid = []
+                raise ToolRefusal(
+                    f"save_modality cannot save '{modality_name}'",
+                    str(e),
+                    "Load the modality first, or call get_queue_status. The valid "
+                    "values are the loaded modality names.",
+                    valid_values=valid,
+                ) from e
+            raise ToolRefusal(
+                f"save_modality cannot write '{filename}'",
+                str(e),
+                "Give a file name inside the workspace's data folder, such as "
+                f"'{modality_name}.h5ad'.",
+            ) from e
         except Exception as e:
             logger.error(f"Error saving modality {modality_name}: {e}")
-            return f"Error saving modality: {str(e)}"
+            raise ToolFailure.from_exception(
+                e, what="save_modality did not finish"
+            ) from e
 
     save_modality.metadata = {"categories": ["UTILITY"], "provenance": False}
     save_modality.tags = ["UTILITY"]
@@ -821,7 +798,9 @@ You can now analyze this dataset using the appropriate analysis tools.
 
         except Exception as e:
             logger.error(f"Error validating compatibility: {e}")
-            return f"Error validating compatibility: {str(e)}"
+            raise ToolFailure.from_exception(
+                e, what="validate_modality_compatibility did not finish"
+            ) from e
 
     validate_modality_compatibility.metadata = {
         "categories": ["QUALITY"],
@@ -835,6 +814,7 @@ You can now analyze this dataset using the appropriate analysis tools.
         file_path: str,
         adapter: str,
         dataset_type: str = "custom",
+        transpose: Optional[bool] = None,
     ) -> str:
         """Load a local data file as a modality. Use list_files/glob_files FIRST to verify the file.
 
@@ -843,17 +823,21 @@ You can now analyze this dataset using the appropriate analysis tools.
             file_path: Path to data file (relative to workspace or absolute)
             adapter: Adapter name (call get_adapter_info() to see options)
             dataset_type: Source type ("custom", "geo", "local")
+            transpose: True or False to set which axis holds genes in a text matrix; None lets the adapter decide
         """
         try:
             resolved_file_path = _resolve_relative_file_argument(
                 fs_workspace, file_path
             )
+            # None is not forwarded, so the adapter keeps its own choice.
+            adapter_kwargs = {} if transpose is None else {"transpose": transpose}
             adata, stats, ir = modality_service.load_modality(
                 modality_name=modality_name,
                 file_path=resolved_file_path,
                 adapter=adapter,
                 dataset_type=dataset_type,
                 validate=True,
+                **adapter_kwargs,
             )
 
             # Log to provenance
@@ -864,6 +848,7 @@ You can now analyze this dataset using the appropriate analysis tools.
                     "file_path": resolved_file_path,
                     "adapter": adapter,
                     "dataset_type": dataset_type,
+                    **adapter_kwargs,
                 },
                 description=f"Loaded modality {stats['modality_name']}: {stats['shape']['n_obs']} obs x {stats['shape']['n_vars']} vars via {stats['adapter']}",
                 ir=ir,
@@ -885,21 +870,20 @@ You can now analyze this dataset using the appropriate analysis tools.
 
             return response
 
-        except HdfReadRefusal:
+        except (HdfReadRefusal, ToolCallError):
             raise
         except Exception as e:
+            reraise_inference_refusal(e)
             logger.error(f"Error loading modality {modality_name}: {e}", exc_info=True)
-            try:
-                available = data_manager.list_modalities()
-            except Exception:
-                available = "(unavailable)"
-            return (
-                f"Error loading modality: {str(e)}\n"
-                f"Parameters: file_path='{resolved_file_path if 'resolved_file_path' in locals() else file_path}', adapter='{adapter}', dataset_type='{dataset_type}'\n"
-                f"Existing modalities: {available[:15] if isinstance(available, list) else available if available else '(none)'}\n"
-                f"Hints: verify file exists with list_files or glob_files. "
-                f"Check adapter name with get_adapter_info()."
-            )
+            raise ToolFailure.from_exception(
+                e,
+                what=(
+                    f"load_modality did not finish: file_path={file_path!r}, "
+                    f"adapter={adapter!r}, dataset_type={dataset_type!r}. "
+                    "Hints: verify file exists with list_files or glob_files. "
+                    "Check adapter name with get_adapter_info()."
+                ),
+            ) from e
 
     load_modality.metadata = {"categories": ["IMPORT"], "provenance": True}
     load_modality.tags = ["IMPORT"]
@@ -930,7 +914,9 @@ You can now analyze this dataset using the appropriate analysis tools.
 
         except Exception as e:
             logger.error(f"Error getting adapter info: {e}")
-            return f"Error getting adapter info: {str(e)}"
+            raise ToolFailure.from_exception(
+                e, what="get_adapter_info did not finish"
+            ) from e
 
     get_adapter_info.metadata = {"categories": ["UTILITY"], "provenance": False}
     get_adapter_info.tags = ["UTILITY"]
@@ -996,6 +982,30 @@ You can now analyze this dataset using the appropriate analysis tools.
             if output_modality_name in data_manager.list_modalities():
                 return f"Modality '{output_modality_name}' already exists. Use remove_modality first or choose a different name."
 
+            # Genes before and after: an inner join can drop most of them when
+            # the samples use different gene identifiers
+            gene_sets = [
+                set(require_modality(data_manager, m).var_names) for m in sample_modalities
+            ]
+            union_genes = len(set().union(*gene_sets))
+            intersect_genes = len(gene_sets[0].intersection(*gene_sets[1:]))
+            kept_genes = intersect_genes if use_intersecting_genes_only else union_genes
+            dropped = union_genes - kept_genes
+            gene_line = (
+                f"{'inner' if use_intersecting_genes_only else 'outer'} join kept "
+                f"{kept_genes} of {union_genes} genes"
+            )
+            if dropped:
+                gene_line += f" ({dropped} dropped)"
+            gene_warning = ""
+            if union_genes and dropped > union_genes / 2:
+                gene_warning = (
+                    f"\n\n⚠️ Warning: more than half of the genes were dropped "
+                    f"({dropped} of {union_genes}). Check that the samples use the same "
+                    f"gene identifier type and version suffixes, or run again with "
+                    f"use_intersecting_genes_only=False to zero-fill the missing genes."
+                )
+
             # Use ConcatenationService for the actual concatenation
             concatenated_adata, statistics, ir = (
                 concat_service.concatenate_from_modalities(
@@ -1045,41 +1055,30 @@ You can now analyze this dataset using the appropriate analysis tools.
 Output modality: '{output_modality_name}'
 Shape: {statistics["final_shape"][0]} obs × {statistics["final_shape"][1]} vars
 Join type: {statistics["join_type"]}
+{gene_line}
 Strategy: {statistics["strategy_used"]}
 Processing time: {statistics.get("processing_time_seconds", 0):.2f}s
-Saved and stored as modality for analysis
+Saved and stored as modality for analysis{gene_warning}
 
 The concatenated dataset is now available as modality '{output_modality_name}' for analysis."""
             else:
-                return f"""Concatenation preview (not saved):
+                return f"""Concatenation preview: stored in this session as '{output_modality_name}', not written to a file.
 
 Shape: {statistics["final_shape"][0]} obs × {statistics["final_shape"][1]} vars
 Join type: {statistics["join_type"]}
-Strategy: {statistics["strategy_used"]}
+{gene_line}
+Strategy: {statistics["strategy_used"]}{gene_warning}
 
-To save, run again with save_to_file=True"""
+The modality is kept for analysis in this session. To write it to a file, call save_modality('{output_modality_name}', <file name>)."""
 
+        except ToolCallError:
+            raise
         except Exception as e:
+            reraise_inference_refusal(e)
             logger.error(f"Error concatenating samples: {e}", exc_info=True)
-            try:
-                available = data_manager.list_modalities()
-            except Exception:
-                available = "(unavailable)"
-            samples_str = (
-                str(sample_modalities)
-                if sample_modalities
-                else "(auto-detect failed or not provided)"
-            )
-            output_str = (
-                output_modality_name if output_modality_name else "(not yet determined)"
-            )
-            return (
-                f"Error concatenating samples: {str(e)}\n"
-                f"Parameters: sample_modalities={samples_str}, "
-                f"output_name='{output_str}', geo_id={geo_id}\n"
-                f"Available modalities: {available[:15] if isinstance(available, list) else available if available else '(none)'}\n"
-                f"Hint: verify sample modalities exist with list_available_modalities()."
-            )
+            raise ToolFailure.from_exception(
+                e, what="concatenate_samples did not finish"
+            ) from e
 
     concatenate_samples.metadata = {"categories": ["PREPROCESS"], "provenance": True}
     concatenate_samples.tags = ["PREPROCESS"]
@@ -1196,23 +1195,14 @@ To save, run again with save_to_file=True"""
                 response += "\n"
 
             # Log tool usage
-            data_manager.log_tool_usage(
-                tool_name="get_queue_status",
-                parameters={
-                    "status_filter": status_filter,
-                    "dataset_id_filter": dataset_id_filter,
-                    "total_entries": len(all_entries),
-                    "filtered_entries": len(filtered_entries),
-                },
-                description=f"Retrieved queue status: {len(filtered_entries)} entries",
-                agent=agent_name,
-            )
 
             return response
 
         except Exception as e:
             logger.error(f"Error getting queue status: {e}")
-            return f"Error getting queue status: {str(e)}"
+            raise ToolFailure.from_exception(
+                e, what="get_queue_status did not finish"
+            ) from e
 
     get_queue_status.metadata = {"categories": ["UTILITY"], "provenance": False}
     get_queue_status.tags = ["UTILITY"]
@@ -1317,25 +1307,26 @@ To save, run again with save_to_file=True"""
         # HELPER
         get_adapter_info,
         # ADVANCED (Execution & Reasoning)
-        *code_tools,
+        CODE_TOOL,
         # delegate_complex_reasoning, #TODO needs further security validation
         # FILESYSTEM (DeepAgent-inspired file-level tools)
         *filesystem_tools,
     ]
 
-    tools = base_tools
-
-    # Use prompt from prompts.py (extracted for modularity)
-    system_prompt = create_data_expert_prompt()
-
-    # Add delegation tools if provided
-    if delegation_tools:
-        tools = tools + delegation_tools
-
-    return create_react_agent(
-        model=llm,
-        tools=tools,
-        prompt=system_prompt,
-        name=agent_name,
+    return build_expert(
+        AGENT_CONFIG.name,
+        data_manager,
+        base_tools,
+        create_data_expert_prompt(),
+        agent_name=agent_name,
         state_schema=DataExpertState,
+        callback_handler=callback_handler,
+        delegation_tools=delegation_tools,
+        workspace_path=workspace_path,
+        provider_override=provider_override,
+        model_override=model_override,
+        inference_context=inference_context,
+        model_factory=model_factory,
+        capture_binding=True,
+        code_tool_default=AGENT_CONFIG.code_tool_default,
     )

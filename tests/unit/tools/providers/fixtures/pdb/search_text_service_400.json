@@ -1,0 +1,5 @@
+{
+ "status": 400,
+ "message": "Invalid request to the [ text ] service: request parameters MUST match attribute text search schema",
+ "link": "https://search.rcsb.org/redoc/index.html"
+}

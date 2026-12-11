@@ -148,8 +148,13 @@ def _get_proteomics_de_tool(dm, tool_name):
 def _get_data_expert_tool(dm, tool_name):
     """Get a tool from the data_expert factory."""
     from lobster.agents.data_expert.data_expert import data_expert
+    from lobster.core.tool_contract.apply import apply_tool_contract
+    from lobster.testing.provenance_replay import factory_tools
 
-    return _extract_tool(data_expert, dm, tool_name)
+    tools = factory_tools(data_expert, data_expert.__module__, dm)
+    if tool_name not in tools:
+        pytest.fail(f"Tool '{tool_name}' not found. Available: {sorted(tools)}")
+    return apply_tool_contract(tools[tool_name])
 
 
 # ===========================================================================

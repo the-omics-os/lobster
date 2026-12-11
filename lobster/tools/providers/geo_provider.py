@@ -346,17 +346,6 @@ class GEOProvider(BasePublicationProvider):
             formatted_results = self.format_geo_search_results(search_result, query)
 
             # Log the search
-            self.data_manager.log_tool_usage(
-                tool_name="geo_datasets_search",
-                parameters={
-                    "query": query[:100],
-                    "max_results": (
-                        geo_filters.max_results if geo_filters else max_results
-                    ),
-                    "filters": filters,
-                },
-                description="Direct GEO database search",
-            )
 
             return formatted_results
 
@@ -408,16 +397,6 @@ class GEOProvider(BasePublicationProvider):
             response = self._format_detailed_dataset_report(summary, identifier)
 
             # Log the lookup
-            self.data_manager.log_tool_usage(
-                tool_name="geo_dataset_lookup",
-                parameters={
-                    "identifier": identifier,
-                    "dataset_types": (
-                        [dt.value for dt in dataset_types] if dataset_types else None
-                    ),
-                },
-                description="GEO dataset lookup by accession",
-            )
 
             return response
 
