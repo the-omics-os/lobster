@@ -8,7 +8,7 @@ equilibrium, and heterozygosity metrics.
 This service emits Intermediate Representation (IR) for automatic notebook export.
 """
 
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 import anndata
 import numpy as np
@@ -129,6 +129,11 @@ class GenomicsQualityService:
                 & (hwe_p >= hwe_pvalue)
             )
             adata_qc.var["qc_pass"] = qc_pass_variant
+            adata_qc.uns["qc_thresholds"] = {
+                "min_call_rate": min_call_rate,
+                "min_maf": min_maf,
+                "min_hwe_p": hwe_pvalue,
+            }
 
             # Compile assessment statistics
             n_samples = adata_qc.n_obs
@@ -273,9 +278,9 @@ class GenomicsQualityService:
     def filter_variants(
         self,
         adata: anndata.AnnData,
-        min_call_rate: float = 0.99,
-        min_maf: float = 0.01,
-        min_hwe_p: float = 1e-10,
+        min_call_rate: Optional[float] = None,
+        min_maf: Optional[float] = None,
+        min_hwe_p: Optional[float] = None,
     ) -> Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]:
         """
         Filter variants based on QC metrics.
@@ -287,9 +292,13 @@ class GenomicsQualityService:
 
         Args:
             adata: AnnData object with QC metrics in .var
-            min_call_rate: Minimum call rate threshold (default: 0.99)
-            min_maf: Minimum minor allele frequency (default: 0.01)
-            min_hwe_p: Minimum Hardy-Weinberg p-value (default: 1e-10)
+            min_call_rate: Minimum call rate threshold
+            min_maf: Minimum minor allele frequency
+            min_hwe_p: Minimum Hardy-Weinberg p-value
+
+            With no threshold passed, the ``qc_pass`` flag of assess_quality decides.
+            A passed threshold is applied to the metrics; the ones not passed take
+            the value assess_quality used (else 0.99, 0.01 and 1e-10).
 
         Returns:
             Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]:
@@ -313,9 +322,22 @@ class GenomicsQualityService:
 
             n_variants_before = adata.n_vars
 
-            # Identify passing variants (use qc_pass if available, else calculate)
-            if "qc_pass" in adata.var.columns:
-                passing_variants = adata.var["qc_pass"]
+            passed = {
+                "min_call_rate": min_call_rate,
+                "min_maf": min_maf,
+                "min_hwe_p": min_hwe_p,
+            }
+            used = {"min_call_rate": 0.99, "min_maf": 0.01, "min_hwe_p": 1e-10}
+            used.update(adata.uns.get("qc_thresholds", {}))
+            used.update({k: v for k, v in passed.items() if v is not None})
+            min_call_rate = used["min_call_rate"]
+            min_maf = used["min_maf"]
+            min_hwe_p = used["min_hwe_p"]
+
+            # qc_pass only when no threshold is passed; a passed threshold wins
+            nothing_passed = all(v is None for v in passed.values())
+            if nothing_passed and "qc_pass" in adata.var.columns:
+                passing_variants = adata.var["qc_pass"].astype(bool)
             else:
                 passing_variants = (
                     (adata.var["call_rate"] >= min_call_rate)
@@ -820,15 +842,12 @@ print(f"Retention rate: {100 * n_samples_after / n_samples_before:.1f}%")
         code_template = """# Filter variants based on QC metrics
 n_variants_before = adata.n_vars
 
-# Identify passing variants
-if 'qc_pass' in adata.var.columns:
-    passing_variants = adata.var['qc_pass']
-else:
-    passing_variants = (
-        (adata.var['call_rate'] >= {{ min_call_rate }}) &
-        (adata.var['maf'] >= {{ min_maf }}) &
-        (adata.var['hwe_p'] >= {{ min_hwe_p }})
-    )
+# Identify passing variants (the thresholds the tool applied)
+passing_variants = (
+    (adata.var['call_rate'] >= {{ min_call_rate }}) &
+    (adata.var['maf'] >= {{ min_maf }}) &
+    (adata.var['hwe_p'] >= {{ min_hwe_p }})
+)
 
 # Filter AnnData
 adata = adata[:, passing_variants].copy()

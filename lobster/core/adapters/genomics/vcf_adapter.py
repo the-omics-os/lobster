@@ -23,6 +23,29 @@ from lobster.core.utils.h5ad_utils import sanitize_value
 
 logger = logging.getLogger(__name__)
 
+# chr1 and chr22 lengths identify the build when ##reference is absent
+CONTIG_LENGTH_BUILDS = {
+    248956422: "GRCh38",
+    249250621: "GRCh37",
+    50818468: "GRCh38",
+    51304566: "GRCh37",
+}
+
+
+def genome_build_from_header(
+    reference: Optional[str], contig_lengths: Dict
+) -> Optional[str]:
+    """GRCh37 or GRCh38 from ##reference, else from chr1/chr22 lengths; None when the header says neither."""
+    ref = (reference or "").lower()
+    if any(k in ref for k in ("grch38", "hg38")):
+        return "GRCh38"
+    if any(k in ref for k in ("grch37", "hg19", "b37", "hs37")):
+        return "GRCh37"
+    for length in contig_lengths.values():
+        if length in CONTIG_LENGTH_BUILDS:
+            return CONTIG_LENGTH_BUILDS[length]
+    return None
+
 
 class VCFAdapter(BaseAdapter):
     """
@@ -152,6 +175,10 @@ class VCFAdapter(BaseAdapter):
             # Parse variants (with region filtering if specified)
             genotypes = []
             variant_metadata = []
+            n_sites = 0
+            truncated = False
+            multiallelic_sites = 0
+            multiallelic_rows = 0
 
             if region:
                 variant_iter = vcf(region)
@@ -159,10 +186,6 @@ class VCFAdapter(BaseAdapter):
                 variant_iter = vcf
 
             for variant in variant_iter:
-                # Check max_variants limit
-                if max_variants is not None and len(genotypes) >= max_variants:
-                    break
-
                 # Apply FILTER field filtering
                 if (
                     filter_pass
@@ -177,48 +200,71 @@ class VCFAdapter(BaseAdapter):
                 ):
                     continue
 
-                # CRITICAL: Copy genotype data to avoid buffer reuse bug
-                # cyvcf2's variant.gt_types returns a VIEW that gets overwritten
-                gt = np.array(variant.gt_types, copy=True)
+                # One row per ALT allele: the dosage of that ALT, -1 for a missing call.
+                # CRITICAL: copy genotype data, cyvcf2 reuses its buffers between records.
+                alts = variant.ALT or ["."]
+                if len(alts) == 1:
+                    # gts012: 0/1/2 dosage, 3 = missing call
+                    gt = np.array(variant.gt_types, copy=True).astype(np.int8)
+                    gt[gt == 3] = -1
+                    rows = [gt]
+                else:
+                    # alleles per sample; -1 missing, -2 pads a haploid call
+                    alleles = np.array(variant.genotype.array()[:, :-1], copy=True)
+                    missing = (alleles == -1).any(axis=1)
+                    rows = []
+                    for k in range(1, len(alts) + 1):
+                        gt = (alleles == k).sum(axis=1).astype(np.int8)
+                        gt[missing] = -1
+                        rows.append(gt)
 
                 # Apply missing data filtering
                 if max_missing is not None:
-                    missing_fraction = (gt == -1).sum() / len(gt)
+                    missing_fraction = (rows[0] == -1).sum() / len(rows[0])
                     if missing_fraction > max_missing:
                         continue
 
-                genotypes.append(gt)
+                # Read one passing record past the limit so the flag is exact
+                if max_variants is not None and n_sites >= max_variants:
+                    truncated = True
+                    break
+                n_sites += 1
+                if len(alts) > 1:
+                    multiallelic_sites += 1
+                    multiallelic_rows += len(alts)
 
-                # Extract variant metadata
-                # Create variant ID: use rsID if available, else CHROM:POS:REF>ALT
-                variant_id = variant.ID if variant.ID else None
-                if not variant_id or variant_id == ".":
-                    alt_allele = variant.ALT[0] if variant.ALT else "."
+                # INFO AF is the cohort's own frequency, one value per ALT
+                af_val = variant.INFO.get("AF")
+                if af_val is not None and not isinstance(af_val, (list, tuple)):
+                    af_val = [af_val]
+
+                has_id = variant.ID and variant.ID != "."
+                for k, (alt, gt) in enumerate(zip(alts, rows)):
+                    genotypes.append(gt)
+                    # rsID when there is one and the site is biallelic, else CHROM:POS:REF>ALT
                     variant_id = (
-                        f"{variant.CHROM}:{variant.POS}:{variant.REF}>{alt_allele}"
+                        variant.ID
+                        if has_id and len(alts) == 1
+                        else f"{variant.CHROM}:{variant.POS}:{variant.REF}>{alt}"
                     )
-
-                # Extract allele frequency (AF) from INFO field
-                af = None
-                if "AF" in variant.INFO:
-                    af_val = variant.INFO.get("AF")
-                    if af_val is not None:
-                        # AF can be a list for multi-allelic sites
-                        af = af_val[0] if isinstance(af_val, (list, tuple)) else af_val
-
-                variant_metadata.append(
-                    {
-                        "variant_id": variant_id,
-                        "CHROM": variant.CHROM,
-                        "POS": variant.POS,
-                        "REF": variant.REF,
-                        "ALT": variant.ALT[0] if variant.ALT else ".",
-                        "ID": variant.ID if variant.ID else ".",
-                        "QUAL": variant.QUAL if variant.QUAL is not None else np.nan,
-                        "FILTER": variant.FILTER if variant.FILTER is not None else ".",
-                        "AF": af if af is not None else np.nan,
-                    }
-                )
+                    af = af_val[k] if af_val is not None and k < len(af_val) else None
+                    variant_metadata.append(
+                        {
+                            "variant_id": variant_id,
+                            "CHROM": variant.CHROM,
+                            "POS": variant.POS,
+                            "REF": variant.REF,
+                            "ALT": alt,
+                            "ID": variant.ID if variant.ID else ".",
+                            "QUAL": variant.QUAL
+                            if variant.QUAL is not None
+                            else np.nan,
+                            "FILTER": variant.FILTER
+                            if variant.FILTER is not None
+                            else ".",
+                            "AF": af if af is not None else np.nan,
+                        }
+                    )
 
             if len(genotypes) == 0:
                 raise ValueError(
@@ -287,7 +333,32 @@ class VCFAdapter(BaseAdapter):
             if hasattr(vcf, "seqnames"):
                 vcf_metadata["contigs"] = vcf.seqnames
 
+            # Keep what the header says about the reference build
+            reference = None
+            contig_lengths = {}
+            for line in (vcf.raw_header or "").splitlines():
+                if line.startswith("##reference="):
+                    reference = line.split("=", 1)[1].strip()
+                elif line.startswith("##contig=<"):
+                    fields = dict(
+                        f.split("=", 1)
+                        for f in line[len("##contig=<") : -1].split(",")
+                        if "=" in f
+                    )
+                    if "ID" in fields and fields.get("length", "").isdigit():
+                        contig_lengths[fields["ID"]] = int(fields["length"])
+            vcf_metadata["reference"] = reference
+            vcf_metadata["contig_lengths"] = contig_lengths
+
             adata.uns["vcf_metadata"] = sanitize_value(vcf_metadata)
+            adata.uns["genome_build"] = genome_build_from_header(
+                reference, contig_lengths
+            )
+            adata.uns["truncated"] = truncated
+            adata.uns["multiallelic"] = {
+                "sites": multiallelic_sites,
+                "rows": multiallelic_rows,
+            }
             adata.uns["source_file"] = str(source_path)
             adata.uns["data_type"] = "genomics"
             adata.uns["modality"] = "wgs"
