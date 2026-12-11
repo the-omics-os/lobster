@@ -13,7 +13,11 @@ from typing import Dict, Iterable, List, Optional
 
 import psutil
 
-from lobster.config.agent_registry import get_agent_registry_config, get_worker_agents
+from lobster.config.agent_registry import (
+    get_agent_registry_config,
+    get_worker_agents,
+    is_supervisor_accessible,
+)
 from lobster.config.supervisor_config import SupervisorConfig
 from lobster.core.data_manager_v2 import DataManagerV2
 from lobster.tools.lobster_docs_tool import TOOL_NAME as DOCS_TOOL
@@ -226,16 +230,6 @@ sequence calls that depend on a previous result.
 </Cognitive Protocol>"""
 
 
-def is_supervisor_accessible(config, child_names: Iterable[str]) -> bool:
-    """Whether the supervisor hands off to this agent directly: it has a handoff
-    tool, and it is flagged accessible or, unflagged, is no agent's child."""
-    if not config.handoff_tool_name:
-        return False
-    if config.supervisor_accessible is None:
-        return config.name not in child_names
-    return bool(config.supervisor_accessible)
-
-
 def _supervisor_accessible_agents(active_agents: List[str]) -> List:
     """Return configs for agents the supervisor can hand off to directly
     (:func:`is_supervisor_accessible`), so the routing guide lists only real
@@ -385,10 +379,11 @@ _NEXT_STEPS_RUN = (
 # Named in the routing recovery rule only when that agent binds the tool.
 _TABULAR_PLOT_AGENT = "data_expert_agent"
 _TABULAR_PLOT_TOOL = "create_interactive_plot"
-_TABULAR_PLOT_ROUTE = """- If visualization_expert_agent reports "no modality loaded" or cannot visualize
-  non-AnnData results (CSVs, computed tables, JSON data), route to data_expert_agent
-  with instruction to use create_interactive_plot for tabular visualization.
-"""
+_TABULAR_PLOT_ROUTE = (
+    '- If visualization_expert_agent reports "no modality loaded" or cannot visualize\n'
+    "  non-AnnData results (CSVs, computed tables, JSON data), route to data_expert_agent\n"
+    "  with instruction to use create_interactive_plot for tabular visualization.\n"
+)
 
 
 def _build_orchestration_principles(

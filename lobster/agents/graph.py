@@ -39,8 +39,8 @@ from lobster.agents.artifact_manifest import (
     take_snapshot,
 )
 from lobster.agents.state import OverallState
-from lobster.agents.supervisor import create_supervisor_prompt, is_supervisor_accessible
-from lobster.config.agent_registry import import_agent_factory
+from lobster.agents.supervisor import create_supervisor_prompt
+from lobster.config.agent_registry import import_agent_factory, is_supervisor_accessible
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,

@@ -27,7 +27,7 @@ RULE = (
 
 
 def _data_manager(tmp_path):
-    return SimpleNamespace(workspace_path=tmp_path, list_modalities=lambda: [])
+    return SimpleNamespace(workspace_path=tmp_path, list_modality_records=lambda: [])
 
 
 @pytest.fixture

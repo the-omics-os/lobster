@@ -26,7 +26,12 @@ from lobster.agents.graph import (
     _one_tool_at_a_time,
     _run_handoff,
 )
-from lobster.config.agent_registry import AgentRegistryConfig
+from lobster.agents.supervisor import _supervisor_accessible_agents
+from lobster.config.agent_registry import (
+    AgentRegistryConfig,
+    get_valid_handoffs,
+    get_worker_agents,
+)
 from lobster.config.aquadif import AquadifCategory
 from lobster.core.runtime.data_manager import DataManagerV2
 
@@ -222,3 +227,16 @@ def test_children_get_their_routing_description_and_stay_reachable(
     )
     assert accessible == ["toy_parent", "toy_child"]
     assert {"handoff_to_toy_parent", "ask_toy_child"} <= {t.name for t in tools}
+
+
+def test_graph_prompt_and_handoff_check_agree_on_who_is_reachable(data_manager):
+    workers = get_worker_agents()
+    children = {c for config in workers.values() for c in config.child_agents or ()}
+
+    _, in_graph = _build_supervisor_tools(
+        workers, dict.fromkeys(workers), children, data_manager, None, interactive=False
+    )
+    in_prompt = {config.name for config in _supervisor_accessible_agents(list(workers))}
+
+    assert in_graph
+    assert set(in_graph) == in_prompt == get_valid_handoffs()["supervisor"]
