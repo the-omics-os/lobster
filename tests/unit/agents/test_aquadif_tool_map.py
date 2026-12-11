@@ -3,11 +3,9 @@
 from lobster.agents import graph
 from lobster.core.governance.aquadif_monitor import AquadifMonitor
 from lobster.core.runtime.data_manager import DataManagerV2
-from lobster.testing.contract_doubles import install_fake_models
 
 
 def test_every_expert_tool_is_in_the_map(tmp_path, monkeypatch):
-    install_fake_models(monkeypatch)
     for name in ("LOBSTER_CODE_TOOL", "LOBSTER_HANDOFF_MANIFEST"):
         monkeypatch.delenv(name, raising=False)
     created = {}
