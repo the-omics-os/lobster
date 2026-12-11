@@ -72,3 +72,17 @@ def test_an_rsd_filter_without_qc_rsd_is_refused(dm, tools):
     )
     assert reply.startswith("Tool error (refused)"), reply
     assert "assess_metabolomics_quality" in reply
+
+
+def test_imputing_a_mostly_missing_feature_is_refused(dm, tools):
+    rng = np.random.default_rng(0)
+    X = rng.lognormal(10, 0.1, (8, 3))
+    X[:5, 1] = np.nan  # f1 is missing in more than half of the rows
+    obs = pd.DataFrame(
+        {"sample_type": ["sample"] * 8}, index=[f"s{i}" for i in range(8)]
+    )
+    dm.store_modality("m", ad.AnnData(X=X, obs=obs))
+    reply = tools["handle_missing_values"].invoke({"modality_name": "m"})
+    assert reply.startswith("Tool error (refused)"), reply
+    assert "filter_metabolomics_features" in reply
+    assert "m_imputed" not in dm.list_modalities()

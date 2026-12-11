@@ -134,3 +134,49 @@ def test_a_group_nested_in_batch_is_refused(dm, tools):
     )
     assert reply.startswith("Tool error (refused)"), reply
     assert "confounded" in reply
+
+
+def test_qc_rlsc_reads_the_injection_order_column():
+    adata = _run(n_batches=1)
+    adata.obs["injection_order"] = list(range(adata.n_obs - 1, -1, -1))
+    shuffled = adata[np.random.default_rng(0).permutation(adata.n_obs)].copy()
+    by_row = MetabolomicsPreprocessingService().correct_batch_effects(
+        shuffled, batch_key="batch", method="qc_rlsc"
+    )[0]
+    by_column = MetabolomicsPreprocessingService().correct_batch_effects(
+        shuffled,
+        batch_key="batch",
+        method="qc_rlsc",
+        run_order_column="injection_order",
+    )[0]
+
+    # Row order is wrong for the shuffled table; the stated order is right.
+    def spread(out):
+        study = (out.obs["sample_type"] == "sample").to_numpy()
+        return np.log2(np.asarray(out.X)[study]).std(axis=0).max()
+
+    assert spread(by_column) < 0.1
+    assert spread(by_row) > 0.2
+
+
+def test_a_missing_or_non_numeric_run_order_column_is_refused(dm, tools):
+    dm.store_modality("m", _run(n_batches=1))
+    reply = tools["correct_batch_effects"].invoke(
+        {
+            "modality_name": "m",
+            "batch_key": "batch",
+            "method": "qc_rlsc",
+            "run_order_column": "injection_order",
+        }
+    )
+    assert reply.startswith("Tool error (refused)")
+    assert "injection_order" in reply
+
+
+def test_qc_rlsc_uses_the_row_order_unless_a_column_is_named(dm, tools):
+    dm.store_modality("m", _run(n_batches=1))
+    reply = tools["correct_batch_effects"].invoke(
+        {"modality_name": "m", "batch_key": "batch", "method": "qc_rlsc"}
+    )
+    assert not reply.startswith("Tool error"), reply
+    assert "- Run order: row order" in reply
