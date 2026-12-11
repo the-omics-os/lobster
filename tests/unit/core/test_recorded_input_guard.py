@@ -205,10 +205,12 @@ def test_autosave_never_writes_another_loaded_file(ws, monkeypatch, caplog):
     )
 
 
-def test_a_tool_reply_names_the_refusal(ws):
-    """A resumed session imports into the name of a loaded file: what the agent
-    reads, and the file stays as it was."""
+def test_a_tool_reply_names_the_loaded_name_refusal(ws):
+    """A resumed session imports into the name of a loaded modality: the import
+    refuses on the name, before the recorded-file guard is reached, names a free
+    name, and the file stays as it was."""
     proteomics = pytest.importorskip("lobster.agents.proteomics.proteomics_expert")
+    from lobster.core.tool_contract.protocol import REFUSED, parse_tool_error
     from lobster.testing.provenance_replay import factory_tools
 
     rng = np.random.default_rng(1)
@@ -225,7 +227,10 @@ def test_a_tool_reply_names_the_refusal(ws):
     reply = tools["import_proteomics_data"].invoke(
         {"file_path": str(ws.parent / "expr.csv"), "modality_name": "x"}
     )
-    assert reply == "Error importing generic expression matrix: " + MESSAGE
+    error = parse_tool_error(reply)
+    assert error.kind == REFUSED, reply
+    assert "'x'" in error.why, reply
+    assert "x_2" in error.valid_values, reply
     assert _sha(dm.data_dir / "x.h5ad") == before
 
 
@@ -313,9 +318,11 @@ def test_a_rerun_in_a_resumed_session_takes_a_new_result_name(tmp_path, tool):
 
 
 def test_an_import_refused_leaves_the_loaded_modality_and_provenance(ws):
-    """An import into the name of a loaded file is refused before anything
-    changes: the modality in memory is the loaded one, no step is logged."""
+    """An import into the name of a loaded modality is refused on the name
+    before anything changes: the modality in memory is the loaded one, no step
+    is logged."""
     proteomics = pytest.importorskip("lobster.agents.proteomics.proteomics_expert")
+    from lobster.core.tool_contract.protocol import REFUSED, parse_tool_error
     from lobster.testing.provenance_replay import factory_tools
 
     rng = np.random.default_rng(1)
@@ -333,7 +340,10 @@ def test_an_import_refused_leaves_the_loaded_modality_and_provenance(ws):
     reply = tools["import_proteomics_data"].invoke(
         {"file_path": str(ws.parent / "expr.csv"), "modality_name": "x"}
     )
-    assert reply.endswith(MESSAGE), reply
+    error = parse_tool_error(reply)
+    assert error.kind == REFUSED, reply
+    assert "'x'" in error.why, reply
+    assert "x_2" in error.valid_values, reply
     assert dm.get_modality("x").shape == loaded.shape
     np.testing.assert_array_equal(dm.get_modality("x").X, loaded.X)
     assert len(dm.provenance.activities) == activities
