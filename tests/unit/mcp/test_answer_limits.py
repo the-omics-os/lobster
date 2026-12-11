@@ -17,28 +17,21 @@ from lobster.cli_internal import mcp_decision, mcp_stdio
 from lobster.cli_internal.mcp_stdio import (
     McpServer,
     RunProgress,
-    ThreadRunner,
     ToolError,
 )
 from lobster.core.runs import Decision
 from lobster.services.interaction.component_schemas import DecisionRequest
-from tests.unit.mcp.test_answer import (  # noqa: F401  (fixtures)
-    SELECT,
+from tests.unit.mcp.test_answer import (
     SLIDER,
     answer_args,
-    initialize,
     interrupt,
-    server,
     start,
     wait_waiting,
 )
-from tests.unit.mcp.test_run import (  # noqa: F401  (fixtures)
+from tests.unit.mcp.test_run import (
     COMPLETE,
     Hold,
     call,
-    data,
-    engine,
-    run_args,
     wait_terminal,
 )
 
