@@ -22,7 +22,6 @@ from typing import List, Optional
 
 import anndata
 import pandas as pd
-import scanpy as sc
 
 logger = logging.getLogger(__name__)
 
@@ -351,7 +350,15 @@ class TenXGenomicsLoader:
 
                 # Choose loader based on format
                 if features_format == "standard_10x":
-                    # Use scanpy for standard format (fast, well-tested)
+                    # Use scanpy for standard format (fast, well-tested); imported
+                    # here so the GEO service loads without it.
+                    try:
+                        import scanpy as sc
+                    except ImportError as e:
+                        raise ImportError(
+                            f"{gse_id}: 10x matrix loading needs scanpy, which is "
+                            "not installed. Install lobster-transcriptomics."
+                        ) from e
                     logger.debug(
                         f"{gse_id}: Using scanpy loader for standard 10X format"
                     )
@@ -400,6 +407,8 @@ class TenXGenomicsLoader:
                 except Exception as e:
                     logger.warning(f"Failed to clean up temp directory: {e}")
 
+        except ImportError:
+            raise
         except Exception as e:
             logger.error(f"Error processing series-level 10x trio for {gse_id}: {e}")
             return None

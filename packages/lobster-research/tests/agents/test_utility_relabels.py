@@ -1,6 +1,7 @@
 """Research tools that only touch the publication queue or metadata cache are UTILITY.
 
-They change no analysis data, so they declare no provenance requirement.
+They change no analysis data. They declare provenance because their step is
+part of the run record.
 """
 
 import pytest
@@ -8,7 +9,7 @@ import pytest
 from lobster.agents.research.research_agent import research_agent
 from lobster.testing.provenance_replay import RecordingDataManager, factory_tools
 
-UTILITY = {"categories": ["UTILITY"], "provenance": False}
+UTILITY = {"categories": ["UTILITY"], "provenance": True}
 
 
 @pytest.mark.parametrize(

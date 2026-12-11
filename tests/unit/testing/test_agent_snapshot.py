@@ -23,8 +23,8 @@ PINNED = {
             ),
             (
                 "fast_dataset_search",
-                "9a813d9cbaef01a99012794456cbb74ce64a37896047f8164376d6fb7322a546",
-                "9165b2dd6d2e27f3ce8ce04edc1f8b073c266a4df20edeb04d76771d7b5ca095",
+                "226f48958ed63f0ea2176be3856aa7d68c35aebca4a371d2f6283d3bea47f982",
+                "41a75a9d3601cdec7beea99f780932bb647bdde760c310eadf5657328ceadab5",
             ),
             (
                 "find_related_entries",
@@ -87,7 +87,7 @@ PINNED = {
                 "3c6680a98e3ee1f55f96802fb7f853a950f643c97e34d1b854132a9e603687bb",
             ),
         ],
-        "prompt_sha256": "f89f9c07fa34e485b6ebea240a428ed4aa33acdf7943e20bdec12da41231b9ea",
+        "prompt_sha256": "4a8d2a74ddcb740f7ac992773b599f23bbd9207686b2e411181e921fd3d45d6b",
         "state_class": "lobster.agents.research.state.ResearchAgentState",
     },
     "data_expert_agent": {
@@ -120,8 +120,8 @@ PINNED = {
             ),
             (
                 "load_modality",
-                "622b693726229c52cbb7cc579af59280d87f457d3b7fa3a9b0a59d7f6485363c",
-                "6a7c7102c0336029e147dca55eba29173d526bfd5a1341b30f1a039e0c751b9a",
+                "028c9cb6e5ff629859ac8a88982e0a473253578e49054bd06b8b1cb50cefd98e",
+                "07c90b0d05a5537f76cb2c85f473989a545af2eba075c26eb1b622c2c6b276a2",
             ),
             (
                 "remove_modality",
@@ -179,7 +179,7 @@ PINNED = {
                 "b144121950ad280256c2c2221e033db8f7c9c19d84fc1cf0e7a8ea1b29f7a6a1",
             ),
         ],
-        "prompt_sha256": "622c19b22d3e99a8ec9c46613d188a6ce67a01dcc8327e1aa50a7e90fc71230c",
+        "prompt_sha256": "272b4a0aff51002b4e92fecacfe61739a7e172a06dfe071bd02d16507d48f25b",
         "state_class": "lobster.agents.data_expert.state.DataExpertState",
     },
     "metadata_assistant": {

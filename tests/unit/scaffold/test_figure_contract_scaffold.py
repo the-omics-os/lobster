@@ -104,4 +104,8 @@ def test_non_literal_case_names_are_reported_not_evaluated(tmp_path):
     dynamic = [r for r in results if "not checked" in r.message]
     assert len(dynamic) == 1 and dynamic[0].severity == "warning"
     by_name = {r.message.split(":")[0]: r for r in results}
-    assert not by_name["analyze_epigenomics"].passed  # presence-only: no evaluation
+    declared = by_name["analyze_epigenomics"]
+    assert declared.passed  # presence-only: no evaluation
+    assert declared.severity == "warning"
+    assert "declared in expected_tools" in declared.message
+    assert "ToolContractTestMixin.test_tool_contract_coverage" in declared.message

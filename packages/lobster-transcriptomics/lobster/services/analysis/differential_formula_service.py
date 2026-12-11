@@ -7,6 +7,7 @@ analysis, supporting complex experimental designs with covariates.
 """
 
 import re
+from itertools import combinations
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -116,20 +117,22 @@ class DifferentialFormulaService:
         self.logger.info("Constructing design matrix...")
 
         try:
-            # Initialize design matrix with intercept
-            design_df = pd.DataFrame(index=metadata.index)
-            design_df["(Intercept)"] = 1.0
+            from formulaic import model_matrix
 
-            # Add terms to design matrix
-            for term in formula_components["predictor_terms"]:
-                if term["type"] == "main_effect":
-                    design_df = self._add_main_effect(
-                        design_df, term, metadata, formula_components
+            # Use the same formula engine as pyDESeq2, including expansion of
+            # interactions. Preserve the service's reference levels and column names.
+            model_metadata = metadata.copy()
+            for var, info in formula_components["variable_info"].items():
+                if info["type"] == "categorical":
+                    model_metadata[var] = pd.Categorical(
+                        model_metadata[var], categories=info["levels"]
                     )
-                elif term["type"] == "interaction":
-                    design_df = self._add_interaction(
-                        design_df, term, metadata, formula_components
-                    )
+            design_df = model_matrix(
+                formula_components["formula_string"],
+                model_metadata,
+                na_action="raise",
+                output="pandas",
+            ).rename(columns={"Intercept": "(Intercept)"})
 
             # Convert to numpy array
             design_matrix = design_df.values.astype(np.float64)
@@ -604,6 +607,26 @@ class DifferentialFormulaService:
                     f"Missing values in: {missing_vars}"
                 )
 
+            design = self.construct_design_matrix(formula_components, metadata)
+            if design["rank"] < design["n_coefficients"]:
+                validation_results["valid"] = False
+                validation_results["errors"].append(
+                    f"Design matrix is rank deficient: rank {design['rank']} < "
+                    f"{design['n_coefficients']} columns. Drop the confounded term "
+                    "or collect samples that break the confounding."
+                )
+
+            categorical = [
+                var
+                for var, info in formula_components["variable_info"].items()
+                if info["type"] == "categorical"
+            ]
+            for first, second in combinations(categorical, 2):
+                if (pd.crosstab(metadata[first], metadata[second]) == 0).any().any():
+                    validation_results["warnings"].append(
+                        f"Empty sample combinations in '{first}' by '{second}'."
+                    )
+
             return validation_results
 
         except Exception as e:
@@ -821,7 +844,7 @@ class DifferentialFormulaService:
             for col in design_df.columns:
                 if col == "(Intercept)":
                     preview += f"• {col}: Baseline/intercept term\n"
-                elif "[T." in col:
+                elif "[T." in col and ":" not in col:
                     # Categorical variable level
                     var_name = col.split("[T.")[0]
                     level_name = col.split("[T.")[1].rstrip("]")

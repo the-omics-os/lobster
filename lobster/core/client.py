@@ -27,7 +27,8 @@ from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.store.memory import InMemoryStore
 
 from lobster.agents.graph import create_bioinformatics_graph, failed_agents_notice
-from lobster.core.session_identity import bind_client_session
+from lobster.core.export_scope import assert_inside_workspace
+from lobster.core.session_identity import bind_client_session, validate_session_id
 
 # ---------------------------------------------------------------------------
 # Stream speaker tracking
@@ -216,8 +217,10 @@ class AgentClient(BaseClient):
         self._inference_run_consumed = False
 
         # Set up session
-        self.session_id = (
-            session_id or f"session_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        self.session_id = validate_session_id(
+            f"session_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+            if session_id is None
+            else session_id
         )
         self.enable_reasoning = enable_reasoning
         self.interactive = interactive
@@ -236,6 +239,8 @@ class AgentClient(BaseClient):
         self._session_dir = (
             self.workspace_path / ".lobster" / "sessions" / self.session_id
         )
+        # Pre-use path check, before either provenance mkdir or attachment.
+        assert_inside_workspace(self.workspace_path, self._session_dir)
 
         # Initialize DataManagerV2
         if data_manager is None:
@@ -327,6 +332,20 @@ class AgentClient(BaseClient):
 
         self.aquadif_monitor = AquadifMonitor(tool_metadata_map={})
         self.token_tracker.aquadif_monitor = self.aquadif_monitor
+
+        # Tool-call log in this session's folder (opt-in, fail-open).
+        self.tool_call_recorder = None
+        if os.getenv("LOBSTER_TOOL_CALL_LOG") == "1":
+            from lobster.testing.tool_call_recorder import open_tool_call_log
+
+            try:
+                self.tool_call_recorder = open_tool_call_log(
+                    self.workspace_path, self.session_id, monitor=self.aquadif_monitor
+                )
+            except Exception as exc:  # noqa: BLE001 - the log never stops a session
+                logger.warning(f"tool-call log not started: {exc}")
+            else:
+                self.callbacks.append(self.tool_call_recorder)
 
         # Routing telemetry records the ordered tool sequence and splits code
         # execution into pre- vs post-handoff, so the escalation claim can be checked on

@@ -92,6 +92,133 @@ def test_kit_skip_declarations_are_visible_to_figure_presence(tmp_path, helper):
     assert any(r.severity == "warning" and "skipped" in r.message for r in results)
 
 
+@pytest.mark.parametrize(
+    "base, expected_tools, accepted",
+    [
+        ("ToolContractTestMixin", '{"analyze_data"}', True),
+        ("ToolContractTestMixin", '["analyze_data"]', True),
+        ("ToolContractTestMixin", '("analyze_data",)', True),
+        ("contracts.ToolContractTestMixin", '{"analyze_data"}', True),
+        ("ToolContractTestMixin", '{"other_tool"}', False),
+        ("ToolContractTestMixin", "TOOL_NAMES", False),
+        ("FigureContractTestMixin", '{"analyze_data"}', False),
+    ],
+)
+def test_dynamic_kit_cases_defer_literal_inventory_to_executed_coverage(
+    tmp_path, base, expected_tools, accepted
+):
+    _tool(tmp_path)
+    _write(
+        tmp_path,
+        "tests/recipes.py",
+        """\
+        raise RuntimeError("validation must not import recipes")
+        class Recipes:
+            def figure_tool_cases(self):
+                return [Recipe(tool_name=name) for name in {"analyze_data": {}}]
+        """,
+    )
+    _write(
+        tmp_path,
+        "tests/contract_cases.py",
+        """\
+        raise RuntimeError("validation must not execute case builders")
+        def parent_tool_cases():
+            from .recipes import Recipes
+            return [ToolCase(recipe.tool_name, {})
+                    for recipe in Recipes().figure_tool_cases()]
+        """,
+    )
+    _write(
+        tmp_path,
+        "tests/test_contract.py",
+        f"""\
+        from .contract_cases import parent_tool_cases
+        TOOL_NAMES = {{"analyze_data"}}
+        class TestAgent({base}):
+            expected_tools = {expected_tools}
+            def tool_cases(self):
+                return parent_tool_cases()
+        """,
+    )
+    results = validators._check_figure_contract(tmp_path)
+    assert any(r.passed and "non-literal" in r.message for r in results), results
+    tool_results = [r for r in results if r.message.startswith("analyze_data:")]
+    assert len(tool_results) == 1, results
+    result = tool_results[0]
+    assert result.passed is accepted, results
+    if accepted:
+        assert all(r.passed for r in results), results
+        assert result.severity == "warning"
+        assert result.message == (
+            "analyze_data: declared in expected_tools; coverage enforced by "
+            "ToolContractTestMixin.test_tool_contract_coverage"
+        )
+    else:
+        assert result.severity == "error"
+        assert "no contract case and no skip" in result.message
+
+
+@pytest.mark.parametrize("other_dynamic_class", [False, True])
+def test_literal_case_mismatch_is_not_covered_by_expected_tools(
+    tmp_path, other_dynamic_class
+):
+    _tool(tmp_path)
+    source = """\
+    class TestAgent(ToolContractTestMixin):
+        expected_tools = {"analyze_data"}
+        def tool_cases(self):
+            return [ToolCase("removed_tool", {})]
+    """
+    if other_dynamic_class:
+        source = textwrap.dedent(source) + """\
+class TestOther(ToolContractTestMixin):
+    def tool_cases(self):
+        return [ToolCase(name, {}) for name in names]
+"""
+    _write(tmp_path, "tests/test_contract.py", source)
+    results = validators._check_figure_contract(tmp_path)
+    assert any(not r.passed and "analyze_data:" in r.message for r in results)
+
+
+def test_nonliteral_skip_can_defer_literal_inventory_to_kit_coverage(tmp_path):
+    _tool(tmp_path)
+    _write(
+        tmp_path,
+        "tests/test_contract.py",
+        """\
+        class TestAgent(ToolContractTestMixin):
+            expected_tools = {"analyze_data"}
+            tool_contract_skips = build_skips()
+        """,
+    )
+    results = validators._check_figure_contract(tmp_path)
+    assert results and all(r.passed for r in results), results
+    assert any("non-literal" in r.message for r in results)
+    assert any("test_tool_contract_coverage" in r.message for r in results)
+
+
+def test_one_literal_inventory_does_not_cover_duplicate_tool_implementations(tmp_path):
+    _tool(tmp_path)
+    _write(
+        tmp_path,
+        "lobster/agents/domain/second.py",
+        (tmp_path / "lobster/agents/domain/agent.py").read_text(),
+    )
+    _write(
+        tmp_path,
+        "tests/test_contract.py",
+        """\
+        class TestAgent(ToolContractTestMixin):
+            expected_tools = {"analyze_data"}
+            def tool_cases(self):
+                return [ToolCase(name, {}) for name in names]
+        """,
+    )
+    results = validators._check_figure_contract(tmp_path)
+    assert any(not r.passed and "analyze_data:" in r.message for r in results)
+
+
 def test_uncalled_helper_does_not_supply_a_case(tmp_path):
     _tool(tmp_path)
     _write(

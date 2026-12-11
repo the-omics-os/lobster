@@ -5,8 +5,8 @@ from unittest.mock import MagicMock, patch
 class TestDataExpertToolWiring:
     """Verify filesystem tools are wired into data_expert agent."""
 
-    @patch("lobster.agents.data_expert.data_expert.create_llm")
-    @patch("lobster.agents.data_expert.data_expert.get_settings")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     def test_filesystem_tools_included(self, mock_settings, mock_create_llm, tmp_path):
         """data_expert factory should include 6 filesystem tools."""
         from lobster.core.runtime.data_manager import DataManagerV2
@@ -29,7 +29,7 @@ class TestDataExpertToolWiring:
             return MagicMock()
 
         with patch(
-            "lobster.agents.data_expert.data_expert.create_react_agent",
+            "lobster.agents.expert_builder.create_react_agent",
             side_effect=capture_agent,
         ):
             from lobster.agents.data_expert.data_expert import data_expert
@@ -48,8 +48,8 @@ class TestDataExpertToolWiring:
         assert "execute_download_from_queue" in tool_names
         assert "load_modality" in tool_names
 
-    @patch("lobster.agents.data_expert.data_expert.create_llm")
-    @patch("lobster.agents.data_expert.data_expert.get_settings")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     def test_filesystem_tools_use_parent_of_storage_workspace(
         self, mock_settings, mock_create_llm, tmp_path
     ):
@@ -74,7 +74,7 @@ class TestDataExpertToolWiring:
             return MagicMock()
 
         with patch(
-            "lobster.agents.data_expert.data_expert.create_react_agent",
+            "lobster.agents.expert_builder.create_react_agent",
             side_effect=capture_agent,
         ):
             from lobster.agents.data_expert.data_expert import data_expert
@@ -85,8 +85,8 @@ class TestDataExpertToolWiring:
         result = tools["read_file"].invoke({"path": "CLAUDE.md"})
         assert "# CLAUDE.md" in result
 
-    @patch("lobster.agents.data_expert.data_expert.create_llm")
-    @patch("lobster.agents.data_expert.data_expert.get_settings")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     def test_relative_file_paths_resolve_from_worktree_root(
         self, mock_settings, mock_create_llm, tmp_path
     ):

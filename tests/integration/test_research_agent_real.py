@@ -18,7 +18,6 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from lobster.agents.research.research_agent import research_agent
 from lobster.core.data_manager_v2 import DataManagerV2
 
 pytestmark = [pytest.mark.integration]
@@ -53,8 +52,8 @@ class TestContentAccessRealAPI:
     """
 
     @pytest.mark.skip(reason="Requires real API access - run with pytest -m real_api")
-    @patch("lobster.agents.research.research_agent.create_react_agent")
-    @patch("lobster.agents.research.research_agent.create_llm")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
     def test_real_literature_search(
         self, mock_create_llm, mock_create_agent, mock_data_manager
     ):
@@ -66,7 +65,6 @@ class TestContentAccessRealAPI:
         3. Response time <3s
         4. Results contain valid publications
         """
-        import time
 
         from lobster.services.data_access.content_access_service import (
             ContentAccessService,
@@ -105,8 +103,8 @@ class TestContentAccessRealAPI:
         time.sleep(0.5)
 
     @pytest.mark.skip(reason="Requires real API access - run with pytest -m real_api")
-    @patch("lobster.agents.research.research_agent.create_react_agent")
-    @patch("lobster.agents.research.research_agent.create_llm")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
     def test_real_abstract_retrieval(
         self, mock_create_llm, mock_create_agent, mock_data_manager
     ):
@@ -115,7 +113,6 @@ class TestContentAccessRealAPI:
         Test Paper: PMID:35042229
         Expected: <1s response time, Nature journal
         """
-        import time
 
         from lobster.services.data_access.content_access_service import (
             ContentAccessService,

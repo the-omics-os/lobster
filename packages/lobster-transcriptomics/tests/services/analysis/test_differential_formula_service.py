@@ -696,9 +696,7 @@ class TestFormulaServiceErrorHandling:
             "~condition", sample_metadata
         )
 
-        with patch.object(
-            formula_service, "_add_main_effect", side_effect=ValueError("Unexpected")
-        ):
+        with patch("formulaic.model_matrix", side_effect=ValueError("Unexpected")):
             with pytest.raises(
                 DesignMatrixError, match="Failed to construct design matrix"
             ):

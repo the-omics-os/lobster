@@ -80,11 +80,11 @@ def mock_agent_runtime():
 
     with (
         patch(
-            "lobster.agents.transcriptomics.transcriptomics_expert.create_llm",
+            "lobster.agents.expert_builder.create_llm",
             return_value=MagicMock(name="mock_transcriptomics_llm"),
         ),
         patch(
-            "lobster.agents.transcriptomics.transcriptomics_expert.create_react_agent",
+            "lobster.agents.expert_builder.create_react_agent",
             side_effect=fake_create_react_agent,
         ),
         patch(

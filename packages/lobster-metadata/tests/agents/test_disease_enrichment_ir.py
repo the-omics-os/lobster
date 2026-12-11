@@ -88,5 +88,5 @@ def test_sample_mapping_is_read_only_utility(setup):
     _, tools = setup
     assert tools["map_samples_by_id"].metadata == {
         "categories": ["UTILITY"],
-        "provenance": False,
+        "provenance": True,
     }

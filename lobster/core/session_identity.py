@@ -1,18 +1,39 @@
-"""Client session identity shown in notebook exports.
+"""Session folder validation and client identity shown in notebook exports.
 
 The client that owns a session (``AgentClient``, ``CommandClient``) binds its
 session id to the data manager; the notebook exporter reads that binding. The
-rule below is a display allowlist for that one purpose, not validation of how
-sessions are created or selected: an id outside it is shown as unknown.
+display allowlist below is for that one purpose: an id outside it is shown as
+unknown. Filesystem callers use the separate ``validate_session_id`` guard.
 """
 
 import logging
+import ntpath
 import re
+import unicodedata
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
 _DISPLAY_CLIENT_SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+
+
+def validate_session_id(value: str) -> str:
+    """Return an unchanged one-folder id, or refuse it before filesystem use."""
+    if isinstance(value, str):
+        value = str.__str__(value)
+    if (
+        not isinstance(value, str)
+        or not value
+        or value in (".", "..")
+        or "/" in value
+        or "\\" in value
+        or ntpath.splitdrive(value)[0]
+        or any(unicodedata.category(char) in ("Cc", "Cf") for char in value)
+    ):
+        from lobster.i18n import t
+
+        raise ValueError(t("session.invalid_id"))
+    return value
 
 
 def display_client_session_id(value: Any) -> Optional[str]:

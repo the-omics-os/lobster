@@ -18,7 +18,6 @@ from unittest.mock import Mock, patch
 import pytest
 
 from lobster.core.data_manager_v2 import DataManagerV2
-from lobster.core.publication_queue import PublicationQueue
 from lobster.core.schemas.publication_queue import (
     HandoffStatus,
     PublicationQueueEntry,
@@ -170,9 +169,9 @@ class TestMetadataAssistantQueueIntegration:
     """Integration tests for metadata_assistant updating publication queue."""
 
     @pytest.mark.integration
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -234,7 +233,7 @@ class TestMetadataAssistantQueueIntegration:
         mock_microbiome_class.return_value = mock_filtering
 
         # Create agent
-        agent = metadata_assistant(data_manager=integration_data_manager)
+        metadata_assistant(data_manager=integration_data_manager)
 
         # Extract process_metadata_entry tool
         tools = mock_create_agent.call_args[1]["tools"]
@@ -265,9 +264,9 @@ class TestMetadataAssistantQueueIntegration:
         assert "stats" in harmonization
 
     @pytest.mark.integration
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -311,7 +310,7 @@ class TestMetadataAssistantQueueIntegration:
             integration_data_manager.publication_queue.add_entry(entry)
 
         # Create agent
-        agent = metadata_assistant(data_manager=integration_data_manager)
+        metadata_assistant(data_manager=integration_data_manager)
 
         # Extract process_metadata_queue tool
         tools = mock_create_agent.call_args[1]["tools"]
@@ -342,9 +341,9 @@ class TestMetadataAssistantQueueIntegration:
         assert "aggregated_samples" in integration_data_manager.metadata_store
 
     @pytest.mark.integration
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -361,9 +360,6 @@ class TestMetadataAssistantQueueIntegration:
         integration_data_manager,
     ):
         """Test CSV export from aggregated samples."""
-        from lobster.agents.metadata_assistant.metadata_assistant import (
-            metadata_assistant,
-        )
         from lobster.tools.workspace_tool import create_write_to_workspace_tool
 
         # Setup mocks
@@ -430,9 +426,9 @@ class TestSharedWorkspaceToolsIntegration:
     """Test shared workspace tools across agents."""
 
     @pytest.mark.integration
-    @patch("lobster.agents.research.research_agent.create_react_agent")
-    @patch("lobster.agents.research.research_agent.create_llm")
-    @patch("lobster.agents.research.research_agent.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     def test_research_agent_has_write_to_workspace(
         self,
         mock_settings,
@@ -453,7 +449,7 @@ class TestSharedWorkspaceToolsIntegration:
         mock_create_agent.return_value = mock_agent
 
         # Create agent
-        agent = research_agent(data_manager=integration_data_manager)
+        research_agent(data_manager=integration_data_manager)
 
         # Extract tools
         tools = mock_create_agent.call_args[1]["tools"]
@@ -464,9 +460,9 @@ class TestSharedWorkspaceToolsIntegration:
         assert "get_content_from_workspace" in tool_names
 
     @pytest.mark.integration
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -496,7 +492,7 @@ class TestSharedWorkspaceToolsIntegration:
         mock_create_agent.return_value = mock_agent
 
         # Create agent
-        agent = metadata_assistant(data_manager=integration_data_manager)
+        metadata_assistant(data_manager=integration_data_manager)
 
         # Extract tools
         tools = mock_create_agent.call_args[1]["tools"]
@@ -514,9 +510,9 @@ class TestQueueStatusTransitions:
     """Test queue status transitions during metadata processing."""
 
     @pytest.mark.integration
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -552,7 +548,7 @@ class TestQueueStatusTransitions:
         assert entry.handoff_status == HandoffStatus.NOT_READY
 
         # Create agent
-        agent = metadata_assistant(data_manager=integration_data_manager)
+        metadata_assistant(data_manager=integration_data_manager)
 
         # Extract process_metadata_entry tool
         tools = mock_create_agent.call_args[1]["tools"]
@@ -561,7 +557,7 @@ class TestQueueStatusTransitions:
         )
 
         # Call tool
-        result = process_entry_tool.func(entry_id="test_entry_001")
+        process_entry_tool.func(entry_id="test_entry_001")
 
         # Verify final status
         entry = integration_data_manager.publication_queue.get_entry("test_entry_001")
@@ -573,9 +569,9 @@ class TestWorkspaceToQueueRoundtrip:
     """Test complete roundtrip: workspace → processing → queue update."""
 
     @pytest.mark.integration
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_react_agent")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm")
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings")
+    @patch("lobster.agents.expert_builder.create_react_agent")
+    @patch("lobster.agents.expert_builder.create_llm")
+    @patch("lobster.agents.expert_builder.get_settings")
     @patch(
         "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
     )
@@ -606,7 +602,7 @@ class TestWorkspaceToQueueRoundtrip:
         mock_create_agent.return_value = mock_agent
 
         # Create agent
-        agent = metadata_assistant(data_manager=integration_data_manager)
+        metadata_assistant(data_manager=integration_data_manager)
 
         # Extract process_metadata_queue tool
         tools = mock_create_agent.call_args[1]["tools"]

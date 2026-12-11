@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import tarfile
+import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union
 from urllib.parse import urlsplit
@@ -690,10 +691,22 @@ class ArchiveProcessor:
         stem = re.sub(r"[^A-Za-z0-9._-]", "_", filename[: -len(suffix)])[:80]
         digest = hashlib.sha256(f"{gse_id}\0{file_url}".encode()).hexdigest()
         local_file = self.service.cache_dir / f"required_{digest}_{stem}{suffix}"
-        if not self.service.geo_downloader.download_file(file_url, local_file):
-            return None
-        parsed = self.service.geo_parser.parse_required_expression_file(local_file)
-        return parsed if isinstance(parsed, ParseResult) else None
+        with tempfile.NamedTemporaryFile(
+            dir=self.service.cache_dir, prefix=".required_", suffix=suffix, delete=False
+        ) as staging:
+            staged_file = Path(staging.name)
+        try:
+            if not self.service.geo_downloader.download_file(file_url, staged_file):
+                return None
+            parsed = self.service.geo_parser.parse_required_expression_file(staged_file)
+            if not isinstance(parsed, ParseResult):
+                return None
+            if parsed.is_complete:
+                staged_file.replace(local_file)
+            return parsed
+        finally:
+            staged_file.unlink(missing_ok=True)
+            staged_file.with_name(staged_file.name + ".part").unlink(missing_ok=True)
 
     def _detect_kallisto_salmon_files(
         self,

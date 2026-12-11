@@ -128,8 +128,9 @@ class DiseaseOntologyService:
 
         self._config_path = config_path
         self._config = self._load_from_json(config_path)
-
-        # Phase 2: Initialize vector backend if configured
+        #: Why the configured embeddings backend is not in use (None when it is,
+        #: or when the configuration asks for the keyword backend)
+        self.backend_unavailable: Optional[str] = None
         self._vector_service = None
         if self._config.backend == "embeddings":
             try:
@@ -137,12 +138,13 @@ class DiseaseOntologyService:
 
                 self._vector_service = VectorSearchService()
                 logger.info("DiseaseOntologyService using embeddings backend")
-            except ImportError:
-                logger.warning(
-                    "Vector search deps not installed, falling back to keyword matching. "
-                    "Install with: pip install 'lobster-ai[vector-search]'"
+            except ImportError as e:
+                self.backend_unavailable = (
+                    f"embeddings backend unavailable ({e}); falling back to "
+                    f"keyword matching. Install with: pip install "
+                    f"'lobster-metadata[vector-search]'"
                 )
-                # Fall through to keyword path (self._vector_service remains None)
+                logger.warning(self.backend_unavailable)
 
         # Always build keyword index (needed for fallback and legacy APIs)
         self._diseases = self._config.diseases
@@ -152,6 +154,22 @@ class DiseaseOntologyService:
             f"DiseaseOntologyService initialized with {len(self._diseases)} diseases "
             f"from {config_path} (backend={self._config.backend})"
         )
+
+    @property
+    def matcher_name(self) -> str:
+        """The matcher a call to :meth:`match_disease` uses."""
+        if self._vector_service is not None:
+            return "embeddings"
+        return (
+            "keyword (embeddings backend unavailable)"
+            if self.backend_unavailable
+            else "keyword"
+        )
+
+    @property
+    def n_diseases(self) -> int:
+        """Number of diseases in the loaded list."""
+        return len(self._diseases)
 
     @classmethod
     def get_instance(cls) -> "DiseaseOntologyService":
@@ -283,7 +301,15 @@ class DiseaseOntologyService:
         """
         # Phase 2: Delegate to vector search if available
         if self._vector_service is not None:
-            ontology_matches = self._vector_service.match_ontology(query, "mondo", k=k)
+            try:
+                ontology_matches = self._vector_service.match_ontology(
+                    query, "mondo", k=k
+                )
+            except ImportError as e:
+                raise ImportError(
+                    f"the embeddings backend did not load ({e}); disease matching "
+                    "needs lobster-metadata[vector-search]"
+                ) from e
             disease_matches = [
                 self._convert_ontology_match(m, query) for m in ontology_matches
             ]
@@ -359,12 +385,12 @@ class DiseaseOntologyService:
             DiseaseMatch with semantic_embedding match_type
         """
         return DiseaseMatch(
-            disease_id=match.ontology_id,       # "MONDO:0005575"
-            name=match.term,                     # "colorectal carcinoma"
-            confidence=match.score,              # 0.0-1.0
-            match_type="semantic_embedding",     # Phase 2 indicator
-            matched_term=original_query,         # original user query
-            metadata=match.metadata,             # extensible metadata
+            disease_id=match.ontology_id,  # "MONDO:0005575"
+            name=match.term,  # "colorectal carcinoma"
+            confidence=match.score,  # 0.0-1.0
+            match_type="semantic_embedding",  # Phase 2 indicator
+            matched_term=original_query,  # original user query
+            metadata=match.metadata,  # extensible metadata
         )
 
     # =========================================================================

@@ -51,6 +51,20 @@ class PDBExperimentMethod(str, Enum):
 PDBStructureMetadata = StructureMetadata
 
 
+class PDBSearchError(Exception):
+    """The RCSB search service did not answer with a result list.
+
+    ``status_code`` is the HTTP status, or ``None`` when no HTTP answer came
+    (network error) or the body was not the expected JSON.
+    """
+
+    def __init__(self, query: str, reason: str, status_code: Optional[int] = None):
+        self.query = query
+        self.reason = reason
+        self.status_code = status_code
+        super().__init__(f"PDB search for {query!r} failed: {reason}")
+
+
 class PDBSearchFilters(BaseModel):
     """Filters for PDB structure searches."""
 
@@ -168,15 +182,21 @@ class PDBProvider(BaseStructureProvider):
             **kwargs: Additional search parameters
 
         Returns:
-            List[StructureMetadata]: Search results
+            List[StructureMetadata]: Search results; empty when the search
+            has no hit.
+
+        Raises:
+            PDBSearchError: The search service answered with an HTTP error or
+                an unreadable body, or could not be reached.
         """
         logger.debug(f"Searching PDB for: {query} (max_results={max_results})")
 
-        # Build search query
+        # Build search query (free text goes to the full_text service; the
+        # text service takes attribute queries only)
         search_payload = {
             "query": {
                 "type": "terminal",
-                "service": "text",
+                "service": "full_text",
                 "parameters": {"value": query},
             },
             "return_type": "entry",
@@ -192,30 +212,40 @@ class PDBProvider(BaseStructureProvider):
             response = self.session.post(
                 self.config.search_url, json=search_payload, timeout=10
             )
-            response.raise_for_status()
-
-            data = response.json()
-            pdb_ids = [
-                hit["identifier"] for hit in data.get("result_set", [])[:max_results]
-            ]
-
-            # Get metadata for each PDB ID
-            results = []
-            for pdb_id in pdb_ids:
-                try:
-                    metadata = self.get_structure_metadata(pdb_id)
-                    if metadata:
-                        results.append(metadata)
-                except Exception as e:
-                    logger.warning(f"Failed to get metadata for {pdb_id}: {e}")
-                    continue
-
-            logger.debug(f"Found {len(results)} PDB structures")
-            return results
-
-        except Exception as e:
-            logger.error(f"PDB search failed: {e}")
+        except requests.exceptions.RequestException as e:
+            raise PDBSearchError(query, f"no answer from the search service: {e}")
+        if response.status_code == 204:  # the service's answer when nothing matches
             return []
+        if response.status_code >= 400:
+            try:
+                message = response.json().get("message") or response.reason
+            except ValueError:
+                message = response.reason
+            raise PDBSearchError(
+                query, f"HTTP {response.status_code}: {message}", response.status_code
+            )
+        try:
+            data = response.json()
+            hits = data.get("result_set", [])
+        except (ValueError, AttributeError):
+            raise PDBSearchError(
+                query, "the search service sent a body that is not a result list"
+            )
+        pdb_ids = [hit["identifier"] for hit in hits[:max_results]]
+
+        # Get metadata for each PDB ID
+        results = []
+        for pdb_id in pdb_ids:
+            try:
+                metadata = self.get_structure_metadata(pdb_id)
+                if metadata:
+                    results.append(metadata)
+            except Exception as e:
+                logger.warning(f"Failed to get metadata for {pdb_id}: {e}")
+                continue
+
+        logger.debug(f"Found {len(results)} PDB structures")
+        return results
 
     def get_structure_metadata(
         self, pdb_id: str, **kwargs

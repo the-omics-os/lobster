@@ -379,26 +379,11 @@ class SmartSparseStrategy(BaseConcatenationStrategy):
                         error_message="anndata package required but not installed",
                     )
 
-                # PROFESSIONAL PROGRESS LOGGING: Stage 1 - Adding batch information
+                # PROFESSIONAL PROGRESS LOGGING: Stage 1 - Preparing batch labels
                 logger.info(
                     f"Starting sample concatenation: {len(sample_data)} samples"
                 )
-                logger.info("Stage 1/3: Adding batch information to samples...")
-
-                # Add batch information
-                for i, adata in enumerate(sample_data):
-                    sample_id = (
-                        kwargs.get("sample_ids", [f"sample_{i}"])[i]
-                        if i < len(kwargs.get("sample_ids", []))
-                        else f"sample_{i}"
-                    )
-                    adata.obs[batch_key] = sample_id
-                    adata.obs["sample_id"] = sample_id
-
-                    if i % 10 == 0 and i > 0:
-                        logger.debug(f"  Processed {i}/{len(sample_data)} samples...")
-
-                logger.info("Stage 1/3: Batch information added to all samples")
+                logger.info("Stage 1/3: Preparing batch labels for concatenation...")
 
                 # PROFESSIONAL PROGRESS LOGGING: Stage 2 - Memory estimation
                 logger.info("Stage 2/3: Estimating memory requirements...")
@@ -471,6 +456,12 @@ class SmartSparseStrategy(BaseConcatenationStrategy):
                                 "sample_ids",
                                 [f"sample_{i}" for i in range(len(sample_data))],
                             ),
+                        )
+
+                    if batch_key != "sample_id":
+                        # Keep the historical sample_id dtype without editing inputs.
+                        result_adata.obs["sample_id"] = result_adata.obs[batch_key].astype(
+                            object
                         )
 
                     concat_duration = time.time() - concat_start

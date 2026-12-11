@@ -263,7 +263,9 @@ def test_actual_dm_excluded_read_changes_no_state(monkeypatch, tmp_path):
 
 def test_non_hdf_csv_positive(tmp_path):
     path = tmp_path / "counts.csv"
-    pd.DataFrame({"s_a": [1, 3], "s_b": [2, 4]}, index=["g_a", "g_b"]).to_csv(path)
+    pd.DataFrame(
+        {"s_a": [1, 3], "s_b": [2, 4]}, index=["ENSG00000000001", "ENSG00000000002"]
+    ).to_csv(path)
     result = TranscriptomicsAdapter("bulk").from_source(path)
     assert result.shape == (2, 2)
     np.testing.assert_array_equal(
