@@ -189,6 +189,18 @@ def _filter_marker_rankings(
 ) -> None:
     ranking = adata.uns[key]
     params = ranking["params"]
+    # A group with no other group (one cluster in the data) has no out-group
+    # fraction. Scanpy writes NaN into that fraction column, which pandas 3
+    # refuses, and a NaN fraction fails every gene. Keep that result: nothing
+    # passes.
+    if adata.obs[params["groupby"]].nunique() <= 1:
+        empty = {
+            name: value[:0]
+            for name, value in ranking.items()
+            if name != "params" and isinstance(value, np.ndarray)
+        }
+        adata.uns[key_added] = {**empty, "params": params}
+        return
     expression = adata.raw if params["use_raw"] else adata
     matrix = expression.X
     filter_input = adata
