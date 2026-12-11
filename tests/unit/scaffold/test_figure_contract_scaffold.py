@@ -6,6 +6,7 @@ import pytest
 
 from lobster.scaffold import scaffold_agent
 from lobster.scaffold.validators import validate_plugin
+from lobster.testing.contract_kit import ToolContractReport
 
 
 def _pkg(tmp_path, children=None):
@@ -36,12 +37,12 @@ def test_the_generated_d8_test_runs_and_holds_on_the_generated_agent(
     work = tmp_path / "work"
     work.mkdir()
     props = []
-    with pytest.warns(UserWarning, match="list_epigenomics_modalities \\(UTILITY\\)"):
-        contract.test_figure_contract_coverage(
+    with pytest.warns(ToolContractReport, match="4 of 4 tools with cases"):
+        contract.test_tool_contract_coverage(
             work, lambda name, value: props.append((name, value))
         )
-    assert props and props[0][0] == "d8_coverage"
-    contract.test_figure_tool_cases_hold(work)
+    assert props and props[0][0] == "tool_contract"
+    contract.test_figure_tool_cases_hold(work, lambda *args: None)
 
 
 def test_a_scaffolded_package_passes_the_d8_wiring_check(tmp_path):
@@ -58,7 +59,7 @@ def test_tests_without_the_mixin_fail_the_check(tmp_path):
     pkg = _pkg(tmp_path)
     test_file = pkg / "tests" / "test_contract.py"
     text = test_file.read_text()
-    test_file.write_text(text.replace("(FigureContractTestMixin)", "(object)"))
+    test_file.write_text(text.replace("(ToolContractTestMixin)", "(object)"))
     [result] = _d8(validate_plugin(pkg))
     assert not result.passed and "do not use FigureContractTestMixin" in result.message
 
@@ -97,7 +98,7 @@ def test_non_literal_case_names_are_reported_not_evaluated(tmp_path):
     pkg = _pkg(tmp_path)
     test_file = pkg / "tests" / "test_contract.py"
     text = test_file.read_text()
-    text = text.replace('"analyze_epigenomics",', "TOOL_NAME,", 1)
+    text = text.replace('ToolCase("analyze_epigenomics",', "ToolCase(TOOL_NAME,", 1)
     test_file.write_text('TOOL_NAME = "analyze_epigenomics"\n' + text)
     results = _d8(validate_plugin(pkg))
     dynamic = [r for r in results if "not checked" in r.message]

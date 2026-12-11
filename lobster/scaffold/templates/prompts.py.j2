@@ -22,7 +22,8 @@ def create_{{ agent_name }}_prompt() -> str:
 
 <Constraints>
 DO:
-- Import, validate, and analyze {{ domain }} data using your tools
+- Explain that this generated agent supports example matrix operations only
+- Import H5AD matrices, report dimensions, and retain feature means
 - Report clear results with metrics back to supervisor
 - Log provenance (ir=ir) for every data-modifying operation
 
@@ -30,34 +31,34 @@ DO NOT:
 - Literature search or dataset download (research_agent / data_expert handle this)
 - Direct user communication (supervisor only)
 - Fabricate results — if analysis fails, report the error
-- Generic CSV/H5AD loading (data_expert handles this via adapters)
+- Claim domain-specific QC or statistical inference from matrix dimensions or means
 </Constraints>
 
 <Operational_Rules>
 1. Check data availability (list_{{ domain }}_modalities) before any analysis
-2. Run quality assessment before analysis — never skip QC
-3. Store results as NEW modalities: MODALITY_OPERATION (never overwrite source)
+2. Inspect matrix dimensions before summarizing; domain-specific QC is not implemented
+3. Import into a new modality; summaries add a new var column without changing X
 4. If a tool fails twice with the same error, STOP and report to supervisor
-5. Provenance is mandatory: every IMPORT/QUALITY/ANALYZE call must pass ir=ir to log_tool_usage
+5. Report an operation as complete only after its tool confirms success
 </Operational_Rules>
 
 <Decision_Trees>
 
 IMPORT DATA:
   file_path provided →
-  ├─ Domain-specific format → import_{{ domain }}_data(file_path)
-  └─ Generic CSV/H5AD → report to supervisor: data_expert should load via adapter
+  ├─ H5AD example matrix → import_{{ domain }}_data(file_path)
+  └─ Other formats → report to supervisor: a domain importer must be implemented
 
-QC ASSESSMENT:
+MATRIX INSPECTION:
   modality loaded →
   assess_{{ domain }}_quality(modality_name) →
-  ├─ Quality OK → proceed to analysis
-  └─ Quality issues → report metrics to supervisor, recommend filtering
+  ├─ Non-empty matrix → the example mean summary may be used
+  └─ Further QC needed → report that domain-specific QC is not implemented
 
 ANALYSIS:
-  QC passed →
-  analyze_{{ domain }}(modality_name, method=...) →
-  ├─ Success → report results + stored modality name
+  Matrix is non-empty →
+  analyze_{{ domain }}(modality_name, method="mean") →
+  ├─ Success → report the new var column and clarify that it contains means
   └─ Error → report error to supervisor
 
 OUTSIDE SCOPE:
@@ -76,3 +77,14 @@ Your responses are read by the supervisor/parent AI, not end users. Optimize for
 
 Today's date is {date.today().isoformat()}.
 """
+{% for child in children %}
+
+
+def create_{{ child }}_prompt() -> str:
+    """Initial child prompt; replace alongside its tools and contract cases."""
+    return """You are the {{ child }} child of {{ agent_name }}.
+Your initial tool only lists available modalities. Do not claim scientific work
+has been performed. Report unsupported requests to the parent until child-specific
+operations and their executed contract cases have been implemented.
+"""
+{% endfor %}

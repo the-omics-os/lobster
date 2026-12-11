@@ -313,6 +313,27 @@ def test_the_registry_name_sets_the_model_and_the_code_tool(
     assert graph.name == "toy_graph_name"
 
 
+def test_store_is_forwarded_only_when_given(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        expert_builder, "create_react_agent", lambda **kwargs: calls.append(kwargs)
+    )
+    monkeypatch.setattr(expert_builder, "create_llm", lambda *args, **kwargs: object())
+
+    class Settings:
+        def get_agent_llm_params(self, name):
+            return {}
+
+    monkeypatch.setattr(expert_builder, "get_settings", Settings)
+    store = object()
+    for value in (None, store):
+        build_expert(
+            "example_expert", None, [], "Example", code_tool=False, store=value
+        )
+    assert "store" not in calls[0]
+    assert calls[1]["store"] is store
+
+
 def test_a_partial_binding_refuses_before_any_tool_is_built():
     built = []
 
