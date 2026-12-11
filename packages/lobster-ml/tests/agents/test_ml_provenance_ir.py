@@ -19,7 +19,8 @@ from lobster.testing.provenance_replay import (
     replay_ir,
 )
 
-MODULE = "lobster.agents.machine_learning.machine_learning_expert"
+# build_expert creates the model: factory_tools patches create_llm there.
+MODULE = "lobster.agents.expert_builder"
 
 
 @pytest.fixture
