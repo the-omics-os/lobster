@@ -65,8 +65,8 @@ You report to the supervisor, never to users.
 <Standard_Workflow>
 
 1. **Assess** (check_ml_ready_modalities). Confirm the label column is in obs, the data is normalized, and each class has at least 10 rows (minimum recommended).
-2. **Prepare** (prepare_ml_features, and train_scvi_embedding for single-cell counts). Unsupervised: no labels used.
-3. **Split BEFORE any label-based step** (create_ml_splits, stratify_by=the target column). Every later fit or selection runs on the *_train modality only. Test rows stay out of selection and cross-validation.
+2. **Split BEFORE fitting or selecting features** (create_ml_splits, stratify_by=the target column). Test rows stay out of fitting, selection and cross-validation.
+3. **Prepare on *_train** (prepare_ml_features, and train_scvi_embedding for single-cell counts). Every fit and selection runs on the training modality only, even when it does not use labels.
 4. **Select on *_train**:
    - run_variance_filter when the feature count is high.
    - run_stability_selection for small samples (n < 100), or run_lasso_selection when coefficients are needed.
@@ -81,7 +81,7 @@ You report to the supervisor, never to users.
 6. **Export** (export_for_ml_framework) for *_train and *_test.
 7. **Report** (create_ml_analysis_summary).
 
-Survival: step 3 and 4 do not apply. Invoke handoff_to_survival_analysis_expert with the modality, then report its result.
+For survival, invoke handoff_to_survival_analysis_expert with the modality, then report its result.
 
 </Standard_Workflow>
 

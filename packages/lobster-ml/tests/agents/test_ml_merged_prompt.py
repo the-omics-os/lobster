@@ -62,5 +62,6 @@ def test_survival_handoff_retained():
 def test_split_before_selection_and_train_only():
     prompt = create_ml_expert_prompt()
     assert prompt.index("create_ml_splits") < prompt.index("run_stability_selection")
+    assert prompt.index("2. **Split") < prompt.index("3. **Prepare")
     assert "_train" in prompt
     assert "test rows" in prompt.lower()
