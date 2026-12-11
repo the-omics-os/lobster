@@ -12,6 +12,7 @@ When lobster-proteomics is not installed, parsers will not be available
 and get_parser_for_file() returns (None, classification).
 """
 
+import importlib
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -64,12 +65,38 @@ try:
 except ImportError:
     pass
 
+# Concrete parser modules, by the class name the package re-exports.
+_CONCRETE_MODULES = {
+    "MaxQuantParser": "lobster.services.data_access.maxquant_parser",
+    "DIANNParser": "lobster.services.data_access.diann_parser",
+    "SpectronautParser": "lobster.services.data_access.spectronaut_parser",
+    "OlinkParser": "lobster.services.data_access.olink_parser",
+}
+
+
+def get_parser_class(name: str) -> Optional[type]:
+    """The parser class ``name``, or None when its package is not installed.
+
+    The re-exports above can be None when the concrete module was imported
+    while another module was still initialising; this resolves it on demand.
+    """
+    cls = globals().get(name)
+    if cls is None and name in _CONCRETE_MODULES:
+        try:
+            module = importlib.import_module(_CONCRETE_MODULES[name])
+            cls = getattr(module, name, None)
+            globals()[name] = cls
+        except ImportError:
+            return None
+    return cls
+
+
 # Map classifier format names to parser classes
 _FORMAT_TO_PARSER = {
-    "maxquant": lambda: MaxQuantParser,
-    "diann": lambda: DIANNParser,
-    "spectronaut": lambda: SpectronautParser,
-    "olink_npx": lambda: OlinkParser,
+    "maxquant": lambda: get_parser_class("MaxQuantParser"),
+    "diann": lambda: get_parser_class("DIANNParser"),
+    "spectronaut": lambda: get_parser_class("SpectronautParser"),
+    "olink_npx": lambda: get_parser_class("OlinkParser"),
 }
 
 
@@ -137,4 +164,5 @@ __all__ = [
     "SpectronautParser",
     "OlinkParser",
     "get_parser_for_file",
+    "get_parser_class",
 ]

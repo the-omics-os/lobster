@@ -147,6 +147,7 @@ class ProteomicsPathwayService:
         databases: str = "go_reactome",
         fdr_threshold: float = 0.05,
         max_genes: int = 500,
+        organism: str = "human",
     ) -> Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]:
         """
         Run pathway enrichment on proteomics DE results.
@@ -160,6 +161,7 @@ class ProteomicsPathwayService:
                       "go_reactome", or "go_reactome_kegg"
             fdr_threshold: FDR threshold for enrichment significance
             max_genes: Maximum number of genes to include
+            organism: Organism for the Enrichr query, "human" or "mouse" (any case)
 
         Returns:
             Tuple[AnnData, Dict, AnalysisStep]: Enriched AnnData, stats, IR
@@ -168,6 +170,9 @@ class ProteomicsPathwayService:
             ProteomicsPathwayError: If enrichment fails
         """
         try:
+            # gseapy takes the organism in lowercase ("human", "mouse")
+            organism = organism.lower()
+
             # Extract gene symbols from DE results
             gene_list, n_significant = self._extract_gene_symbols(adata, max_genes)
 
@@ -195,6 +200,7 @@ class ProteomicsPathwayService:
                     adata,
                     gene_list=gene_list,
                     databases=enrichr_dbs,
+                    organism=organism,
                     p_value_threshold=fdr_threshold,
                 )
             )
@@ -227,6 +233,8 @@ class ProteomicsPathwayService:
                 "n_total_terms": len(results),
                 "top_terms": top_terms,
                 "databases_queried": enrichr_dbs,
+                # Libraries that failed: their results are absent, the others stand
+                "failed_libraries": list(ora_stats.get("failed_libraries", [])),
                 "fdr_threshold": fdr_threshold,
                 "analysis_type": "proteomics_pathway_enrichment",
             }
@@ -238,6 +246,7 @@ class ProteomicsPathwayService:
                 enrichr_dbs=enrichr_dbs,
                 fdr_threshold=fdr_threshold,
                 max_genes=max_genes,
+                organism=organism,
             )
 
             logger.info(
@@ -258,6 +267,7 @@ class ProteomicsPathwayService:
         enrichr_dbs: List[str],
         fdr_threshold: float,
         max_genes: int,
+        organism: str,
     ) -> AnalysisStep:
         """Create IR for proteomics pathway enrichment."""
         return AnalysisStep(
@@ -292,7 +302,7 @@ gene_list = ranked['gene'].head({{ max_genes }}).tolist()
 enr = gp.enrichr(
     gene_list=gene_list,
     gene_sets={{ enrichr_dbs | tojson }},
-    organism='Human',
+    organism='{{ organism }}',
     cutoff={{ fdr_threshold }}
 )
 
@@ -312,6 +322,7 @@ adata.uns['pathway_enrichment'] = {
                 "enrichr_dbs": enrichr_dbs,
                 "fdr_threshold": fdr_threshold,
                 "max_genes": max_genes,
+                "organism": organism,
                 "gene_list_size": len(gene_list),
             },
             parameter_schema={
