@@ -826,36 +826,65 @@ class PublicationProcessingService:
 
                 response_parts.append("")
 
+            # Fetch once before claiming any extraction. A determined paywall is
+            # an access outcome; an HTTP/parser failure must leave the queue alone.
+            content_tasks = {"metadata", "methods", "identifiers", "full_text"}
+            if content_tasks.intersection(tasks):
+                source = self._get_best_source_for_extraction(entry)
+                if source:
+                    options = {"known_pmc_id": entry.pmc_id}
+                    if "metadata" in tasks or "full_text" in tasks:
+                        options.update(
+                            prefer_webpage=True,
+                            keywords=["abstract", "introduction", "methods"],
+                            max_paragraphs=100,
+                        )
+                        fetch_step = "metadata:get_content"
+                    elif "methods" in tasks:
+                        fetch_step = "methods:get_content"
+                    else:
+                        fetch_step = "identifiers:get_content"
+                    try:
+                        with self._measure_step(fetch_step):
+                            content_result = self.content_service.get_full_content(
+                                source=source, **options
+                            )
+                    except Exception as e:
+                        raise ToolFailure.from_exception(
+                            e, what="publication content fetch did not finish"
+                        ) from e
+                    error = (
+                        content_result.get("error")
+                        if isinstance(content_result, dict)
+                        else None
+                    )
+                    if error and "paywalled" in str(error).lower():
+                        is_paywalled = True
+                        paywall_error = str(error)
+                        response_parts.extend(
+                            [
+                                f"⚠ Publication is paywalled: {error}",
+                                "User can manually add content later.",
+                            ]
+                        )
+                    elif (
+                        not isinstance(content_result, dict)
+                        or error
+                        or not content_result.get("content")
+                    ):
+                        raise ToolFailure(
+                            "publication content fetch did not finish",
+                            str(error or "No publication text returned"),
+                        )
+
             # Metadata extraction
-            if "metadata" in tasks or "full_text" in tasks:
+            if ("metadata" in tasks or "full_text" in tasks) and not is_paywalled:
                 _report_progress("metadata")
                 with self._measure_step("metadata"):
                     try:
                         # Use priority-based URL selection (fulltext > pdf > metadata > pubmed > doi)
                         source = self._get_best_source_for_extraction(entry)
                         if source:
-                            with self._measure_step("metadata:get_content"):
-                                # Phase B2: Pass known PMC ID to skip redundant E-Link lookup
-                                content_result = self.content_service.get_full_content(
-                                    source=source,
-                                    prefer_webpage=True,
-                                    keywords=["abstract", "introduction", "methods"],
-                                    max_paragraphs=100,
-                                    known_pmc_id=entry.pmc_id,
-                                )
-
-                            if (
-                                not content_result
-                                or content_result.get("error")
-                                or not content_result.get("content")
-                            ):
-                                raise ToolFailure(
-                                    "publication metadata fetch did not finish",
-                                    str(
-                                        (content_result or {}).get("error")
-                                        or "No publication text returned"
-                                    ),
-                                )
                             content = content_result["content"]
                             extracted_data["metadata_extracted"] = True
                             response_parts.append("✓ Metadata extracted successfully")
@@ -871,35 +900,13 @@ class PublicationProcessingService:
                         ) from e
 
             # Methods extraction
-            if "methods" in tasks or "full_text" in tasks:
+            if ("methods" in tasks or "full_text" in tasks) and not is_paywalled:
                 _report_progress("methods")
                 with self._measure_step("methods"):
                     try:
                         # Use priority-based URL selection (fulltext > pdf > metadata > pubmed > doi)
                         source = self._get_best_source_for_extraction(entry)
                         if source:
-                            if not content_result or content_result.get("error"):
-                                with self._measure_step("methods:get_content"):
-                                    # Phase B2: Pass known PMC ID to skip redundant E-Link lookup
-                                    content_result = (
-                                        self.content_service.get_full_content(
-                                            source=source,
-                                            known_pmc_id=entry.pmc_id,
-                                        )
-                                    )
-
-                            if (
-                                not content_result
-                                or content_result.get("error")
-                                or not content_result.get("content")
-                            ):
-                                raise ToolFailure(
-                                    "publication methods fetch did not finish",
-                                    str(
-                                        (content_result or {}).get("error")
-                                        or "No publication text returned"
-                                    ),
-                                )
                             with self._measure_step("methods:extract"):
                                 methods_dict = self.content_service.extract_methods(
                                     content_result
@@ -931,7 +938,7 @@ class PublicationProcessingService:
                         ) from e
 
             # Identifier extraction
-            if "identifiers" in tasks or "full_text" in tasks:
+            if ("identifiers" in tasks or "full_text" in tasks) and not is_paywalled:
                 _report_progress("identifiers")
                 with self._measure_step("identifiers"):
                     try:
@@ -941,28 +948,6 @@ class PublicationProcessingService:
                         # Use priority-based URL selection (fulltext > pdf > metadata > pubmed > doi)
                         source = self._get_best_source_for_extraction(entry)
                         if source:
-                            if not content_result or content_result.get("error"):
-                                with self._measure_step("identifiers:get_content"):
-                                    # Phase B2: Pass known PMC ID to skip redundant E-Link lookup
-                                    content_result = (
-                                        self.content_service.get_full_content(
-                                            source=source,
-                                            known_pmc_id=entry.pmc_id,
-                                        )
-                                    )
-
-                            if (
-                                not content_result
-                                or content_result.get("error")
-                                or not content_result.get("content")
-                            ):
-                                raise ToolFailure(
-                                    "publication identifier fetch did not finish",
-                                    str(
-                                        (content_result or {}).get("error")
-                                        or "No publication text returned"
-                                    ),
-                                )
                             full_content = content_result["content"]
                             extracted_data["identifiers_extracted"] = True
 
@@ -1581,6 +1566,7 @@ class PublicationProcessingService:
         ]
 
         status_counts: Dict[str, int] = {}
+        fetch_failures = []
         for idx, entry in enumerate(entries, start=1):
             if self._entry_refusal(entry.entry_id) is not None:
                 summary.append(f"### Entry {idx}: {REFUSED_ENTRY_LABEL}")
@@ -1589,9 +1575,15 @@ class PublicationProcessingService:
                 summary.append(f"### Entry {idx}: {entry.title or entry.entry_id}")
                 summary.append(f"- Entry ID: {entry.entry_id}")
             summary.append(f"- Current Status: {entry.status}")
-            outcome = self.process_entry(
-                entry.entry_id, extraction_tasks=extraction_tasks
-            )
+            try:
+                outcome = self.process_entry(
+                    entry.entry_id, extraction_tasks=extraction_tasks
+                )
+            except ToolFailure as e:
+                fetch_failures.append(f"{entry.entry_id}: {e}")
+                status_counts["error"] = status_counts.get("error", 0) + 1
+                summary.extend([str(e), ""])
+                continue
             summary.append(outcome.response_markdown)
             summary.append("")
             # Track status counts
@@ -1599,6 +1591,10 @@ class PublicationProcessingService:
                 status_counts.get(outcome.final_status, 0) + 1
             )
 
+        if fetch_failures and len(fetch_failures) == len(entries):
+            raise ToolFailure(
+                "publication queue processing did not finish", "; ".join(fetch_failures)
+            )
         # Compact summary at end
         status_str = ", ".join(f"{k}={v}" for k, v in sorted(status_counts.items()))
         summary.append(f"Processed {len(entries)} entries. Status: [{status_str}]")
@@ -1823,6 +1819,11 @@ class PublicationProcessingService:
         results: List[EntryProcessingResult], start_time: float
     ) -> "ParallelProcessingResult":
         """Aggregate a parallel run's entry results."""
+        if results and all(r.status == "error" for r in results):
+            raise ToolFailure(
+                "publication queue processing did not finish",
+                "; ".join(f"{r.entry_id}: {r.response}" for r in results),
+            )
         total_time = time.time() - start_time
         # Count by actual PublicationStatus values
         successful = sum(
@@ -2149,6 +2150,16 @@ class ParallelProcessingResult:
         for status, count in sorted(status_counts.items(), key=lambda x: -x[1]):
             status_parts.append(f"{status}={count}")
         parts.append(f"status=[{', '.join(status_parts)}]")
+
+        errors = [r for r in self.entry_results if r.status == "error"]
+        if errors:
+            parts.append(
+                "errors=["
+                + "; ".join(
+                    f"{r.entry_id}: {' '.join(r.response.splitlines())}" for r in errors
+                )
+                + "]"
+            )
 
         # Count identifiers and datasets across all results
         total_identifiers = sum(

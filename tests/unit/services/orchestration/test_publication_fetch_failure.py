@@ -72,6 +72,87 @@ def test_failed_fetch_propagates_before_queue_or_workspace_writes(
     content.extract_methods.assert_not_called()
 
 
+@pytest.mark.parametrize("path", ["sequential", "parallel", "parallel_progress"])
+@pytest.mark.parametrize("mixed", [False, True], ids=["all_bad", "mixed"])
+def test_queue_contains_fetch_failures_without_losing_later_entries(
+    processing, path, mixed
+):
+    dm, service, content = processing
+    good = "pub_queue_good"
+    if mixed:
+        dm.publication_queue.add_entry(
+            PublicationQueueEntry(
+                entry_id=good, pmid="35042230", title="Good paper", status="pending"
+            )
+        )
+    before_entry = dm.publication_queue.get_entry(ENTRY).model_dump(mode="json")
+    before_files = _files(dm.workspace_path)
+    methods = "We processed lung count matrices with scanpy."
+
+    def fetch(source, **kwargs):
+        if "35042230" in source:
+            return {"content": methods}
+        raise urllib.error.HTTPError(source, 429, "Too Many Requests", {}, None)
+
+    content.get_full_content.side_effect = fetch
+    content.extract_methods.return_value = {"methods_text": methods}
+
+    def run():
+        if path == "sequential":
+            return service.process_queue_entries(extraction_tasks="methods")
+        ids = [ENTRY, good] if mixed else [ENTRY]
+        return service.process_entries_parallel(
+            ids,
+            extraction_tasks="methods",
+            max_workers=2,
+            show_progress=path == "parallel_progress",
+        ).to_summary_string()
+
+    if mixed:
+        reply = run()
+        assert ENTRY in reply and "429" in reply, reply
+        assert dm.publication_queue.get_entry(good).status == "metadata_enriched"
+        saved = dm.workspace_path / "metadata" / f"{good}_methods.json"
+        assert json.loads(saved.read_text())["methods_text"] == methods
+        # The good entry changes the queue; the failed entry's persisted line does not.
+        for name, before in before_files.items():
+            if name.endswith("publication_queue.jsonl"):
+                bad_before = next(
+                    line for line in before.splitlines() if ENTRY.encode() in line
+                )
+                after = (dm.workspace_path / name).read_bytes()
+                bad_after = next(
+                    line for line in after.splitlines() if ENTRY.encode() in line
+                )
+                assert bad_after == bad_before
+    else:
+        with pytest.raises(ToolFailure, match="429"):
+            run()
+        assert _files(dm.workspace_path) == before_files
+    assert dm.publication_queue.get_entry(ENTRY).model_dump(mode="json") == before_entry
+    assert dm.provenance.activities == []
+
+
+def test_a_determined_paywall_keeps_its_status_without_extraction_claims(processing):
+    dm, service, content = processing
+    content.get_full_content.return_value = {
+        "error": "Paper is paywalled: PMID:35042229",
+        "suggestions": "Try institutional access",
+    }
+
+    outcome = service.process_entry(
+        ENTRY, extraction_tasks="metadata,methods,identifiers"
+    )
+
+    assert outcome.final_status == "paywalled" and outcome.is_paywalled
+    assert dm.publication_queue.get_entry(ENTRY).status == "paywalled"
+    assert outcome.workspace_keys == []
+    assert outcome.extracted_identifiers == {} and outcome.dataset_ids == []
+    assert not any(outcome.step_results.values())
+    assert not list((dm.workspace_path / "metadata").glob(f"{ENTRY}_*.json"))
+    content.extract_methods.assert_not_called()
+
+
 @pytest.mark.parametrize("mode", ["entry", "sequential", "parallel"])
 def test_calling_tool_keeps_one_real_step_after_service_log_removal(processing, mode):
     from lobster.agents.research.research_agent import research_agent
