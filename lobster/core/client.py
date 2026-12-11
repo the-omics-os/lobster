@@ -3559,10 +3559,14 @@ class AgentClient(BaseClient):
         # This ensures subsequent saves use the same session file
         loaded_session_id = session_data.get("session_id")
         if loaded_session_id:
+            switched = loaded_session_id != self.session_id
             self.session_id = loaded_session_id
             # Restoring is the one sanctioned identity change for exports.
             bind_client_session(self.data_manager, self.session_id, replace=True)
-            self._begin_catalog_run()
+            # A client made for this session already opened its run: a second
+            # one would leave the first open for good.
+            if switched:
+                self._begin_catalog_run()
 
         self.reply_facts.restore(session_data.get("reply_facts"))
 

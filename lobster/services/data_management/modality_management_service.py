@@ -251,7 +251,8 @@ class ModalityManagementService:
 
         Raises:
             ValueError: an unknown modality, or a name outside the data folder.
-            RecordedInputError: the name is a file this session loaded.
+            RecordedInputError: the name is a file this session loaded, and the
+                catalog does not hold its current bytes as a version.
         """
         from lobster.core.catalog.null import NullCatalog
         from lobster.core.runtime.data_manager import RecordedInputError
@@ -263,7 +264,11 @@ class ModalityManagementService:
             )
         relative = _data_folder_name(filename)
         loaded_as = self.data_manager.recorded_input(relative)
-        if loaded_as is not None:
+        # With the catalog on, a save over a loaded file whose bytes the catalog
+        # holds as a version goes ahead: the save decides, under the catalog lock.
+        if loaded_as is not None and not self.data_manager.catalog_decides_save(
+            modality_name, relative
+        ):
             shown = self.data_manager.shown_path(relative)
             raise RecordedInputError(
                 f"{shown} is the file this session loaded as modality "
