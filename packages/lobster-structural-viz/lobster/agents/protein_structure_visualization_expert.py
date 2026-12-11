@@ -42,6 +42,7 @@ from lobster.core.adapters.protein_structure_adapter import ProteinStructureAdap
 from lobster.core.figures.errors import ManagedPathError
 from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.tool_contract.apply import apply_tool_contract
 from lobster.core.tool_contract.errors import ToolRefusal, require_modality
 from lobster.services.analysis.structure_analysis_service import (
     ANALYSIS_TYPES,
@@ -812,11 +813,14 @@ def protein_structure_visualization_expert(
     # TOOL REGISTRY
     # -------------------------
     base_tools = [
-        fetch_protein_structure,
-        link_to_expression_data,
-        visualize_with_pymol,
-        analyze_protein_structure,
-        compare_structures,
+        apply_tool_contract(t)
+        for t in (
+            fetch_protein_structure,
+            link_to_expression_data,
+            visualize_with_pymol,
+            analyze_protein_structure,
+            compare_structures,
+        )
     ]
 
     tools = base_tools + (delegation_tools or [])
