@@ -7,7 +7,7 @@
   "agent",
   "tools"
  ],
- "prompt_sha256_normalized": "83b8ef34346b5c83ee8cfb237b6b39f8ce2ad5c80a90f69b1f94f468fc0127fc",
+ "prompt_sha256_normalized": "a32b0e489b0383429a4bebedcc7ada860841fa96b8427231e5d11c479ca25e09",
  "state_class": "lobster.agents.structural_viz_state.ProteinStructureVisualizationExpertState",
  "tool_names": [
   "fetch_protein_structure",
@@ -28,18 +28,18 @@
    "name": "link_to_expression_data"
   },
   {
-   "args_schema_sha256": "5a88749a4bf36f7099122dac43b2b1f8fbde8e4ba953949e0ba0738f0ba95a1c",
-   "description_sha256": "6302c3c535f765f8cf9176e39baeb4e496b3c40204351c92b76f7364bc0e3f44",
+   "args_schema_sha256": "b6e54ce19ce79ebd35276fd68dc1c39d6a91e31167bc217e2a27f5a7d32fa15c",
+   "description_sha256": "364a331325b487589b028cc237c976282ed9fa7cddfcc95fb4891b7dceaad7e0",
    "name": "visualize_with_pymol"
   },
   {
-   "args_schema_sha256": "caedb441e4e74996ec963fc78e674dd57c3be259c8ce5030fa5b3d8d0d447079",
-   "description_sha256": "39251a196f9b9ed19bbffad35aeae9b1a4027bb7942c72cf7aac23820e4b1aef",
+   "args_schema_sha256": "fe54052dccf2ba2e01378c7b8ede0786bf291ef8bf77a8aed479a5a34927d9d7",
+   "description_sha256": "dfa2f9a18d28db9c3e3159354177be597d74941239d1124734c3e4d5613168f1",
    "name": "analyze_protein_structure"
   },
   {
-   "args_schema_sha256": "4b7ae458a558afd0f8bca675df42a877d86db71250466b999013762fa9bacf08",
-   "description_sha256": "8b21b409f36a18b80c980edf1fae2114e2c0f2a0c40a5e1baa5e7252e4045be2",
+   "args_schema_sha256": "c84d3bf5e7f29fbfdfb89057fa88d8c7af06708abf84b242e227bad679d94cc1",
+   "description_sha256": "1d45cfcff21fc94f284a8c0ec57e53aab36f9c88714b8392690b043fda905a0f",
    "name": "compare_structures"
   }
  ]
