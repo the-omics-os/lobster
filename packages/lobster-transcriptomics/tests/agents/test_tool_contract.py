@@ -2,9 +2,9 @@
 
 import pytest
 
-from lobster.testing.contract_kit import ToolContractTestMixin
+from lobster.testing.contract_kit import Skip, SkipReason, ToolContractTestMixin
 
-from .contract_cases import pseudobulk_case
+from .contract_cases import de_recorded_cases, de_tool_cases
 
 
 @pytest.mark.contract
@@ -28,5 +28,15 @@ class TestDEAnalysisToolContract(ToolContractTestMixin):
         "run_pathway_enrichment",
     }
 
+    tool_contract_skips = {
+        name: Skip(
+            SkipReason.NETWORK, "Covered by the recorded-response contract case."
+        )
+        for name in ("run_pathway_enrichment", "run_gsea_analysis")
+    }
+
     def tool_cases(self):
-        return [pseudobulk_case()]
+        return de_tool_cases()
+
+    def recorded_response_cases(self):
+        return de_recorded_cases()
