@@ -121,6 +121,26 @@ def test_a_paywalled_paper_is_a_failure_with_the_reason(tmp_path, monkeypatch):
     assert "paywalled" in parsed.why and "institutional access" in parsed.why
 
 
+@pytest.mark.parametrize("tool_name", ["fast_abstract_search", "get_dataset_metadata"])
+def test_failed_pubmed_metadata_is_not_a_successful_publication(
+    tmp_path, monkeypatch, tool_name
+):
+    from lobster.tools.providers.pubmed_provider import PubMedProvider
+
+    def broken(self, query, top_k_results):
+        raise ConnectionError("PubMed down")
+
+    monkeypatch.setattr(PubMedProvider, "_load_with_params", broken)
+    dm = DataManagerV2(workspace_path=tmp_path)
+    with agent_tools(dm) as bound:
+        text, status = call(bound[tool_name], identifier="PMID:35042229")
+    assert status == "error", text
+    parsed = parse_tool_error(text)
+    assert parsed is not None and parsed.kind == "failed"
+    assert "PubMed down" in parsed.why
+    assert dm.provenance.activities == []
+
+
 def test_a_publication_with_no_text_is_a_failure(tmp_path, monkeypatch):
     from lobster.services.data_access import content_access_service as module
 

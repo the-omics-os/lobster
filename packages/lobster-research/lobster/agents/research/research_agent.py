@@ -1147,7 +1147,7 @@ def research_agent(
                 )
 
                 if isinstance(metadata, str):
-                    return metadata  # Error message
+                    raise ToolFailure("get_dataset_metadata did not finish", metadata)
 
                 # Format metadata for display
                 formatted = f"## Publication Metadata for {identifier}\n\n"
@@ -1178,10 +1178,14 @@ def research_agent(
                 )
                 return formatted
 
+        except ToolCallError:
+            raise
         except Exception as e:
             reraise_inference_refusal(e)
             logger.error(f"Error extracting metadata: {e}")
-            return f"Error extracting metadata for {identifier}: {str(e)}"
+            raise ToolFailure.from_exception(
+                e, what="get_dataset_metadata did not finish"
+            ) from e
 
     get_dataset_metadata.metadata = {"categories": ["UTILITY"], "provenance": False}
     get_dataset_metadata.tags = ["UTILITY"]

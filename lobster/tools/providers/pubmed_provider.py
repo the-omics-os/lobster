@@ -487,12 +487,7 @@ class PubMedProvider(BasePublicationProvider):
 
         except Exception as e:
             logger.error(f"Error extracting metadata: {e}")
-            # Return minimal metadata on error
-            return PublicationMetadata(
-                uid=identifier,
-                title=f"Error extracting metadata: {str(e)}",
-                abstract=f"Could not retrieve publication metadata for: {identifier}",
-            )
+            raise
 
     def build_ncbi_url(self, endpoint: str, params: Dict[str, Any]) -> str:
         """
