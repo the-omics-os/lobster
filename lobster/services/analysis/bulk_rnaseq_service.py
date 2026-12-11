@@ -28,6 +28,9 @@ from lobster.core import FormulaError
 from lobster.core.exceptions import reraise_inference_refusal
 from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.core.sparse_utils import safe_toarray
+from lobster.services.analysis.pathway_enrichment_service import (
+    accepted_enrichr_results,
+)
 from lobster.services.analysis.differential_formula_service import (
     DifferentialFormulaService,
 )
@@ -869,15 +872,15 @@ Next suggested step: Import quantification data with tximport for differential e
                         background=background_genes,
                         cutoff=0.05,  # Adjusted p-value cutoff
                     )
-                    completed.append(gene_set)
-
-                    if enr_result.results is not None and not enr_result.results.empty:
-                        results_df = enr_result.results.copy()
+                    results = accepted_enrichr_results(enr_result)
+                    if not results.empty:
+                        results_df = results.copy()
                         results_df["gene_set_library"] = gene_set
                         all_results.append(results_df)
                         logger.info(
                             f"Found {len(results_df)} enriched terms in {gene_set}"
                         )
+                    completed.append(gene_set)
                 except Exception as e:
                     reraise_inference_refusal(e)
                     logger.warning(f"Failed to run enrichment for {gene_set}: {e}")

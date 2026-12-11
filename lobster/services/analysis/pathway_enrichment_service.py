@@ -25,6 +25,34 @@ except ImportError:
     gp = None  # Will be caught in methods with helpful error message
 
 
+#: Columns every non-empty Enrichr table must carry; the stats and the stored
+#: results read them.
+ENRICHR_REQUIRED_COLUMNS = ("Term", "Adjusted P-value")
+
+
+def accepted_enrichr_results(enr_result: Any) -> pd.DataFrame:
+    """The term table of one Enrichr reply, or ValueError when it is malformed.
+
+    An empty table is a valid answer. A table with terms must carry the
+    columns the results read.
+    """
+    if not hasattr(enr_result, "results"):
+        raise ValueError("unexpected Enrichr reply: no results attribute")
+    results = enr_result.results
+    if results is None:
+        # Enrichr answers "no hits" this way; it is the empty case.
+        return pd.DataFrame()
+    if not isinstance(results, pd.DataFrame):
+        raise ValueError(
+            f"unexpected Enrichr reply: results is {type(results).__name__}"
+        )
+    if not results.empty:
+        missing = [c for c in ENRICHR_REQUIRED_COLUMNS if c not in results.columns]
+        if missing:
+            raise ValueError(f"Enrichr reply has no column {missing}")
+    return results
+
+
 class PathwayEnrichmentError(Exception):
     """Raised when pathway enrichment fails."""
 
@@ -151,15 +179,15 @@ class PathwayEnrichmentService:
                             background=background_genes,
                             cutoff=p_value_threshold,
                         )
-                    completed.append(database)
-
-                    if enr_result.results is not None and not enr_result.results.empty:
-                        results_df = enr_result.results.copy()
+                    results = accepted_enrichr_results(enr_result)
+                    if not results.empty:
+                        results_df = results.copy()
                         results_df["database"] = database
                         all_results.append(results_df)
                         logger.info(
                             f"Found {len(results_df)} enriched terms in {database}"
                         )
+                    completed.append(database)
                 except Exception as e:
                     reraise_inference_refusal(e)
                     logger.warning(f"Failed to query {database}: {e}")
