@@ -58,6 +58,53 @@ def _check(marker):
             f"reply is an error: {text[:400]}"
         )
         assert marker.lower() in low, f"expected {marker!r}: {text[:400]}"
+        source = dm.get_modality(MOD)
+        assert source.shape == (80, 12)
+        if marker == "feature":
+            result = dm.get_modality(MOD + "_ml_features")
+            assert result.n_obs == source.n_obs
+            assert np.isfinite(result.X).all()
+        elif marker == "split":
+            parts = [
+                dm.get_modality(MOD + suffix)
+                for suffix in ("_train", "_test", "_validation")
+            ]
+            names = [set(part.obs_names) for part in parts]
+            assert sum(part.n_obs for part in parts) == source.n_obs
+            assert set.union(*names) == set(source.obs_names)
+            assert not (
+                names[0] & names[1] or names[0] & names[2] or names[1] & names[2]
+            )
+        elif marker == "cross-validated":
+            cv = source.uns["cross_validation"]
+            assert cv["n_splits"] == len(cv["fold_metrics"]) == 5
+            assert 0 <= cv["aggregated_metrics"]["accuracy"]["mean"] <= 1
+        elif marker == "variance":
+            result = dm.get_modality(MOD + "_variance_filtered")
+            assert 0 < result.n_vars < source.n_vars
+            np.testing.assert_array_equal(result.X, source[:, result.var_names].X)
+        elif marker == "stability":
+            result = dm.get_modality(MOD + "_feature_selected")
+            assert result.var["stability_probability"].between(0, 1).all()
+            assert result.obs_names.equals(source.obs_names)
+        elif marker == "lasso":
+            result = dm.get_modality(MOD + "_lasso_selected")
+            assert np.isfinite(result.var["lasso_coefficient"]).all()
+            assert result.obs_names.equals(source.obs_names)
+        elif marker == "cox":
+            result = dm.get_modality(MOD + "_cox_model")
+            assert np.isfinite(result.obs["cox_risk_score"]).all()
+            assert np.isfinite(result.var["cox_coefficient"]).all()
+        elif marker == "threshold":
+            result = dm.get_modality(COX)
+            assert result.obs["risk_category"].isin(["high_risk", "low_risk"]).all()
+            assert np.isfinite(result.uns["threshold_optimization"]["best_threshold"])
+        elif marker == "kaplan":
+            curve = source.uns["kaplan_meier"]
+            survival = np.asarray(curve["survival"])
+            assert len(curve["time"]) == len(survival) > 0
+            assert ((0 <= survival) & (survival <= 1)).all()
+            assert (np.diff(survival) <= 0).all()
 
     return check
 
