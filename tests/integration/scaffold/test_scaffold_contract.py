@@ -26,13 +26,17 @@ class TestScaffoldContractCompliance:
             display_name="Contract Test Expert",
             description="Validates contract tests pass",
             tier="free",
+            children=["contract_child_expert"],
             output_dir=tmp_path,
         )
 
         try:
             # Install the generated package
             subprocess.run(
-                [sys.executable, "-m", "pip", "install", "-e", str(pkg_dir)],
+                [
+                    "uv", "pip", "install", "--python", sys.executable,
+                    "--no-deps", "--no-build-isolation", "--offline", "-e", str(pkg_dir),
+                ],
                 capture_output=True,
                 text=True,
                 check=True,
@@ -61,11 +65,7 @@ class TestScaffoldContractCompliance:
             # Cleanup: uninstall
             subprocess.run(
                 [
-                    sys.executable,
-                    "-m",
-                    "pip",
-                    "uninstall",
-                    "-y",
+                    "uv", "pip", "uninstall", "--python", sys.executable,
                     "lobster-contract-test",
                 ],
                 capture_output=True,

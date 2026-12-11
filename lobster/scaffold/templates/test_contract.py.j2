@@ -1,89 +1,93 @@
-"""
-Contract tests for {{ display_name }} agent.
-
-These tests validate that the {{ agent_name }} agent follows the Lobster AI
-plugin contract including AQUADIF compliance.
-"""
+"""Executed example contracts for {{ agent_name }}; replace with domain fixtures."""
 
 import pytest
 
-from lobster.testing.contract_mixins import (
-    AgentContractTestMixin,
-    FigureContractTestMixin,
-    FigureToolCase,
-)
+from lobster.testing import ChainCase, ChainStep, ToolCase, ToolContractTestMixin
+from lobster.testing.contract_mixins import AgentContractTestMixin
 
 
 @pytest.mark.contract
 class Test{{ agent_class_name }}Contract(AgentContractTestMixin):
-    """Contract compliance tests for {{ agent_name }}."""
-
     agent_module = "lobster.agents.{{ domain }}.{{ agent_name }}"
     factory_name = "{{ agent_name }}"
-{% if has_children %}
-    is_parent_agent = True
-{% else %}
-    is_parent_agent = False
-{% endif %}
+    is_parent_agent = {{ has_children }}
     expected_tier = "{{ tier }}"
-    # Set to True once your factory produces working tools with real services
-    tools_required = False
+    tools_required = True
 
+{% if not is_child %}
 
-# =============================================================================
-# D8: analysis tools never create figures (executed on a real DataManagerV2)
-# =============================================================================
-# Each case is a VALID invocation of one tool. The harness builds the real factory, runs
-# the tool as a tool call, and fails if it stages, saves or writes a figure. The cases below
-# are a PLACEHOLDER smoke test, not scientific qualification: replace the data and checks
-# with a small real fixture for your domain.
-
-
-def _store_example(dm, monkeypatch):
-    """Load the case's input data (runs before the factory is built)."""
+def _matrix():
     import anndata as ad
     import numpy as np
 
-    # TODO(D8): replace with a small, real fixture for your domain.
-    dm.store_modality("example", ad.AnnData(X=np.ones((4, 3), dtype="float32")))
+    return ad.AnnData(np.arange(12, dtype=float).reshape(4, 3))
 
 
-def _reply_contains(text):
-    def check(reply, dm):
-        # TODO(D8): assert the expected science output (values, new modality, IR),
-        # not only reply text. A returned error message must fail here.
-        assert text in str(reply), f"expected {text!r} in the reply"
+def _store_example(dm, monkeypatch):
+    dm.store_modality("example", _matrix())
 
-    return check
+
+def _write_example(dm, monkeypatch):
+    monkeypatch.chdir(dm.workspace_path)
+    _matrix().write_h5ad("example.h5ad")
+
+
+def _assert_import(reply, dm):
+    import numpy as np
+
+    np.testing.assert_array_equal(dm.get_modality("example").X, _matrix().X)
+
+
+def _assert_quality(reply, dm):
+    import numpy as np
+
+    np.testing.assert_array_equal(dm.get_modality("example").X, _matrix().X)
+    assert "'n_obs': 4" in str(reply) and "'n_vars': 3" in str(reply)
+
+
+def _assert_mean(reply, dm):
+    import numpy as np
+
+    adata = dm.get_modality("example")
+    np.testing.assert_allclose(adata.var["{{ domain }}_mean"], _matrix().X.mean(axis=0))
+    np.testing.assert_array_equal(adata.X, _matrix().X)
+{% endif %}
 
 
 @pytest.mark.contract
-class Test{{ agent_class_name }}FigureContract(FigureContractTestMixin):
-    """D8 figure contract for {{ agent_name }} (see FigureContractTestMixin)."""
+class Test{{ agent_class_name }}FigureContract(ToolContractTestMixin):
+    """The kit also executes the figure, error-shape and provenance contracts."""
 
     agent_module = "lobster.agents.{{ domain }}.{{ agent_name }}"
     factory_name = "{{ agent_name }}"
-    # {tool_name: reason} for a covered tool that cannot have a case yet (reported).
     figure_contract_skips = {}
+{% if is_child %}
+    expected_tools = {"list_{{ agent_name }}_modalities"}
 
-    def figure_tool_cases(self):
+    def tool_cases(self):
+        return [ToolCase("list_{{ agent_name }}_modalities", {}, None, None)]
+{% else %}
+    expected_tools = {
+        "import_{{ domain }}_data", "assess_{{ domain }}_quality",
+        "analyze_{{ domain }}", "list_{{ domain }}_modalities",
+    }
+
+    def tool_cases(self):
         return [
-            FigureToolCase(
-                "import_{{ domain }}_data",
-                {"file_path": "example.txt"},
-                _store_example,
-                _reply_contains("Imported"),
-            ),
-            FigureToolCase(
-                "assess_{{ domain }}_quality",
-                {"modality_name": "example"},
-                _store_example,
-                _reply_contains("Quality assessment complete"),
-            ),
-            FigureToolCase(
-                "analyze_{{ domain }}",
-                {"modality_name": "example"},
-                _store_example,
-                _reply_contains("Analysis complete"),
-            ),
+            ToolCase("import_{{ domain }}_data", {"file_path": "example.h5ad"}, _write_example, _assert_import),
+            ToolCase("assess_{{ domain }}_quality", {"modality_name": "example"}, _store_example, _assert_quality),
+            ToolCase("analyze_{{ domain }}", {"modality_name": "example"}, _store_example, _assert_mean,
+                     writes=("var:{{ domain }}_mean",)),
+            ToolCase("list_{{ domain }}_modalities", {}, _store_example, None),
         ]
+{% if has_children %}
+
+    def chain_cases(self):
+        return [ChainCase("import, inspect, summarize", _write_example, [
+            ChainStep("import_{{ domain }}_data", {"file_path": "example.h5ad"}, _assert_import),
+            ChainStep("assess_{{ domain }}_quality", {"modality_name": "example"}, _assert_quality),
+            ChainStep("analyze_{{ domain }}", {"modality_name": "example"}, _assert_mean,
+                      writes=("var:{{ domain }}_mean",)),
+        ])]
+{% endif %}
+{% endif %}
