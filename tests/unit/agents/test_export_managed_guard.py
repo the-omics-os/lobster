@@ -16,9 +16,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from lobster.core.export_scope import WORKSPACE_EXPORT_MESSAGE
-from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
+from lobster.core.export_scope import WORKSPACE_EXPORT_MESSAGE, WORKSPACE_EXPORT_REASON
+from lobster.core.figures.export_guard import (
+    MANAGED_EXPORT_MESSAGE,
+    MANAGED_EXPORT_REASON,
+)
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.tool_contract.protocol import REFUSED_PREFIX, parse_tool_error
 from lobster.testing.provenance_replay import factory_tools
 
 HAS_TX = find_spec("lobster.agents.transcriptomics") is not None
@@ -875,9 +879,17 @@ def _de_tools(s):
     return factory_tools(de_analysis_expert, DE_MODULE, s.dm)
 
 
+def _assert_typed_refusal(response, reason):
+    """The DE tools refuse in the tool error reply; the reason is the fixed text."""
+    reply = parse_tool_error(response)
+    assert reply is not None and reply.refused, response
+    assert reply.why == reason, response
+    assert response.splitlines()[0] == REFUSED_PREFIX + reply.what, response
+
+
 def _assert_de_refused(s, before, response, name="de_results"):
     adata = s.dm.get_modality(name)
-    assert response == MANAGED_EXPORT_MESSAGE
+    _assert_typed_refusal(response, MANAGED_EXPORT_REASON)
     assert "de_current_results_key" not in adata.uns
     assert s.logged == []
     assert _tree(s) == before and s.rev.unchanged()
@@ -1041,7 +1053,7 @@ def test_lane_b_xlsx_resolved_fallback_name_is_checked_before_mkdir(de):
             "output_path": "lnk/new/x.xlsx",
         }
     )
-    assert response == MANAGED_EXPORT_MESSAGE
+    _assert_typed_refusal(response, MANAGED_EXPORT_REASON)
     assert not (real / "new").exists()
     assert _tree(s) == before and s.rev.unchanged() and s.logged == []
 
@@ -1088,7 +1100,7 @@ def test_b2_de_export_folder_passing_through_a_revision_is_refused(de, tool_name
         args["shrink_lfc"] = False
     before = _tree(s)
     response = _de_tools(s)[tool_name].invoke(args)
-    assert response == MANAGED_EXPORT_MESSAGE
+    _assert_typed_refusal(response, MANAGED_EXPORT_REASON)
     assert not (s.rev.directory / "NEW").exists()
     assert _tree(s) == before and s.rev.unchanged() and s.logged == []
 
@@ -1104,7 +1116,7 @@ def test_b2_de_export_to_the_workspace_root_is_unchanged(de, tool_name):
         args["shrink_lfc"] = False
     response = _de_tools(s)[tool_name].invoke(args)
     assert (s.ws / "root.csv").is_file(), response
-    assert response != MANAGED_EXPORT_MESSAGE and s.rev.unchanged()
+    assert parse_tool_error(response) is None and s.rev.unchanged(), response
 
 
 @needs_tx
@@ -1130,7 +1142,7 @@ def test_b2_xlsx_unresolvable_destination_gets_the_fixed_refusal(de, case, caplo
         )
     # The workspace-scope check (1.2.1) runs first and fails closed on a spelling
     # it cannot resolve (a NUL byte, a link loop): its fixed message.
-    assert response == WORKSPACE_EXPORT_MESSAGE
+    _assert_typed_refusal(response, WORKSPACE_EXPORT_REASON)
     assert caplog.records == []
     assert _tree(s) == before and s.rev.unchanged() and s.logged == []
 
@@ -1148,7 +1160,7 @@ def test_b2_de_refusal_logs_no_modality_name(lane_b, monkeypatch, caplog, any_na
         response = _de_tools(s)["run_differential_expression"].invoke(
             {**DE_ARGS, "modality_name": name}
         )
-    assert response == MANAGED_EXPORT_MESSAGE
+    _assert_typed_refusal(response, MANAGED_EXPORT_REASON)
     assert not [r for r in caplog.records if name in r.getMessage()]
 
 
