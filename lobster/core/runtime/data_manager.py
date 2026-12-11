@@ -2224,7 +2224,7 @@ class DataManagerV2:
                 anything changes; True replaces it; None (default) replaces it
                 too, with a warning unless ``parent_name`` is ``name`` (an
                 in-place update). With ``auto_save``, the recorded-input
-                refusal (RecordedInputError) is checked first.
+                refusal (RecordedInputError) is checked after this one.
 
         Returns:
             StoredName: The modality name (a str, for chaining); its
@@ -2242,9 +2242,10 @@ class DataManagerV2:
         """
         # The name becomes part of file names: it must be one plain name.
         check_modality_name(name)
-        if auto_save and self._modality_backend is None:
-            # refused before the modality in memory changes
-            self.assert_save_target(name)
+        # A returned StoredName passed back in must not reach AnnData (h5ad
+        # cannot write a str subclass) or the registry.
+        name = str(name)
+        parent_name = None if parent_name is None else str(parent_name)
         from lobster.core.lineage import (
             attach_lineage,
             create_lineage_metadata,
@@ -2267,6 +2268,9 @@ class DataManagerV2:
                     "new name, or replace it on purpose.",
                     modality_name=name,
                 )
+            if auto_save and self._modality_backend is None:
+                # refused before the modality in memory changes (takes no lock)
+                self.assert_save_target(name)
             # Get parent AnnData if available
             parent_adata = None
             if parent_name and parent_name in self.modalities:
@@ -3705,8 +3709,9 @@ class DataManagerV2:
         """
         if modality:
             if modality not in self.modalities:
-                with self._state_lock:
-                    raise self._modality_not_found(modality)
+                with self._state_lock:  # the miss and .loaded from one moment
+                    if modality not in self.modalities:
+                        raise self._modality_not_found(modality)
 
             # Use smart matching to find appropriate adapter
             matched_adapter_name = self._match_modality_to_adapter(modality)
@@ -5313,8 +5318,9 @@ class DataManagerV2:
             ValueError: If modality not found
         """
         if modality_name not in self.modalities:
-            with self._state_lock:
-                raise self._modality_not_found(modality_name)
+            with self._state_lock:  # the miss and .loaded from one moment
+                if modality_name not in self.modalities:
+                    raise self._modality_not_found(modality_name)
 
         self.current_dataset = modality_name
         self.adata = self.modalities[modality_name]

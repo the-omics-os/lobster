@@ -53,7 +53,7 @@ class _Backend:
         return [SimpleNamespace(name=n) for n in sorted(self.names)]
 
     def ingest_anndata(self, name, adata):
-        self.ingested.append(name)
+        self.ingested.append((name, adata))
         self.names.add(name)
 
 
@@ -125,6 +125,7 @@ def test_replace_false_refuses_and_changes_nothing(dm, parent_name):
     dm.store_modality("pbmc", kept)
     kept_uns = copy.deepcopy(dict(kept.uns))
     new = _adata(1)
+    dm._modality_dirty.discard("pbmc")  # clean, so marking it dirty would show
     dirty = set(dm._modality_dirty)
 
     with pytest.raises(ModalityStoreRefused) as refused:
@@ -198,14 +199,20 @@ def test_a_replaced_modality_never_reuses_the_old_source_file(dm, parent_name):
     assert dm.get_modality("pbmc").shape == (7, 3)
 
 
-def test_a_spilled_name_exists(dm, tmp_path):
-    dm._modality_spilled["pbmc"] = tmp_path / "pbmc.h5ad"
+def test_a_spilled_name_exists(dm):
+    dm.store_modality("pbmc", _adata(0))
+    with dm._state_lock:
+        assert dm._spill_modality("pbmc") is not None
+    spilled = dict(dm._modality_spilled)
+    spill_bytes = spilled["pbmc"].read_bytes()
     new = _adata()
 
     with pytest.raises(ModalityStoreRefused):
         dm.store_modality("pbmc", new, replace=False)
 
     assert "pbmc" not in dm.modalities
+    assert dm._modality_spilled == spilled
+    assert spilled["pbmc"].read_bytes() == spill_bytes
     assert dict(new.uns) == {}
 
 
@@ -217,8 +224,40 @@ def test_a_backend_only_name_exists(dm):
         dm.store_modality("pbmc", _adata(), replace=False)
     assert backend.ingested == []
 
-    stored = dm.store_modality("pbmc", _adata(), replace=True)
-    assert stored.replaced is True and backend.ingested == ["pbmc"]
+    new = _adata()
+    stored = dm.store_modality("pbmc", new, replace=True)
+    assert stored.replaced is True
+    assert len(backend.ingested) == 1
+    assert backend.ingested[0][0] == "pbmc" and backend.ingested[0][1] is new
+
+
+def test_a_returned_name_passed_back_in_saves_to_h5ad(dm):
+    parent = dm.store_modality("sample", _adata(0))
+    child = dm.store_modality("sample_filtered", _adata(1), parent_name=parent)
+    path = dm.save_modality("sample_filtered", "sample_filtered.h5ad")
+    assert ad.read_h5ad(path).uns["lineage"]["parent_modality"] == "sample"
+
+    dm.store_modality(child, ad.AnnData(X=np.ones((7, 3))), replace=True)
+    path = dm.save_modality("sample_filtered", "sample_filtered_2.h5ad")
+    assert ad.read_h5ad(path).shape == (7, 3)
+    assert all(type(n) is str for n in dm.list_modalities())
+
+
+def test_the_exists_refusal_comes_before_the_recorded_input_refusal(dm):
+    source = dm.data_dir / "pbmc.h5ad"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    _adata(0).write_h5ad(source)
+    loaded = ad.read_h5ad(source)
+    dm.store_modality("pbmc", loaded)
+    dm._record_input(source, "pbmc")  # as if loaded from data/pbmc.h5ad
+    before = source.read_bytes()
+
+    with pytest.raises(ModalityStoreRefused):
+        dm.store_modality("pbmc", _adata(1), replace=False, auto_save=True)
+    with pytest.raises(RecordedInputError):
+        dm.store_modality("pbmc", _adata(1), replace=True, auto_save=True)
+
+    assert dm.modalities["pbmc"] is loaded and source.read_bytes() == before
 
 
 def test_recorded_input_error_is_reparented_and_still_caught():
