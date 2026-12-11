@@ -102,8 +102,8 @@
    "name": "analyze_proteomics_patterns"
   },
   {
-   "args_schema_sha256": "b7d144599cb7d01d92932423aa602c439ebe23f5323ac568e5d8a0d7684b7fc2",
-   "description_sha256": "3ec2e625fe81a2e7067cba85c6bbc913f38e5d6b73fa3bdcde0b1d6c6c56648b",
+   "args_schema_sha256": "6107ade2cfd11a7a78f99bcf5c9b472adc74c03fdfc217321ac969b5edc24733",
+   "description_sha256": "cd84d25b11713bb538efca911be7e9e08d5d784314c29d9c775a64b2e9c02df9",
    "name": "impute_missing_values"
   },
   {
