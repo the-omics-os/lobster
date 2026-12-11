@@ -49,7 +49,10 @@ logger = get_logger(__name__)
 
 
 def _quality_assessment_ir(
-    sample_threshold: float, protein_threshold: float, cv_threshold: float
+    sample_threshold: float,
+    protein_threshold: float,
+    cv_threshold: float,
+    space: str = "auto",
 ) -> AnalysisStep:
     """IR for ``assess_proteomics_quality``: the four checks the tool runs, in order,
     each on the result of the one before."""
@@ -76,7 +79,7 @@ adata_qc, stats, _ = service.assess_missing_value_patterns(
     protein_threshold={{ protein_threshold }}
 )
 adata_qc, _, _ = service.assess_coefficient_variation(
-    adata_qc, cv_threshold={{ cv_threshold }}
+    adata_qc, cv_threshold={{ cv_threshold }}, space={{ space | repr }}
 )
 adata_qc, _, _ = service.detect_contaminants(adata_qc)
 adata_qc, _, _ = service.evaluate_dynamic_range(adata_qc)
@@ -88,6 +91,7 @@ print(f"Missing: {stats['total_missing_percentage']:.1f}%")""",
             "sample_threshold": sample_threshold,
             "protein_threshold": protein_threshold,
             "cv_threshold": cv_threshold,
+            "space": space,
         },
         parameter_schema={
             name: ParameterSpec(
@@ -491,6 +495,7 @@ adata = ad.AnnData(df.select_dtypes(include='number').values.astype('float32'),
     def assess_proteomics_quality(
         modality_name: str,
         platform_type: str = "auto",
+        intensity_space: str = "auto",
     ) -> str:
         """
         Run comprehensive quality assessment with platform-appropriate metrics.
@@ -498,6 +503,7 @@ adata = ad.AnnData(df.select_dtypes(include='number').values.astype('float32'),
         Args:
             modality_name: Name of the proteomics modality to assess
             platform_type: Platform type ("mass_spec", "affinity", or "auto" for detection)
+            intensity_space: Intensity scale ("log", "linear", or "auto" to read it from the data)
 
         Returns:
             str: Quality assessment report with platform-specific metrics
@@ -522,7 +528,16 @@ adata = ad.AnnData(df.select_dtypes(include='number').values.astype('float32'),
         cv_adata, cv_stats, cv_ir = quality_service.assess_coefficient_variation(
             processed_adata,
             cv_threshold=platform_config.cv_threshold / 100,  # Convert to decimal
+            space=intensity_space,
+            refuse_unknown=True,
         )
+        if "cv_refused" in cv_stats:
+            raise ToolRefusal(
+                f"cannot compute CVs for '{modality_name}'",
+                f"{cv_stats['cv_refused'].split(': ', 1)[1]} ({cv_stats['input_space_reason']}).",
+                "Call again with intensity_space set to one of the values.",
+                valid_values=["log", "linear"],
+            )
 
         contam_adata, contam_stats, contam_ir = quality_service.detect_contaminants(
             cv_adata
@@ -558,6 +573,7 @@ adata = ad.AnnData(df.select_dtypes(include='number').values.astype('float32'),
                 sample_threshold=platform_config.max_missing_per_sample,
                 protein_threshold=platform_config.max_missing_per_protein,
                 cv_threshold=platform_config.cv_threshold / 100,
+                space=intensity_space,
             ),
             agent=agent_name,
         )
@@ -571,8 +587,8 @@ adata = ad.AnnData(df.select_dtypes(include='number').values.astype('float32'),
         response += f"- Proteins: {final_adata.n_vars}\n"
 
         # Missing values
-        if "missing_value_percentage" in combined_stats:
-            mv_pct = combined_stats["missing_value_percentage"]
+        if "total_missing_percentage" in combined_stats:
+            mv_pct = combined_stats["total_missing_percentage"]
             expected = platform_config.expected_missing_rate_range
             status = (
                 "OK"
@@ -582,37 +598,41 @@ adata = ad.AnnData(df.select_dtypes(include='number').values.astype('float32'),
             response += f"- Missing values: {mv_pct:.1f}% [{status}] (expected: {expected[0] * 100:.0f}-{expected[1] * 100:.0f}%)\n"
 
         # CV metrics
-        if "median_cv" in combined_stats:
-            cv_val = combined_stats["median_cv"]
+        if "median_cv_across_proteins" in combined_stats:
+            cv_val = combined_stats["median_cv_across_proteins"] * 100  # percent
             cv_status = "OK" if cv_val <= platform_config.cv_threshold else "HIGH"
             response += f"- Median CV: {cv_val:.1f}% [{cv_status}] (threshold: {platform_config.cv_threshold}%)\n"
 
+        # Contaminants and reverse hits (flagged by pattern in any platform)
+        if "total_contaminants" in combined_stats:
+            response += f"- Contaminant proteins: {combined_stats['total_contaminants']}\n"
+            n_reverse = combined_stats.get("contaminant_counts_by_type", {}).get(
+                "reverse_hits", 0
+            )
+            response += f"- Reverse database hits: {n_reverse}\n"
+
         # Platform-specific metrics
-        if platform_config.platform_type == "mass_spec":
-            if "contaminant_proteins" in combined_stats:
-                response += f"- Contaminant proteins: {combined_stats['contaminant_proteins']}\n"
-            if "reverse_hits" in combined_stats:
+        if platform_config.platform_type != "mass_spec":
+            if "n_high_cv_proteins" in combined_stats:
                 response += (
-                    f"- Reverse database hits: {combined_stats['reverse_hits']}\n"
-                )
-        else:
-            if "high_cv_proteins" in combined_stats:
-                response += (
-                    f"- High CV proteins: {combined_stats['high_cv_proteins']}\n"
+                    f"- High CV proteins: {combined_stats['n_high_cv_proteins']}\n"
                 )
 
         # Dynamic range
-        if "dynamic_range_log10" in combined_stats:
-            response += f"- Dynamic range: {combined_stats['dynamic_range_log10']:.1f} log10 units\n"
+        if "median_sample_dynamic_range" in combined_stats:
+            response += (
+                f"- Dynamic range: {combined_stats['median_sample_dynamic_range']:.1f} "
+                "log10 units\n"
+            )
 
         # Recommendations
         response += "\n**Platform-Specific Recommendations:**\n"
         if platform_config.platform_type == "mass_spec":
-            if combined_stats.get("contaminant_proteins", 0) > 0:
+            if combined_stats.get("total_contaminants", 0) > 0:
                 response += (
                     "- Remove contaminant proteins before downstream analysis\n"
                 )
-            if combined_stats.get("reverse_hits", 0) > 0:
+            if combined_stats.get("contaminant_counts_by_type", {}).get("reverse_hits", 0) > 0:
                 response += "- Remove reverse database hits (search artifacts)\n"
             response += "- Consider peptide count requirements for reliable quantification\n"
         else:
@@ -662,7 +682,7 @@ adata = ad.AnnData(df.select_dtypes(include='number').values.astype('float32'),
                     response += "- LOD values available in uns (run assess_lod_quality for details)\n"
                 response += "- Run `assess_lod_quality` for detailed per-protein LOD analysis\n"
 
-            if combined_stats.get("missing_value_percentage", 0) > 30:
+            if combined_stats.get("total_missing_percentage", 0) > 30:
                 response += "- High missing values unusual for affinity - check assay quality\n"
             if combined_stats.get("median_cv", 0) > 30:
                 response += (
