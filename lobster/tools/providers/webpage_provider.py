@@ -317,16 +317,7 @@ class WebpageProvider:
 
             # Log provenance if DataManager available
             if self.data_manager:
-                self.data_manager.log_tool_usage(
-                    tool_name="extract_webpage",
-                    parameters={
-                        "url": url[:100],
-                        "max_paragraphs": max_paragraphs,
-                    },
-                    description=f"Webpage extraction: {len(markdown)} chars, "
-                    f"{len(result.get('tables', []))} tables, "
-                    f"{len(result.get('formulas', []))} formulas",
-                )
+                pass  # provenance: the caller's step is the record
 
             logger.debug(
                 f"Successfully extracted webpage: {len(markdown)} chars, "
@@ -417,11 +408,7 @@ class WebpageProvider:
 
             # Log provenance
             if self.data_manager:
-                self.data_manager.log_tool_usage(
-                    tool_name="extract_webpage_with_metadata",
-                    parameters={"url": url[:100]},
-                    description=f"Full webpage extraction: {len(result['methods_text'])} chars",
-                )
+                pass  # provenance: the caller's step is the record
 
             logger.debug(
                 f"Extracted webpage with metadata: "
