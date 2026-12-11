@@ -903,6 +903,8 @@ Proceed with filtering and normalization for downstream analysis."""
 **Genes selected**: {stats['n_features_selected']} / {stats['original_n_genes']} ({stats['selection_rate']:.1f}%)
 **Top 10 genes**: {', '.join(stats['top_10_genes'])}"""
 
+        if "n_zero_genes_removed" in stats:
+            response += f"\nZero-expression genes removed: {stats['n_zero_genes_removed']}"
         if stats.get("warning"):
             response += f"\n\n**Warning**: {stats['warning']}"
 

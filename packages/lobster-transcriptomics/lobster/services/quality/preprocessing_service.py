@@ -861,6 +861,7 @@ print(f"Top 10 genes: {adata.var_names[adata.var['highly_deviant']].tolist()[:10
 
             processing_stats = {
                 "analysis_type": "hvg_feature_selection",
+                "n_zero_genes_removed": n_zero,
                 "method": "hvg",
                 "flavor": flavor,
                 "n_top_genes_requested": n_top_genes,
