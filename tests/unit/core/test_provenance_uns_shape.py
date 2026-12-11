@@ -28,7 +28,7 @@ def _table(tmp_path):
 )
 def test_load_with_provenance_keeps_one_dict(tmp_path, adapter):
     dm = DataManagerV2(workspace_path=tmp_path / "ws", enable_provenance=True)
-    dm.register_adapter("metabolomics_lc_ms", create_lc_ms_adapter())
+    dm.register_adapter("metabolomics_lc_ms", create_lc_ms_adapter(), overwrite=True)
 
     adata = dm.load_modality(name="m", source=_table(tmp_path), adapter=adapter)
 
