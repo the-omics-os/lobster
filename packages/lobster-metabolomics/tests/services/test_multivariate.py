@@ -66,3 +66,33 @@ def test_plsda_leaves_out_rows_without_a_group(dm, tools):
     scores = dm.get_modality("m_plsda").obsm["X_plsda"]
     assert np.isnan(scores[-4:]).all()
     assert np.isfinite(scores[:12]).all()
+
+
+def test_the_plsda_reply_counts_rows_left_out(dm, tools):
+    adata = _design(True, n_per_group=8)
+    adata.obs["sample_type"] = "sample"
+    adata.obs["group"] = list(adata.obs["group"])
+    adata.obs.loc[adata.obs_names[-4:], "group"] = None
+    dm.store_modality("m", adata)
+    reply = tools["run_multivariate_analysis"].invoke(
+        {"modality_name": "m", "method": "plsda", "group_column": "group"}
+    )
+    assert "- Rows without a group (left out): 4\n" in reply, reply
+
+
+def test_an_unknown_method_is_refused(dm, tools):
+    dm.store_modality("m", _design(True))
+    reply = tools["run_multivariate_analysis"].invoke(
+        {"modality_name": "m", "method": "umap"}
+    )
+    assert reply.startswith("Tool error (refused): "), reply
+    assert "pca" in reply
+
+
+def test_a_supervised_method_without_a_group_column_is_refused(dm, tools):
+    dm.store_modality("m", _design(True))
+    reply = tools["run_multivariate_analysis"].invoke(
+        {"modality_name": "m", "method": "plsda"}
+    )
+    assert reply.startswith("Tool error (refused): "), reply
+    assert "group_column" in reply

@@ -86,3 +86,13 @@ def test_imputing_a_mostly_missing_feature_is_refused(dm, tools):
     assert reply.startswith("Tool error (refused)"), reply
     assert "filter_metabolomics_features" in reply
     assert "m_imputed" not in dm.list_modalities()
+
+
+def test_an_unknown_imputation_method_is_refused(dm, tools):
+    adata = _with_blanks()
+    dm.store_modality("m", adata)
+    reply = tools["handle_missing_values"].invoke(
+        {"modality_name": "m", "method": "magic"}
+    )
+    assert reply.startswith("Tool error (refused): "), reply
+    assert "knn" in reply

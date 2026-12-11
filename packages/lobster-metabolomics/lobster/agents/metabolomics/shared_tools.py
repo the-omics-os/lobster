@@ -550,7 +550,12 @@ def create_shared_tools(
         """
         valid_methods = ["knn", "min", "lod_half", "median", "mice"]
         if method not in valid_methods:
-            return f"Invalid method '{method}'. Choose from: {valid_methods}"
+            raise ToolRefusal(
+                f"cannot impute with method '{method}'",
+                "the method is not one this tool runs.",
+                "Call the tool again with one of the valid methods.",
+                valid_values=valid_methods,
+            )
 
         adata = require_modality(data_manager, modality_name)
         adata_imputed, stats, ir = preprocessing_service.impute_missing_values(
@@ -901,10 +906,20 @@ def create_shared_tools(
         """
         valid_methods = ["pca", "plsda", "oplsda"]
         if method not in valid_methods:
-            return f"Invalid method '{method}'. Choose from: {valid_methods}"
+            raise ToolRefusal(
+                f"cannot run method '{method}'",
+                "the method is not one this tool runs.",
+                "Call the tool again with one of the valid methods.",
+                valid_values=valid_methods,
+            )
 
         if method in ("plsda", "oplsda") and not group_column:
-            return f"group_column is required for {method.upper()}. Provide the column name containing group labels."
+            raise ToolRefusal(
+                f"cannot run {method.upper()} without groups",
+                f"{method.upper()} compares groups, and no obs column names them.",
+                "Call the tool again with group_column set to the obs column "
+                "that holds the group labels.",
+            )
 
         adata = require_modality(data_manager, modality_name)
         if method == "pca":
@@ -996,6 +1011,10 @@ def create_shared_tools(
             if stats["r2"] - stats["q2"] > 0.3:
                 response += "\n**WARNING**: R2-Q2 gap > 0.3, potential overfitting.\n"
 
+        if method in ("plsda", "oplsda") and stats.get("n_without_group"):
+            response += (
+                f"- Rows without a group (left out): {stats['n_without_group']}\n"
+            )
         response += f"\n**New modality created**: '{result_name}'"
         return response
 
