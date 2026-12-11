@@ -157,6 +157,16 @@ def _shrinkage_text(analysis_stats: Dict[str, Any], requested: bool) -> str:
     return analysis_stats.get("lfc_shrinkage_note") or "not applied"
 
 
+def _posthoc_lfc_note(analysis_stats: Optional[Dict[str, Any]]) -> str:
+    """Reply line for an |LFC| cut applied after the test, naming the values it used."""
+    applied = (analysis_stats or {}).get("lfc_shrinkage_applied")
+    values = "stored" if applied is None else "shrunk" if applied else "unshrunk"
+    return (
+        f"- Note: the |LFC| cut is a post-hoc filter on {values} log2 fold changes, "
+        "not a threshold test (padj tests LFC = 0)\n"
+    )
+
+
 def _unmodelled_covariates_text(obs, groupby) -> str:
     """Name covariate-like obs columns a simple ~groupby design did not model."""
     left_out = [
@@ -2617,6 +2627,7 @@ def de_analysis_expert(
                 response += (
                     f"- Significant + |LFC| >= {lfc_threshold}: {n_lfc_filtered:,}\n"
                 )
+                response += _posthoc_lfc_note(analysis_stats)
             response += f"- Upregulated ({contrast[1]} > {contrast[2]}): {analysis_stats['n_upregulated']:,}\n"
             response += f"- Downregulated ({contrast[1]} < {contrast[2]}): {analysis_stats['n_downregulated']:,}\n"
             response += f"- LFC shrinkage: {_shrinkage_text(analysis_stats, True)}\n\n"
@@ -3467,7 +3478,7 @@ def de_analysis_expert(
 - Adjusted p-value < {padj_threshold}
 - |log2FoldChange| > {lfc_threshold}
 - Base mean > {min_base_mean}{"" if basemean_col else " (not applied: no base-mean column)"}
-
+{_posthoc_lfc_note(de_data.get("analysis_stats")) if lfc_threshold > 0 else ""}
 **Results:**
 - Input genes: {len(results_df):,}
 - Passing filters: {len(filtered_df):,} ({len(filtered_df) / len(results_df) * 100:.1f}%)
