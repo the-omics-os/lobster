@@ -28,6 +28,7 @@ from lobster.core.schemas.publication_queue import (
     PublicationQueueEntry,
     PublicationStatus,
 )
+from lobster.core.tool_contract.errors import ToolFailure
 from lobster.services.data_access.content_access_service import ContentAccessService
 from lobster.services.data_access.workspace_content_service import (
     ContentType,
@@ -843,40 +844,31 @@ class PublicationProcessingService:
                                     known_pmc_id=entry.pmc_id,
                                 )
 
-                            # Check for paywall error
-                            if content_result and content_result.get("error"):
-                                error_msg = content_result.get("error", "")
-                                if "paywalled" in error_msg.lower():
-                                    # FIX: Track paywall status in-memory, write at end
-                                    is_paywalled = True
-                                    paywall_error = error_msg
-                                    response_parts.append(
-                                        f"⚠ Publication is paywalled: {error_msg}"
-                                    )
-                                    response_parts.append(
-                                        "User can manually add content later."
-                                    )
-                                    # Continue with partial extraction
-                                else:
-                                    response_parts.append(
-                                        f"✗ Metadata extraction failed: {error_msg}"
-                                    )
-                            else:
-                                content = (
-                                    content_result.get("content", "")
-                                    if content_result
-                                    else ""
+                            if (
+                                not content_result
+                                or content_result.get("error")
+                                or not content_result.get("content")
+                            ):
+                                raise ToolFailure(
+                                    "publication metadata fetch did not finish",
+                                    str(
+                                        (content_result or {}).get("error")
+                                        or "No publication text returned"
+                                    ),
                                 )
-                                extracted_data["metadata_extracted"] = bool(content)
-                                response_parts.append(
-                                    "✓ Metadata extracted successfully"
-                                )
+                            content = content_result["content"]
+                            extracted_data["metadata_extracted"] = True
+                            response_parts.append("✓ Metadata extracted successfully")
                         else:
                             response_parts.append(
                                 "⚠ No identifier or URL available for metadata extraction"
                             )
-                    except Exception as e:  # pragma: no cover - provider errors
-                        response_parts.append(f"✗ Metadata extraction failed: {str(e)}")
+                    except ToolFailure:
+                        raise
+                    except Exception as e:
+                        raise ToolFailure.from_exception(
+                            e, what="publication metadata fetch did not finish"
+                        ) from e
 
             # Methods extraction
             if "methods" in tasks or "full_text" in tasks:
@@ -896,17 +888,30 @@ class PublicationProcessingService:
                                         )
                                     )
 
-                            if content_result and content_result.get("content"):
-                                with self._measure_step("methods:extract"):
-                                    methods_dict = self.content_service.extract_methods(
-                                        content_result
-                                    )
-                                methods_content = methods_dict.get("methods_text", "")
-                            else:
-                                methods_content = ""
-
-                            extracted_data["methods_extracted"] = bool(methods_content)
+                            if (
+                                not content_result
+                                or content_result.get("error")
+                                or not content_result.get("content")
+                            ):
+                                raise ToolFailure(
+                                    "publication methods fetch did not finish",
+                                    str(
+                                        (content_result or {}).get("error")
+                                        or "No publication text returned"
+                                    ),
+                                )
+                            with self._measure_step("methods:extract"):
+                                methods_dict = self.content_service.extract_methods(
+                                    content_result
+                                )
+                            if methods_dict.get("error"):
+                                raise ToolFailure(
+                                    "publication methods extraction did not finish",
+                                    str(methods_dict["error"]),
+                                )
+                            methods_content = methods_dict.get("methods_text", "")
                             if methods_content:
+                                extracted_data["methods_extracted"] = True
                                 response_parts.append(
                                     "✓ Methods section extracted successfully"
                                 )
@@ -918,8 +923,12 @@ class PublicationProcessingService:
                             response_parts.append(
                                 "⚠ No identifier or URL available for methods extraction"
                             )
-                    except Exception as e:  # pragma: no cover - provider errors
-                        response_parts.append(f"✗ Methods extraction failed: {str(e)}")
+                    except ToolFailure:
+                        raise
+                    except Exception as e:
+                        raise ToolFailure.from_exception(
+                            e, what="publication methods fetch did not finish"
+                        ) from e
 
             # Identifier extraction
             if "identifiers" in tasks or "full_text" in tasks:
@@ -942,12 +951,20 @@ class PublicationProcessingService:
                                         )
                                     )
 
-                            full_content = (
-                                content_result.get("content", "")
-                                if content_result
-                                else ""
-                            )
-                            extracted_data["identifiers_extracted"] = bool(full_content)
+                            if (
+                                not content_result
+                                or content_result.get("error")
+                                or not content_result.get("content")
+                            ):
+                                raise ToolFailure(
+                                    "publication identifier fetch did not finish",
+                                    str(
+                                        (content_result or {}).get("error")
+                                        or "No publication text returned"
+                                    ),
+                                )
+                            full_content = content_result["content"]
+                            extracted_data["identifiers_extracted"] = True
 
                             import re
 
@@ -1050,10 +1067,12 @@ class PublicationProcessingService:
                             response_parts.append(
                                 "⚠ No identifier or URL available for identifier extraction"
                             )
-                    except Exception as e:  # pragma: no cover - provider errors
-                        response_parts.append(
-                            f"✗ Identifier extraction failed: {str(e)}"
-                        )
+                    except ToolFailure:
+                        raise
+                    except Exception as e:
+                        raise ToolFailure.from_exception(
+                            e, what="publication identifier extraction did not finish"
+                        ) from e
 
             # Provenance validation (runs AFTER identifier extraction)
             # Uses 2-layer validation:
@@ -1216,9 +1235,7 @@ class PublicationProcessingService:
 
                             sra_fetch_success = 0
                             sra_fetch_failed = 0
-                            sra_workspace_keys = (
-                                []
-                            )  # Track SRA workspace keys for handoff
+                            sra_workspace_keys = []  # Track SRA workspace keys for handoff
 
                             for bioproject_id in all_bioprojects:
                                 try:
@@ -1480,26 +1497,6 @@ class PublicationProcessingService:
                 pmid=entry.pmid,  # Persist PMID for publication tracking
             )
 
-            data_manager.log_tool_usage(
-                tool_name="process_publication_entry",
-                parameters={
-                    "entry_id": entry_id,
-                    "extraction_tasks": extraction_tasks,
-                    "tasks": tasks,
-                    "final_status": final_status,
-                    "extracted_identifiers": (
-                        identifiers_found if "identifiers" in tasks else None
-                    ),
-                    "title": entry.title or "N/A",
-                    "pmid": entry.pmid,
-                    "doi": entry.doi,
-                },
-                description=(
-                    f"Processed publication entry {entry_id}: {entry.title or 'N/A'} "
-                    f"[{final_status}]"
-                ),
-            )
-
             response_parts.extend(
                 [
                     "",
@@ -1531,6 +1528,8 @@ class PublicationProcessingService:
         except ManagedPathError:
             # A late refusal: no status update, no tool log, the fixed outcome.
             return self._refused_outcome(entry_id, MANAGED_EXPORT_MESSAGE)
+        except ToolFailure:
+            raise
         except Exception as e:  # pragma: no cover - outer safety net
             logger.error("Failed to process publication entry %s: %s", entry_id, e)
             return EntryProcessingOutcome(
