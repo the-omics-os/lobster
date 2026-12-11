@@ -2590,6 +2590,7 @@ def research_agent(
             )
 
         all_results = []
+        failures = []
         for db_name, provider_cls in selected:
             try:
                 provider = provider_cls()
@@ -2599,8 +2600,13 @@ def research_agent(
                     all_results.append(formatted)
             except Exception as e:
                 logger.warning(f"Peptide search failed for {db_name}: {e}")
+                failures.append(f"{db_name}: {e}")
                 all_results.append(f"## {db_name.upper()}\nSearch failed: {e}\n")
 
+        if len(failures) == len(selected):
+            raise ToolFailure(
+                "search_peptide_databases did not finish", "; ".join(failures)
+            )
         if not all_results:
             return f"No peptide results found for query: {query}"
 
