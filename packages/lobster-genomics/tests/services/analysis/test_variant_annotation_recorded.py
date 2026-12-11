@@ -17,7 +17,7 @@ import pytest
 
 import lobster.services.analysis.variant_annotation_service as vas
 
-RECORDED = Path(__file__).resolve().parents[5] / "tests" / "fixtures" / "recorded"
+RECORDED = Path(__file__).resolve().parents[2] / "fixtures" / "recorded"
 
 
 def _recorded(name):
