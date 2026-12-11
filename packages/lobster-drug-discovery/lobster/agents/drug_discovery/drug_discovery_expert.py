@@ -23,6 +23,9 @@ AGENT_CONFIG = AgentRegistryConfig(
         "scoring (Bliss/HSA models), safety profiling, clinical tractability, "
         "drug candidate comparison, protein mutation effect prediction and "
         "embedding extraction (ESM2), variant sequence comparison, "
+        "resolve_biomedical_identifier for gene symbols, "
+        "curate_target_bioactivity for comparable binding measurements, "
+        "search_trial_registry for ClinicalTrials.gov studies, "
         "pharmacogenomic evidence lookup, mutation-list summaries, molecular descriptor calculation, "
         "Lipinski Rule of 5 assessment, ADMET prediction, and fingerprint "
         "similarity analysis. ALWAYS delegate here for any drug synergy computation, "
@@ -39,6 +42,7 @@ from pathlib import Path
 from typing import Optional
 
 from lobster.agents.drug_discovery.clinical_tools import create_clinical_tools
+from lobster.agents.drug_discovery.evidence_tools import create_evidence_tools
 from lobster.agents.drug_discovery.pharmacogenomics_tools import (
     create_pharmacogenomics_tools,
 )
@@ -50,6 +54,9 @@ from lobster.config.inference_context import (
     InferenceContext,
 )
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.services.drug_discovery.biomedical_evidence_service import (
+    BiomedicalEvidenceService,
+)
 from lobster.services.drug_discovery.chembl_service import ChEMBLService
 from lobster.services.drug_discovery.opentargets_service import OpenTargetsService
 from lobster.services.drug_discovery.pubchem_service import PubChemService
@@ -132,13 +139,16 @@ def drug_discovery_expert(
         chembl_service=chembl_service,
         agent_name=agent_name,
     )
+    evidence_tools = create_evidence_tools(
+        data_manager, BiomedicalEvidenceService(), agent_name=agent_name
+    )
     # Create system prompt
     system_prompt = create_drug_discovery_expert_prompt()
 
     return build_expert(
         registry_name=AGENT_CONFIG.name,
         data_manager=data_manager,
-        tools=shared_tools + clinical_tools + pharmacogenomics_tools,
+        tools=shared_tools + clinical_tools + pharmacogenomics_tools + evidence_tools,
         prompt=system_prompt,
         delegation_tools=delegation_tools,
         agent_name=agent_name,
