@@ -59,6 +59,7 @@ from lobster.core.exceptions import HdfReadRefusal, reraise_inference_refusal
 from lobster.core.figures.errors import ManagedPathError
 from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
 from lobster.core.runtime.data_manager import DataManagerV2, RecordedInputError
+from lobster.core.tool_contract.errors import ToolFailure, ToolRefusal
 from lobster.core.runtime.workspace import WORKSPACE_FOLDER_NAME
 from lobster.core.schemas.download_queue import DownloadStatus, ValidationStatus
 
@@ -667,7 +668,9 @@ You can now analyze this dataset using the appropriate analysis tools.
 
         except Exception as e:
             logger.error(f"Error removing modality {modality_name}: {e}")
-            return f"Error removing modality: {str(e)}"
+            raise ToolFailure.from_exception(
+                e, what="remove_modality did not finish"
+            ) from e
 
     remove_modality.metadata = {"categories": ["UTILITY"], "provenance": False}
     remove_modality.tags = ["UTILITY"]
@@ -709,9 +712,31 @@ You can now analyze this dataset using the appropriate analysis tools.
 
         except RecordedInputError as e:
             return f"Not saved: {e}"
+        except ValueError as e:
+            # the store refuses an unknown modality or a file name outside data/
+            if "not found" in str(e):
+                try:
+                    valid = list(data_manager.list_modalities()[:15])
+                except Exception:
+                    valid = []
+                raise ToolRefusal(
+                    f"save_modality cannot save '{modality_name}'",
+                    str(e),
+                    "Load the modality first, or call get_queue_status. The valid "
+                    "values are the loaded modality names.",
+                    valid_values=valid,
+                ) from e
+            raise ToolRefusal(
+                f"save_modality cannot write '{filename}'",
+                str(e),
+                "Give a file name inside the workspace's data folder, such as "
+                f"'{modality_name}.h5ad'.",
+            ) from e
         except Exception as e:
             logger.error(f"Error saving modality {modality_name}: {e}")
-            return f"Error saving modality: {str(e)}"
+            raise ToolFailure.from_exception(
+                e, what="save_modality did not finish"
+            ) from e
 
     save_modality.metadata = {"categories": ["UTILITY"], "provenance": False}
     save_modality.tags = ["UTILITY"]
@@ -776,7 +801,9 @@ You can now analyze this dataset using the appropriate analysis tools.
 
         except Exception as e:
             logger.error(f"Error validating compatibility: {e}")
-            return f"Error validating compatibility: {str(e)}"
+            raise ToolFailure.from_exception(
+                e, what="validate_modality_compatibility did not finish"
+            ) from e
 
     validate_modality_compatibility.metadata = {
         "categories": ["QUALITY"],
@@ -885,7 +912,9 @@ You can now analyze this dataset using the appropriate analysis tools.
 
         except Exception as e:
             logger.error(f"Error getting adapter info: {e}")
-            return f"Error getting adapter info: {str(e)}"
+            raise ToolFailure.from_exception(
+                e, what="get_adapter_info did not finish"
+            ) from e
 
     get_adapter_info.metadata = {"categories": ["UTILITY"], "provenance": False}
     get_adapter_info.tags = ["UTILITY"]
@@ -1177,23 +1206,14 @@ The modality is kept for analysis in this session. To write it to a file, call s
                 response += "\n"
 
             # Log tool usage
-            data_manager.log_tool_usage(
-                tool_name="get_queue_status",
-                parameters={
-                    "status_filter": status_filter,
-                    "dataset_id_filter": dataset_id_filter,
-                    "total_entries": len(all_entries),
-                    "filtered_entries": len(filtered_entries),
-                },
-                description=f"Retrieved queue status: {len(filtered_entries)} entries",
-                agent=agent_name,
-            )
 
             return response
 
         except Exception as e:
             logger.error(f"Error getting queue status: {e}")
-            return f"Error getting queue status: {str(e)}"
+            raise ToolFailure.from_exception(
+                e, what="get_queue_status did not finish"
+            ) from e
 
     get_queue_status.metadata = {"categories": ["UTILITY"], "provenance": False}
     get_queue_status.tags = ["UTILITY"]

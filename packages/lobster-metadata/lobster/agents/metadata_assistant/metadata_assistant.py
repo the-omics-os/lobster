@@ -447,7 +447,7 @@ def metadata_assistant(
             return f"❌ Mapping failed: {str(e)}"
         except Exception as e:
             logger.error(f"Unexpected mapping error: {e}", exc_info=True)
-            return f"❌ Unexpected error during mapping: {str(e)}"
+            raise ToolFailure.from_exception(e, what='map_samples_by_id did not finish') from e
 
     # Read-only: builds a mapping report and stores nothing, so it is a UTILITY.
     map_samples_by_id.metadata = {"categories": ["UTILITY"], "provenance": False}
@@ -638,7 +638,7 @@ def metadata_assistant(
             return f"❌ Failed to read metadata: {str(e)}"
         except Exception as e:
             logger.error(f"Unexpected metadata read error: {e}", exc_info=True)
-            return f"❌ Unexpected error reading metadata: {str(e)}"
+            raise ToolFailure.from_exception(e, what='read_sample_metadata did not finish') from e
 
     read_sample_metadata.metadata = {"categories": ["UTILITY"], "provenance": False}
     read_sample_metadata.tags = ["UTILITY"]
@@ -769,7 +769,7 @@ def metadata_assistant(
             return f"❌ Standardization failed: {str(e)}"
         except Exception as e:
             logger.error(f"Unexpected standardization error: {e}", exc_info=True)
-            return f"❌ Unexpected error during standardization: {str(e)}"
+            raise ToolFailure.from_exception(e, what='standardize_sample_metadata did not finish') from e
 
     standardize_sample_metadata.metadata = {
         "categories": ["ANNOTATE"],
@@ -1002,7 +1002,7 @@ def metadata_assistant(
             return f"❌ Validation failed: {str(e)}"
         except Exception as e:
             logger.error(f"Unexpected validation error: {e}", exc_info=True)
-            return f"❌ Unexpected error during validation: {str(e)}"
+            raise ToolFailure.from_exception(e, what='validate_dataset_content did not finish') from e
 
     validate_dataset_content.metadata = {"categories": ["QUALITY"], "provenance": True}
     validate_dataset_content.tags = ["QUALITY"]
@@ -1476,7 +1476,7 @@ Which approach would you prefer?"""
             return f"❌ Filtering failed: {str(e)}"
         except Exception as e:
             logger.error(f"Unexpected filtering error: {e}", exc_info=True)
-            return f"❌ Unexpected error during filtering: {str(e)}"
+            raise ToolFailure.from_exception(e, what='filter_samples_by did not finish') from e
 
     filter_samples_by.metadata = {"categories": ["FILTER"], "provenance": True}
     filter_samples_by.tags = ["FILTER"]
@@ -1739,7 +1739,7 @@ Which approach would you prefer?"""
             return response
         except Exception as e:
             logger.error(f"Error processing entry {entry_id}: {e}")
-            return f"❌ Error processing entry: {str(e)}"
+            raise ToolFailure.from_exception(e, what='process_metadata_entry did not finish') from e
 
     process_metadata_entry.metadata = {"categories": ["UTILITY"], "provenance": False}
     process_metadata_entry.tags = ["UTILITY"]
@@ -2677,7 +2677,7 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
             return _queue_refusal(dispatched)
         except Exception as e:
             logger.error(f"Error processing queue: {e}")
-            return f"❌ Error processing queue: {str(e)}"
+            raise ToolFailure.from_exception(e, what='process_metadata_queue did not finish') from e
 
     process_metadata_queue.metadata = {"categories": ["UTILITY"], "provenance": False}
     process_metadata_queue.tags = ["UTILITY"]
@@ -2719,7 +2719,7 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
             )
         except Exception as e:
             logger.error(f"Error updating status: {e}")
-            return f"❌ Error updating status: {str(e)}"
+            raise ToolFailure.from_exception(e, what='update_metadata_status did not finish') from e
 
     update_metadata_status.metadata = {"categories": ["UTILITY"], "provenance": False}
     update_metadata_status.tags = ["UTILITY"]

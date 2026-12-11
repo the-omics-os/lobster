@@ -39,6 +39,16 @@ from lobster.services.metadata.sample_mapping_service import (
 )
 
 
+def _error_reply(tool, **args):
+    """Call ``tool`` as the graph does and return the text of its error reply."""
+    from lobster.core.tool_contract.apply import apply_tool_contract
+
+    out = apply_tool_contract(tool).invoke(
+        {"type": "tool_call", "id": "c", "name": tool.name, "args": args}
+    )
+    return out.content
+
+
 @pytest.fixture
 def mock_data_manager(mock_provider_config, tmp_path):
     """Create mock DataManagerV2 for testing.
@@ -1270,7 +1280,7 @@ class TestValidateDatasetContent:
         assert log_call[1]["tool_name"] == "validate_dataset_content"
         # Verify description string (refactored from result_summary dict)
         assert "description" in log_call[1]
-        description = log_call[1]["description"]
+        log_call[1]["description"]
         # Description contains validation status (samples, platform, duplicates, warnings)
 
         # Verify report formatting
@@ -1601,7 +1611,7 @@ class TestUnexpectedErrors:
         map_tool = next(t for t in tools if t.name == "map_samples_by_id")
 
         # Call the tool
-        result = map_tool.func(
+        result = _error_reply(map_tool, 
             source="dataset1",
             target="dataset2",
             source_type="modality",
@@ -1609,7 +1619,7 @@ class TestUnexpectedErrors:
         )
 
         # Verify error message
-        assert "❌ Unexpected error during mapping" in result
+        assert "Tool error (failed): map_samples_by_id did not finish" in result
         assert "Unexpected error" in result
 
     @patch("lobster.agents.expert_builder.create_react_agent")
@@ -1654,6 +1664,9 @@ class TestUnexpectedErrors:
         mock_metadata_standardization_service.read_sample_metadata.side_effect = (
             RuntimeError("Unexpected error")
         )
+        # No cached metadata; reading the loaded modality raises the error
+        mock_data_manager.metadata_store = {}
+        mock_data_manager.get_modality.side_effect = RuntimeError("Unexpected error")
 
         # Create agent
         metadata_assistant(data_manager=mock_data_manager)
@@ -1663,10 +1676,10 @@ class TestUnexpectedErrors:
         read_tool = next(t for t in tools if t.name == "read_sample_metadata")
 
         # Call the tool
-        result = read_tool.func(source="dataset", source_type="modality")
+        result = _error_reply(read_tool, source="dataset", source_type="modality")
 
         # Verify error message
-        assert "❌ Unexpected error reading metadata" in result
+        assert "Tool error (failed): read_sample_metadata did not finish" in result
         assert "Unexpected error" in result
 
     @patch("lobster.agents.expert_builder.create_react_agent")
@@ -1716,12 +1729,12 @@ class TestUnexpectedErrors:
         )
 
         # Call the tool
-        result = standardize_tool.func(
+        result = _error_reply(standardize_tool, 
             source="dataset", source_type="modality", target_schema="transcriptomics"
         )
 
         # Verify error message
-        assert "❌ Unexpected error during standardization" in result
+        assert "Tool error (failed): standardize_sample_metadata did not finish" in result
         assert "Unexpected error" in result
 
     @patch("lobster.agents.expert_builder.create_react_agent")
@@ -1775,10 +1788,10 @@ class TestUnexpectedErrors:
         validate_tool = next(t for t in tools if t.name == "validate_dataset_content")
 
         # Call the tool
-        result = validate_tool.func(source="dataset", source_type="modality")
+        result = _error_reply(validate_tool, source="dataset", source_type="modality")
 
         # Verify error message
-        assert "❌ Unexpected error during validation" in result
+        assert "Tool error (failed): validate_dataset_content did not finish" in result
         assert "Unexpected error" in result
 
 
@@ -1994,7 +2007,7 @@ class TestToolRouting:
             min_confidence=0.75,
             strategies="all",
         )
-        elapsed = time.time() - start_time
+        time.time() - start_time
 
         # Verify response format
         assert "Sample Mapping Report" in result
@@ -2287,8 +2300,6 @@ class TestHandoffCoordination:
         map_tool = next(t for t in tools if t.name == "map_samples_by_id")
 
         # Simulate receiving handoff instruction
-        handoff_instruction = """Map samples between geo_gse180759 and pxd034567.
-        Use exact and pattern strategies. Return mapping report."""
 
         # Agent parses instruction and calls tool
         result = map_tool.func(
