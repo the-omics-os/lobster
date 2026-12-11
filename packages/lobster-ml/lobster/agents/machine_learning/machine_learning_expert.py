@@ -179,6 +179,29 @@ def _fit_rows_line(modality_name: str, adata) -> str:
     )
 
 
+def _cv_model_factory(model_class: str):
+    """A fresh, unfitted classifier per fold, named by its CV_MODEL_CLASSES entry."""
+    from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.svm import SVC
+
+    builders = {
+        "LogisticRegression": lambda: LogisticRegression(max_iter=1000),
+        "RandomForestClassifier": lambda: RandomForestClassifier(
+            n_estimators=100, random_state=42
+        ),
+        "GradientBoostingClassifier": lambda: GradientBoostingClassifier(
+            random_state=42
+        ),
+        "SVC": lambda: SVC(probability=True, random_state=42),
+    }
+    if model_class == "XGBClassifier":
+        from xgboost import XGBClassifier  # the xgboost extra, checked by the caller
+
+        return lambda: XGBClassifier(n_estimators=100, random_state=42)
+    return builders[model_class]
+
+
 @contextmanager
 def _scvi_refusals():
     """The scVI service's input refusals keep their message."""
@@ -1243,6 +1266,98 @@ The scVI embeddings are now available in modality.obsm['X_scvi'] and can be used
     train_scvi_embedding.metadata = {"categories": ["ANALYZE"], "provenance": True}
     train_scvi_embedding.tags = ["ANALYZE"]
 
+    @tool
+    def cross_validate_classifier(
+        modality_name: str,
+        target_column: str,
+        model_class: str = "LogisticRegression",
+        n_splits: int = 5,
+        feature_space_key: Optional[str] = None,
+    ) -> str:
+        """
+        Estimate how well a classifier generalises: stratified k-fold cross-validation.
+
+        Each fold trains on the rest of the data and scores the held-out rows, so
+        the metrics are out-of-fold estimates, not the fit on all rows.
+
+        Args:
+            modality_name: Modality with features in X and the target in obs
+            target_column: Column in obs with the class labels
+            model_class: Classifier built fresh for every fold; one of
+                LogisticRegression, RandomForestClassifier, XGBClassifier, SVC,
+                GradientBoostingClassifier
+            n_splits: Number of folds; every class needs at least this many rows
+            feature_space_key: Use adata.obsm[key] instead of X (e.g. 'X_scvi')
+
+        Returns:
+            str: Fold count, model class and out-of-fold AUC
+        """
+        from lobster.services.quality.cross_validation_service import (
+            CV_MODEL_CLASSES,
+            CrossValidationService,
+        )
+
+        adata = require_modality(data_manager, modality_name)
+        if model_class not in CV_MODEL_CLASSES:
+            raise ToolRefusal(
+                f"cannot cross-validate {model_class!r}",
+                f"{model_class!r} is not a classifier the notebook cell can build.",
+                f"Use one of: {', '.join(CV_MODEL_CLASSES)}.",
+            )
+        if target_column not in adata.obs.columns:
+            raise ToolRefusal(
+                "cannot cross-validate",
+                f"target column {target_column!r} is not in obs.",
+                f"Use a column of obs: {list(adata.obs.columns)[:10]}.",
+            )
+        class_sizes = adata.obs[target_column].value_counts()
+        if class_sizes.min() < n_splits:
+            raise ToolRefusal(
+                "cannot cross-validate",
+                f"the smallest class has {int(class_sizes.min())} rows; "
+                f"{n_splits} folds need at least {n_splits} per class.",
+                "Lower n_splits, or use a target with more rows per class.",
+            )
+
+        service = CrossValidationService()
+        adata_out, stats, ir = service.stratified_kfold_cv(
+            adata=adata,
+            target_column=target_column,
+            model_factory=_cv_model_factory(model_class),
+            n_splits=n_splits,
+            model_class=model_class,
+            feature_space_key=feature_space_key,
+        )
+        data_manager.store_modality(
+            name=modality_name,
+            adata=adata_out,
+            step_summary=f"{n_splits}-fold cross-validation of {model_class}",
+        )
+        data_manager.log_tool_usage(
+            tool_name="cross_validate_classifier",
+            parameters={
+                "modality_name": modality_name,
+                "target_column": target_column,
+                "model_class": model_class,
+                "n_splits": n_splits,
+            },
+            description=f"{n_splits}-fold cross-validation of {model_class}",
+            ir=ir,
+        )
+
+        auc = stats["metrics"].get("roc_auc")
+        auc_text = (
+            f"AUC {auc['mean']:.3f} ± {auc['std']:.3f}" if auc else "AUC not computed"
+        )
+        return (
+            f"Cross-validated {model_class} on '{target_column}': {n_splits} folds.\n"
+            f"Out-of-fold {auc_text}.\n"
+            f"Stored in adata.uns['cross_validation'] of '{modality_name}'."
+        )
+
+    cross_validate_classifier.metadata = {"categories": ["ANALYZE"], "provenance": True}
+    cross_validate_classifier.tags = ["ANALYZE"]
+
     # -------------------------
     # TOOL REGISTRY
     # -------------------------
@@ -1254,6 +1369,7 @@ The scVI embeddings are now available in modality.obsm['X_scvi'] and can be used
         create_ml_analysis_summary,
         check_scvi_availability,
         train_scvi_embedding,
+        cross_validate_classifier,
     ]
 
     return build_expert(
