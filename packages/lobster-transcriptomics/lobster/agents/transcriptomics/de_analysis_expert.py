@@ -3162,8 +3162,8 @@ def de_analysis_expert(
             # The reply names how genes were taken from a DE result
             source = ""
             # If modality name provided, extract significant genes from it
-            if modality_name and modality_name in data_manager.list_modalities():
-                adata = data_manager.get_modality(modality_name)
+            if modality_name:
+                adata = require_modality(data_manager, modality_name)
 
                 # A supplied gene list can be used when this modality has no DE.
                 # Ambiguous or stale result identity must never select by order.

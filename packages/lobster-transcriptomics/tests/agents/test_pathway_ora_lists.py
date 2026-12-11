@@ -117,3 +117,22 @@ def test_an_organism_without_these_libraries_is_refused(
     assert refusal.valid_values == ("human", "mouse")
     assert not calls
     assert not dm.provenance.activities
+
+
+@pytest.mark.parametrize("gene_list", [[], ["TP53"]])
+def test_a_named_unknown_modality_refuses_instead_of_ignoring_it(
+    tmp_path, monkeypatch, gene_list
+):
+    dm, tools, calls = _session(tmp_path, monkeypatch, _table([1.0]))
+
+    reply = tools["run_pathway_enrichment"].invoke(
+        {"gene_list": gene_list, "modality_name": "missing"}
+    )
+
+    refusal = parse_tool_error(reply)
+    assert refusal is not None and refusal.refused, reply
+    assert "missing" in refusal.why
+    assert "de" in refusal.valid_values
+    assert not calls
+    assert not dm.provenance.activities
+    assert dm.list_modalities() == ["de"]
