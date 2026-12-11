@@ -17,6 +17,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
+from lobster.core.tool_contract.errors import ToolRefusal
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -32,6 +33,27 @@ except ImportError:
 
 _RDKIT_MISSING_MSG = (
     "RDKit not installed. Install with: pip install lobster-drug-discovery[chemistry]"
+)
+
+_NON_LIGAND_RESIDUES = frozenset(
+    {
+        "HOH",
+        "WAT",
+        "DOD",
+        "SO4",
+        "PO4",
+        "GOL",
+        "EDO",
+        "PEG",
+        "ACT",
+        "DMS",
+        "CL",
+        "NA",
+        "K",
+        "MG",
+        "ZN",
+        "CA",
+    }
 )
 
 
@@ -80,9 +102,7 @@ class CompoundPreparationService:
             )
         return mol
 
-    def _parse_pdb_atoms(
-        self, pdb_content: str
-    ) -> List[Dict[str, Any]]:
+    def _parse_pdb_atoms(self, pdb_content: str) -> List[Dict[str, Any]]:
         """Parse ATOM/HETATM records from PDB content.
 
         Extracts atom coordinates, residue names, chain IDs, and residue
@@ -93,7 +113,7 @@ class CompoundPreparationService:
 
         Returns:
             List of atom dicts with keys: record_type, atom_name, res_name,
-            chain_id, res_seq, x, y, z.
+            chain_id, res_seq, insertion_code, x, y, z.
         """
         atoms = []
         for line in pdb_content.splitlines():
@@ -108,6 +128,7 @@ class CompoundPreparationService:
                     "res_name": line[17:20].strip(),
                     "chain_id": line[21:22].strip(),
                     "res_seq": int(line[22:26].strip()),
+                    "insertion_code": line[26:27].strip(),
                     "x": float(line[30:38].strip()),
                     "y": float(line[38:46].strip()),
                     "z": float(line[46:54].strip()),
@@ -129,9 +150,7 @@ class CompoundPreparationService:
         z2: float,
     ) -> float:
         """Euclidean distance between two 3D points."""
-        return math.sqrt(
-            (x1 - x2) ** 2 + (y1 - y2) ** 2 + (z1 - z2) ** 2
-        )
+        return math.sqrt((x1 - x2) ** 2 + (y1 - y2) ** 2 + (z1 - z2) ** 2)
 
     # -------------------------------------------------------------------------
     # IR builders
@@ -184,9 +203,7 @@ print(f"Ligand prepared: {mol.GetNumAtoms()} atoms")""",
             output_entities=["mol_block"],
         )
 
-    def _create_ir_cas_to_smiles(
-        self, cas_numbers: List[str]
-    ) -> AnalysisStep:
+    def _create_ir_cas_to_smiles(self, cas_numbers: List[str]) -> AnalysisStep:
         return AnalysisStep(
             operation="pubchem.compound.cas_to_smiles",
             tool_name="cas_to_smiles",
@@ -247,6 +264,8 @@ _, result, _ = service.identify_binding_site(
     center_mode={{ center_mode | tojson }},
     radius={{ radius }},
 )
+for warning in result.get('warnings', []):
+    print(f"Warning: {warning}")
 print(f"Found {result['n_residues']} residues within {result['radius']}A of center")
 for res in result['residues'][:10]:
     print(f"  {res['chain_id']}:{res['res_name']}{res['res_seq']} (dist={res['distance_to_center']:.1f}A)")""",
@@ -271,7 +290,7 @@ for res in result['residues'][:10]:
                     papermill_injectable=True,
                     default_value="geometric",
                     required=False,
-                    description="Center calculation mode: 'geometric' (mean of all atoms) or 'ligand' (mean of HETATM)",
+                    description="Center calculation mode: 'geometric' (mean of protein CA atoms, not a pocket) or 'ligand' (mean of the first ligand residue, excluding water, buffers and ions)",
                 ),
                 "radius": ParameterSpec(
                     param_type="float",
@@ -461,12 +480,18 @@ for res in result['residues'][:10]:
                                 "molecular_weight": props.get("MolecularWeight"),
                                 "iupac_name": props.get("IUPACName"),
                             }
-                            logger.debug("Resolved CAS %s -> %s", cas, props.get("CanonicalSMILES"))
+                            logger.debug(
+                                "Resolved CAS %s -> %s",
+                                cas,
+                                props.get("CanonicalSMILES"),
+                            )
                         elif response.status_code == 404:
                             errors[cas] = "Not found in PubChem"
                             logger.warning("CAS %s not found in PubChem", cas)
                         else:
-                            errors[cas] = f"HTTP {response.status_code}: {response.text[:200]}"
+                            errors[cas] = (
+                                f"HTTP {response.status_code}: {response.text[:200]}"
+                            )
                             logger.warning(
                                 "PubChem lookup for CAS %s failed: HTTP %d",
                                 cas,
@@ -477,7 +502,9 @@ for res in result['residues'][:10]:
                         logger.warning("PubChem lookup for CAS %s timed out", cas)
                     except httpx.HTTPError as exc:
                         errors[cas] = f"HTTP error: {exc}"
-                        logger.warning("PubChem lookup for CAS %s HTTP error: %s", cas, exc)
+                        logger.warning(
+                            "PubChem lookup for CAS %s HTTP error: %s", cas, exc
+                        )
 
             # Build simple smiles-only mapping for convenience
             cas_to_smiles_simple = {
@@ -530,9 +557,12 @@ for res in result['residues'][:10]:
         specified radius of the center.
 
         Center calculation modes:
-        - **geometric**: Mean coordinate of all ATOM alpha carbons.
-        - **ligand**: Mean coordinate of all HETATM atoms (useful when a
-          co-crystallized ligand defines the binding pocket).
+        - **geometric**: Mean coordinate of all ATOM alpha carbons across
+          all chains, falling back to all ATOM records if none are present.
+          This is a geometric centre, not a binding pocket.
+        - **ligand**: Mean coordinate of the first ligand-like HETATM
+          residue in file order, excluding water, buffers and ions. Other
+          ligand residues do not contribute to the centre.
 
         If center_coords is provided explicitly, center_mode is ignored.
 
@@ -541,15 +571,18 @@ for res in result['residues'][:10]:
             center_coords: Optional [x, y, z] center coordinates. If None,
                 the center is computed from the PDB content.
             center_mode: How to compute the center when center_coords is None.
-                'geometric' = mean of all CA atoms; 'ligand' = mean of HETATM atoms.
+                'geometric' = mean of all protein CA atoms; 'ligand' = mean
+                of atoms in the first ligand-like residue.
             radius: Search radius in Angstroms around the center.
 
         Returns:
-            Tuple of (None, dict with residues list + center + radius, AnalysisStep).
+            Tuple of (None, dict with residues list + center + radius + warnings,
+            AnalysisStep).
 
         Raises:
             CompoundPreparationError: If PDB content cannot be parsed or no
-            atoms are found for the selected center mode.
+                atoms are found for the selected center mode.
+            ToolRefusal: If no ligand-like HETATM residue remains in ligand mode.
         """
         if not pdb_content or not pdb_content.strip():
             raise CompoundPreparationError(
@@ -557,9 +590,7 @@ for res in result['residues'][:10]:
             )
 
         if radius <= 0:
-            raise CompoundPreparationError(
-                f"Radius must be positive, got {radius}"
-            )
+            raise CompoundPreparationError(f"Radius must be positive, got {radius}")
 
         if center_mode not in ("geometric", "ligand"):
             raise CompoundPreparationError(
@@ -579,6 +610,8 @@ for res in result['residues'][:10]:
                     "No ATOM/HETATM records found in PDB content."
                 )
 
+            warnings = []
+
             # Determine center
             if center_coords is not None:
                 if len(center_coords) != 3:
@@ -590,7 +623,8 @@ for res in result['residues'][:10]:
             elif center_mode == "geometric":
                 # Mean of all alpha carbons
                 ca_atoms = [
-                    a for a in atoms
+                    a
+                    for a in atoms
                     if a["record_type"] == "ATOM" and a["atom_name"] == "CA"
                 ]
                 if not ca_atoms:
@@ -603,25 +637,42 @@ for res in result['residues'][:10]:
                 cx = sum(a["x"] for a in ca_atoms) / len(ca_atoms)
                 cy = sum(a["y"] for a in ca_atoms) / len(ca_atoms)
                 cz = sum(a["z"] for a in ca_atoms) / len(ca_atoms)
+                warnings.append(
+                    "This geometric centre is the mean of protein alpha carbons "
+                    "across all chains (or all ATOM records if no alpha carbons "
+                    "exist), not a binding pocket. Supply a ligand or residue "
+                    "list to define a pocket."
+                )
             else:  # ligand
                 hetatm_atoms = [
-                    a for a in atoms
+                    a
+                    for a in atoms
                     if a["record_type"] == "HETATM"
-                    and a["res_name"] not in ("HOH", "WAT", "DOD")
+                    and a["res_name"] not in _NON_LIGAND_RESIDUES
                 ]
                 if not hetatm_atoms:
-                    raise CompoundPreparationError(
-                        "No HETATM records (excluding water) found for "
-                        "ligand center calculation. Use 'geometric' mode or "
-                        "provide explicit center_coords."
+                    raise ToolRefusal(
+                        "Cannot calculate a ligand centre.",
+                        "No ligand-like HETATM residue remains after excluding "
+                        "water, buffers and ions.",
+                        "Name the ligand residue and supply its PDB records, or "
+                        "use center_mode='geometric'.",
                     )
-                cx = sum(a["x"] for a in hetatm_atoms) / len(hetatm_atoms)
-                cy = sum(a["y"] for a in hetatm_atoms) / len(hetatm_atoms)
-                cz = sum(a["z"] for a in hetatm_atoms) / len(hetatm_atoms)
+                first_ligand = hetatm_atoms[0]
+                residue_fields = ("chain_id", "res_seq", "insertion_code", "res_name")
+                ligand_atoms = [
+                    a
+                    for a in hetatm_atoms
+                    if all(a[key] == first_ligand[key] for key in residue_fields)
+                ]
+                cx = sum(a["x"] for a in ligand_atoms) / len(ligand_atoms)
+                cy = sum(a["y"] for a in ligand_atoms) / len(ligand_atoms)
+                cz = sum(a["z"] for a in ligand_atoms) / len(ligand_atoms)
 
             # Find residues within radius (using CA atoms for distance)
             ca_atoms = [
-                a for a in atoms
+                a
+                for a in atoms
                 if a["record_type"] == "ATOM" and a["atom_name"] == "CA"
             ]
 
@@ -671,6 +722,7 @@ for res in result['residues'][:10]:
                 "residue_type_counts": res_type_counts,
                 "chain_distribution": chain_counts,
                 "n_total_atoms_parsed": len(atoms),
+                "warnings": warnings,
             }
 
             ir = self._create_ir_identify_binding_site(
@@ -686,7 +738,7 @@ for res in result['residues'][:10]:
             )
             return None, result, ir
 
-        except CompoundPreparationError:
+        except (CompoundPreparationError, ToolRefusal):
             raise
         except Exception as e:
             raise CompoundPreparationError(
