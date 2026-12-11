@@ -5,6 +5,8 @@ Provides necessary fixtures for testing structural visualization components.
 """
 
 import os
+import sys
+from pathlib import Path
 from typing import Any, Dict
 from unittest.mock import MagicMock, patch
 
@@ -78,3 +80,7 @@ def mock_provider_config(auto_mock_provider_config) -> Dict[str, Any]:
         Dict[str, Any]: Provider configuration including mock LLM and env patches
     """
     return auto_mock_provider_config
+
+
+# The agent tests share synthetic structures through tests/agents/structure_cases.py.
+sys.path.insert(0, str(Path(__file__).parent / "agents"))

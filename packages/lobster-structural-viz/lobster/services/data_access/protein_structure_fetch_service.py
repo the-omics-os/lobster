@@ -18,11 +18,27 @@ from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
+#: File formats a structure is cached and parsed in; "mmcif" is read as "cif".
+STRUCTURE_FORMATS = ("pdb", "cif")
+#: Genes searched per call; the reply states when a modality has more.
+MAX_GENES_SEARCHED = 100
+
+
+def normalize_format(format: str) -> Optional[str]:
+    """``"pdb"`` or ``"cif"`` for a format name in any case, else None."""
+    name = str(format).strip().lower()
+    name = "cif" if name == "mmcif" else name
+    return name if name in STRUCTURE_FORMATS else None
+
 
 class ProteinStructureFetchError(Exception):
     """Base exception for protein structure fetch operations."""
 
     pass
+
+
+class StructureSearchUnavailable(ProteinStructureFetchError):
+    """Every structure search of a linking call failed: no answer, no result."""
 
 
 class ProteinStructureFetchService:
@@ -81,6 +97,13 @@ class ProteinStructureFetchService:
                 raise ProteinStructureFetchError(
                     f"Invalid PDB ID format: {pdb_id}. Must be 4 alphanumeric characters."
                 )
+            requested_format = format
+            format = normalize_format(format)
+            if format is None:
+                raise ProteinStructureFetchError(
+                    f"Unsupported format: {requested_format}. Use one of: "
+                    f"{', '.join(STRUCTURE_FORMATS)}"
+                )
 
             # Initialize PDB provider
             provider = PDBProvider(data_manager=data_manager)
@@ -97,36 +120,40 @@ class ProteinStructureFetchService:
             cache_dir.mkdir(parents=True, exist_ok=True)
 
             # Check if structure is already cached
-            file_extension = "cif" if format == "cif" else "pdb"
-            cached_file = cache_dir / f"{pdb_id}.{file_extension}"
+            cached_file = cache_dir / f"{pdb_id}.{format}"
 
             if cached_file.exists():
                 logger.info(f"Using cached structure: {cached_file}")
-                structure_file = cached_file
                 downloaded = False
             else:
-                # Download structure
+                # Download beside the cache and keep the file only once it parses
                 logger.info(f"Downloading structure {pdb_id} from RCSB PDB...")
+                partial = cache_dir / f".{pdb_id}.{format}.part"
                 try:
-                    structure_file_str = provider.download_structure(
-                        structure_id=pdb_id, output_path=str(cached_file), format=format
+                    provider.download_structure(
+                        structure_id=pdb_id, output_path=str(partial), format=format
                     )
-                    structure_file = Path(structure_file_str)
+                    self._parse_structure_file(partial, format)
+                    partial.replace(cached_file)
                 except ValueError as e:
                     raise ProteinStructureFetchError(
                         f"Failed to download structure {pdb_id} from PDB: {e}"
                     )
+                finally:
+                    partial.unlink(missing_ok=True)
                 downloaded = True
+            structure_file = cached_file
 
             # Get metadata from provider
             metadata = provider.get_structure_metadata(pdb_id)
-            if metadata is None:
+            metadata_lookup_failed = metadata is None
+            if metadata_lookup_failed:
                 logger.warning(f"Could not retrieve metadata for {pdb_id}")
                 metadata = self._create_minimal_metadata(pdb_id)
 
             # Extract structural information if requested
             structure_info = {}
-            if extract_metadata and structure_file.exists():
+            if extract_metadata:
                 structure_info = self._parse_structure_file(structure_file, format)
 
             # Combine all structure data
@@ -135,6 +162,7 @@ class ProteinStructureFetchService:
                 "file_path": str(structure_file),
                 "file_format": format,
                 "metadata": self._metadata_to_dict(metadata),
+                "metadata_lookup_failed": metadata_lookup_failed,
                 "structure_info": structure_info,
                 "cached": not downloaded,
             }
@@ -217,26 +245,31 @@ class ProteinStructureFetchService:
             total_structures_found = 0
 
             # Search for structures for each gene
-            genes = adata_linked.var[gene_column].unique()
-            logger.info(f"Searching structures for {len(genes)} genes...")
+            genes = adata_linked.var[gene_column].dropna().unique()
+            searched = genes[:MAX_GENES_SEARCHED]
+            logger.info(f"Searching structures for {len(searched)} genes...")
+            search_errors = {}
 
-            for gene_symbol in genes[:100]:  # Limit to first 100 genes for performance
+            for gene_symbol in searched:
                 try:
-                    # Search PDB for this gene
-                    search_query = f"{gene_symbol} {organism}"
-                    results = provider.search_publications(
-                        query=search_query, max_results=max_structures_per_gene
+                    results = provider.search_structures(
+                        query=f"{gene_symbol} {organism}",
+                        max_results=max_structures_per_gene,
                     )
-
-                    if results:
-                        pdb_ids = [r.uid for r in results]
-                        structure_mappings[gene_symbol] = pdb_ids
-                        genes_with_structures += 1
-                        total_structures_found += len(pdb_ids)
-
-                except Exception as e:
-                    logger.debug(f"No structures found for gene {gene_symbol}: {e}")
+                except Exception as e:  # one gene's failed search is counted, not fatal
+                    search_errors[str(gene_symbol)] = str(e)
                     continue
+                if results:
+                    pdb_ids = [r.pdb_id for r in results]
+                    structure_mappings[gene_symbol] = pdb_ids
+                    genes_with_structures += 1
+                    total_structures_found += len(pdb_ids)
+
+            if searched.size and len(search_errors) == len(searched):
+                raise StructureSearchUnavailable(
+                    f"every structure search failed ({len(search_errors)} genes); "
+                    f"first error: {next(iter(search_errors.values()))}"
+                )
 
             # Add structure mappings to AnnData
             adata_linked.var["pdb_structures"] = adata_linked.var[gene_column].map(
@@ -251,17 +284,23 @@ class ProteinStructureFetchService:
                 "gene_column": gene_column,
                 "organism": organism,
                 "max_structures_per_gene": max_structures_per_gene,
-                "genes_searched": len(genes),
+                "genes_searched": len(searched),
+                "genes_total": len(genes),
                 "genes_with_structures": genes_with_structures,
                 "total_structures_found": total_structures_found,
+                "search_errors": len(search_errors),
                 "structure_mappings": structure_mappings,
             }
 
             # Calculate statistics
             stats = {
-                "genes_searched": len(genes),
+                "genes_searched": len(searched),
+                "genes_total": len(genes),
+                "search_errors": len(search_errors),
                 "genes_with_structures": genes_with_structures,
-                "genes_with_structures_pct": (genes_with_structures / len(genes)) * 100,
+                "genes_with_structures_pct": (
+                    genes_with_structures / len(searched) * 100 if len(searched) else 0
+                ),
                 "total_structures_found": total_structures_found,
                 "avg_structures_per_gene": (
                     total_structures_found / genes_with_structures
@@ -285,6 +324,8 @@ class ProteinStructureFetchService:
 
             return adata_linked, stats, ir
 
+        except StructureSearchUnavailable:
+            raise
         except Exception as e:
             logger.exception(f"Error linking genes to structures: {e}")
             raise ProteinStructureFetchError(
@@ -298,7 +339,11 @@ class ProteinStructureFetchService:
     def _parse_structure_file(
         self, structure_file: Path, format: str
     ) -> Dict[str, Any]:
-        """Parse structure file using BioPython and extract information."""
+        """Chains, residues and atoms of the first model, and the number of models.
+
+        Raises:
+            ProteinStructureFetchError: The file does not parse or holds no atom.
+        """
         try:
             parser = (
                 PDB.MMCIFParser(QUIET=True)
@@ -312,7 +357,7 @@ class ProteinStructureFetchService:
             total_residues = 0
             total_atoms = 0
 
-            for model in structure:
+            for model in list(structure)[:1]:
                 for chain in model:
                     chain_id = chain.get_id()
                     residues = list(chain.get_residues())
@@ -329,16 +374,18 @@ class ProteinStructureFetchService:
                     total_residues += len(residues)
                     total_atoms += len(atoms)
 
-            return {
-                "chains": chains,
-                "total_residues": total_residues,
-                "total_atoms": total_atoms,
-                "n_models": len(structure),
-            }
-
         except Exception as e:
-            logger.warning(f"Failed to parse structure file: {e}")
-            return {}
+            raise ProteinStructureFetchError(
+                f"the {format} file does not parse: {e}"
+            ) from e
+        if total_atoms == 0:
+            raise ProteinStructureFetchError(f"the {format} file holds no atom")
+        return {
+            "chains": chains,
+            "total_residues": total_residues,
+            "total_atoms": total_atoms,
+            "n_models": len(structure),
+        }
 
     def _metadata_to_dict(self, metadata: PDBStructureMetadata) -> Dict[str, Any]:
         """Convert PDBStructureMetadata to dictionary."""
