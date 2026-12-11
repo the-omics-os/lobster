@@ -139,7 +139,10 @@ if HAS_BED_READER:
         },
     )
 else:
-    PLINK_BED = Path("g_synth.bed")
+    PLINK_BED = Path(tempfile.mkdtemp(prefix="lobster_plink_")) / "g_synth.bed"
+    # Reach the optional dependency check after the adapter validates all three paths.
+    for suffix in (".bed", ".bim", ".fam"):
+        PLINK_BED.with_suffix(suffix).touch()
 
 
 def stored(name, *columns):
