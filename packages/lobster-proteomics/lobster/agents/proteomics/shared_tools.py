@@ -1185,32 +1185,59 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
         modality_name: str,
         method: str = "knn",
         platform_type: str = "auto",
+        random_state: Optional[int] = None,
         save_result: bool = True,
     ) -> str:
         """
         Impute missing values in proteomics data using platform-appropriate methods.
 
-        For mass spectrometry data (MNAR pattern), use 'min_prob' or 'min' methods.
-        For affinity data (MAR pattern), use 'knn' method.
+        For mass spectrometry data (MNAR pattern), use 'min_prob', 'mnar' or 'mixed'.
+        For affinity data (MAR pattern), use 'knn'.
 
         Args:
             modality_name: Name of the proteomics modality
-            method: Imputation method ('knn', 'min_prob', 'min', 'median')
+            method: Imputation method ('knn', 'min_prob', 'mnar', 'mixed')
             platform_type: Platform type ("mass_spec", "affinity", or "auto")
+            random_state: Seed of the random draws of 'mnar' and 'mixed'; a seed is drawn and
+                reported when not given
             save_result: Whether to save the imputed modality
 
         Returns:
             str: Imputation report with statistics
         """
-        adata = require_modality(data_manager, modality_name)
+        what = f"cannot impute '{modality_name}'"
+        adata = require_modality(data_manager, modality_name, what=what)
 
         if platform_type == "auto":
             platform_config = _get_platform_for_modality(modality_name)
         else:
             platform_config = get_platform_config(platform_type)
 
+        methods = preprocessing_service.IMPUTATION_METHODS
+        if method not in methods:
+            raise ToolRefusal(
+                what,
+                f"unknown imputation method '{method}'.",
+                "Call the tool again with one of the methods.",
+                valid_values=list(methods),
+            )
+        if method == "knn":
+            X = np.asarray(adata.X, dtype=float)
+            empty = adata.var_names[np.isnan(X).all(axis=0)].tolist()
+            if empty:
+                raise ToolRefusal(
+                    what,
+                    f"{len(empty)} protein(s) have no measured value, so kNN has "
+                    f"no neighbour for them: {', '.join(map(str, empty[:10]))}"
+                    + (" ..." if len(empty) > 10 else ""),
+                    "Filter proteins with filter_proteomics_data first, or use "
+                    "method='mixed'.",
+                )
+
         imputed_adata, impute_stats, impute_ir = (
-            preprocessing_service.impute_missing_values(adata, method=method)
+            preprocessing_service.impute_missing_values(
+                adata, method=method, random_state=random_state
+            )
         )
 
         imputed_name = data_manager.unloaded_name(f"{modality_name}_imputed")
@@ -1230,6 +1257,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
             parameters={
                 "modality_name": modality_name,
                 "method": method,
+                "random_state": impute_stats["random_state"],
                 "platform_type": platform_config.platform_type,
             },
             description=f"Imputed missing values using {method}",
@@ -1239,14 +1267,27 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
 
         response = f"Successfully imputed missing values in '{modality_name}'!\n\n"
         response += f"**Platform:** {platform_config.display_name}\n"
-        response += f"**Method:** {method}\n\n"
+        response += f"**Method:** {method}\n"
+        response += f"- Seed (random_state): {impute_stats['random_state']}\n\n"
 
-        if "n_imputed_values" in impute_stats:
-            response += f"- Values imputed: {impute_stats['n_imputed_values']}\n"
-        if "imputation_percentage" in impute_stats:
-            response += f"- Percentage imputed: {impute_stats['imputation_percentage']:.1f}%\n"
+        if impute_stats.get("imputation_performed"):
+            response += f"- Values imputed: {impute_stats['original_missing_count']}\n"
+            response += (
+                f"- Percentage imputed: {impute_stats['original_missing_percentage']:.1f}%\n"
+            )
+        else:
+            response += "- No missing values; nothing was imputed\n"
+        if impute_stats.get("remaining_missing_count"):
+            response += (
+                f"- Still missing: {impute_stats['remaining_missing_count']} values in "
+                "proteins with no measured value\n"
+            )
 
         if platform_config.platform_type == "mass_spec" and method == "knn":
+            logger.warning(
+                f"kNN imputation on mass spectrometry data '{modality_name}': fills "
+                "missing-not-at-random gaps upwards"
+            )
             response += (
                 "\n**Warning:** KNN imputation may not be ideal for MS data "
             )
@@ -1258,7 +1299,6 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
 
         analysis_results["details"]["imputation"] = response
         return response
-
 
     impute_missing_values.metadata = {"categories": ["PREPROCESS"], "provenance": True}
     impute_missing_values.tags = ["PREPROCESS"]

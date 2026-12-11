@@ -72,6 +72,7 @@ class ProteomicsPreprocessingService:
         min_prob_percentile: float,
         mnar_width: float,
         mnar_downshift: float,
+        random_state: int,
     ) -> AnalysisStep:
         """Create IR for missing value imputation."""
         return AnalysisStep(
@@ -89,7 +90,8 @@ adata_imputed, stats, _ = service.impute_missing_values(
     knn_neighbors={{ knn_neighbors }},
     min_prob_percentile={{ min_prob_percentile }},
     mnar_width={{ mnar_width }},
-    mnar_downshift={{ mnar_downshift }}
+    mnar_downshift={{ mnar_downshift }},
+    random_state={{ random_state }},
 )
 print(f"Imputed {stats['original_missing_count']} values using", {{ method | repr }})""",
             imports=[
@@ -101,6 +103,7 @@ print(f"Imputed {stats['original_missing_count']} values using", {{ method | rep
                 "min_prob_percentile": min_prob_percentile,
                 "mnar_width": mnar_width,
                 "mnar_downshift": mnar_downshift,
+                "random_state": random_state,
             },
             parameter_schema={
                 "method": ParameterSpec(
@@ -110,6 +113,13 @@ print(f"Imputed {stats['original_missing_count']} values using", {{ method | rep
                     required=False,
                     validation_rule="method in ['knn', 'min_prob', 'mnar', 'mixed']",
                     description="Imputation method: knn, min_prob, mnar, or mixed",
+                ),
+                "random_state": ParameterSpec(
+                    param_type="int",
+                    papermill_injectable=True,
+                    default_value=0,
+                    required=False,
+                    description="Seed of the random draws of mnar and mixed",
                 ),
                 "knn_neighbors": ParameterSpec(
                     param_type="int",
@@ -751,9 +761,14 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
         min_prob_percentile: float = 2.5,
         mnar_width: float = 0.3,
         mnar_downshift: float = 1.8,
+        random_state: Optional[int] = None,
     ) -> Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]:
         """
         Impute missing values using proteomics-appropriate methods.
+
+        ``random_state`` seeds the random draws of 'mnar' and 'mixed'; when it is
+        None a seed is drawn, used and recorded in the stats and the IR, so the
+        result can be reproduced.
 
         Args:
             adata: AnnData object with proteomics data
@@ -772,6 +787,13 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
         """
         try:
             logger.info(f"Starting missing value imputation with method: {method}")
+            if method not in self.IMPUTATION_METHODS:
+                raise ProteomicsPreprocessingError(
+                    f"Unknown imputation method: {method}"
+                )
+            if random_state is None:
+                random_state = int(np.random.randint(0, 2**31 - 1))
+            rng = np.random.default_rng(random_state)
 
             # Create working copy
             adata_imputed = adata.copy()
@@ -794,6 +816,7 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
                     min_prob_percentile,
                     mnar_width,
                     mnar_downshift,
+                    random_state,
                 )
                 return (
                     adata_imputed,
@@ -821,14 +844,15 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
             elif method == "min_prob":
                 X_imputed = self._min_prob_imputation(X, min_prob_percentile)
             elif method == "mnar":
-                X_imputed = self._mnar_imputation(X, mnar_width, mnar_downshift)
-            elif method == "mixed":
-                X_imputed = self._mixed_imputation(
-                    X, knn_neighbors, min_prob_percentile, mnar_width, mnar_downshift
-                )
+                X_imputed = self._mnar_imputation(X, mnar_width, mnar_downshift, rng)
             else:
-                raise ProteomicsPreprocessingError(
-                    f"Unknown imputation method: {method}"
+                X_imputed = self._mixed_imputation(
+                    X,
+                    knn_neighbors,
+                    min_prob_percentile,
+                    mnar_width,
+                    mnar_downshift,
+                    rng,
                 )
 
             # Update the data
@@ -848,6 +872,7 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
                 "min_prob_percentile": (
                     min_prob_percentile if method in ["min_prob", "mixed"] else None
                 ),
+                "random_state": int(random_state),
                 "analysis_type": "missing_value_imputation",
             }
 
@@ -857,7 +882,12 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
 
             # Create IR for provenance tracking
             ir = self._create_ir_impute_missing_values(
-                method, knn_neighbors, min_prob_percentile, mnar_width, mnar_downshift
+                method,
+                knn_neighbors,
+                min_prob_percentile,
+                mnar_width,
+                mnar_downshift,
+                random_state,
             )
             return adata_imputed, imputation_stats, ir
 
@@ -1552,6 +1582,9 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
                 f"PTM-to-protein normalization failed: {str(e)}"
             )
 
+    # Methods impute_missing_values runs; the tool lists the same names.
+    IMPUTATION_METHODS = ("knn", "min_prob", "mnar", "mixed")
+
     # Helper methods for missing value imputation
     def _knn_imputation(self, X: np.ndarray, n_neighbors: int) -> np.ndarray:
         """Apply KNN imputation."""
@@ -1578,8 +1611,13 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
         return X_imputed
 
     def _mnar_imputation(
-        self, X: np.ndarray, width: float, downshift: float
+        self,
+        X: np.ndarray,
+        width: float,
+        downshift: float,
+        rng: Optional[np.random.Generator] = None,
     ) -> np.ndarray:
+        rng = rng if rng is not None else np.random.default_rng()
         """Apply MNAR (Missing Not At Random) imputation."""
         logger.info(f"Applying MNAR imputation (width={width}, downshift={downshift})")
         X_imputed = X.copy()
@@ -1600,7 +1638,7 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
                 # Generate random values from truncated normal
                 n_missing = np.isnan(protein_values).sum()
                 if n_missing > 0:
-                    impute_values = np.random.normal(mnar_mean, mnar_std, n_missing)
+                    impute_values = rng.normal(mnar_mean, mnar_std, n_missing)
                     # Ensure values are below the minimum observed value
                     min_obs = np.min(observed_values)
                     impute_values = np.minimum(impute_values, min_obs - 0.1 * std_obs)
@@ -1618,9 +1656,11 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
         min_prob_percentile: float,
         mnar_width: float,
         mnar_downshift: float,
+        rng: Optional[np.random.Generator] = None,
         mcar_threshold: float = 0.4,
     ) -> np.ndarray:
         """Apply mixed imputation strategy based on missing value patterns."""
+        rng = rng if rng is not None else np.random.default_rng()
         logger.info("Applying mixed imputation strategy")
         X_imputed = X.copy()
 
@@ -1647,7 +1687,7 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
                         mnar_std = mnar_width * std_obs
 
                         n_missing = np.isnan(protein_values).sum()
-                        impute_values = np.random.normal(mnar_mean, mnar_std, n_missing)
+                        impute_values = rng.normal(mnar_mean, mnar_std, n_missing)
                         impute_values = self._preserve_observed_value_domain(
                             impute_values, observed_values
                         )
