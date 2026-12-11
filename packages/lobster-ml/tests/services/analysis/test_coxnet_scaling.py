@@ -73,8 +73,28 @@ def test_l1_ratio_changes_model():
 
 
 def test_all_zero_coefficients_refused():
-    """On pure noise the penalized fit is a null model: refused, not stored as a result."""
-    rng = np.random.default_rng(4)  # CV C-index 0.40: a null model
+    """Constant features carry no signal: every coefficient is zero, so the fit is refused."""
+    rng = np.random.default_rng(4)
+    n = 100
+    const = ad.AnnData(
+        X=np.ones((n, 20)),
+        obs=pd.DataFrame(
+            {
+                "time": rng.exponential(10, n),
+                "event": rng.binomial(1, 0.7, n).astype(int),
+            },
+            index=[f"s{i}" for i in range(n)],
+        ),
+        var=pd.DataFrame(index=[f"gene_{i}" for i in range(20)]),
+    )
+    with pytest.raises(ValueError, match="all coefficients equal to zero"):
+        _train(const, regularized=True, cv_folds=3)
+
+
+def test_nonzero_coefficients_not_refused_for_poor_cv():
+    """A null-signal dataset whose fit keeps features: stored with its own CV C-index,
+    not refused for that value (no performance threshold)."""
+    rng = np.random.default_rng(4)  # CV C-index 0.40 with nonzero coefficients
     n = 100
     noise = ad.AnnData(
         X=rng.normal(size=(n, 20)),
@@ -87,5 +107,6 @@ def test_all_zero_coefficients_refused():
         ),
         var=pd.DataFrame(index=[f"gene_{i}" for i in range(20)]),
     )
-    with pytest.raises(ValueError, match="at or below 0.5"):
-        _train(noise, regularized=True, cv_folds=3)
+    _, stats, _ = _train(noise, regularized=True, cv_folds=3)
+    assert stats["n_features_selected"] > 0
+    assert stats["c_index_cv"] <= 0.5

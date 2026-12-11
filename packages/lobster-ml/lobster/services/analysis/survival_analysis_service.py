@@ -1259,18 +1259,11 @@ print(f"\\nHazard ratio extraction complete")
             coef = best_est.coef_.ravel()  # Already best alpha, single column
             best_alpha = gcv.best_params_["coxnetsurvivalanalysis__alphas"][0]
             cv_score = gcv.best_score_
-            if not np.any(np.abs(coef) > 1e-8) or cv_score <= 0.5:
-                shape = (
-                    "all coefficients equal to zero"
-                    if not np.any(np.abs(coef) > 1e-8)
-                    else "a cross-validated C-index at or below 0.5, the value of a "
-                    "model with no signal"
-                )
+            if not np.any(np.abs(coef) > 1e-8):
                 raise SurvivalInputError(
                     "cannot store a penalized Cox model",
-                    f"the cross-validated model has {shape} "
-                    f"(CV C-index {cv_score:.3f}): the features do not predict "
-                    "survival beyond chance.",
+                    "the cross-validated model has all coefficients equal to zero "
+                    f"(CV C-index {cv_score:.3f}): no feature enters the model.",
                     "Check that the features are meaningful, or use more events.",
                 )
 
