@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import pandas as pd
 from anndata import AnnData
 
+from lobster.core.exceptions import reraise_inference_refusal
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.tools.rate_limiter import RateLimiter
 from lobster.utils.logger import get_logger
@@ -133,8 +134,12 @@ class PathwayEnrichmentService:
                     "Install Rust: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh"
                 )
 
-            # Run enrichment with rate limiting
+            # Run enrichment with rate limiting. A library that answered (even
+            # with no terms) is a completed query; a library that raised is named
+            # in the stats, and only "every library failed" is an error.
             all_results = []
+            completed = []
+            failed: Dict[str, str] = {}
             for database in databases:
                 try:
                     logger.info(f"Querying {database}...")
@@ -142,10 +147,11 @@ class PathwayEnrichmentService:
                         enr_result = gp.enrichr(
                             gene_list=gene_list,
                             gene_sets=[database],
-                            organism=organism.capitalize(),
+                            organism=organism,
                             background=background_genes,
                             cutoff=p_value_threshold,
                         )
+                    completed.append(database)
 
                     if enr_result.results is not None and not enr_result.results.empty:
                         results_df = enr_result.results.copy()
@@ -155,8 +161,24 @@ class PathwayEnrichmentService:
                             f"Found {len(results_df)} enriched terms in {database}"
                         )
                 except Exception as e:
+                    reraise_inference_refusal(e)
                     logger.warning(f"Failed to query {database}: {e}")
+                    failed[database] = (
+                        str(e).strip().splitlines()[0]
+                        if str(e).strip()
+                        else type(e).__name__
+                    )
                     continue
+
+            if failed and not completed:
+                raise PathwayEnrichmentError(
+                    "Every enrichment library failed, so there is no result: "
+                    + "; ".join(f"{name}: {reason}" for name, reason in failed.items())
+                )
+            if failed:
+                logger.warning(
+                    f"Enrichment is incomplete; failed libraries: {sorted(failed)}"
+                )
 
             # Combine results
             if not all_results:
@@ -198,6 +220,7 @@ class PathwayEnrichmentService:
                 "organism": organism,
                 "p_value_threshold": p_value_threshold,
                 "method": "gseapy.enrichr (ORA)",
+                "failed_libraries": sorted(failed),
             }
 
             # Store in AnnData if requested
@@ -231,6 +254,7 @@ class PathwayEnrichmentService:
             return adata, stats, ir
 
         except Exception as e:
+            reraise_inference_refusal(e)
             if isinstance(e, PathwayEnrichmentError):
                 raise
             else:

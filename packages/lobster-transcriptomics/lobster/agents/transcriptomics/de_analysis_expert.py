@@ -69,6 +69,7 @@ from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.core.sparse_utils import safe_toarray
 from lobster.services.analysis.bulk_rnaseq_service import (
     BulkRNASeqError,
+    EnrichmentUnavailableError,
     BulkRNASeqService,
 )
 from lobster.services.analysis.differential_formula_service import (
@@ -3173,6 +3174,13 @@ def de_analysis_expert(
 
             # Format response
             response = f"## {analysis_type} Pathway Enrichment Analysis Complete\n\n"
+            if enrichment_stats["failed_gene_set_libraries"]:
+                response += (
+                    "**Warning: the results are incomplete.** These libraries failed "
+                    "and are not in them: "
+                    + ", ".join(enrichment_stats["failed_gene_set_libraries"])
+                    + "\n\n"
+                )
             response += "**Enrichment Results:**\n"
             response += source
             response += f"- Genes analyzed: {enrichment_stats['n_genes_input']:,}\n"
@@ -3193,6 +3201,8 @@ def de_analysis_expert(
             analysis_results["details"]["pathway_enrichment"] = response
             return response
 
+        except EnrichmentUnavailableError as e:
+            raise ToolFailure("run_pathway_enrichment did not finish", str(e)) from e
         except BulkRNASeqError as e:
             raise ToolRefusal(
                 "cannot run run_pathway_enrichment",

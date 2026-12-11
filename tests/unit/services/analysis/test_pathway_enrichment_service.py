@@ -1,6 +1,6 @@
 """Unit tests for PathwayEnrichmentService."""
 
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock, patch
 
 import anndata as ad
 import numpy as np
@@ -185,23 +185,23 @@ class TestErrorHandling:
 
     @patch("lobster.services.analysis.pathway_enrichment_service.gp")
     def test_network_error_handled_gracefully(self, mock_gp):
-        """Test that network errors are logged but service degrades gracefully."""
+        """A network error on every library is an error, not an empty result (G-09).
+
+        Partial failures still return the libraries that answered; see
+        test_pathway_enrichment_failures.py for the mixed case.
+        """
         mock_gp.enrichr.side_effect = ConnectionError("No internet")
 
         service = PathwayEnrichmentService()
         adata = ad.AnnData(X=np.random.rand(10, 5))
 
-        # Service should degrade gracefully (not raise) when individual databases fail
-        result_adata, stats, ir = service.over_representation_analysis(
-            adata=adata,
-            gene_list=["TP53"],
-            databases=["GO_Biological_Process_2023"],
-        )
-
-        # Should return empty results but not crash
-        assert result_adata is not None
-        assert stats["n_significant_pathways"] == 0
-        assert stats["n_terms_total"] == 0
+        with pytest.raises(PathwayEnrichmentError, match="Every enrichment library"):
+            service.over_representation_analysis(
+                adata=adata,
+                gene_list=["TP53"],
+                databases=["GO_Biological_Process_2023"],
+            )
+        assert "pathway_enrichment" not in adata.uns
 
     @patch("lobster.services.analysis.pathway_enrichment_service.gp", None)
     def test_missing_gseapy_dependency(self):
