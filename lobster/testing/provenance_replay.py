@@ -17,7 +17,9 @@ Example:
 
 from __future__ import annotations
 
+import importlib
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional
@@ -111,13 +113,22 @@ def factory_tools(
 ) -> Dict[str, Any]:
     """Build an agent with ``factory`` and return its tools by name.
 
-    The LLM is replaced by a mock (patched in ``lobster.config.llm_factory`` and
-    in ``module_path``), so no provider configuration or network is needed.
+    The LLM is replaced by a mock, so no provider configuration or network is
+    needed. It is patched at ``LLMFactory.create_llm``, where every path to a
+    model ends (the expert builder's too), and in ``module_path`` when that
+    module imports ``create_llm``.
     """
-    with (
-        patch("lobster.config.llm_factory.create_llm", return_value=MagicMock()),
-        patch(f"{module_path}.create_llm", return_value=MagicMock()),
-    ):
+    from lobster.config.llm_factory import LLMFactory
+
+    module = importlib.import_module(module_path)
+    with ExitStack() as patches:
+        patches.enter_context(
+            patch.object(LLMFactory, "create_llm", return_value=MagicMock())
+        )
+        if hasattr(module, "create_llm"):
+            patches.enter_context(
+                patch.object(module, "create_llm", return_value=MagicMock())
+            )
         graph = factory(
             data_manager=data_manager,
             callback_handler=None,

@@ -159,21 +159,24 @@ class AgentContractTestMixin:
 
             # Patch LLM creation — factories need LLMs but contract tests
             # don't execute tools, they only inspect metadata.
-            # Patch at both the definition site and the factory's module to
-            # handle both `from X import create_llm` and `X.create_llm()`.
-            factory_module_path = (
-                self.factory_module if self.factory_module else self.agent_module
-            )
-            with (
-                patch(
-                    "lobster.config.llm_factory.create_llm",
-                    return_value=MagicMock(),
-                ),
-                patch(
-                    f"{factory_module_path}.create_llm",
-                    return_value=MagicMock(),
-                ),
-            ):
+            # Patch LLMFactory.create_llm, where every path to a model ends
+            # (the expert builder's too), and the factory's module when it
+            # imports create_llm by name.
+            from contextlib import ExitStack
+
+            from lobster.config.llm_factory import LLMFactory
+
+            factory_module = self._get_factory_module()
+            with ExitStack() as patches:
+                patches.enter_context(
+                    patch.object(LLMFactory, "create_llm", return_value=MagicMock())
+                )
+                if hasattr(factory_module, "create_llm"):
+                    patches.enter_context(
+                        patch.object(
+                            factory_module, "create_llm", return_value=MagicMock()
+                        )
+                    )
                 # Call factory to get CompiledStateGraph
                 graph = factory(
                     data_manager=mock_data_manager,
