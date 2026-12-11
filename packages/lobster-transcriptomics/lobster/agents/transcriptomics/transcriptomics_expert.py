@@ -1501,6 +1501,27 @@ def transcriptomics_expert(
                 valid_values=["salmon", "kallisto", "featurecounts", "csv", "auto"],
             )
 
+        # A count table must hold counts: TPM/CPM, log values or negatives in
+        # layers['counts'] would reach DESeq2 and pseudobulk as if they were.
+        if path.is_file():
+            values = np.asarray(adata.X, dtype=float)
+            not_counts = None
+            if (values < 0).any():
+                not_counts = "it has negative values"
+            elif not np.equal(values, np.round(values)).all():
+                totals = values.sum(axis=1)
+                if np.all(np.abs(totals - 1e6) <= 0.01 * 1e6):
+                    not_counts = "every sample sums to about one million (TPM/CPM-like)"
+                elif values.max() < 50:
+                    not_counts = "its values are fractional and all below 50 (log-like)"
+            if not_counts:
+                raise ToolRefusal(
+                    f"cannot import '{path.name}' as counts",
+                    f"the table does not hold counts: {not_counts}.",
+                    "Load the raw count matrix or the quantifier's estimated counts.",
+                    valid_values=["raw", "estimated"],
+                )
+
         # Store modality
         data_manager.store_modality(
             name=modality_name,
