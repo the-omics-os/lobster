@@ -36,6 +36,10 @@ _PML_PATH = re.compile(r"[\w./\\:+\- ]{1,4096}")
 _PML_SIZE = re.compile(r"[0-9]{1,5}")
 
 
+class PyMOLNotInstalled(PyMOLVisualizationError):
+    """PyMOL was asked to run and its program is not installed."""
+
+
 def _pml_token(value: Any, label: str) -> None:
     if not isinstance(value, str) or not _PML_TOKEN.fullmatch(value):
         raise PyMOLVisualizationError(
@@ -96,8 +100,9 @@ def check_choices(mode: str, style: str, color_by: str) -> None:
         (color_by, COLOR_SCHEMES, "color_by"),
     ):
         if value not in allowed:
+            # The value is not echoed: a caller path must not reach the reply or log.
             raise PyMOLVisualizationError(
-                f"Unknown {label} '{value}'. Use one of: {', '.join(allowed)}"
+                f"Unknown {label}. Use one of: {', '.join(allowed)}"
             )
 
 
@@ -223,6 +228,12 @@ class PyMOLVisualizationService:
                 f"Creating PyMOL visualization: {structure_file} (style: {style}, color: {color_by})"
             )
 
+            if execute_commands:
+                installed = self.check_pymol_installation()
+                if not installed["installed"]:
+                    # Refused before any file is written or anything is logged.
+                    raise PyMOLNotInstalled(installed["message"])
+
             # Set output image path
             if output_image is None:
                 output_dir = structure_file.parent / "visualizations"
@@ -346,7 +357,7 @@ class PyMOLVisualizationService:
 
             return visualization_data, stats, ir
 
-        except ManagedPathError:
+        except (ManagedPathError, PyMOLNotInstalled):
             raise
         except Exception as e:
             logger.exception(f"Error creating PyMOL visualization: {e}")

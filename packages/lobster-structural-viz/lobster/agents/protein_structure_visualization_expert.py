@@ -53,6 +53,7 @@ from lobster.services.visualization.pymol_visualization_service import (
     COLOR_SCHEMES,
     MODES,
     STYLES,
+    PyMOLNotInstalled,
     PyMOLVisualizationService,
     is_predicted_model,
 )
@@ -401,21 +402,13 @@ def protein_structure_visualization_expert(
             (color_by, COLOR_SCHEMES, "color_by"),
         ):
             if value not in allowed:
+                # The value is not echoed: a caller path must not reach the reply.
                 raise ToolRefusal(
-                    f"cannot draw {pdb_id} with {label}='{value}'",
-                    f"the PyMOL script has no {label} '{value}'.",
+                    f"cannot draw {pdb_id} with this {label}",
+                    f"the PyMOL script has no such {label}.",
                     f"Call the tool again with one of these {label} values.",
                     valid_values=allowed,
                 )
-        if execute and not viz_service.check_pymol_installation()["installed"]:
-            raise ToolRefusal(
-                f"cannot run PyMOL for {pdb_id}",
-                "the pymol program is not installed or not on PATH.",
-                "Install PyMOL (brew install brewsci/bio/pymol, or conda install -c "
-                "conda-forge pymol-open-source), or call again with execute=False to "
-                "write the script only.",
-                valid_values=[False],
-            )
         method = adata.uns.get("rcsb_metadata", {}).get("experiment_method", "")
         predicted = is_predicted_model(structure_file, method)
 
@@ -434,6 +427,15 @@ def protein_structure_visualization_expert(
                 highlight_groups=highlight_groups,
                 workspace_path=data_manager.workspace_path,
             )
+        except PyMOLNotInstalled as e:
+            raise ToolRefusal(
+                f"cannot run PyMOL for {pdb_id}",
+                f"the pymol program is not installed or not on PATH ({e}).",
+                "Install PyMOL (brew install brewsci/bio/pymol, or conda install -c "
+                "conda-forge pymol-open-source), or call again with execute=False to "
+                "write the script only.",
+                valid_values=[False],
+            ) from e
         except ManagedPathError:
             # A visualization file is inside the managed figure folder: nothing written.
             return MANAGED_EXPORT_MESSAGE
