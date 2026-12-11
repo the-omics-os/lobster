@@ -66,8 +66,9 @@ def _warnings(caplog):
     return [r for r in caplog.records if r.levelno == logging.WARNING]
 
 
-def test_new_name_is_stored_and_not_replaced(dm, caplog):
-    stored = dm.store_modality("pbmc", _adata(), replace=False)
+@pytest.mark.parametrize("replace", [None, False, True])
+def test_new_name_is_stored_and_not_replaced(dm, caplog, replace):
+    stored = dm.store_modality("pbmc", _adata(), replace=replace)
 
     assert isinstance(stored, StoredName)
     assert stored == "pbmc" and stored.replaced is False
@@ -136,6 +137,65 @@ def test_replace_false_refuses_and_changes_nothing(dm, parent_name):
     assert dict(kept.uns) == kept_uns
     assert dict(new.uns) == {}  # no lineage attached to the caller's object
     assert dm._modality_dirty == dirty
+
+
+class _Pool:
+    def __init__(self):
+        self.calls = []
+
+    def share(self, name, adata, names):
+        self.calls.append(name)
+        return 0
+
+
+def test_a_refusal_leaves_the_store_log_pool_and_files_alone(dm):
+    dm.store_modality("pbmc", _adata(0))
+    dm._stored_since_log = []
+    dm._buffer_pool = pool = _Pool()
+    dirty = set(dm._modality_dirty)
+
+    with pytest.raises(ModalityStoreRefused):
+        dm.store_modality("pbmc", _adata(1), replace=False, auto_save=True)
+
+    assert dm._stored_since_log == [] and pool.calls == []
+    assert dm._modality_dirty == dirty
+    assert not (dm.data_dir / "pbmc.h5ad").exists()
+
+
+def _autosaved_shape(dm, name):
+    dm.auto_save_state(force=True)
+    return ad.read_h5ad(dm.data_dir / f"{name}_autosave.h5ad").shape
+
+
+def test_replacing_a_spilled_modality_saves_the_new_data(dm):
+    dm.store_modality("pbmc", ad.AnnData(X=np.ones((4, 3))))
+    with dm._state_lock:
+        assert dm._spill_modality("pbmc") is not None
+    assert "pbmc" in dm._modality_spilled
+
+    dm.store_modality("pbmc", ad.AnnData(X=np.ones((7, 3))), replace=True)
+
+    assert _autosaved_shape(dm, "pbmc") == (7, 3)
+    assert dm.get_modality("pbmc").shape == (7, 3)
+
+
+@pytest.mark.parametrize("parent_name", [None, "pbmc"])
+def test_a_replaced_modality_never_reuses_the_old_source_file(dm, parent_name):
+    source = dm.data_dir / "pbmc_source.h5ad"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    ad.AnnData(X=np.ones((4, 3))).write_h5ad(source)
+    dm.store_modality("pbmc", ad.read_h5ad(source))
+    dm._modality_sources["pbmc"] = source  # as if loaded from it, unmodified
+    dm._modality_dirty.discard("pbmc")
+
+    dm.store_modality(
+        "pbmc", ad.AnnData(X=np.ones((7, 3))), parent_name=parent_name, replace=True
+    )
+    assert _autosaved_shape(dm, "pbmc") == (7, 3)
+    with dm._state_lock:  # clean now, so a spill may reuse a file it knows
+        assert dm._spill_modality("pbmc") is not None
+
+    assert dm.get_modality("pbmc").shape == (7, 3)
 
 
 def test_a_spilled_name_exists(dm, tmp_path):

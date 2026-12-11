@@ -274,7 +274,8 @@ class ModalityManagementService:
                 f"{shown} is the file this session loaded as modality "
                 f"'{loaded_as}'. Lobster never saves over a file this session loaded, "
                 "even after the modality is removed, so it is unchanged. Save under "
-                "another file name."
+                "another file name.",
+                modality_name=modality_name,
             )
         path = self.data_manager.save_modality(modality_name, relative)
         adata = self.data_manager.get_modality(modality_name)

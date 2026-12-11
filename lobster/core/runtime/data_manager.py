@@ -2223,7 +2223,8 @@ class DataManagerV2:
                 backend): False refuses with ModalityStoreRefused before
                 anything changes; True replaces it; None (default) replaces it
                 too, with a warning unless ``parent_name`` is ``name`` (an
-                in-place update).
+                in-place update). With ``auto_save``, the recorded-input
+                refusal (RecordedInputError) is checked first.
 
         Returns:
             StoredName: The modality name (a str, for chaining); its
@@ -2283,6 +2284,13 @@ class DataManagerV2:
             # Attach lineage to AnnData
             attach_lineage(adata, lineage)
 
+            if replaced:
+                # The old data's files no longer hold this modality: a spill or
+                # source file reused later (autosave, spill, export) would bring
+                # the old data back. The files themselves stay.
+                self._modality_spilled.pop(name, None)
+                self._modality_sources.pop(name, None)
+
             # Store in modalities dict + backend if attached
             if self._buffer_pool is not None:
                 try:
@@ -2334,7 +2342,7 @@ class DataManagerV2:
 
     def _modality_not_found(self, name: str) -> ModalityNotFound:
         """The not-found error for ``name``, listing the names known now (in
-        memory, spilled, in the backend). Takes no lock."""
+        memory, spilled, in the backend). Call with ``_state_lock`` held."""
         known = set(self.modalities) | set(self._modality_spilled)
         if self._modality_backend is not None:
             try:
@@ -2497,7 +2505,8 @@ class DataManagerV2:
         return RecordedInputError(
             f"{self._workspace_shown(target)} is a file this session loaded (as modality "
             f"'{loaded_as}'); saving '{name}' there would overwrite it. "
-            f"{self._save_elsewhere(name, target)}"
+            f"{self._save_elsewhere(name, target)}",
+            modality_name=name,
         )
 
     def _detach_readers(
@@ -2557,7 +2566,8 @@ class DataManagerV2:
                 raise RecordedInputError(
                     f"{self._workspace_shown(path)} is still read from disk by modality "
                     f"'{other}' (backed); saving '{name}' there would replace it. "
-                    f"{self._save_elsewhere(name, path)}"
+                    f"{self._save_elsewhere(name, path)}",
+                    modality_name=name,
                 )
 
     def save_modality(
@@ -3695,7 +3705,8 @@ class DataManagerV2:
         """
         if modality:
             if modality not in self.modalities:
-                raise self._modality_not_found(modality)
+                with self._state_lock:
+                    raise self._modality_not_found(modality)
 
             # Use smart matching to find appropriate adapter
             matched_adapter_name = self._match_modality_to_adapter(modality)
@@ -5302,7 +5313,8 @@ class DataManagerV2:
             ValueError: If modality not found
         """
         if modality_name not in self.modalities:
-            raise self._modality_not_found(modality_name)
+            with self._state_lock:
+                raise self._modality_not_found(modality_name)
 
         self.current_dataset = modality_name
         self.adata = self.modalities[modality_name]
