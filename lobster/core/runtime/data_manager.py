@@ -6736,12 +6736,13 @@ https://github.com/the-omics-os/lobster
         else:
             raise ValueError(f"Unsupported cache format: {format}")
 
-        # Log to provenance
+        # The cached file is an entity, not a new analysis step.
         if self.provenance:
-            self.log_tool_usage(
-                tool_name="cache_publication_content",
-                parameters={"identifier": identifier, "format": format},
-                description=f"Cached publication content for {identifier}",
+            self.provenance.create_entity(
+                entity_type="saved_file",
+                uri=cache_file,
+                format=format,
+                metadata={"identifier": identifier, "format": format},
             )
 
         return cache_file
