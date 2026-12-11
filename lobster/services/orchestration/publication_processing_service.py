@@ -1591,7 +1591,12 @@ class PublicationProcessingService:
                 summary.extend([str(e), ""])
                 if entry_records is not None:
                     entry_records.append(
-                        batch_entry_record(entry.entry_id, "error", {}, False)
+                        batch_entry_record(
+                            entry.entry_id,
+                            "error",
+                            {},
+                            self._entry_refusal(entry.entry_id) is not None,
+                        )
                     )
                 continue
             if entry_records is not None:

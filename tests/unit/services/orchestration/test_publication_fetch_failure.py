@@ -266,3 +266,50 @@ def test_batch_entry_record_counts_long_identifier_lists():
         "status": "handoff_ready",
         "identifiers": {"geo": 21, "sra": ["SRP1", "SRP2"]},
     }
+
+
+def test_sequential_failure_of_a_refused_id_is_recorded_only_as_refused(
+    processing, monkeypatch, caplog
+):
+    import logging
+
+    from lobster.agents.research.research_agent import research_agent
+    from lobster.testing.provenance_replay import factory_tools
+
+    dm, _, content = processing
+    hostile = "pub_queue_x/../y"
+    dm.publication_queue.add_entry(
+        PublicationQueueEntry(
+            entry_id=hostile, pmid="11111111", title="t", status="pending"
+        )
+    )
+    methods = "We processed lung count matrices with scanpy."
+    content.get_full_content.return_value = {"content": methods}
+    content.extract_methods.return_value = {"methods_text": methods}
+    original = module.PublicationProcessingService.process_entry
+
+    def process_entry(self, entry_id, **kwargs):
+        if entry_id == hostile:
+            raise ToolFailure("publication fetch did not finish", "the provider failed")
+        return original(self, entry_id, **kwargs)
+
+    monkeypatch.setattr(
+        module.PublicationProcessingService, "process_entry", process_entry
+    )
+    tools = factory_tools(
+        research_agent,
+        "lobster.agents.research.research_agent",
+        dm,
+        agent_name="research_agent",
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        tools["process_publication_queue"].invoke({"extraction_tasks": "methods"})
+
+    [step] = dm.provenance.activities
+    assert step["ir"]["parameters"]["entries"] == [
+        {"entry_id": ENTRY, "status": "metadata_enriched", "identifiers": {}},
+        {"entry_id": module.REFUSED_ENTRY_LABEL, "status": "refused"},
+    ]
+    assert hostile not in repr(dm.provenance.activities)
+    assert hostile not in caplog.text
