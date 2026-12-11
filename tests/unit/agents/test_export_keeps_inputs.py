@@ -19,7 +19,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from lobster.core.figures.export_guard import MANAGED_EXPORT_REASON
 from lobster.core.runtime.data_manager import DataManagerV2, RecordedInputError
+from lobster.core.tool_contract.protocol import parse_tool_error
 from lobster.testing.provenance_replay import factory_tools
 
 HAS_TX = find_spec("lobster.agents.transcriptomics") is not None
@@ -37,6 +39,12 @@ REFUSAL = "Error: " + (
     "or it is a file this session loaded or imported (or a copy of one). "
     "Exports cannot write there; choose a new file name under exports/ instead."
 )
+
+
+def _refused(reply):
+    """True for the typed refusal transcriptomics tools return for REFUSAL's cause."""
+    error = parse_tool_error(reply)
+    return error is not None and error.refused and error.why == MANAGED_EXPORT_REASON
 
 
 def _counts(path):
@@ -128,7 +136,7 @@ def test_a_de_export_onto_the_loaded_file_is_refused(session, tool_name):
 
     reply = _de_export(dm, tool_name, str(source))
 
-    assert reply == REFUSAL, reply
+    assert _refused(reply), reply
     assert source.read_bytes() == original
     assert _files(dm) == before
 
@@ -146,7 +154,7 @@ def test_another_spelling_of_the_loaded_file_is_refused(session, spelling):
 
     reply = _de_export(dm, "export_de_results", target)
 
-    assert reply == REFUSAL, reply
+    assert _refused(reply), reply
     assert source.read_bytes() == original
     assert _files(dm) == before
 
@@ -159,7 +167,7 @@ def test_the_sessions_own_earlier_export_is_overwritten_as_before(session):
     (dm.exports_dir / "mine.csv").write_text("edited by hand\n")
     second = _de_export(dm, "export_de_results", "mine.csv")
 
-    assert REFUSAL not in first and REFUSAL not in second, (first, second)
+    assert parse_tool_error(first) is None and parse_tool_error(second) is None, (first, second)
     assert "gene_a" in (dm.exports_dir / "mine.csv").read_text()
     assert source.read_bytes() == original
 
@@ -172,7 +180,7 @@ def test_a_file_of_the_same_size_but_other_bytes_is_overwritten(session):
 
     reply = _de_export(dm, "export_de_results", str(other))
 
-    assert REFUSAL not in reply, reply
+    assert parse_tool_error(reply) is None, reply
     assert "gene_a" in other.read_text()
 
 
@@ -194,7 +202,7 @@ def test_a_restored_session_refuses_by_the_recorded_size_and_sha256(
     restored = _manager(ws)  # a new process restores the session record
     reply = _de_export(restored, "export_de_results", str(source))
 
-    assert reply == REFUSAL, reply
+    assert _refused(reply), reply
     assert source.read_bytes() == original
 
 
@@ -212,7 +220,7 @@ def test_an_input_under_a_listed_export_root_is_refused(tmp_path, monkeypatch, s
 
     reply = _de_export(dm, "export_de_results", str(source))
 
-    assert reply == REFUSAL, reply
+    assert _refused(reply), reply
     assert source.read_bytes() == original
 
 
@@ -228,7 +236,7 @@ def test_an_annotation_export_onto_the_loaded_file_is_refused(session):
         {"modality_name": "de_results", "format": "csv", "output_filename": str(source)}
     )
 
-    assert reply == REFUSAL, reply
+    assert _refused(reply), reply
     assert source.read_bytes() == original
     assert _files(dm) == before
 
@@ -300,7 +308,7 @@ def test_import_bulk_counts_records_its_file_as_an_input(tmp_path, monkeypatch):
 
     reply = _de_export(dm, "export_de_results", str(source))
 
-    assert reply == REFUSAL, reply
+    assert _refused(reply), reply
     assert source.read_bytes() == original
 
 
@@ -329,7 +337,7 @@ def test_merge_sample_metadata_records_its_file_as_an_input(tmp_path, monkeypatc
 
     reply = _de_export(dm, "export_de_results", str(meta))
 
-    assert reply == REFUSAL, reply
+    assert _refused(reply), reply
     assert meta.read_bytes() == original
 
 
@@ -360,7 +368,7 @@ def test_a_session_without_a_record_refuses_by_the_real_path(tmp_path, monkeypat
 
     reply = _de_export(dm, "export_de_results", str(source))
 
-    assert reply == REFUSAL, reply
+    assert _refused(reply), reply
     assert source.read_bytes() == original
 
 
