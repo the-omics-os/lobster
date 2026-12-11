@@ -9,7 +9,7 @@
    "agent",
    "tools"
   ],
-  "prompt_sha256_normalized": "622c19b22d3e99a8ec9c46613d188a6ce67a01dcc8327e1aa50a7e90fc71230c",
+  "prompt_sha256_normalized": "272b4a0aff51002b4e92fecacfe61739a7e172a06dfe071bd02d16507d48f25b",
   "state_class": "lobster.agents.data_expert.state.DataExpertState",
   "tools": [
    {
@@ -109,7 +109,7 @@
    "agent",
    "tools"
   ],
-  "prompt_sha256_normalized": "f89f9c07fa34e485b6ebea240a428ed4aa33acdf7943e20bdec12da41231b9ea",
+  "prompt_sha256_normalized": "4a8d2a74ddcb740f7ac992773b599f23bbd9207686b2e411181e921fd3d45d6b",
   "state_class": "lobster.agents.research.state.ResearchAgentState",
   "tools": [
    {
