@@ -55,18 +55,18 @@
       "name": "ld_prune"
     },
     {
-      "args_schema_sha256": "58b9c42ddec5b74cdd521d31de188ff1abdb00a4c28fb109c919e2b4507e2d56",
-      "description_sha256": "d77b665d164d5fce0a2ac481fd11c1ff780da5b9aeb104ae7ee63149eccf09c9",
+      "args_schema_sha256": "88d749ac4af1348ed0b4402e9899cb2f03f7e245794f80058899bb38510ad4bc",
+      "description_sha256": "1c8ffb7765dde4772d07c17e4d763214fcc8da175fb11c6b62131a4cea4e9342",
       "name": "compute_kinship"
     },
     {
-      "args_schema_sha256": "045eada48a7c093998b43aea6ad4de3ba4df0883ebe3b3dd00ff75914350a532",
-      "description_sha256": "55d4bf69b588419c576baa20678496b095b6318230b29aef355933d26ba379f4",
+      "args_schema_sha256": "61665475c5a9755944da6d8bcc10053ce3944b4f19b78e9e272a31dc9f91e6eb",
+      "description_sha256": "ad32a8e237e52d4a589d1af286a2049d3c1a134ebdf30850f3d4ddbf2d160d48",
       "name": "run_gwas"
     },
     {
-      "args_schema_sha256": "c949966d629b270235525e2e0ecdbc89a83207972e4097319dff8ce26d2a010c",
-      "description_sha256": "022a6f9c0f7c0570528870df5e81ebc245dc09fefa9bffee6a4eabfa3cbd9a3b",
+      "args_schema_sha256": "380ce664c537b4fb1e4125605bb3419e4cb65e3a6e8d242ae14590f25fe11b12",
+      "description_sha256": "428f4fe609fae2060abbea5883062247a135275d04d2a3c2a65ec5df181c4c64",
       "name": "calculate_pca"
     },
     {
