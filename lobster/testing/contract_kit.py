@@ -736,9 +736,11 @@ def _confirmed_import_record(name, ir, parameters, internal):
 
 
 def _provenance_problems(metadata: Mapping[str, Any], logged) -> List[str]:
-    """Every tool-logged step has executable IR; internal ir-less records do not count."""
+    """Check IR for obligated tools; validated internal records do not meet that duty."""
     from lobster.core.provenance.analysis_ir import AnalysisStep
 
+    if not metadata.get("provenance"):
+        return []
     steps = [
         (
             record[0],
@@ -771,7 +773,7 @@ def _provenance_problems(metadata: Mapping[str, Any], logged) -> List[str]:
         )
     ]
     if not logged:
-        return ["logged no provenance step"] if metadata.get("provenance") else []
+        return ["logged no provenance step"]
     problems = []
     for tool_name, ir in logged:
         where = f"step '{tool_name}'"

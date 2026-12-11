@@ -89,9 +89,32 @@ def test_other_steps_still_need_ir():
     assert _provenance_problems(
         {"provenance": True}, [("actual_tool", None), ("save_dataset", None)]
     ) == ["step 'actual_tool' has ir=None", "step 'save_dataset' has ir=None"]
-    assert _provenance_problems({"provenance": False}, [("actual_tool", None)]) == [
-        "step 'actual_tool' has ir=None"
-    ]
+    assert _provenance_problems({"provenance": False}, [("actual_tool", None)]) == []
+
+
+def test_tool_without_provenance_duty_can_log_an_irless_step(monkeypatch, tmp_path):
+    def tools(dm):
+        @tool
+        def summarize_example() -> str:
+            """Summarize without an executable provenance obligation."""
+            dm.log_tool_usage("summarize_example", {}, ir=None)
+            return "Summarized"
+
+        return [_tagged(summarize_example, "UTILITY", False)]
+
+    _install(
+        monkeypatch, "lobster_kit_optional_provenance", tools, "Summarize a record."
+    )
+
+    class Contract(ToolContractTestMixin):
+        agent_module = "lobster_kit_optional_provenance"
+        factory_name = "toy_expert"
+        expected_tools = {"summarize_example"}
+
+        def tool_cases(self):
+            return [ToolCase("summarize_example", {}, None, None)]
+
+    Contract().test_figure_tool_cases_hold(tmp_path, lambda *args: None)
 
 
 @pytest.mark.parametrize("name", ["import_anchor", "save_dataset"])
