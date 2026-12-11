@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 import requests
 
@@ -30,6 +31,14 @@ logger = get_logger(__name__)
 # MetaboLights API base URL
 METABOLIGHTS_API_BASE = "https://www.ebi.ac.uk/metabolights/ws/studies"
 
+# The public FTP tree, over HTTPS
+METABOLIGHTS_FTP_HTTPS_BASE = (
+    "https://ftp.ebi.ac.uk/pub/databases/metabolights/studies/public"
+)
+
+# Files the study download endpoint serves; it refuses data files with 403.
+METADATA_FILE_TYPES = ("maf", "investigation", "assay", "sample_metadata")
+
 # MTBLS accession pattern
 MTBLS_PATTERN = re.compile(r"^MTBLS\d+$", re.IGNORECASE)
 
@@ -37,6 +46,26 @@ MTBLS_PATTERN = re.compile(r"^MTBLS\d+$", re.IGNORECASE)
 MAF_EXTENSIONS = (".tsv", ".txt")
 MZML_EXTENSIONS = (".mzml", ".mzml.gz")
 RAW_EXTENSIONS = (".raw", ".wiff", ".wiff2", ".d", ".mzxml")
+
+
+def metabolights_file_urls(
+    accession: str, filename: str, directory: Any = None
+) -> List[str]:
+    """Where a study file downloads from, in the order to try.
+
+    The study download endpoint serves the study's current metadata files, the
+    copy the file list describes. Data files come from the public FTP tree over
+    HTTPS. The per-file ``/files/`` page is the web app, never the file.
+    """
+    path = quote(
+        f"{directory}/{filename}"
+        if isinstance(directory, str) and directory
+        else filename
+    )
+    return [
+        f"{METABOLIGHTS_API_BASE}/{accession}/download?file={path}",
+        f"{METABOLIGHTS_FTP_HTTPS_BASE}/{accession}/{path}",
+    ]
 
 
 def _classify_file(filename: str) -> str:
@@ -302,17 +331,13 @@ class MetaboLightsQueuePreparer(IQueuePreparer):
             if not filename:
                 continue
 
-            # Build download URL
-            if directory:
-                download_url = (
-                    f"https://www.ebi.ac.uk/metabolights/{accession}/files/"
-                    f"{directory}/{filename}"
-                )
-            else:
-                download_url = (
-                    f"https://www.ebi.ac.uk/metabolights/{accession}/files/"
-                    f"{filename}"
-                )
+            file_type = self._classify_file(filename)
+            study_download, public_ftp = metabolights_file_urls(
+                accession, filename, directory
+            )
+            download_url = (
+                study_download if file_type in METADATA_FILE_TYPES else public_ftp
+            )
 
             size_bytes = int(file_size) if file_size else None
             if size_bytes:
@@ -322,11 +347,10 @@ class MetaboLightsQueuePreparer(IQueuePreparer):
                 url=download_url,
                 filename=filename,
                 size_bytes=size_bytes,
-                file_type=self._classify_file(filename),
+                file_type=file_type,
             )
 
             # Classify into categories
-            file_type = self._classify_file(filename)
             if file_type == "maf":
                 primary_files.append(download_file)
             elif file_type in ("mzml", "raw"):

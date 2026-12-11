@@ -33,12 +33,12 @@ def engine(recording_catalog_cls):
 def make_catalog(tmp_path, engine):
     made = []
 
-    def make(factory=None, timeout=5.0):
+    def make(factory=None, timeout=5.0, mode="workspace"):
         catalog = ThreadedCatalog(
             factory or (lambda: engine),
             lock_path=tmp_path / ".lobster" / "catalog.lock",
             engine="fake",
-            mode="workspace",
+            mode=mode,
             timeout=timeout,
         )
         made.append(catalog)
@@ -604,6 +604,36 @@ def test_a_save_section_holds_the_lock_until_the_file_is_registered(
         "register_artifact",
         "status",
     ]
+
+
+@pytest.mark.parametrize(
+    "mode, keep, holds, expected",
+    [
+        ("workspace", True, True, True),
+        ("workspace", False, True, False),  # nowhere to keep the bytes
+        ("instance", False, True, True),  # the instance's storage has a copy
+        ("workspace", True, False, False),
+        ("workspace", True, RuntimeError("db gone"), False),  # fail-closed
+    ],
+)
+def test_a_save_section_given_a_key_says_whether_the_bytes_stay_held(
+    make_catalog, engine, tmp_path, mode, keep, holds, expected
+):
+    catalog = make_catalog(mode=mode)
+    target = tmp_path / "data" / "x.h5ad"
+    target.parent.mkdir()
+    target.write_text("1")
+    engine.next_keep_path = tmp_path / "kept.h5ad" if keep else None
+    if isinstance(holds, Exception):
+        engine.raise_on["holds_recorded"] = holds
+    else:
+        engine.next_holds = holds
+    with catalog.save_section(target, "data/x.h5ad") as save:
+        assert save.holds is expected
+    with catalog.save_section(target) as save:  # no key: not asked
+        assert save.holds is False
+    assert engine.ops().count("holds_recorded") == 1
+    assert not catalog.degraded
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX flock")

@@ -6,7 +6,7 @@ keeps process-wide settings. Runs only with the ``lamin`` extra.
 
 import importlib.util
 import json
-import subprocess
+import subprocess  # nosec B404 # each scenario runs in a child process
 import sys
 import textwrap
 import time
@@ -168,7 +168,7 @@ def test_servers_starting_together_on_one_project_all_record_without_corruption(
             True,
         )
         procs.append(
-            subprocess.Popen(
+            subprocess.Popen(  # nosec B603 # this interpreter and the test's script, no shell
                 [sys.executable, "-c", PRELUDE + textwrap.dedent(RUNS)],
                 cwd=tmp_path,
                 env=env,
@@ -246,3 +246,68 @@ def test_the_runs_of_a_project_with_an_old_catalog_are_not_recorded_and_say_why(
     assert first["kinds"] == ["NullCatalog"]
     assert "mv " in first["reason"]
     assert not (project / ".lamindb").exists()
+
+
+# -- One run per process, also when the process resumes a saved session ----------
+
+CLIENT_RUN = """
+    from pathlib import Path
+    from unittest.mock import Mock, patch
+    from lobster.core.catalog import factory
+    ws = Path(os.environ["WS"])
+    graph, metadata = Mock(), Mock()
+    metadata.to_dict.return_value = {}
+    with patch(
+        "lobster.core.client.create_bioinformatics_graph",
+        return_value=(graph, metadata),
+    ):
+        from lobster.core.client import AgentClient
+        # As `lobster query -s latest`, chat, the Go TUI and MCP resume: the client
+        # is made for the saved session's id, then the session is loaded.
+        client = AgentClient(workspace_path=ws, session_id=os.environ["SID"])
+    with factory.recorded_run_status(client):
+        saved = os.environ.get("SAVED")
+        if saved:
+            assert client.load_session(Path(saved))["success"]
+    emit(session_id=client.session_id)
+"""
+
+COMMAND_RUN = """
+    from pathlib import Path
+    from lobster.core.catalog import factory
+    from lobster.cli_internal.commands.heavy.session_infra import CommandClient
+    client = CommandClient(Path(os.environ["WS"]), session_id=os.environ["SID"])
+    with factory.recorded_run_status(client):
+        pass
+    emit(done=True)
+"""
+
+RUNS_READBACK = """
+    from pathlib import Path
+    ws = Path(os.environ["WS"])
+    os.environ["LAMIN_SETTINGS_DIR"] = str(ws / ".lamindb" / "settings")
+    import lamindb_setup as lns
+    lns.connect(json.loads((ws / ".lamindb" / "lobster.json").read_text())["slug"],
+                _write_settings=False)
+    import lamindb as ln
+    emit(runs=[[r.name, r.status, (r.extra_data or {}).get("kind")]
+               for r in ln.Run.filter(name=os.environ["SID"]).order_by("started_at")])
+"""
+
+
+def test_each_process_of_a_resumed_session_makes_one_run_and_ends_it(tmp_path):
+    sid = "session_20261201_090000"
+    env = {"WS": str(tmp_path / "ws"), "SID": sid}
+    fresh = _run(CLIENT_RUN, tmp_path, env_extra=env)  # a new session
+    saved = tmp_path / "saved_session.json"
+    saved.write_text(json.dumps({"session_id": sid, "conversation": []}))
+    resumed = _run(CLIENT_RUN, tmp_path, env_extra={**env, "SAVED": str(saved)})
+    command = _run(COMMAND_RUN, tmp_path, env_extra=env)  # a slash command on it
+    assert fresh["session_id"] == resumed["session_id"] == sid
+    assert fresh["net"] == resumed["net"] == command["net"] == []
+    runs = _run(RUNS_READBACK, tmp_path, env_extra=env)["runs"]
+    assert runs == [
+        [sid, "completed", "session"],
+        [sid, "completed", "session"],  # the resumed process: one run, ended
+        [sid, "completed", "command"],
+    ]

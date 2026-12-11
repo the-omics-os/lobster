@@ -6,6 +6,7 @@ modality adapters, storage backends, and validation to enable
 flexible multi-omics data analysis with complete provenance tracking.
 """
 
+import filecmp
 import hashlib
 import json
 import logging
@@ -680,6 +681,17 @@ def _same_file(a: Path, b: Path) -> bool:
             return False
 
 
+def _holds_same_bytes(a: Path, b: Path) -> bool:
+    """Whether ``a`` and ``b`` are one file or hold the same bytes (False if
+    either cannot be read)."""
+    if _same_file(a, b):
+        return a.exists()
+    try:
+        return filecmp.cmp(a, b, shallow=False)
+    except OSError:
+        return False
+
+
 def _autosave_file_name(modality_name: str) -> str:
     """The auto-save file of a modality, relative to data_dir (never double-suffixed)."""
     if modality_name.endswith("_autosave"):
@@ -1268,9 +1280,25 @@ class DataManagerV2:
             return False
         return self._catalog_key(path) is not None
 
+    def catalog_decides_save(self, name: str, path: Union[str, Path]) -> bool:
+        """True when the catalog records a save of ``name`` to ``path`` (spelled as
+        for ``save_modality``): it then decides whether a file this session loaded
+        there may be written over (see ``_catalog_saving``)."""
+        target = Path(path)
+        if not target.is_absolute():
+            target = self.data_dir / target
+        return self._catalog_records_save(name, target, True)
+
     @contextmanager
     def _catalog_saving(
-        self, name: str, adata: Any, path: Path, local: bool, *, replaces: bool
+        self,
+        name: str,
+        adata: Any,
+        path: Path,
+        local: bool,
+        *,
+        replaces: bool,
+        refusal: Optional["RecordedInputError"] = None,
     ):
         """Record the save the block writes to ``path``, when it is recorded at all.
 
@@ -1279,26 +1307,60 @@ class DataManagerV2:
         another process cannot write the file in between. The recorded version is
         kept by ``_catalog_keeping``, so the name takes the new bytes, exactly as
         without a catalog. Fail-open: a catalog problem never stops the save.
+
+        ``refusal``: ``path`` is a file this session loaded. The save goes ahead only
+        when the catalog holds the file's current bytes as a version and they stay
+        readable after the write (kept, or in the instance's storage), decided under
+        the same hold; otherwise ``refusal`` is raised before anything is written
+        (fail-closed). A save never destroys bytes that exist nowhere else.
         """
         if not self._catalog_records_save(name, path, local):
+            if refusal is not None:
+                raise refusal
             yield
             return
         path = Path(path)
+        key = None if refusal is None else self._catalog_key(path)
         with ExitStack() as stack:
             save = None
             try:
                 opener = getattr(self._catalog, "save_section", None)
                 section = (
-                    opener(path)
+                    (opener(path) if key is None else opener(path, key))
                     if opener is not None
-                    else plain_save_section(self._catalog, path)
+                    else plain_save_section(self._catalog, path, key)
                 )
                 save = stack.enter_context(section)
             except Exception:
                 logger.debug("Catalog: could not prepare the save", exc_info=True)
             keep = self._catalog_usable_keep(None if save is None else save.keep)
-            with self._catalog_keeping(path, keep, replaces=replaces):
-                yield
+            moved: List[str] = []
+            try:
+                with self._catalog_keeping(path, keep, replaces=replaces) as kept:
+                    if refusal is not None:
+                        held = (
+                            save is not None
+                            and save.recorded
+                            and save.holds
+                            and (save.keep is None or kept)
+                        )
+                        if not held:
+                            raise refusal
+                        self._assert_no_backed_reader(name, path)
+                        moved = self._detach_readers(
+                            name, path, keep if kept else None, refusal
+                        )
+                    yield
+            finally:
+                if moved and not keep.exists():  # failed write: the old bytes stayed
+                    with self._state_lock:
+                        for other in moved:
+                            for files in (
+                                self._modality_spilled,
+                                self._modality_sources,
+                            ):
+                                if files.get(other) == keep:
+                                    files[other] = path
             if save is not None and save.recorded:
                 try:
                     fields = self._catalog_fields(name, adata, path)
@@ -1478,7 +1540,7 @@ class DataManagerV2:
         a catalog (permissions, read-only refusal, MuData backups). A writer that
         replaces the file (``replaces``: the native H5AD writer) gets a second name
         for the old bytes; one that rewrites it in place gets a copy. A failed
-        write removes the kept name again.
+        write removes the kept name again. Yields whether the bytes were kept.
         """
         kept = False
         if keep is not None and path.is_file() and not path.is_symlink():
@@ -1494,13 +1556,22 @@ class DataManagerV2:
                     type(exc).__name__,
                 )
         try:
-            yield
+            yield kept
         except BaseException:
-            if kept:
+            # Only while ``path`` still holds the kept bytes: a writer can fail after
+            # replacing the file, and then ``keep`` is the one copy left.
+            if kept and _holds_same_bytes(path, keep):
                 try:
                     keep.unlink()
                 except OSError:
                     pass
+            elif kept:
+                logger.warning(
+                    "Catalog: the save to %s failed after it changed the file; "
+                    "the earlier version stays at %s.",
+                    self._workspace_shown(path),
+                    self._workspace_shown(keep),
+                )
             raise
 
     def _catalog_fields(
@@ -2248,6 +2319,9 @@ class DataManagerV2:
         self._recorded_ids[file_id] = resolved
         self._recorded_folded[folded] = resolved
         self._recorded_keys[resolved] = (file_id, folded)
+        # Exports and file tools check session_inputs, not this index: a file
+        # loaded at start-up or on restore is protected from them too.
+        session_inputs.note_input(self, resolved)
 
     def _forget_input(self, recorded: Path) -> None:
         file_id, folded = self._recorded_keys.pop(recorded)
@@ -2328,7 +2402,11 @@ class DataManagerV2:
         return candidate
 
     def _assert_not_recorded_input(
-        self, name: str, *paths: Union[str, Path], own_snapshot: bool = False
+        self,
+        name: str,
+        *paths: Union[str, Path],
+        own_snapshot: bool = False,
+        catalog_decides: bool = False,
     ) -> None:
         """Raise RecordedInputError when a save of ``name`` would overwrite a loaded file.
 
@@ -2337,29 +2415,96 @@ class DataManagerV2:
         ``data/<name>.h5ad`` for a modality named ``*_autosave``, or
         ``data/<name>_autosave.h5ad``, and was loaded as that modality or as its
         snapshot: never a file loaded under another modality's name.
+        ``catalog_decides``: a path whose save the catalog records is left to it
+        (``_catalog_saving``).
         """
         for path in paths:
-            loaded_as = self.recorded_input(path)
-            if loaded_as is None:
+            refusal = self._recorded_input_refusal(name, path, own_snapshot)
+            if refusal is None:
                 continue
-            target = Path(path)
-            if not target.is_absolute():
-                target = self.data_dir / target
-            if (
-                own_snapshot
-                and loaded_as in (name, f"{name}_autosave")
-                and _same_file(target, self.data_dir / _autosave_file_name(name))
-            ):
+            if catalog_decides and self.catalog_decides_save(name, path):
                 continue
-            try:
-                shown = target.resolve().relative_to(self.workspace_path.resolve())
-            except (OSError, RuntimeError, ValueError):
-                shown = Path(target.name)
-            raise RecordedInputError(
-                f"{shown.as_posix()} is a file this session loaded (as modality "
-                f"'{loaded_as}'); saving '{name}' there would overwrite it. "
-                "Save under a new modality name."
-            )
+            raise refusal
+
+    def _workspace_shown(self, target: Path) -> str:
+        try:
+            shown = target.resolve().relative_to(self.workspace_path.resolve())
+        except (OSError, RuntimeError, ValueError):
+            shown = Path(target.name)
+        return shown.as_posix()
+
+    def _recorded_input_refusal(
+        self, name: str, path: Union[str, Path], own_snapshot: bool = False
+    ) -> Optional[RecordedInputError]:
+        """The refusal of a save of ``name`` over a loaded file at ``path``, or None
+        (see ``_assert_not_recorded_input``)."""
+        loaded_as = self.recorded_input(path)
+        if loaded_as is None:
+            return None
+        target = Path(path)
+        if not target.is_absolute():
+            target = self.data_dir / target
+        if (
+            own_snapshot
+            and loaded_as in (name, f"{name}_autosave")
+            and _same_file(target, self.data_dir / _autosave_file_name(name))
+        ):
+            return None
+        return RecordedInputError(
+            f"{self._workspace_shown(target)} is a file this session loaded (as modality "
+            f"'{loaded_as}'); saving '{name}' there would overwrite it. "
+            "Save under a new modality name."
+        )
+
+    def _detach_readers(
+        self,
+        name: str,
+        path: Path,
+        keep: Optional[Path],
+        refusal: "RecordedInputError",
+    ) -> List[str]:
+        """Move every other modality that reads ``path`` to ``keep``, the old bytes,
+        before ``name`` is written there, so none is reloaded from (or spilled back
+        to) the new file. Without ``keep`` (an instance keeps them in its storage):
+        one in memory loses its source and counts as modified, one spilled there is
+        refused. Returns the modalities moved."""
+        moved = []
+        with self._state_lock:
+            spilled = [
+                other
+                for other, spill in self._modality_spilled.items()
+                if other != name and _same_file(Path(spill), path)
+            ]
+            if spilled and keep is None:
+                raise refusal
+            for other in spilled:
+                self._modality_spilled[other] = keep
+            sourced = [
+                other
+                for other, source in self._modality_sources.items()
+                if other != name and _same_file(Path(source), path)
+            ]
+            for other in sourced:
+                if keep is None:
+                    self._modality_sources.pop(other)
+                    self._modality_dirty.add(other)
+                else:
+                    self._modality_sources[other] = keep
+            if keep is not None:
+                moved = sorted(set(spilled) | set(sourced))
+        return moved
+
+    def _assert_no_backed_reader(self, name: str, path: Path) -> None:
+        """Refuse to write over a file a backed modality still reads from disk."""
+        for other, adata in list(self.modalities.items()):
+            backed = getattr(adata, "isbacked", False)
+            source = getattr(adata, "filename", None) if backed else None
+            if source is not None and _same_file(Path(source), path):
+                raise RecordedInputError(
+                    f"{self._workspace_shown(path)} is still read from disk by modality "
+                    f"'{other}' (backed); saving '{name}' there would replace it. "
+                    "Save under a new modality name."
+                )
 
     def save_modality(
         self,
@@ -2421,7 +2566,13 @@ class DataManagerV2:
             # The destination is built from caller input (often a modality name):
             # never write into the managed figure folder (raises ManagedPathError).
             self._assert_save_allowed(path)
-            self._assert_not_recorded_input(name, path, own_snapshot=own_snapshot)
+            # A modality backend writes its own copy before the catalog could decide.
+            self._assert_not_recorded_input(
+                name,
+                path,
+                own_snapshot=own_snapshot,
+                catalog_decides=self._modality_backend is None,
+            )
 
             adata = self.modalities[name]
 
@@ -2467,7 +2618,14 @@ class DataManagerV2:
                     resolved_path = self.data_dir / path
                 # export_h5ad copies into the file in place: the old version is copied.
                 with self._catalog_saving(
-                    name, adata, resolved_path, True, replaces=False
+                    name,
+                    adata,
+                    resolved_path,
+                    True,
+                    replaces=False,
+                    refusal=self._recorded_input_refusal(
+                        name, resolved_path, own_snapshot
+                    ),
                 ):
                     self._modality_backend.export_h5ad(name, resolved_path)
                 return str(resolved_path)
@@ -2497,9 +2655,11 @@ class DataManagerV2:
                 # (data/): a path in the workspace outside data/ is written there,
                 # so that is the file the catalog records.
                 written_path = Path(backend_instance._resolve_path(backend_path))
-            self._assert_not_recorded_input(
-                name, written_path, own_snapshot=own_snapshot
-            )
+            refusal = self._recorded_input_refusal(name, written_path, own_snapshot)
+            if refusal is not None and not self._catalog_records_save(
+                name, written_path, local_backend
+            ):
+                raise refusal
 
             # Validate data for H5AD serialization (optional pre-save check)
             if hasattr(adata, "uns"):
@@ -2530,6 +2690,7 @@ class DataManagerV2:
                 local_backend,
                 replaces=getattr(type(backend_instance), "replaces_file", False)
                 is True,
+                refusal=refusal,
             ):
                 if backup_stamp is None:
                     backend_instance.save(adata, backend_path, **kwargs)

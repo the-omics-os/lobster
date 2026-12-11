@@ -399,6 +399,39 @@ def test_loading_a_session_begins_its_run(ws, engine, client_graph, tmp_path):
     assert begins == ["session_20261108_100000", "session_20261101_090000"]
 
 
+def test_resuming_the_clients_own_session_opens_no_second_run(
+    ws, engine, client_graph, tmp_path
+):
+    """Query, chat, the Go TUI and MCP make the client for the saved session's id
+    and then load it: the run ``__init__`` opened stands for that session, and
+    ``load_session`` must not open another (the first would never end)."""
+    import sys
+
+    from lobster.core.client import AgentClient
+
+    sid = "session_20261108_100000"
+    saved = tmp_path / "saved_session.json"
+    saved.write_text(json.dumps({"session_id": sid, "conversation": []}))
+    openers = []
+    begin = AgentClient._begin_catalog_run
+
+    def opened_by(client):
+        openers.append(sys._getframe(1).f_code.co_name)
+        return begin(client)
+
+    with (
+        patch.object(factory, "get_catalog", return_value=engine),
+        patch.object(AgentClient, "_begin_catalog_run", opened_by),
+    ):
+        client = AgentClient(workspace_path=ws, session_id=sid)
+        client.load_session(saved)
+
+    assert openers == ["__init__"]
+    begins = [payload.session_id for op, payload in engine.calls if op == "begin_run"]
+    assert begins == [sid] and client.session_id == sid
+    assert len(_step_callbacks(client)) == 1
+
+
 def _step_callbacks(client):
     from lobster.core.catalog.steps import CatalogStepCallback
 
@@ -519,3 +552,187 @@ def test_the_native_h5ad_writer_replaces_the_file(recorded_dm, engine):
     dm.store_modality("x", _adata(seed=2))
     dm.save_modality("x", "x.h5ad")
     assert os.stat(_keep(dm)).st_ino == inode != os.stat(v1).st_ino
+
+
+@pytest.mark.parametrize(
+    "mode, keep, holds, saved",
+    [
+        ("workspace", True, True, True),  # kept, then written over: a new version
+        ("workspace", True, False, False),  # bytes the catalog does not hold
+        ("workspace", False, True, False),  # held, but nowhere to keep them
+        ("instance", False, True, True),  # the instance's storage has a copy
+    ],
+)
+def test_a_loaded_file_is_saved_over_only_when_its_bytes_stay_held(
+    ws, engine, mode, keep, holds, saved
+):
+    (ws / "data").mkdir()
+    _adata(seed=1).write_h5ad(ws / "data" / "x.h5ad")
+    dm = DataManagerV2(workspace_path=ws)  # auto-loads x: a file this session loaded
+    dm.attach_catalog(engine)
+    engine.mode = mode
+    engine.next_keep_path = _keep(dm) if keep else None
+    engine.next_holds = holds
+    before = _sha(dm.data_dir / "x.h5ad")
+    dm.store_modality("y", _adata(seed=2))
+
+    if saved:
+        dm.save_modality("y", "x.h5ad")
+        assert _sha(dm.data_dir / "x.h5ad") != before
+        assert ("holds_recorded", (dm.data_dir / "x.h5ad", "data/x.h5ad")) in (
+            engine.calls
+        )
+        assert engine.ops()[-1] == "register_artifact"
+    else:
+        with pytest.raises(data_manager_module.RecordedInputError, match="Save under"):
+            dm.save_modality("y", "x.h5ad")
+        assert _sha(dm.data_dir / "x.h5ad") == before
+        assert "register_artifact" not in engine.ops()
+    if keep:  # the kept bytes are the old ones, or removed again on a refusal
+        assert (_sha(_keep(dm)) == before) if saved else not _keep(dm).exists()
+
+
+def test_a_save_that_is_not_over_a_loaded_file_does_not_ask(recorded_dm, engine):
+    dm = recorded_dm
+    dm.store_modality("x", _adata(seed=1))
+    dm.save_modality("x", "x.h5ad")
+    dm.store_modality("x", _adata(seed=2))
+    dm.save_modality("x", "x.h5ad")
+    assert "holds_recorded" not in engine.ops()
+
+
+def _over_loaded_x(ws, engine, mode="workspace"):
+    """x auto-loaded from data/x.h5ad (seed 1); the catalog holds those bytes."""
+    (ws / "data").mkdir()
+    _adata(seed=1).write_h5ad(ws / "data" / "x.h5ad")
+    dm = DataManagerV2(workspace_path=ws)
+    dm.attach_catalog(engine)
+    engine.mode = mode
+    engine.next_keep_path = _keep(dm) if mode == "workspace" else None
+    engine.next_holds = True
+    dm.store_modality("y", _adata(seed=2))
+    return dm
+
+
+def _spill(dm, name):
+    with dm._state_lock:
+        assert dm._spill_modality(name) is not None
+
+
+def _is_seed(adata, seed):
+    return np.array_equal(np.asarray(adata.X), _adata(seed=seed).X)
+
+
+def _same(a, b):
+    return os.path.samefile(a, b)
+
+
+@pytest.mark.parametrize("mode", ["workspace", "instance"])
+def test_a_modality_loaded_from_the_file_saved_over_keeps_its_data(ws, engine, mode):
+    dm = _over_loaded_x(ws, engine, mode)
+    dm.save_modality("y", "x.h5ad")
+    _spill(dm, "x")  # never reuses the file that now holds y
+    if mode == "workspace":  # it reads the kept version
+        assert dm._modality_sources["x"] == dm._modality_spilled["x"] == _keep(dm)
+    else:  # nothing kept here: it is written out
+        assert "x" not in dm._modality_sources
+        assert not _same(dm._modality_spilled["x"], dm.data_dir / "x.h5ad")
+    assert _is_seed(dm.get_modality("x"), 1)
+
+
+def test_a_modality_spilled_to_the_file_saved_over_is_moved_to_the_kept_version(
+    ws, engine
+):
+    dm = _over_loaded_x(ws, engine)
+    _spill(dm, "x")  # a clean modality spills to its own source file
+    assert _same(dm._modality_spilled["x"], dm.data_dir / "x.h5ad")
+    dm.save_modality("y", "x.h5ad")
+    assert dm._modality_spilled["x"] == _keep(dm)
+    assert _is_seed(dm.get_modality("x"), 1)
+    _spill(dm, "x")  # and never back to the file that now holds y
+    assert _is_seed(dm.get_modality("x"), 1)
+
+
+def test_a_file_a_spilled_modality_reads_is_refused_with_nothing_kept_locally(
+    ws, engine
+):
+    dm = _over_loaded_x(ws, engine, mode="instance")
+    _spill(dm, "x")
+    before = _sha(dm.data_dir / "x.h5ad")
+    with pytest.raises(data_manager_module.RecordedInputError, match="Save under"):
+        dm.save_modality("y", "x.h5ad")
+    assert _sha(dm.data_dir / "x.h5ad") == before
+    assert _is_seed(dm.get_modality("x"), 1)
+
+
+def test_a_write_that_fails_before_replacing_the_file_points_back_to_it(ws, engine):
+    from lobster.core.backends.h5ad_backend import H5ADBackend
+
+    dm = _over_loaded_x(ws, engine)
+    _spill(dm, "x")
+    with patch.object(H5ADBackend, "save", side_effect=OSError("disk full")):
+        with pytest.raises(OSError):
+            dm.save_modality("y", "x.h5ad")
+    assert not _keep(dm).exists()  # the file still holds the old bytes
+    assert _same(dm._modality_spilled["x"], dm.data_dir / "x.h5ad")
+    assert _same(dm._modality_sources["x"], dm.data_dir / "x.h5ad")
+    assert _is_seed(dm.get_modality("x"), 1)
+
+
+@pytest.mark.parametrize(
+    "interrupt", [RuntimeError("bookkeeping"), KeyboardInterrupt()]
+)
+def test_a_write_that_fails_after_replacing_the_file_leaves_the_kept_version(
+    ws, engine, caplog, interrupt
+):
+    from lobster.core.backends.h5ad_backend import H5ADBackend
+
+    dm = _over_loaded_x(ws, engine)
+    before = _sha(dm.data_dir / "x.h5ad")
+    real = H5ADBackend._log_operation
+
+    def failing(self, operation, path, **kwargs):
+        if operation == "save":
+            raise interrupt
+        return real(self, operation, path, **kwargs)
+
+    with (
+        patch.object(H5ADBackend, "_log_operation", failing),
+        caplog.at_level("WARNING", logger=data_manager_module.logger.name),
+    ):
+        with pytest.raises((ValueError, KeyboardInterrupt)):
+            dm.save_modality("y", "x.h5ad")
+    assert _sha(dm.data_dir / "x.h5ad") != before  # the new bytes were committed
+    assert _sha(_keep(dm)) == before  # so the old ones are the only copy: kept
+    assert "register_artifact" not in engine.ops()
+    assert "the earlier version stays at .lamindb/versions/data/x.h5ad/v1.h5ad" in (
+        caplog.text
+    )
+    assert _is_seed(dm.get_modality("x"), 1)  # x reads the kept version
+
+
+def test_a_partial_write_in_place_leaves_the_kept_copy(recorded_dm, engine):
+    dm = recorded_dm
+    dm.store_modality("x", _adata())
+    backend = dm._modality_backend = _modality_backend()
+    dm.save_modality("x", "x.h5ad")
+    engine.next_keep_path = _keep(dm)
+
+    def partial(name, path):
+        Path(path).write_bytes(b"half")
+        raise OSError("disk full")
+
+    backend.export_h5ad.side_effect = partial
+    with pytest.raises(OSError):
+        dm.save_modality("x", "x.h5ad")
+    assert _keep(dm).read_bytes() == b"x-1"
+
+
+def test_a_modality_backend_never_writes_before_a_loaded_file_is_refused(ws, engine):
+    dm = _over_loaded_x(ws, engine)
+    backend = dm._modality_backend = _modality_backend()
+    before = _sha(dm.data_dir / "x.h5ad")
+    with pytest.raises(data_manager_module.RecordedInputError, match="Save under"):
+        dm.save_modality("y", "x.h5ad")
+    backend.ingest_anndata.assert_not_called()
+    assert _sha(dm.data_dir / "x.h5ad") == before

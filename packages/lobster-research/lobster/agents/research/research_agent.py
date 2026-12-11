@@ -325,16 +325,12 @@ def research_agent(
             if not query:
                 return "Error: Either 'query' or 'related_to' must be provided for literature search"
 
-            # Parse sources (keep as strings - service expects list[str])
-            source_list = []
-            if sources:
-                for source in sources.split(","):
-                    source = source.strip().lower()
-                    # Validate source is supported
-                    if source in ["pubmed", "biorxiv", "medrxiv"]:
-                        source_list.append(source)
-                    else:
-                        logger.warning(f"Unsupported source '{source}' ignored")
+            # Parse sources (keep as strings - service expects list[str]).
+            # The service validates names, so unknown ones get a clear error
+            # instead of silently falling back to PubMed.
+            source_list = [
+                s.strip().lower() for s in (sources or "").split(",") if s.strip()
+            ]
 
             # Parse filters with type coercion
             filter_dict = None

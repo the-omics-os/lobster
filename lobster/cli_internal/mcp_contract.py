@@ -102,7 +102,10 @@ WAITING = (
     "max or default when the question has them, fallback_prompt except for a "
     "select, answer_shapes). A long question or list is cut: at most 50 "
     "options are shown, with options_truncated and options_total, and an "
-    "option that is not shown is still a valid answer. It has no "
+    "option that is not shown is still a valid answer. A typed request "
+    "(kind ask/1) carries its fields with their options and defaults, "
+    "and any problems and checks; fields that do not fit are named in "
+    "fields_left_out. It has no "
     "poll_after_s: nothing changes until lobster_answer or lobster_cancel."
 )
 FINISHED = (

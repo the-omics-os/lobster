@@ -22,7 +22,8 @@ class BioRxivMedRxivConfig(BaseModel):
         base_url: Base URL for bioRxiv REST API (default: https://api.biorxiv.org/)
         default_server: Default server to use when not specified ("biorxiv" | "medrxiv")
         max_results: Maximum number of results to return in search (1-1000)
-        page_size: Number of results per API page (API enforced: 100)
+        page_size: Unused; the API sets its own page length (30 records)
+        max_search_pages: Maximum /details pages scanned per keyword search
         requests_per_second: Rate limit for API requests (default: 1.0 req/s)
         max_retry: Maximum number of retry attempts for failed requests
         backoff_delay: Base delay in seconds for exponential backoff (1s, 2s, 4s, etc.)
@@ -58,7 +59,19 @@ class BioRxivMedRxivConfig(BaseModel):
         default=100,
         ge=1,
         le=100,
-        description="Results per page (API enforced limit: 100)",
+        description=(
+            "Unused: the API sets its own page length (30 records), and search"
+            " pages on the total it reports. Kept for config compatibility."
+        ),
+    )
+    # The API has no keyword search, so a search pages through the date window
+    # and filters locally. Live pages hold 30 records and take 2-3 s at the
+    # 1 req/s limit, so 10 pages (~300 records, ~30 s) bounds the tool latency.
+    max_search_pages: int = Field(
+        default=10,
+        ge=1,
+        le=100,
+        description="Maximum /details pages scanned per keyword search",
     )
 
     # Rate limiting and retry settings
