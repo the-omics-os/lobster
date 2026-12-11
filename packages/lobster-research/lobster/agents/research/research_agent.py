@@ -20,6 +20,7 @@ AGENT_CONFIG = AgentRegistryConfig(
 )
 
 # === Heavy imports below ===
+import importlib
 import json
 from pathlib import Path
 from typing import Any, Dict, Optional, Union
@@ -44,7 +45,7 @@ from lobster.core.exceptions import InferenceRefused, reraise_inference_refusal
 from lobster.core.figures.errors import ManagedPathError
 from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
 from lobster.core.runtime.data_manager import DataManagerV2
-from lobster.core.tool_contract.errors import ToolRefusal
+from lobster.core.tool_contract.errors import ToolFailure, ToolRefusal
 from lobster.core.schemas.download_queue import (
     DownloadStatus,
     ValidationStatus,
@@ -60,6 +61,15 @@ from lobster.services.metadata.metadata_validation_service import (
 
 PublicationProcessingService = component_registry.get_service("publication_processing")
 HAS_PUBLICATION_PROCESSING = PublicationProcessingService is not None
+#: Why the publication processing service is unavailable (None when it is).
+PUBLICATION_PROCESSING_ERROR: Optional[str] = None
+if not HAS_PUBLICATION_PROCESSING:
+    try:
+        importlib.import_module(
+            "lobster.services.orchestration.publication_processing_service"
+        )
+    except ImportError as e:
+        PUBLICATION_PROCESSING_ERROR = f"{type(e).__name__}: {e}"
 
 # Phase 1: New providers for two-tier access
 from lobster.tools.providers.abstract_provider import AbstractProvider
@@ -72,6 +82,17 @@ from lobster.tools.workspace_tool import (
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+
+def _publication_service_missing(action: str) -> ToolRefusal:
+    """Refusal for the publication processing service that did not load."""
+    return ToolRefusal(
+        f"cannot {action}: publication processing is not available",
+        f"the publication_processing service did not load "
+        f"({PUBLICATION_PROCESSING_ERROR or 'not registered'}); an installation "
+        "problem, not a subscription limit",
+        "Report the incomplete installation to the supervisor.",
+    )
 
 
 def research_agent(
@@ -2247,7 +2268,7 @@ Could not extract content for: {identifier}
             process_publication_entry("pub_queue_abc123", status_override="paywalled")
         """
         if not HAS_PUBLICATION_PROCESSING:
-            return "Publication processing requires a premium subscription. Visit https://omics-os.com/pricing"
+            raise _publication_service_missing("process a publication entry")
 
         from lobster.services.orchestration.publication_processing_service import (
             publication_queue_refused,
@@ -2436,14 +2457,18 @@ Could not extract content for: {identifier}
             process_publication_queue(force_reprocess=True, max_entries=0)
         """
         if not HAS_PUBLICATION_PROCESSING:
-            return "Publication processing requires a premium subscription. Visit https://omics-os.com/pricing"
+            raise _publication_service_missing("process the publication queue")
 
         if parallel_workers > 1:
             # Use parallel processing with Rich progress display
             try:
                 from lobster.core.schemas.publication_queue import PublicationStatus
-            except ImportError:
-                return "Publication queue schema requires a premium subscription."
+            except ImportError as e:
+                raise ToolFailure(
+                    "cannot process the publication queue in parallel",
+                    f"the queue schema did not load ({e}); an installation problem, "
+                    "not a subscription limit",
+                ) from e
 
             queue = data_manager.publication_queue
             status_enum = None
