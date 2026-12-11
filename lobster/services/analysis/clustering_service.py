@@ -9,6 +9,7 @@ import threading
 import time
 from contextlib import contextmanager
 from copy import deepcopy
+from importlib.metadata import version
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import anndata
@@ -16,6 +17,7 @@ import numpy as np
 import plotly.express as px
 import plotly.graph_objects as go
 from fast_array_utils.stats import mean_var as _mean_var  # used by sc.pp.scale
+from packaging.version import Version
 from scipy import sparse
 from sklearn.metrics import (
     calinski_harabasz_score,
@@ -182,7 +184,12 @@ def _pca_for_clustering(
     scratch.obsm["X_pca"] = coordinates.astype(np.float32)
     scratch.varm["PCs"] = pca.components_.T
     scratch.uns["pca"] = {
-        "params": {"zero_center": True, "use_highly_variable": False, "mask_var": None},
+        "params": {
+            "zero_center": True,
+            "mask_var": None,
+            # Scanpy 1.12 writes the deprecated key; 1.13 removes it.
+            **({"use_highly_variable": False} if Version(version("scanpy")).release < (1, 13) else {}),
+        },
         "variance": pca.explained_variance_,
         "variance_ratio": pca.explained_variance_ratio_,
     }
