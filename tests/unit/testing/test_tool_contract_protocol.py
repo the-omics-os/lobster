@@ -205,3 +205,25 @@ def test_tool_error_from_maps_data_manager_refusals_by_duck_typing():
     assert tool_error_from(ValueError("plain"), what="w") is None
     refusal = ToolRefusal("w", "y", "n")
     assert tool_error_from(refusal, what="other") is refusal
+
+
+def test_tool_error_from_shows_the_data_manager_message_not_its_reason_code():
+    from lobster.core.runtime.modality_errors import (
+        ModalityNotFound,
+        RecordedInputError,
+    )
+
+    missing = tool_error_from(
+        ModalityNotFound("Modality 'x' not found", modality_name="x", loaded=["a"]),
+        what="cannot use 'x'",
+    )
+    assert missing.why == "Modality 'x' not found"
+    assert missing.valid_values == ("a",)
+
+    loaded = tool_error_from(
+        RecordedInputError(
+            "data/x.h5ad is a file this session loaded", modality_name="x"
+        ),
+        what="cannot save 'x'",
+    )
+    assert loaded.why == "data/x.h5ad is a file this session loaded"

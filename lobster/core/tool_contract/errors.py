@@ -144,12 +144,13 @@ def tool_error_from(error: BaseException, *, what: str) -> Optional[ToolCallErro
 
     A :class:`ToolCallError` stands for itself. A ``ValueError`` that carries
     a ``modality_name`` (the data manager's refusals) becomes a refusal; its
-    ``reason``, ``next_step`` and loaded names are used when it has them.
+    message, ``next_step`` and loaded names are used when it has them. Its
+    ``reason`` is a code (``not_found``, ``recorded_input``), not a sentence.
     """
     if isinstance(error, ToolCallError):
         return error
     if isinstance(error, ValueError) and getattr(error, "modality_name", None):
-        why = _first_line(getattr(error, "reason", None) or error) or (
+        why = _first_line(error) or (
             f"modality '{error.modality_name}' cannot be used here."
         )
         next_step = _first_line(getattr(error, "next_step", None) or "") or (
@@ -158,6 +159,7 @@ def tool_error_from(error: BaseException, *, what: str) -> Optional[ToolCallErro
         )
         valid = (
             getattr(error, "valid_values", None)
+            or getattr(error, "loaded", None)
             or getattr(error, "loaded_names", None)
             or getattr(error, "available", None)
             or ()

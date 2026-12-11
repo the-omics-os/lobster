@@ -118,7 +118,8 @@ def _bad_tools(dm):
     @tool
     def assess_toy_unguarded(modality_name: str) -> str:
         """Read the modality without a guard."""
-        return str(dm.get_modality(modality_name).shape)
+        # get_modality refuses an unknown name by itself; the dict does not
+        return str(dm.modalities[modality_name].shape)
 
     @tool
     def fetch_toy_remote() -> str:
