@@ -10,16 +10,20 @@ All methods return 3-tuples (AnnData, Dict, AnalysisStep) for provenance trackin
 reproducible notebook export via /pipeline export.
 """
 
-from typing import Any, Dict, Optional, Tuple
+from math import comb
+from typing import Any, Dict, List, Optional, Tuple
 
 import anndata
 import numpy as np
+import pandas as pd
 from scipy import stats as scipy_stats
 from sklearn.cross_decomposition import PLSRegression
 from sklearn.decomposition import PCA
+from sklearn.model_selection import StratifiedKFold
 from sklearn.preprocessing import LabelBinarizer, StandardScaler
 
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
+from lobster.core.tool_contract.errors import ToolRefusal
 from lobster.services.analysis.mann_whitney import mann_whitney
 from lobster.utils.logger import get_logger
 
@@ -44,6 +48,110 @@ def check_fold_change_threshold(fold_change_threshold: Any) -> None:
             f"fold_change_threshold must be a finite number greater than 1 "
             f"(a fold change, e.g. 1.5 or 2), got {fold_change_threshold!r}"
         )
+
+
+#: Fewest rows per group for a test or a cross-validated model
+MIN_ROWS_PER_GROUP = 3
+
+#: Most folds of the cross-validation behind Q2
+MAX_CV_FOLDS = 7
+
+#: obs['sample_type'] labels that are not study samples
+NON_STUDY_LABELS = ("qc", "blank")
+
+#: Values of a data_scale argument
+DATA_SCALES = ("log", "raw")
+
+
+def check_data_scale(adata: anndata.AnnData, data_scale: str) -> None:
+    """Refuse a data scale that is unknown or that the data contradicts.
+
+    Data counts as raw-looking when it has no log flag from an earlier step,
+    no negative value and a maximum above 1000.
+    """
+    if data_scale not in DATA_SCALES:
+        raise ToolRefusal(
+            f"cannot use data_scale '{data_scale}'",
+            "data_scale says whether X holds log values or raw intensities.",
+            "Call the tool again with a valid data_scale.",
+            valid_values=DATA_SCALES,
+        )
+    if data_scale != "log" or adata.uns.get("log_transformed") is True:
+        return
+    X = adata.X.toarray() if hasattr(adata.X, "toarray") else np.asarray(adata.X)
+    finite = X[np.isfinite(X)]
+    if finite.size and finite.min() >= 0 and finite.max() > 1000:
+        raise ToolRefusal(
+            "cannot compute log fold changes on this data",
+            f"the values look like raw intensities (range {finite.min():.3g} to "
+            f"{finite.max():.3g}) and no earlier step log-transformed them, so a "
+            "difference of means would not be a log2 fold change.",
+            "Normalize with log_transform=True first, or pass data_scale='raw'.",
+        )
+
+
+def grouped_rows(
+    adata: anndata.AnnData, group_column: str
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Mask of rows that carry a group label, and those labels as strings."""
+    if group_column not in adata.obs.columns:
+        raise ToolRefusal(
+            "cannot compare groups",
+            f"obs has no column '{group_column}'.",
+            "Pass the obs column that holds the study groups as group_column.",
+            valid_values=list(adata.obs.columns),
+        )
+    values = adata.obs[group_column]
+    text = values.astype(str).str.strip()
+    has_group = (values.notna() & ~text.isin(["", "nan", "None", "NaN"])).to_numpy()
+    return has_group, text.to_numpy()[has_group]
+
+
+def refuse_unfit_groups(
+    adata: anndata.AnnData, has_group: np.ndarray, labels: np.ndarray, group_column: str
+) -> None:
+    """Refuse fewer than 2 groups, a group below the minimum size, or QC and
+    blank rows inside the compared groups."""
+    counts = pd.Series(labels).value_counts()
+    if len(counts) < 2:
+        raise ToolRefusal(
+            "cannot compare groups",
+            f"obs['{group_column}'] holds {len(counts)} group(s) on the rows "
+            "that carry a label; a comparison needs at least 2.",
+            "Pass a group_column with at least two study groups.",
+        )
+    small = counts[counts < MIN_ROWS_PER_GROUP]
+    if len(small):
+        raise ToolRefusal(
+            "cannot compare these groups",
+            f"each group needs at least {MIN_ROWS_PER_GROUP} rows; "
+            + ", ".join(f"'{g}' has {n}" for g, n in small.items())
+            + ".",
+            "Add samples, merge groups, or use PCA for an unsupervised overview.",
+        )
+    if "sample_type" in adata.obs.columns:
+        kind = adata.obs["sample_type"].astype(str).str.strip().str.lower()
+        inside = has_group & kind.isin(NON_STUDY_LABELS).to_numpy()
+        if inside.any():
+            raise ToolRefusal(
+                "cannot compare these groups",
+                f"{int(inside.sum())} QC or blank rows (obs['sample_type']) carry "
+                f"a group in obs['{group_column}'] and would be compared as study "
+                "samples.",
+                "Remove QC and blank rows, or pass a group_column that labels "
+                "study samples only.",
+            )
+
+
+def stratified_folds(
+    labels: np.ndarray, random_state: int
+) -> List[Tuple[np.ndarray, np.ndarray]]:
+    """Stratified, shuffled folds: as many as the smallest class allows, at most 7."""
+    n_splits = int(min(MAX_CV_FOLDS, pd.Series(labels).value_counts().min()))
+    splitter = StratifiedKFold(
+        n_splits=n_splits, shuffle=True, random_state=random_state
+    )
+    return list(splitter.split(np.zeros((len(labels), 1)), labels))
 
 
 class MetabolomicsAnalysisService:
@@ -158,6 +266,7 @@ print(f"PCA: {stats['total_variance_explained']:.1f}% variance explained by {sta
         n_components: int,
         permutation_test: bool,
         n_permutations: int,
+        random_state: int = 0,
     ) -> AnalysisStep:
         """Create IR for PLS-DA."""
         return AnalysisStep(
@@ -174,7 +283,8 @@ adata_plsda, stats, _ = service.run_pls_da(
     group_column={{ group_column | tojson }},
     n_components={{ n_components }},
     permutation_test={{ permutation_test | tojson }},
-    n_permutations={{ n_permutations }}
+    n_permutations={{ n_permutations }},
+    random_state={{ random_state }}
 )
 print(f"PLS-DA: R2={stats['r2']:.3f}, Q2={stats['q2']:.3f}, VIP>1: {stats['vip_gt_1_count']}")""",
             imports=[
@@ -185,6 +295,9 @@ print(f"PLS-DA: R2={stats['r2']:.3f}, Q2={stats['q2']:.3f}, VIP>1: {stats['vip_g
                 "n_components": n_components,
                 "permutation_test": permutation_test,
                 "n_permutations": n_permutations,
+                "random_state": random_state,
+                "cv_scheme": "stratified shuffled k-fold",
+                "permutation_statistic": "q2",
             },
             parameter_schema={
                 "group_column": ParameterSpec(
@@ -227,6 +340,7 @@ print(f"PLS-DA: R2={stats['r2']:.3f}, Q2={stats['q2']:.3f}, VIP>1: {stats['vip_g
         n_predictive: int,
         permutation_test: bool,
         n_permutations: int,
+        random_state: int = 0,
     ) -> AnalysisStep:
         """Create IR for OPLS-DA."""
         return AnalysisStep(
@@ -244,7 +358,8 @@ adata_oplsda, stats, _ = service.run_opls_da(
     n_orthogonal={{ n_orthogonal }},
     n_predictive={{ n_predictive }},
     permutation_test={{ permutation_test | tojson }},
-    n_permutations={{ n_permutations }}
+    n_permutations={{ n_permutations }},
+    random_state={{ random_state }}
 )
 print(f"OPLS-DA: R2={stats['r2']:.3f}, Q2={stats['q2']:.3f}")""",
             imports=[
@@ -256,6 +371,9 @@ print(f"OPLS-DA: R2={stats['r2']:.3f}, Q2={stats['q2']:.3f}")""",
                 "n_predictive": n_predictive,
                 "permutation_test": permutation_test,
                 "n_permutations": n_permutations,
+                "random_state": random_state,
+                "cv_scheme": "stratified shuffled k-fold",
+                "permutation_statistic": "q2",
             },
             parameter_schema={
                 "group_column": ParameterSpec(
@@ -384,10 +502,16 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
         try:
             logger.info(f"Starting univariate statistics: method={method}")
 
-            if group_column not in adata.obs.columns:
-                raise MetabolomicsAnalysisError(
-                    f"Group column '{group_column}' not found in obs"
+            methods = ("auto", "ttest", "wilcoxon", "anova", "kruskal")
+            if method not in methods:
+                raise ToolRefusal(
+                    f"cannot run the test '{method}'",
+                    "the method is not one this tool runs.",
+                    "Call the tool again with one of the valid methods.",
+                    valid_values=methods,
                 )
+            has_group, groups = grouped_rows(adata, group_column)
+            refuse_unfit_groups(adata, has_group, groups, group_column)
 
             adata_stats = adata.copy()
 
@@ -395,15 +519,11 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
                 X = adata_stats.X.toarray().astype(np.float64)
             else:
                 X = np.array(adata_stats.X, dtype=np.float64)
+            # Rows without a group (often QC or blanks) are left out of the tests
+            X = X[has_group]
 
-            groups = adata_stats.obs[group_column].values
             unique_groups = sorted(set(groups))
             n_groups = len(unique_groups)
-
-            if n_groups < 2:
-                raise MetabolomicsAnalysisError(
-                    f"Need at least 2 groups, found {n_groups}"
-                )
 
             # Auto-select method
             if method == "auto":
@@ -413,15 +533,19 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
                     method = "kruskal"
                 logger.info(f"Auto-selected method: {method} for {n_groups} groups")
 
-            # Validate method vs number of groups
             if method in ("ttest", "wilcoxon") and n_groups != 2:
-                raise MetabolomicsAnalysisError(
-                    f"{method} requires exactly 2 groups, found {n_groups}"
+                raise ToolRefusal(
+                    f"cannot run {method}",
+                    f"{method} compares exactly 2 groups; obs['{group_column}'] "
+                    f"holds {n_groups}.",
+                    "Use method='anova' or 'kruskal', or method='auto'.",
                 )
-            if method in ("anova", "kruskal") and n_groups < 2:
-                raise MetabolomicsAnalysisError(
-                    f"{method} requires at least 2 groups, found {n_groups}"
-                )
+
+            min_possible_p = None
+            if method == "wilcoxon":
+                n1, n2 = (int((groups == g).sum()) for g in unique_groups)
+                # Exact two-sided Mann-Whitney: the most extreme ranking
+                min_possible_p = min(1.0, 2 / comb(n1 + n2, n1))
 
             # Run tests per feature
             p_values = np.full(adata_stats.n_vars, np.nan)
@@ -496,6 +620,11 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
                 "fdr_method": fdr_method,
                 "groups": unique_groups,
                 "n_groups": n_groups,
+                "group_sizes": {
+                    str(g): int((groups == g).sum()) for g in unique_groups
+                },
+                "n_without_group": int((~has_group).sum()),
+                "min_possible_p": min_possible_p,
                 "analysis_type": "metabolomics_univariate_statistics",
             }
 
@@ -507,6 +636,8 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
             ir = self._create_ir_univariate(group_column, method, fdr_method)
             return adata_stats, stats, ir
 
+        except ToolRefusal:
+            raise
         except Exception as e:
             logger.exception(f"Error in univariate statistics: {e}")
             raise MetabolomicsAnalysisError(f"Univariate statistics failed: {str(e)}")
@@ -578,6 +709,8 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
             ir = self._create_ir_pca(n_components)
             return adata_pca, stats, ir
 
+        except ToolRefusal:
+            raise
         except Exception as e:
             logger.exception(f"Error in PCA: {e}")
             raise MetabolomicsAnalysisError(f"PCA failed: {str(e)}")
@@ -589,9 +722,15 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
         n_components: int = 2,
         permutation_test: bool = True,
         n_permutations: int = 100,
+        random_state: int = 0,
     ) -> Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]:
         """
         Run PLS-DA using sklearn PLSRegression with VIP scores.
+
+        Q2 is cross-validated on stratified, shuffled folds (as many as the
+        smallest class allows, at most 7). The permutation test refits and
+        re-cross-validates every permuted labelling on the same fold scheme and
+        compares Q2. Rows without a group are left out.
 
         Args:
             adata: AnnData object with metabolomics data
@@ -599,6 +738,7 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
             n_components: Number of PLS components
             permutation_test: Whether to run permutation test for model validation
             n_permutations: Number of permutations for validation
+            random_state: Seed of the folds and the permutations
 
         Returns:
             Tuple of (AnnData with PLS-DA results, stats dict, AnalysisStep)
@@ -606,10 +746,8 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
         try:
             logger.info(f"Starting PLS-DA: {n_components} components")
 
-            if group_column not in adata.obs.columns:
-                raise MetabolomicsAnalysisError(
-                    f"Group column '{group_column}' not found in obs"
-                )
+            has_group, y_labels = grouped_rows(adata, group_column)
+            refuse_unfit_groups(adata, has_group, y_labels, group_column)
 
             adata_plsda = adata.copy()
 
@@ -617,6 +755,7 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
                 X = adata_plsda.X.toarray().astype(np.float64)
             else:
                 X = np.array(adata_plsda.X, dtype=np.float64)
+            X = X[has_group]
 
             # Impute NaN for PLS-DA
             from sklearn.impute import SimpleImputer
@@ -625,13 +764,15 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
                 imputer = SimpleImputer(strategy="mean")
                 X = imputer.fit_transform(X)
 
-            y_labels = adata_plsda.obs[group_column].values
-
             # Encode class labels
             lb = LabelBinarizer()
-            Y = lb.fit_transform(y_labels).astype(float)
-            if Y.shape[1] == 1:  # Binary case: expand to 2 columns
-                Y = np.hstack([1 - Y, Y])
+            lb.fit(y_labels)
+
+            def encode(labels):
+                Y = lb.transform(labels).astype(float)
+                return np.hstack([1 - Y, Y]) if Y.shape[1] == 1 else Y
+
+            Y = encode(y_labels)
 
             # Fit PLS
             n_comp = min(n_components, min(X.shape) - 1, Y.shape[1])
@@ -652,43 +793,41 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
                 vip = np.sqrt(p * np.sum(SS * W**2, axis=1) / np.sum(SS))
             vip = np.nan_to_num(vip, nan=0.0)
 
-            # R2 and Q2 via cross-validation
             from sklearn.model_selection import cross_val_predict
 
-            Y_pred_cv = cross_val_predict(
-                PLSRegression(n_components=n_comp, scale=True), X, Y, cv=7
-            )
-            ss_tot = np.sum((Y - Y.mean(axis=0)) ** 2)
-            ss_res_cv = np.sum((Y - Y_pred_cv) ** 2)
-            Y_pred = pls.predict(X)
-            ss_res = np.sum((Y - Y_pred) ** 2)
-            r2 = float(1 - ss_res / ss_tot) if ss_tot > 0 else 0.0
-            q2 = float(1 - ss_res_cv / ss_tot) if ss_tot > 0 else 0.0
+            def cv_q2(labels):
+                Y_l = encode(labels)
+                Y_cv = cross_val_predict(
+                    PLSRegression(n_components=n_comp, scale=True),
+                    X,
+                    Y_l,
+                    cv=stratified_folds(labels, random_state),
+                )
+                ss_tot_l = np.sum((Y_l - Y_l.mean(axis=0)) ** 2)
+                return float(1 - np.sum((Y_l - Y_cv) ** 2) / ss_tot_l)
 
-            # Store results
-            adata_plsda.obsm["X_plsda"] = T
+            ss_tot = np.sum((Y - Y.mean(axis=0)) ** 2)
+            ss_res = np.sum((Y - pls.predict(X)) ** 2)
+            r2 = float(1 - ss_res / ss_tot) if ss_tot > 0 else 0.0
+            q2 = cv_q2(y_labels)
+            n_folds = len(stratified_folds(y_labels, random_state))
+
+            # Store results (rows without a group get no scores)
+            scores = np.full((adata_plsda.n_obs, T.shape[1]), np.nan)
+            scores[has_group] = T
+            adata_plsda.obsm["X_plsda"] = scores
             adata_plsda.var["vip_score"] = vip
             adata_plsda.uns["plsda_r2"] = r2
             adata_plsda.uns["plsda_q2"] = q2
 
-            # Permutation test
+            # Permutation test of the cross-validated Q2, same fold scheme
             permutation_p_value = None
             if permutation_test:
-                n_better = 0
-                rng = np.random.RandomState(42)
-                for _ in range(n_permutations):
-                    y_perm = rng.permutation(y_labels)
-                    Y_perm = lb.transform(y_perm).astype(float)
-                    if Y_perm.shape[1] == 1:
-                        Y_perm = np.hstack([1 - Y_perm, Y_perm])
-                    pls_perm = PLSRegression(n_components=n_comp, scale=True)
-                    pls_perm.fit(X, Y_perm)
-                    Y_pred_perm = pls_perm.predict(X)
-                    ss_res_perm = np.sum((Y_perm - Y_pred_perm) ** 2)
-                    ss_tot_perm = np.sum((Y_perm - Y_perm.mean(axis=0)) ** 2)
-                    r2_perm = 1 - ss_res_perm / ss_tot_perm if ss_tot_perm > 0 else 0
-                    if r2_perm >= r2:
-                        n_better += 1
+                rng = np.random.RandomState(random_state)
+                n_better = sum(
+                    cv_q2(rng.permutation(y_labels)) >= q2
+                    for _ in range(n_permutations)
+                )
                 permutation_p_value = float((n_better + 1) / (n_permutations + 1))
                 adata_plsda.uns["plsda_permutation_p"] = permutation_p_value
 
@@ -700,16 +839,27 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
                 "q2": q2,
                 "vip_gt_1_count": vip_gt_1,
                 "permutation_p_value": permutation_p_value,
+                "permutation_statistic": "q2",
+                "cv_folds": n_folds,
+                "cv_scheme": "stratified shuffled k-fold",
+                "random_state": random_state,
+                "n_without_group": int((~has_group).sum()),
                 "analysis_type": "metabolomics_pls_da",
             }
 
             logger.info(f"PLS-DA complete: R2={r2:.3f}, Q2={q2:.3f}, VIP>1: {vip_gt_1}")
 
             ir = self._create_ir_pls_da(
-                group_column, n_components, permutation_test, n_permutations
+                group_column,
+                n_components,
+                permutation_test,
+                n_permutations,
+                random_state,
             )
             return adata_plsda, stats, ir
 
+        except ToolRefusal:
+            raise
         except Exception as e:
             logger.exception(f"Error in PLS-DA: {e}")
             raise MetabolomicsAnalysisError(f"PLS-DA failed: {str(e)}")
@@ -722,9 +872,14 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
         n_predictive: int = 1,
         permutation_test: bool = True,
         n_permutations: int = 100,
+        random_state: int = 0,
     ) -> Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]:
         """
         Run OPLS-DA separating predictive from orthogonal variation.
+
+        Q2 and the permutation test use the PLS-DA scheme: stratified, shuffled
+        folds, and every permuted labelling re-cross-validated and compared on
+        Q2. Rows without a group are left out.
 
         Custom NIPALS-based implementation (~100 lines). Separates biological
         variation (predictive) from systematic noise (orthogonal).
@@ -736,6 +891,7 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
             n_predictive: Number of predictive components (default 1)
             permutation_test: Run permutation test for validation
             n_permutations: Number of permutations
+            random_state: Seed of the folds and the permutations
 
         Returns:
             Tuple of (AnnData with OPLS-DA results, stats dict, AnalysisStep)
@@ -745,10 +901,8 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
                 f"Starting OPLS-DA: {n_predictive} predictive, {n_orthogonal} orthogonal"
             )
 
-            if group_column not in adata.obs.columns:
-                raise MetabolomicsAnalysisError(
-                    f"Group column '{group_column}' not found in obs"
-                )
+            has_group, y_labels = grouped_rows(adata, group_column)
+            refuse_unfit_groups(adata, has_group, y_labels, group_column)
 
             adata_opls = adata.copy()
 
@@ -756,6 +910,7 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
                 X_raw = adata_opls.X.toarray().astype(np.float64)
             else:
                 X_raw = np.array(adata_opls.X, dtype=np.float64)
+            X_raw = X_raw[has_group]
 
             # Impute NaN
             from sklearn.impute import SimpleImputer
@@ -764,15 +919,22 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
                 imputer = SimpleImputer(strategy="mean")
                 X_raw = imputer.fit_transform(X_raw)
 
-            y_labels = adata_opls.obs[group_column].values
+            folds = stratified_folds(y_labels, random_state)
+            result = self._opls_da_nipals(
+                X_raw, y_labels, n_orthogonal, n_predictive, folds
+            )
 
-            # Run OPLS-DA
-            result = self._opls_da_nipals(X_raw, y_labels, n_orthogonal, n_predictive)
+            def full_rows(scores):
+                out = np.full((adata_opls.n_obs, scores.shape[1]), np.nan)
+                out[has_group] = scores
+                return out
 
-            # Store results
-            adata_opls.obsm["X_oplsda_pred"] = result["predictive_scores"]
+            # Store results (rows without a group get no scores)
+            adata_opls.obsm["X_oplsda_pred"] = full_rows(result["predictive_scores"])
             if result["orthogonal_scores"] is not None:
-                adata_opls.obsm["X_oplsda_orth"] = result["orthogonal_scores"]
+                adata_opls.obsm["X_oplsda_orth"] = full_rows(
+                    result["orthogonal_scores"]
+                )
 
             r2 = result["r2"]
             q2 = result["q2"]
@@ -790,21 +952,22 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
             adata_opls.uns["oplsda_r2"] = r2
             adata_opls.uns["oplsda_q2"] = q2
 
-            # Permutation test
+            # Permutation test of the cross-validated Q2, same fold scheme
             permutation_p_value = None
             if permutation_test:
+                rng = np.random.RandomState(random_state)
                 n_better = 0
-                rng = np.random.RandomState(42)
                 for _ in range(n_permutations):
                     y_perm = rng.permutation(y_labels)
-                    try:
-                        result_perm = self._opls_da_nipals(
-                            X_raw, y_perm, n_orthogonal, n_predictive
-                        )
-                        if result_perm["r2"] >= r2:
-                            n_better += 1
-                    except Exception:  # nosec B112 # a failed permutation is skipped
-                        continue
+                    result_perm = self._opls_da_nipals(
+                        X_raw,
+                        y_perm,
+                        n_orthogonal,
+                        n_predictive,
+                        stratified_folds(y_perm, random_state),
+                    )
+                    if result_perm["q2"] >= q2:
+                        n_better += 1
                 permutation_p_value = float((n_better + 1) / (n_permutations + 1))
                 adata_opls.uns["oplsda_permutation_p"] = permutation_p_value
 
@@ -814,6 +977,11 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
                 "n_orthogonal": n_orthogonal,
                 "n_predictive": n_predictive,
                 "permutation_p_value": permutation_p_value,
+                "permutation_statistic": "q2",
+                "cv_folds": len(folds),
+                "cv_scheme": "stratified shuffled k-fold",
+                "random_state": random_state,
+                "n_without_group": int((~has_group).sum()),
                 "analysis_type": "metabolomics_opls_da",
             }
 
@@ -825,9 +993,12 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
                 n_predictive,
                 permutation_test,
                 n_permutations,
+                random_state,
             )
             return adata_opls, stats, ir
 
+        except ToolRefusal:
+            raise
         except Exception as e:
             logger.exception(f"Error in OPLS-DA: {e}")
             raise MetabolomicsAnalysisError(f"OPLS-DA failed: {str(e)}")
@@ -837,17 +1008,19 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
         adata: anndata.AnnData,
         group_column: str,
         reference_group: Optional[str] = None,
-        log_space: bool = True,
+        log_space: Optional[bool] = None,
         fold_change_threshold: float = 2.0,
     ) -> Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]:
         """
-        Calculate log2 fold changes between groups.
+        Calculate log2 fold changes of every other group against a reference.
 
         Args:
             adata: AnnData object with metabolomics data
             group_column: Column in obs containing group labels
-            reference_group: Reference group (default: first alphabetically)
-            log_space: Whether data is already log-transformed
+            reference_group: Group every other group is compared with; the first
+                group by name when not given
+            log_space: Whether data is already log-transformed; ``None`` keeps
+                the earlier behaviour (log data) and refuses data that looks raw
             fold_change_threshold: A feature is up when log2FC > log2(threshold)
                 and down when log2FC < -log2(threshold) (default 2-fold)
 
@@ -858,10 +1031,11 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
         try:
             logger.info("Starting fold change calculation")
 
-            if group_column not in adata.obs.columns:
-                raise MetabolomicsAnalysisError(
-                    f"Group column '{group_column}' not found in obs"
-                )
+            has_group, labels = grouped_rows(adata, group_column)
+            refuse_unfit_groups(adata, has_group, labels, group_column)
+            if log_space is None:
+                check_data_scale(adata, "log")
+                log_space = True
 
             adata_fc = adata.copy()
 
@@ -870,71 +1044,72 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
             else:
                 X = np.array(adata_fc.X, dtype=np.float64)
 
-            groups = adata_fc.obs[group_column].values
-            unique_groups = sorted(set(groups))
-
-            if len(unique_groups) < 2:
-                raise MetabolomicsAnalysisError(
-                    "Need at least 2 groups for fold change"
-                )
+            unique_groups = sorted(set(labels))
 
             # Select reference group
             if reference_group is None:
                 reference_group = unique_groups[0]
             elif reference_group not in unique_groups:
-                raise MetabolomicsAnalysisError(
-                    f"Reference group '{reference_group}' not found. "
-                    f"Available: {unique_groups}"
+                raise ToolRefusal(
+                    f"cannot use reference group '{reference_group}'",
+                    f"obs['{group_column}'] does not hold it.",
+                    "Pass one of the groups as reference_group.",
+                    valid_values=unique_groups,
                 )
 
-            comparison_groups = [g for g in unique_groups if g != reference_group]
+            ref_rows = has_group & (
+                adata_fc.obs[group_column].astype(str).to_numpy() == reference_group
+            )
+            ref_means = np.nanmean(X[ref_rows], axis=0)
 
-            # Calculate means
-            ref_mask = groups == reference_group
-            ref_means = np.nanmean(X[ref_mask], axis=0)
-
-            # Only the first non-reference group is compared; the stats name the rest
-            comp_group = comparison_groups[0]
-            comp_mask = groups == comp_group
-            comp_means = np.nanmean(X[comp_mask], axis=0)
-
-            # Calculate fold changes
-            if log_space:
-                # Data is log-transformed: difference = log ratio
-                log2_fc = comp_means - ref_means
-            else:
-                # Raw intensity: compute ratio then log2
-                with np.errstate(divide="ignore", invalid="ignore"):
-                    ratio = np.where(ref_means > 0, comp_means / ref_means, np.nan)
-                    log2_fc = np.log2(np.where(ratio > 0, ratio, np.nan))
-
-            adata_fc.var["log2_fold_change"] = log2_fc
-            adata_fc.var["mean_group"] = comp_means
-            adata_fc.var["mean_reference"] = ref_means
-
-            cut = np.log2(fold_change_threshold)
-            n_up = int(np.nansum(log2_fc > cut))
-            n_down = int(np.nansum(log2_fc < -cut))
+            # Every other group is compared with the reference
+            comparisons = [g for g in unique_groups if g != reference_group]
+            n_up = n_down = 0
+            for group in comparisons:
+                rows = has_group & (
+                    adata_fc.obs[group_column].astype(str).to_numpy() == group
+                )
+                comp_means = np.nanmean(X[rows], axis=0)
+                if log_space:
+                    # Data is log-transformed: difference = log ratio
+                    log2_fc = comp_means - ref_means
+                else:
+                    # Raw intensity: ratio, then log2
+                    with np.errstate(divide="ignore", invalid="ignore"):
+                        ratio = np.where(ref_means > 0, comp_means / ref_means, np.nan)
+                        log2_fc = np.log2(np.where(ratio > 0, ratio, np.nan))
+                suffix = "" if len(comparisons) == 1 else f"_{group}"
+                adata_fc.var[f"log2_fold_change{suffix}"] = log2_fc
+                adata_fc.var[f"mean_group{suffix}"] = comp_means
+                adata_fc.var[f"mean_reference{suffix}"] = ref_means
+                cut = np.log2(fold_change_threshold)
+                n_up += int(np.nansum(log2_fc > cut))
+                n_down += int(np.nansum(log2_fc < -cut))
 
             stats = {
                 "reference": reference_group,
-                "comparison": comp_group,
-                "groups_not_compared": comparison_groups[1:],
+                "comparison": comparisons[0],
+                "comparisons": [f"{g} vs {reference_group}" for g in comparisons],
+                "groups_not_compared": [],
+                "log_space": bool(log_space),
                 "n_upregulated": n_up,
                 "n_downregulated": n_down,
+                "n_without_group": int((~has_group).sum()),
                 "analysis_type": "metabolomics_fold_change",
             }
 
             logger.info(
                 f"Fold change complete: {n_up} up, {n_down} down "
-                f"({comp_group} vs {reference_group})"
+                f"(against {reference_group})"
             )
 
             ir = self._create_ir_fold_changes(
-                group_column, reference_group, log_space, fold_change_threshold
+                group_column, reference_group, bool(log_space), fold_change_threshold
             )
             return adata_fc, stats, ir
 
+        except ToolRefusal:
+            raise
         except Exception as e:
             logger.exception(f"Error in fold change calculation: {e}")
             raise MetabolomicsAnalysisError(f"Fold change failed: {str(e)}")
@@ -949,11 +1124,13 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
         y_labels: np.ndarray,
         n_orthogonal: int,
         n_predictive: int,
+        folds: List[Tuple[np.ndarray, np.ndarray]],
     ) -> Dict[str, Any]:
         """
         OPLS-DA via NIPALS algorithm.
 
-        Separates predictive from orthogonal variation in X with respect to Y.
+        Separates predictive from orthogonal variation in X with respect to Y;
+        Q2 is cross-validated over ``folds``.
         """
         # Encode Y
         lb = LabelBinarizer()
@@ -1026,12 +1203,9 @@ print(f"FC: {stats['n_upregulated']} up, {stats['n_downregulated']} down (vs {st
         ss_res = np.sum((Y_scaled - Y_pred) ** 2)
         r2 = float(1 - ss_res / ss_tot) if ss_tot > 0 else 0.0
 
-        # Q2 via 7-fold CV
-        from sklearn.model_selection import KFold
-
-        kf = KFold(n_splits=min(7, X_raw.shape[0]), shuffle=True, random_state=42)
+        # Q2 via cross-validation over the given folds
         press = 0.0
-        for train_idx, test_idx in kf.split(X_raw):
+        for train_idx, test_idx in folds:
             X_train = scaler_x.transform(X_raw[train_idx])
             X_test = scaler_x.transform(X_raw[test_idx])
             y_train = y_labels[train_idx]

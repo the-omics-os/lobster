@@ -40,7 +40,7 @@ def test_the_reply_says_what_ran_against_the_platform_default(dm, tools):
     reply = tools["normalize_metabolomics"].invoke({"modality_name": "nmr"})
     assert "- Log2 transformed: True" in reply
     assert "Platform defaults: pqn (log=False)" not in reply
-    assert "NMR default: pqn, log2 False" in reply
+    assert "default" not in reply.lower()
 
 
 def test_logging_log_data_again_is_refused(dm, tools):

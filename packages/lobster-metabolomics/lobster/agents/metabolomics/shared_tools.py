@@ -1,9 +1,10 @@
 """
 Shared tools for metabolomics analysis (LC-MS, GC-MS, NMR platforms).
 
-This module provides 10 tools for the metabolomics expert agent, each wrapping
-a stateless service method. Tools auto-detect platform type and use appropriate
-defaults.
+This module provides the analysis tools of the metabolomics expert agent,
+each wrapping a stateless service method, with the one error reply of
+``lobster.core.tool_contract``. Tools auto-detect platform type and use
+appropriate defaults.
 
 Following the same factory pattern as proteomics shared_tools.py.
 """
@@ -18,8 +19,10 @@ from lobster.agents.metabolomics.config import (
     detect_platform_type,
     get_platform_config,
 )
-from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
+from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.tool_contract.apply import apply_tool_contract
+from lobster.core.tool_contract.errors import ToolRefusal, require_modality
 from lobster.services.analysis.metabolomics_analysis_service import (
     MetabolomicsAnalysisError,
     MetabolomicsAnalysisService,
@@ -53,6 +56,51 @@ def _with_fold_changes(stats_ir: AnalysisStep, fc_ir: AnalysisStep) -> AnalysisS
     return stats_ir
 
 
+def _check_ion_mode(adata, ion_mode: str) -> None:
+    """Refuse when the data states one ionization mode and the call names another."""
+    modes = ("positive", "negative")
+    if ion_mode not in modes:
+        raise ToolRefusal(
+            f"cannot annotate in ion mode '{ion_mode}'",
+            "the ion mode is not one this tool knows.",
+            "Call the tool again with a valid ion_mode.",
+            valid_values=modes,
+        )
+    if "ionization_mode" not in adata.obs.columns:
+        return
+    stated = adata.obs["ionization_mode"].astype(str).str.strip().str.lower()
+
+    def mode_of(value: str) -> str:
+        if value.startswith("pos") or value.endswith("+"):
+            return "positive"
+        if value.startswith("neg") or value.endswith("-"):
+            return "negative"
+        return "unknown"
+
+    found = sorted({mode_of(v) for v in stated})
+    if "unknown" in found:
+        raise ToolRefusal(
+            "cannot check the ion mode against the data",
+            "obs['ionization_mode'] holds values other than positive/negative "
+            f"(for example {next(v for v in stated if mode_of(v) == 'unknown')!r}).",
+            "Correct obs['ionization_mode'], or remove the column.",
+        )
+    if len(found) == 2:
+        raise ToolRefusal(
+            "cannot annotate in one ion mode",
+            "obs['ionization_mode'] holds both positive and negative rows.",
+            "Split the data by ion mode and annotate each part, or pass "
+            "ion_mode matching one part after filtering.",
+        )
+    if found[0] != ion_mode:
+        raise ToolRefusal(
+            f"cannot annotate in ion mode '{ion_mode}'",
+            f"the data was measured in {found[0]} mode (obs['ionization_mode']).",
+            f"Call the tool again with ion_mode='{found[0]}'.",
+            valid_values=found,
+        )
+
+
 # =============================================================================
 # SHARED TOOL FACTORY
 # =============================================================================
@@ -79,10 +127,11 @@ def create_shared_tools(
         preprocessing_service: MetabolomicsPreprocessingService for filtering/imputation/normalization
         analysis_service: MetabolomicsAnalysisService for statistics and multivariate analysis
         annotation_service: MetabolomicsAnnotationService for m/z annotation and lipid classification
-        force_platform_type: Override auto-detection ("lc_ms", "gc_ms", or "nmr")
+        force_platform_type: Override auto-detection ("lc_ms", "gc_ms", or "nmr").
+            Kept for direct callers; the graph does not pass it
 
     Returns:
-        List of 10 tool functions to be added to agent tools
+        List of the analysis tool functions to be added to agent tools
     """
     _forced_platform_type = force_platform_type
 
@@ -123,58 +172,53 @@ def create_shared_tools(
         Returns:
             str: Quality assessment report
         """
-        try:
-            adata = data_manager.get_modality(modality_name)
-        except ValueError:
-            return f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
+        adata = require_modality(data_manager, modality_name)
+        adata_qc, stats, ir = quality_service.assess_quality(
+            adata, qc_label=qc_label, rsd_threshold=rsd_threshold
+        )
 
-        try:
-            adata_qc, stats, ir = quality_service.assess_quality(
-                adata, qc_label=qc_label, rsd_threshold=rsd_threshold
+        result_name = f"{modality_name}_quality_assessed"
+        data_manager.store_modality(
+            name=result_name,
+            adata=adata_qc,
+            parent_name=modality_name,
+            step_summary=f"Quality assessed: median RSD={stats['median_rsd']:.1f}%, missing={stats['missing_pct']:.1f}%",
+        )
+
+        data_manager.log_tool_usage(
+            tool_name="assess_metabolomics_quality",
+            parameters={
+                "modality_name": modality_name,
+                "qc_label": qc_label,
+                "rsd_threshold": rsd_threshold,
+            },
+            description="Assessed metabolomics data quality",
+            ir=ir,
+            agent=agent_name,
+        )
+
+        response = f"Quality assessment complete for '{modality_name}'.\n\n"
+        response += "**Quality Metrics:**\n"
+        response += f"- Samples: {stats['n_samples']}\n"
+        response += f"- Features: {stats['n_features']}\n"
+        response += f"- Median RSD: {stats['median_rsd']:.1f}%\n"
+        response += (
+            f"- High RSD features (>{rsd_threshold}%): {stats['high_rsd_features']}\n"
+        )
+        response += f"- Missing values: {stats['missing_pct']:.1f}%\n"
+        response += f"- TIC CV: {stats['tic_cv']:.1f}%\n"
+
+        if stats.get("qc_stats"):
+            qc = stats["qc_stats"]
+            response += "\n**QC Sample Evaluation:**\n"
+            response += f"- QC samples: {qc.get('n_qc_samples', 0)}\n"
+            response += f"- Median QC RSD: {qc.get('median_qc_rsd', 0):.1f}%\n"
+            response += (
+                f"- Features below threshold: {qc.get('features_below_threshold', 0)}\n"
             )
 
-            result_name = f"{modality_name}_quality_assessed"
-            data_manager.store_modality(
-                name=result_name,
-                adata=adata_qc,
-                parent_name=modality_name,
-                step_summary=f"Quality assessed: median RSD={stats['median_rsd']:.1f}%, missing={stats['missing_pct']:.1f}%",
-            )
-
-            data_manager.log_tool_usage(
-                tool_name="assess_metabolomics_quality",
-                parameters={
-                    "modality_name": modality_name,
-                    "qc_label": qc_label,
-                    "rsd_threshold": rsd_threshold,
-                },
-                description="Assessed metabolomics data quality",
-                ir=ir,
-                agent=agent_name,
-            )
-
-            response = f"Quality assessment complete for '{modality_name}'.\n\n"
-            response += "**Quality Metrics:**\n"
-            response += f"- Samples: {stats['n_samples']}\n"
-            response += f"- Features: {stats['n_features']}\n"
-            response += f"- Median RSD: {stats['median_rsd']:.1f}%\n"
-            response += f"- High RSD features (>{rsd_threshold}%): {stats['high_rsd_features']}\n"
-            response += f"- Missing values: {stats['missing_pct']:.1f}%\n"
-            response += f"- TIC CV: {stats['tic_cv']:.1f}%\n"
-
-            if stats.get("qc_stats"):
-                qc = stats["qc_stats"]
-                response += "\n**QC Sample Evaluation:**\n"
-                response += f"- QC samples: {qc.get('n_qc_samples', 0)}\n"
-                response += f"- Median QC RSD: {qc.get('median_qc_rsd', 0):.1f}%\n"
-                response += f"- Features below threshold: {qc.get('features_below_threshold', 0)}\n"
-
-            response += f"\n**New modality created**: '{result_name}'"
-            return response
-
-        except Exception as e:
-            logger.error(f"Error in quality assessment: {e}")
-            return f"Error assessing quality: {str(e)}"
+        response += f"\n**New modality created**: '{result_name}'"
+        return response
 
     assess_metabolomics_quality.metadata = {
         "categories": ["QUALITY"],
@@ -192,6 +236,7 @@ def create_shared_tools(
         min_prevalence: float = 0.5,
         max_rsd: float = None,
         blank_ratio_threshold: float = None,
+        blank_label: str = "blank",
     ) -> str:
         """
         Filter metabolomics features by prevalence, RSD, and blank ratio.
@@ -202,60 +247,55 @@ def create_shared_tools(
         Args:
             modality_name: Name of the metabolomics modality to filter
             min_prevalence: Minimum fraction of samples with non-NaN values (0-1)
-            max_rsd: Maximum RSD threshold; requires prior quality assessment
-            blank_ratio_threshold: Maximum blank/sample intensity ratio
+            max_rsd: Maximum QC RSD (%); requires quality assessment with QC rows
+            blank_ratio_threshold: Maximum blank/sample intensity ratio; requires
+                rows labelled blank_label in obs['sample_type']
+            blank_label: Label of blank (solvent-only) rows in obs['sample_type']
 
         Returns:
             str: Filtering results with counts per criterion
         """
-        try:
-            adata = data_manager.get_modality(modality_name)
-        except ValueError:
-            return f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
+        adata = require_modality(data_manager, modality_name)
+        adata_filtered, stats, ir = preprocessing_service.filter_features(
+            adata,
+            min_prevalence=min_prevalence,
+            max_rsd=max_rsd,
+            blank_ratio_threshold=blank_ratio_threshold,
+            blank_label=blank_label,
+        )
 
-        try:
-            adata_filtered, stats, ir = preprocessing_service.filter_features(
-                adata,
-                min_prevalence=min_prevalence,
-                max_rsd=max_rsd,
-                blank_ratio_threshold=blank_ratio_threshold,
-            )
+        result_name = f"{modality_name}_filtered"
+        data_manager.store_modality(
+            name=result_name,
+            adata=adata_filtered,
+            parent_name=modality_name,
+            step_summary=f"Filtered: {stats['n_before']} -> {stats['n_after']} features",
+        )
 
-            result_name = f"{modality_name}_filtered"
-            data_manager.store_modality(
-                name=result_name,
-                adata=adata_filtered,
-                parent_name=modality_name,
-                step_summary=f"Filtered: {stats['n_before']} -> {stats['n_after']} features",
-            )
+        data_manager.log_tool_usage(
+            tool_name="filter_metabolomics_features",
+            parameters={
+                "modality_name": modality_name,
+                "min_prevalence": min_prevalence,
+                "max_rsd": max_rsd,
+                "blank_ratio_threshold": blank_ratio_threshold,
+                "blank_label": blank_label,
+            },
+            description="Filtered metabolomics features",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            data_manager.log_tool_usage(
-                tool_name="filter_metabolomics_features",
-                parameters={
-                    "modality_name": modality_name,
-                    "min_prevalence": min_prevalence,
-                    "max_rsd": max_rsd,
-                    "blank_ratio_threshold": blank_ratio_threshold,
-                },
-                description="Filtered metabolomics features",
-                ir=ir,
-                agent=agent_name,
-            )
-
-            response = f"Feature filtering complete for '{modality_name}'.\n\n"
-            response += "**Filtering Results:**\n"
-            response += f"- Features before: {stats['n_before']}\n"
-            response += f"- Features after: {stats['n_after']}\n"
-            response += f"- Removed (prevalence < {min_prevalence}): {stats['n_removed_prevalence']}\n"
-            response += f"- Removed (high RSD): {stats['n_removed_rsd']}\n"
-            response += f"- Removed (blank ratio): {stats['n_removed_blank']}\n"
-            response += f"- Total removed: {stats['n_removed_total']}\n"
-            response += f"\n**New modality created**: '{result_name}'"
-            return response
-
-        except Exception as e:
-            logger.error(f"Error in feature filtering: {e}")
-            return f"Error filtering features: {str(e)}"
+        response = f"Feature filtering complete for '{modality_name}'.\n\n"
+        response += "**Filtering Results:**\n"
+        response += f"- Features before: {stats['n_before']}\n"
+        response += f"- Features after: {stats['n_after']}\n"
+        response += f"- Removed (prevalence < {min_prevalence}): {stats['n_removed_prevalence']}\n"
+        response += f"- Removed (high RSD): {stats['n_removed_rsd']}\n"
+        response += f"- Removed (blank ratio): {stats['n_removed_blank']}\n"
+        response += f"- Total removed: {stats['n_removed_total']}\n"
+        response += f"\n**New modality created**: '{result_name}'"
+        return response
 
     filter_metabolomics_features.metadata = {
         "categories": ["FILTER"],
@@ -291,47 +331,38 @@ def create_shared_tools(
         if method not in valid_methods:
             return f"Invalid method '{method}'. Choose from: {valid_methods}"
 
-        try:
-            adata = data_manager.get_modality(modality_name)
-        except ValueError:
-            return f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
+        adata = require_modality(data_manager, modality_name)
+        adata_imputed, stats, ir = preprocessing_service.impute_missing_values(
+            adata, method=method, knn_neighbors=knn_neighbors
+        )
 
-        try:
-            adata_imputed, stats, ir = preprocessing_service.impute_missing_values(
-                adata, method=method, knn_neighbors=knn_neighbors
-            )
+        result_name = f"{modality_name}_imputed"
+        data_manager.store_modality(
+            name=result_name,
+            adata=adata_imputed,
+            parent_name=modality_name,
+            step_summary=f"Imputed {stats['n_values_imputed']} values using {method}",
+        )
 
-            result_name = f"{modality_name}_imputed"
-            data_manager.store_modality(
-                name=result_name,
-                adata=adata_imputed,
-                parent_name=modality_name,
-                step_summary=f"Imputed {stats['n_values_imputed']} values using {method}",
-            )
+        data_manager.log_tool_usage(
+            tool_name="handle_missing_values",
+            parameters={
+                "modality_name": modality_name,
+                "method": method,
+                "knn_neighbors": knn_neighbors,
+            },
+            description=f"Imputed missing values using {method}",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            data_manager.log_tool_usage(
-                tool_name="handle_missing_values",
-                parameters={
-                    "modality_name": modality_name,
-                    "method": method,
-                    "knn_neighbors": knn_neighbors,
-                },
-                description=f"Imputed missing values using {method}",
-                ir=ir,
-                agent=agent_name,
-            )
-
-            response = f"Missing value imputation complete for '{modality_name}'.\n\n"
-            response += "**Imputation Results:**\n"
-            response += f"- Method: {stats['method_used']}\n"
-            response += f"- Values imputed: {stats['n_values_imputed']}\n"
-            response += f"- Percentage imputed: {stats['pct_imputed']:.1f}%\n"
-            response += f"\n**New modality created**: '{result_name}'"
-            return response
-
-        except Exception as e:
-            logger.error(f"Error in missing value imputation: {e}")
-            return f"Error imputing missing values: {str(e)}"
+        response = f"Missing value imputation complete for '{modality_name}'.\n\n"
+        response += "**Imputation Results:**\n"
+        response += f"- Method: {stats['method_used']}\n"
+        response += f"- Values imputed: {stats['n_values_imputed']}\n"
+        response += f"- Percentage imputed: {stats['pct_imputed']:.1f}%\n"
+        response += f"\n**New modality created**: '{result_name}'"
+        return response
 
     handle_missing_values.metadata = {"categories": ["PREPROCESS"], "provenance": True}
     handle_missing_values.tags = ["PREPROCESS"]
@@ -362,60 +393,49 @@ def create_shared_tools(
         Returns:
             str: Normalization results
         """
-        try:
-            adata = data_manager.get_modality(modality_name)
-        except ValueError:
-            return f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
+        adata = require_modality(data_manager, modality_name)
 
-        try:
-            # Use platform defaults if not explicitly overridden
-            platform_config = _get_platform_for_modality(modality_name)
-            norm_defaults = platform_config.get_normalization_defaults()
+        adata_norm, stats, ir = preprocessing_service.normalize(
+            adata,
+            method=method,
+            log_transform=log_transform,
+            reference_sample=reference_sample,
+        )
 
-            # Tool parameters take priority over platform defaults
-            actual_method = method
-            actual_log = log_transform
+        result_name = f"{modality_name}_normalized"
+        data_manager.store_modality(
+            name=result_name,
+            adata=adata_norm,
+            parent_name=modality_name,
+            step_summary=f"Normalized using {method}, log2={log_transform}",
+        )
 
-            adata_norm, stats, ir = preprocessing_service.normalize(
-                adata,
-                method=actual_method,
-                log_transform=actual_log,
-                reference_sample=reference_sample,
+        data_manager.log_tool_usage(
+            tool_name="normalize_metabolomics",
+            parameters={
+                "modality_name": modality_name,
+                "method": method,
+                "log_transform": log_transform,
+                "reference_sample": reference_sample,
+            },
+            description=f"Normalized metabolomics data using {method}",
+            ir=ir,
+            agent=agent_name,
+        )
+
+        response = f"Normalization complete for '{modality_name}'.\n\n"
+        response += "**Normalization Results:**\n"
+        response += f"- Method: {stats['method']}\n"
+        response += f"- Log2 transformed: {stats['log_transformed']}\n"
+        response += f"- Normalization factor range: [{stats['normalization_range'][0]:.3f}, {stats['normalization_range'][1]:.3f}]\n"
+        if stats.get("input_looks_log"):
+            response += (
+                "- Warning: the input values were all below 50, which looks "
+                "like an already log-scaled table; log2 was applied again. "
+                "Use log_transform=False on such data.\n"
             )
-
-            result_name = f"{modality_name}_normalized"
-            data_manager.store_modality(
-                name=result_name,
-                adata=adata_norm,
-                parent_name=modality_name,
-                step_summary=f"Normalized using {actual_method}, log2={actual_log}",
-            )
-
-            data_manager.log_tool_usage(
-                tool_name="normalize_metabolomics",
-                parameters={
-                    "modality_name": modality_name,
-                    "method": actual_method,
-                    "log_transform": actual_log,
-                    "reference_sample": reference_sample,
-                },
-                description=f"Normalized metabolomics data using {actual_method}",
-                ir=ir,
-                agent=agent_name,
-            )
-
-            response = f"Normalization complete for '{modality_name}'.\n\n"
-            response += "**Normalization Results:**\n"
-            response += f"- Method: {stats['method']}\n"
-            response += f"- Log2 transformed: {stats['log_transformed']}\n"
-            response += f"- Normalization factor range: [{stats['normalization_range'][0]:.3f}, {stats['normalization_range'][1]:.3f}]\n"
-            response += f"- Platform defaults: {norm_defaults['method']} (log={norm_defaults['log_transform']})\n"
-            response += f"\n**New modality created**: '{result_name}'"
-            return response
-
-        except Exception as e:
-            logger.error(f"Error in normalization: {e}")
-            return f"Error normalizing data: {str(e)}"
+        response += f"\n**New modality created**: '{result_name}'"
+        return response
 
     normalize_metabolomics.metadata = {"categories": ["PREPROCESS"], "provenance": True}
     normalize_metabolomics.tags = ["PREPROCESS"]
@@ -430,6 +450,8 @@ def create_shared_tools(
         batch_key: str,
         method: str = "combat",
         qc_label: str = "QC",
+        run_order_column: str = "",
+        group_column: str = "",
     ) -> str:
         """
         Correct batch effects in metabolomics data.
@@ -441,56 +463,63 @@ def create_shared_tools(
             modality_name: Name of the metabolomics modality
             batch_key: Column in obs containing batch labels
             method: Correction method: "combat", "median_centering", or "qc_rlsc"
-            qc_label: Label for QC samples (required for qc_rlsc)
+            qc_label: Label for QC samples in obs['sample_type'] (required for
+                qc_rlsc)
+            run_order_column: Column in obs with the injection order (qc_rlsc);
+                empty uses the row order
+            group_column: Column in obs with study groups; the call is refused
+                when each group sits in a single batch
 
         Returns:
             str: Batch correction results
         """
-        try:
-            adata = data_manager.get_modality(modality_name)
-        except ValueError:
-            return f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
+        adata = require_modality(data_manager, modality_name)
+        adata_corrected, stats, ir = preprocessing_service.correct_batch_effects(
+            adata,
+            batch_key=batch_key,
+            method=method,
+            qc_label=qc_label,
+            run_order_column=run_order_column,
+            group_column=group_column,
+        )
 
-        try:
-            adata_corrected, stats, ir = preprocessing_service.correct_batch_effects(
-                adata, batch_key=batch_key, method=method, qc_label=qc_label
-            )
+        result_name = f"{modality_name}_batch_corrected"
+        data_manager.store_modality(
+            name=result_name,
+            adata=adata_corrected,
+            parent_name=modality_name,
+            step_summary=f"Batch corrected using {method}, {stats['n_batches']} batches",
+        )
 
-            result_name = f"{modality_name}_batch_corrected"
-            data_manager.store_modality(
-                name=result_name,
-                adata=adata_corrected,
-                parent_name=modality_name,
-                step_summary=f"Batch corrected using {method}, {stats['n_batches']} batches",
-            )
+        data_manager.log_tool_usage(
+            tool_name="correct_batch_effects",
+            parameters={
+                "modality_name": modality_name,
+                "batch_key": batch_key,
+                "method": method,
+                "qc_label": qc_label,
+                "run_order_column": run_order_column,
+                "group_column": group_column,
+            },
+            description=f"Corrected batch effects using {method}",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            data_manager.log_tool_usage(
-                tool_name="correct_batch_effects",
-                parameters={
-                    "modality_name": modality_name,
-                    "batch_key": batch_key,
-                    "method": method,
-                    "qc_label": qc_label,
-                },
-                description=f"Corrected batch effects using {method}",
-                ir=ir,
-                agent=agent_name,
-            )
-
-            response = f"Batch correction complete for '{modality_name}'.\n\n"
-            response += "**Batch Correction Results:**\n"
-            response += f"- Method: {stats['method']}\n"
-            response += f"- Number of batches: {stats['n_batches']}\n"
-            if stats.get("batch_sizes"):
-                response += f"- Batch sizes: {stats['batch_sizes']}\n"
-            if stats.get("correction_summary"):
-                response += f"- Summary: {stats['correction_summary']}\n"
-            response += f"\n**New modality created**: '{result_name}'"
-            return response
-
-        except Exception as e:
-            logger.error(f"Error in batch correction: {e}")
-            return f"Error correcting batch effects: {str(e)}"
+        response = f"Batch correction complete for '{modality_name}'.\n\n"
+        response += "**Batch Correction Results:**\n"
+        response += f"- Method: {stats['method']}\n"
+        response += f"- Number of batches: {stats['n_batches']}\n"
+        if stats.get("batch_sizes"):
+            response += f"- Batch sizes: {stats['batch_sizes']}\n"
+        if stats.get("correction_summary"):
+            response += f"- Summary: {stats['correction_summary']}\n"
+        if stats.get("run_order"):
+            response += f"- Run order: {stats['run_order']}\n"
+        if stats.get("qc_per_batch"):
+            response += f"- QC rows per batch: {stats['qc_per_batch']}\n"
+        response += f"\n**New modality created**: '{result_name}'"
+        return response
 
     correct_batch_effects.metadata = {"categories": ["PREPROCESS"], "provenance": True}
     correct_batch_effects.tags = ["PREPROCESS"]
@@ -506,6 +535,8 @@ def create_shared_tools(
         method: str = "auto",
         fdr_method: str = "fdr_bh",
         fold_change_threshold: float = 1.5,
+        reference_group: str = None,
+        data_scale: str = "log",
     ) -> str:
         """
         Run univariate statistics with FDR correction and fold change analysis.
@@ -519,6 +550,10 @@ def create_shared_tools(
             method: Statistical test: "auto", "ttest", "wilcoxon", "anova", or "kruskal"
             fdr_method: FDR correction method (default: Benjamini-Hochberg)
             fold_change_threshold: Fold change (> 1) for up/down: |log2FC| > log2(threshold)
+            reference_group: Group every other group is compared with; the first
+                group by name when not given
+            data_scale: "log" (default: X holds log values) or "raw" (X holds raw
+                intensities; fold changes are ratios)
 
         Returns:
             str: Statistical analysis results with significant features and fold changes
@@ -526,76 +561,85 @@ def create_shared_tools(
         try:
             check_fold_change_threshold(fold_change_threshold)
         except MetabolomicsAnalysisError as e:
-            return str(e)
-        try:
-            adata = data_manager.get_modality(modality_name)
-        except ValueError:
-            return f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
+            raise ToolRefusal(
+                "cannot use this fold_change_threshold",
+                str(e),
+                "Pass a fold change above 1, for example 1.5 or 2.",
+            ) from None
+        adata = require_modality(data_manager, modality_name)
+        # Step 1: Run univariate statistics
+        adata_stats, stats, stats_ir = analysis_service.run_univariate_statistics(
+            adata, group_column=group_column, method=method, fdr_method=fdr_method
+        )
 
-        try:
-            # Step 1: Run univariate statistics
-            adata_stats, stats, stats_ir = analysis_service.run_univariate_statistics(
-                adata, group_column=group_column, method=method, fdr_method=fdr_method
-            )
+        # Step 2: Calculate fold changes on the same data
+        adata_fc, fc_stats, fc_ir = analysis_service.calculate_fold_changes(
+            adata_stats,
+            group_column=group_column,
+            reference_group=reference_group,
+            log_space=None if data_scale == "log" else False,
+            fold_change_threshold=fold_change_threshold,
+        )
 
-            # Step 2: Calculate fold changes on the same data
-            adata_fc, fc_stats, fc_ir = analysis_service.calculate_fold_changes(
-                adata_stats,
-                group_column=group_column,
-                fold_change_threshold=fold_change_threshold,
-            )
+        result_name = f"{modality_name}_statistics"
+        data_manager.store_modality(
+            name=result_name,
+            adata=adata_fc,
+            parent_name=modality_name,
+            step_summary=(
+                f"Statistics: {stats['n_significant_fdr']} significant (FDR), "
+                f"FC: {fc_stats['n_upregulated']} up / {fc_stats['n_downregulated']} down"
+            ),
+        )
 
-            result_name = f"{modality_name}_statistics"
-            data_manager.store_modality(
-                name=result_name,
-                adata=adata_fc,
-                parent_name=modality_name,
-                step_summary=(
-                    f"Statistics: {stats['n_significant_fdr']} significant (FDR), "
-                    f"FC: {fc_stats['n_upregulated']} up / {fc_stats['n_downregulated']} down"
-                ),
-            )
+        data_manager.log_tool_usage(
+            tool_name="run_metabolomics_statistics",
+            parameters={
+                "modality_name": modality_name,
+                "group_column": group_column,
+                "method": method,
+                "fdr_method": fdr_method,
+                "fold_change_threshold": fold_change_threshold,
+                "reference_group": reference_group,
+                "data_scale": data_scale,
+            },
+            description="Ran univariate statistics with fold change analysis",
+            ir=_with_fold_changes(stats_ir, fc_ir),
+            agent=agent_name,
+        )
 
-            data_manager.log_tool_usage(
-                tool_name="run_metabolomics_statistics",
-                parameters={
-                    "modality_name": modality_name,
-                    "group_column": group_column,
-                    "method": method,
-                    "fdr_method": fdr_method,
-                    "fold_change_threshold": fold_change_threshold,
-                },
-                description="Ran univariate statistics with fold change analysis",
-                ir=_with_fold_changes(stats_ir, fc_ir),
-                agent=agent_name,
-            )
+        response = f"Statistical analysis complete for '{modality_name}'.\n\n"
+        response += "**Univariate Statistics:**\n"
+        response += f"- Method: {stats['method_used']}\n"
+        response += f"- Features tested: {stats['n_tested']}\n"
+        response += f"- Significant (raw p < 0.05): {stats['n_significant_raw']}\n"
+        response += f"- Significant (FDR < 0.05): {stats['n_significant_fdr']}\n"
+        response += f"- Groups: {stats['groups']}\n"
 
-            response = f"Statistical analysis complete for '{modality_name}'.\n\n"
-            response += "**Univariate Statistics:**\n"
-            response += f"- Method: {stats['method_used']}\n"
-            response += f"- Features tested: {stats['n_tested']}\n"
-            response += f"- Significant (raw p < 0.05): {stats['n_significant_raw']}\n"
-            response += f"- Significant (FDR < 0.05): {stats['n_significant_fdr']}\n"
-            response += f"- Groups: {stats['groups']}\n"
-
-            response += f"\n**Fold Change Summary ({fc_stats['comparison']} vs {fc_stats['reference']}):**\n"
-            cut = np.log2(fold_change_threshold)
+        if stats.get("n_without_group"):
             response += (
-                f"- Upregulated (log2FC > {cut:.3g}): {fc_stats['n_upregulated']}\n"
+                f"- Rows without a group (left out): {stats['n_without_group']}\n"
             )
-            response += f"- Downregulated (log2FC < -{cut:.3g}): {fc_stats['n_downregulated']}\n"
-            if fc_stats["groups_not_compared"]:
-                response += (
-                    f"- Groups not compared with {fc_stats['reference']}: "
-                    f"{', '.join(map(str, fc_stats['groups_not_compared']))}\n"
-                )
+        if stats.get("min_possible_p") is not None and stats["min_possible_p"] >= 0.05:
+            response += (
+                f"- Warning: with {stats['group_sizes']} the smallest possible "
+                f"p-value of the rank test is {stats['min_possible_p']:.2g}; it "
+                "cannot reach 0.05. Pass method='ttest' for a Welch t-test on "
+                "log data.\n"
+            )
+        response += (
+            f"\n**Fold Change Summary (every group vs {fc_stats['reference']}):**\n"
+        )
+        cut = np.log2(fold_change_threshold)
+        response += f"- Upregulated (log2FC > {cut:.3g}): {fc_stats['n_upregulated']}\n"
+        response += (
+            f"- Downregulated (log2FC < -{cut:.3g}): {fc_stats['n_downregulated']}\n"
+        )
+        response += f"- Comparisons: {', '.join(fc_stats['comparisons'])}\n"
+        response += f"- Data scale: {data_scale}\n"
 
-            response += f"\n**New modality created**: '{result_name}'"
-            return response
-
-        except Exception as e:
-            logger.error(f"Error in statistical analysis: {e}")
-            return f"Error running statistics: {str(e)}"
+        response += f"\n**New modality created**: '{result_name}'"
+        return response
 
     run_metabolomics_statistics.metadata = {
         "categories": ["ANALYZE"],
@@ -614,6 +658,7 @@ def create_shared_tools(
         n_components: int = 2,
         group_column: str = None,
         permutation_test: bool = True,
+        random_state: int = 0,
     ) -> str:
         """
         Run multivariate analysis: PCA, PLS-DA, or OPLS-DA.
@@ -626,7 +671,9 @@ def create_shared_tools(
             method: Analysis method: "pca", "plsda", or "oplsda"
             n_components: Number of components to compute
             group_column: Column in obs with group labels (required for plsda/oplsda)
-            permutation_test: Run permutation test for model validation (plsda/oplsda)
+            permutation_test: Run permutation test of the cross-validated Q2
+                (plsda/oplsda)
+            random_state: Seed of the cross-validation folds and the permutations
 
         Returns:
             str: Method-specific results
@@ -638,102 +685,98 @@ def create_shared_tools(
         if method in ("plsda", "oplsda") and not group_column:
             return f"group_column is required for {method.upper()}. Provide the column name containing group labels."
 
-        try:
-            adata = data_manager.get_modality(modality_name)
-        except ValueError:
-            return f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
-
-        try:
-            if method == "pca":
-                adata_result, stats, ir = analysis_service.run_pca(
-                    adata, n_components=n_components
-                )
-            elif method == "plsda":
-                adata_result, stats, ir = analysis_service.run_pls_da(
-                    adata,
-                    group_column=group_column,
-                    n_components=n_components,
-                    permutation_test=permutation_test,
-                )
-            elif method == "oplsda":
-                adata_result, stats, ir = analysis_service.run_opls_da(
-                    adata,
-                    group_column=group_column,
-                    n_orthogonal=1,
-                    n_predictive=n_components,
-                    permutation_test=permutation_test,
-                )
-
-            result_name = f"{modality_name}_{method}"
-            data_manager.store_modality(
-                name=result_name,
-                adata=adata_result,
-                parent_name=modality_name,
-                step_summary=f"Multivariate analysis: {method.upper()}",
+        adata = require_modality(data_manager, modality_name)
+        if method == "pca":
+            adata_result, stats, ir = analysis_service.run_pca(
+                adata, n_components=n_components
+            )
+        elif method == "plsda":
+            adata_result, stats, ir = analysis_service.run_pls_da(
+                adata,
+                group_column=group_column,
+                n_components=n_components,
+                permutation_test=permutation_test,
+                random_state=random_state,
+            )
+        elif method == "oplsda":
+            adata_result, stats, ir = analysis_service.run_opls_da(
+                adata,
+                group_column=group_column,
+                n_orthogonal=1,
+                n_predictive=n_components,
+                permutation_test=permutation_test,
+                random_state=random_state,
             )
 
-            data_manager.log_tool_usage(
-                tool_name="run_multivariate_analysis",
-                parameters={
-                    "modality_name": modality_name,
-                    "method": method,
-                    "n_components": n_components,
-                    "group_column": group_column,
-                    "permutation_test": permutation_test,
-                },
-                description=f"Ran {method.upper()} multivariate analysis",
-                ir=ir,
-                agent=agent_name,
-            )
+        result_name = f"{modality_name}_{method}"
+        data_manager.store_modality(
+            name=result_name,
+            adata=adata_result,
+            parent_name=modality_name,
+            step_summary=f"Multivariate analysis: {method.upper()}",
+        )
 
-            # Build method-specific response
-            response = f"Multivariate analysis ({method.upper()}) complete for '{modality_name}'.\n\n"
+        data_manager.log_tool_usage(
+            tool_name="run_multivariate_analysis",
+            parameters={
+                "modality_name": modality_name,
+                "method": method,
+                "n_components": n_components,
+                "group_column": group_column,
+                "permutation_test": permutation_test,
+                "random_state": random_state,
+            },
+            description=f"Ran {method.upper()} multivariate analysis",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            if method == "pca":
-                response += "**PCA Results:**\n"
-                response += f"- Components: {stats['n_components']}\n"
-                response += f"- Total variance explained: {stats['total_variance_explained']:.1f}%\n"
-                var_explained = stats.get("variance_explained", [])
-                for i, var in enumerate(var_explained[:5]):
-                    response += f"  - PC{i + 1}: {var:.1f}%\n"
+        # Build method-specific response
+        response = f"Multivariate analysis ({method.upper()}) complete for '{modality_name}'.\n\n"
 
-            elif method == "plsda":
-                response += "**PLS-DA Results:**\n"
-                response += f"- Components: {stats['n_components']}\n"
-                response += f"- R2: {stats['r2']:.3f}\n"
-                response += f"- Q2: {stats['q2']:.3f}\n"
-                response += f"- VIP > 1 features: {stats['vip_gt_1_count']}\n"
-                if stats.get("permutation_p_value") is not None:
-                    response += (
-                        f"- Permutation p-value: {stats['permutation_p_value']:.4f}\n"
-                    )
-                # Overfitting warning
-                if stats["r2"] - stats["q2"] > 0.3:
-                    response += (
-                        "\n**WARNING**: R2-Q2 gap > 0.3, potential overfitting.\n"
-                    )
+        if method == "pca":
+            response += "**PCA Results:**\n"
+            response += f"- Components: {stats['n_components']}\n"
+            response += f"- Total variance explained: {stats['total_variance_explained']:.1f}%\n"
+            var_explained = stats.get("variance_explained", [])
+            for i, var in enumerate(var_explained[:5]):
+                response += f"  - PC{i + 1}: {var:.1f}%\n"
 
-            elif method == "oplsda":
-                response += "**OPLS-DA Results:**\n"
-                response += f"- R2: {stats['r2']:.3f}\n"
-                response += f"- Q2: {stats['q2']:.3f}\n"
-                response += f"- Orthogonal components: {stats['n_orthogonal']}\n"
-                response += f"- Predictive components: {stats['n_predictive']}\n"
-                if stats.get("permutation_p_value") is not None:
-                    response += (
-                        f"- Permutation p-value: {stats['permutation_p_value']:.4f}\n"
-                    )
-                if stats["r2"] - stats["q2"] > 0.3:
-                    response += (
-                        "\n**WARNING**: R2-Q2 gap > 0.3, potential overfitting.\n"
-                    )
+        elif method == "plsda":
+            response += "**PLS-DA Results:**\n"
+            response += f"- Components: {stats['n_components']}\n"
+            response += f"- R2: {stats['r2']:.3f}\n"
+            response += f"- Q2: {stats['q2']:.3f}\n"
+            response += f"- VIP > 1 features: {stats['vip_gt_1_count']}\n"
+            if stats.get("permutation_p_value") is not None:
+                response += (
+                    f"- Permutation p-value: {stats['permutation_p_value']:.4f} "
+                    f"({stats['permutation_statistic']} of the permuted labels, "
+                    f"{stats['cv_folds']} {stats['cv_scheme']} folds, seed "
+                    f"{stats['random_state']})\n"
+                )
+            # Overfitting warning
+            if stats["r2"] - stats["q2"] > 0.3:
+                response += "\n**WARNING**: R2-Q2 gap > 0.3, potential overfitting.\n"
 
-            response += f"\n**New modality created**: '{result_name}'"
-            return response
+        elif method == "oplsda":
+            response += "**OPLS-DA Results:**\n"
+            response += f"- R2: {stats['r2']:.3f}\n"
+            response += f"- Q2: {stats['q2']:.3f}\n"
+            response += f"- Orthogonal components: {stats['n_orthogonal']}\n"
+            response += f"- Predictive components: {stats['n_predictive']}\n"
+            if stats.get("permutation_p_value") is not None:
+                response += (
+                    f"- Permutation p-value: {stats['permutation_p_value']:.4f} "
+                    f"({stats['permutation_statistic']} of the permuted labels, "
+                    f"{stats['cv_folds']} {stats['cv_scheme']} folds, seed "
+                    f"{stats['random_state']})\n"
+                )
+            if stats["r2"] - stats["q2"] > 0.3:
+                response += "\n**WARNING**: R2-Q2 gap > 0.3, potential overfitting.\n"
 
-        except Exception as e:
-            logger.error(f"Error in multivariate analysis: {e}")
-            return f"Error running {method.upper()}: {str(e)}"
+        response += f"\n**New modality created**: '{result_name}'"
+        return response
 
     run_multivariate_analysis.metadata = {"categories": ["ANALYZE"], "provenance": True}
     run_multivariate_analysis.tags = ["ANALYZE"]
@@ -760,67 +803,64 @@ def create_shared_tools(
             modality_name: Name of the metabolomics modality
             ppm_tolerance: Mass accuracy tolerance in ppm (default: 10)
             adducts: Comma-separated adduct list (default: mode-appropriate set)
-            ion_mode: Ionization mode: "positive" or "negative"
+            ion_mode: Ionization mode: "positive" or "negative"; the call is
+                refused when obs['ionization_mode'] says otherwise
 
         Returns:
             str: Annotation results with annotation rate and MSI levels
         """
-        try:
-            adata = data_manager.get_modality(modality_name)
-        except ValueError:
-            return f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
+        adata = require_modality(data_manager, modality_name)
+        _check_ion_mode(adata, ion_mode)
+        # Parse adducts string if provided
+        adduct_list = None
+        if adducts:
+            adduct_list = [a.strip() for a in adducts.split(",")]
 
-        try:
-            # Parse adducts string if provided
-            adduct_list = None
-            if adducts:
-                adduct_list = [a.strip() for a in adducts.split(",")]
+        adata_ann, stats, ir = annotation_service.annotate_by_mz(
+            adata,
+            ppm_tolerance=ppm_tolerance,
+            adducts=adduct_list,
+            ion_mode=ion_mode,
+        )
 
-            adata_ann, stats, ir = annotation_service.annotate_by_mz(
-                adata,
-                ppm_tolerance=ppm_tolerance,
-                adducts=adduct_list,
-                ion_mode=ion_mode,
-            )
+        result_name = f"{modality_name}_annotated"
+        data_manager.store_modality(
+            name=result_name,
+            adata=adata_ann,
+            parent_name=modality_name,
+            step_summary=f"Annotated: {stats['n_annotated']} features ({stats['annotation_rate_pct']:.1f}%)",
+        )
 
-            result_name = f"{modality_name}_annotated"
-            data_manager.store_modality(
-                name=result_name,
-                adata=adata_ann,
-                parent_name=modality_name,
-                step_summary=f"Annotated: {stats['n_annotated']} features ({stats['annotation_rate_pct']:.1f}%)",
-            )
+        data_manager.log_tool_usage(
+            tool_name="annotate_metabolites",
+            parameters={
+                "modality_name": modality_name,
+                "ppm_tolerance": ppm_tolerance,
+                "adducts": adducts,
+                "ion_mode": ion_mode,
+            },
+            description="Annotated metabolites by m/z matching",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            data_manager.log_tool_usage(
-                tool_name="annotate_metabolites",
-                parameters={
-                    "modality_name": modality_name,
-                    "ppm_tolerance": ppm_tolerance,
-                    "adducts": adducts,
-                    "ion_mode": ion_mode,
-                },
-                description="Annotated metabolites by m/z matching",
-                ir=ir,
-                agent=agent_name,
-            )
-
-            response = f"Metabolite annotation complete for '{modality_name}'.\n\n"
-            response += "**Annotation Results:**\n"
-            response += f"- Annotated: {stats['n_annotated']}\n"
-            response += f"- Unannotated: {stats['n_unannotated']}\n"
-            response += f"- Annotation rate: {stats['annotation_rate_pct']:.1f}%\n"
+        response = f"Metabolite annotation complete for '{modality_name}'.\n\n"
+        response += "**Annotation Results:**\n"
+        response += f"- Annotated: {stats['n_annotated']}\n"
+        response += f"- Unannotated: {stats['n_unannotated']}\n"
+        response += f"- Annotation rate: {stats['annotation_rate_pct']:.1f}%\n"
+        response += f"- Reference DB size: {stats['reference_db_size']} metabolites\n"
+        response += "\n**MSI Level Distribution:**\n"
+        for level, count in sorted(stats.get("msi_level_distribution", {}).items()):
+            response += f"- {level}: {count}\n"
+        if stats.get("n_ambiguous"):
             response += (
-                f"- Reference DB size: {stats['reference_db_size']} metabolites\n"
+                f"- Features with several candidates: {stats['n_ambiguous']} "
+                "(names, adducts and errors in var['annotation_candidates']); "
+                "an accurate mass alone is not an identification.\n"
             )
-            response += "\n**MSI Level Distribution:**\n"
-            for level, count in sorted(stats.get("msi_level_distribution", {}).items()):
-                response += f"- {level}: {count}\n"
-            response += f"\n**New modality created**: '{result_name}'"
-            return response
-
-        except Exception as e:
-            logger.error(f"Error in metabolite annotation: {e}")
-            return f"Error annotating metabolites: {str(e)}"
+        response += f"\n**New modality created**: '{result_name}'"
+        return response
 
     annotate_metabolites.metadata = {"categories": ["ANNOTATE"], "provenance": True}
     annotate_metabolites.tags = ["ANNOTATE"]
@@ -834,10 +874,11 @@ def create_shared_tools(
         modality_name: str,
     ) -> str:
         """
-        Classify features by lipid class from annotations or m/z ranges.
+        Classify annotated features by lipid class.
 
-        For annotated features: groups by annotation class. For unannotated
-        features: uses m/z ranges for rough classification (MSI level 3).
+        A feature whose annotation class is a lipid class gets that class. An
+        annotated feature of another compound class is reported as not a lipid;
+        an unannotated feature stays unclassified.
 
         Args:
             modality_name: Name of the metabolomics modality (ideally after annotation)
@@ -845,262 +886,61 @@ def create_shared_tools(
         Returns:
             str: Lipid class distribution with feature counts
         """
-        try:
-            adata = data_manager.get_modality(modality_name)
-        except ValueError:
-            return f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
+        adata = require_modality(data_manager, modality_name)
+        adata_lipid, stats, ir = annotation_service.classify_lipids(adata)
 
-        try:
-            adata_lipid, stats, ir = annotation_service.classify_lipids(adata)
+        result_name = f"{modality_name}_lipid_classified"
+        data_manager.store_modality(
+            name=result_name,
+            adata=adata_lipid,
+            parent_name=modality_name,
+            step_summary=f"Lipid classification: {stats['n_classes']} classes identified",
+        )
 
-            result_name = f"{modality_name}_lipid_classified"
-            data_manager.store_modality(
-                name=result_name,
-                adata=adata_lipid,
-                parent_name=modality_name,
-                step_summary=f"Lipid classification: {stats['n_classes']} classes identified",
-            )
+        data_manager.log_tool_usage(
+            tool_name="analyze_lipid_classes",
+            parameters={"modality_name": modality_name},
+            description="Classified features by lipid class",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            data_manager.log_tool_usage(
-                tool_name="analyze_lipid_classes",
-                parameters={"modality_name": modality_name},
-                description="Classified features by lipid class",
-                ir=ir,
-                agent=agent_name,
-            )
+        response = f"Lipid class analysis complete for '{modality_name}'.\n\n"
+        response += "**Lipid Classes Found:**\n"
+        response += f"- Number of classes: {stats['n_classes']}\n"
+        response += f"- MSI level: {stats['msi_level']}\n"
+        response += (
+            f"- Annotated, not a lipid: {stats.get('n_not_lipid', 0)} features\n"
+        )
+        response += (
+            f"- Without annotation (unclassified): "
+            f"{stats.get('n_unclassified', 0)} features\n"
+        )
 
-            response = f"Lipid class analysis complete for '{modality_name}'.\n\n"
-            response += "**Lipid Classes Found:**\n"
-            response += f"- Number of classes: {stats['n_classes']}\n"
-            response += f"- MSI level: {stats['msi_level']}\n"
+        response += "\n**Class Distribution:**\n"
+        for cls, count in sorted(
+            stats.get("class_counts", {}).items(), key=lambda x: -x[1]
+        ):
+            response += f"- {cls}: {count} features\n"
 
-            response += "\n**Class Distribution:**\n"
-            for cls, count in sorted(
-                stats.get("class_counts", {}).items(), key=lambda x: -x[1]
-            ):
-                response += f"- {cls}: {count} features\n"
+        response += f"\n**New modality created**: '{result_name}'"
+        return response
 
-            response += f"\n**New modality created**: '{result_name}'"
-            return response
-
-        except Exception as e:
-            logger.error(f"Error in lipid classification: {e}")
-            return f"Error classifying lipids: {str(e)}"
-
-    analyze_lipid_classes.metadata = {"categories": ["ANALYZE"], "provenance": True}
-    analyze_lipid_classes.tags = ["ANALYZE"]
+    analyze_lipid_classes.metadata = {"categories": ["ANNOTATE"], "provenance": True}
+    analyze_lipid_classes.tags = ["ANNOTATE"]
 
     # =========================================================================
-    # Tool 10: Pathway Enrichment
-    # =========================================================================
-
-    @tool
-    def run_pathway_enrichment(
-        modality_name: str,
-        database: str = "KEGG_2021_Human",
-        significance_threshold: float = 0.05,
-    ) -> str:
-        """
-        Run pathway enrichment analysis on significant metabolites.
-
-        Uses the core PathwayEnrichmentService to identify enriched metabolic
-        pathways from significant or annotated metabolites.
-
-        Args:
-            modality_name: Name of the metabolomics modality
-            database: Enrichment database (default: "KEGG_2021_Human")
-            significance_threshold: FDR threshold for selecting significant metabolites
-
-        Returns:
-            str: Pathway enrichment results with top pathways
-        """
-        try:
-            adata = data_manager.get_modality(modality_name)
-        except ValueError:
-            return f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
-
-        try:
-            # Get the pathway enrichment service from core
-            pathway_service = None
-            try:
-                from lobster.core.component_registry import component_registry
-
-                pathway_service = component_registry.get_service("pathway_enrichment")
-            except Exception:  # nosec B110 # Optional pathway service discovery retains the supported fallback.
-                pass
-
-            if pathway_service is None:
-                try:
-                    from lobster.services.analysis.pathway_enrichment_service import (
-                        PathwayEnrichmentBridgeService,
-                    )
-
-                    pathway_service = PathwayEnrichmentBridgeService()
-                except ImportError:
-                    return "Metabolomics pathway enrichment is not available in this release."
-
-            # Extract significant metabolite names
-            metabolite_names = []
-
-            # Priority 1: Use FDR-significant annotated metabolites
-            if "fdr" in adata.var.columns and "annotation_name" in adata.var.columns:
-                sig_mask = adata.var["fdr"] < significance_threshold
-                ann_mask = adata.var["annotation_name"].astype(str).str.strip().ne("")
-                combined_mask = sig_mask & ann_mask
-                metabolite_names = adata.var.loc[
-                    combined_mask, "annotation_name"
-                ].tolist()
-                logger.info(
-                    f"Using {len(metabolite_names)} FDR-significant annotated metabolites"
-                )
-
-            # Priority 2: Use all annotated metabolites
-            if not metabolite_names and "annotation_name" in adata.var.columns:
-                ann_mask = adata.var["annotation_name"].astype(str).str.strip().ne("")
-                metabolite_names = adata.var.loc[ann_mask, "annotation_name"].tolist()
-                logger.info(
-                    f"Using all {len(metabolite_names)} annotated metabolites (no FDR data)"
-                )
-
-            # Priority 3: Use var_names as feature names
-            if not metabolite_names:
-                metabolite_names = adata.var_names.tolist()
-                logger.info(
-                    f"Using {len(metabolite_names)} feature names for pathway enrichment"
-                )
-
-            if not metabolite_names:
-                return "No metabolite names available for pathway enrichment. Run annotation first."
-
-            # Run enrichment using core service
-            # The pathway service expects a gene list and database
-            enrichment_results = pathway_service.overrepresentation_analysis(
-                gene_list=metabolite_names,
-                gene_sets=database,
-            )
-
-            # Store results in uns
-            adata_enriched = adata.copy()
-            adata_enriched.uns["pathway_enrichment"] = {
-                "database": database,
-                "n_metabolites_input": len(metabolite_names),
-                "results": (
-                    enrichment_results if isinstance(enrichment_results, dict) else {}
-                ),
-            }
-
-            result_name = f"{modality_name}_pathway_enriched"
-            data_manager.store_modality(
-                name=result_name,
-                adata=adata_enriched,
-                parent_name=modality_name,
-                step_summary=f"Pathway enrichment: {database}",
-            )
-
-            # Create IR for provenance
-            ir = AnalysisStep(
-                operation="metabolomics.analysis.pathway_enrichment",
-                tool_name="run_pathway_enrichment",
-                description=f"Pathway enrichment analysis using {database}",
-                library="lobster.services.analysis",
-                code_template="""# Pathway enrichment for metabolomics
-from lobster.services.analysis.pathway_enrichment_service import PathwayEnrichmentBridgeService
-
-service = PathwayEnrichmentBridgeService()
-results = service.overrepresentation_analysis(
-    gene_list={{ metabolite_names | tojson }},
-    gene_sets={{ database | tojson }}
-)""",
-                imports=[
-                    "from lobster.services.analysis.pathway_enrichment_service import PathwayEnrichmentBridgeService"
-                ],
-                parameters={
-                    "database": database,
-                    "significance_threshold": significance_threshold,
-                    "n_metabolites": len(metabolite_names),
-                },
-                parameter_schema={
-                    "database": ParameterSpec(
-                        param_type="str",
-                        papermill_injectable=True,
-                        default_value="KEGG_2021_Human",
-                        required=False,
-                        description="Enrichment database",
-                    ),
-                    "significance_threshold": ParameterSpec(
-                        param_type="float",
-                        papermill_injectable=True,
-                        default_value=0.05,
-                        required=False,
-                        description="FDR threshold for metabolite selection",
-                    ),
-                },
-                input_entities=["adata"],
-                output_entities=["adata_enriched"],
-            )
-
-            data_manager.log_tool_usage(
-                tool_name="run_pathway_enrichment",
-                parameters={
-                    "modality_name": modality_name,
-                    "database": database,
-                    "significance_threshold": significance_threshold,
-                },
-                description="Ran pathway enrichment analysis",
-                ir=ir,
-                agent=agent_name,
-            )
-
-            # Format response
-            response = f"Pathway enrichment complete for '{modality_name}'.\n\n"
-            response += "**Enrichment Parameters:**\n"
-            response += f"- Database: {database}\n"
-            response += f"- Input metabolites: {len(metabolite_names)}\n"
-
-            # Parse enrichment results for display
-            if isinstance(enrichment_results, dict):
-                sig_pathways = []
-                for pathway_name, pathway_data in enrichment_results.items():
-                    if isinstance(pathway_data, dict):
-                        p_val = pathway_data.get(
-                            "p_value", pathway_data.get("pval", 1.0)
-                        )
-                        if p_val < 0.05:
-                            sig_pathways.append((pathway_name, p_val))
-
-                sig_pathways.sort(key=lambda x: x[1])
-                n_sig = len(sig_pathways)
-                response += f"\n**Significant Pathways (raw p < 0.05, not corrected): {n_sig}**\n"
-                for name, pval in sig_pathways[:5]:
-                    response += f"- {name}: p={pval:.4f}\n"
-                if n_sig > 5:
-                    response += f"- ... and {n_sig - 5} more\n"
-            else:
-                response += "\n**Note**: Results stored in uns['pathway_enrichment']\n"
-
-            response += f"\n**New modality created**: '{result_name}'"
-            return response
-
-        except Exception as e:
-            logger.error(f"Error in pathway enrichment: {e}")
-            return f"Error running pathway enrichment: {str(e)}"
-
-    run_pathway_enrichment.metadata = {"categories": ["ANALYZE"], "provenance": True}
-    run_pathway_enrichment.tags = ["ANALYZE"]
-
-    # =========================================================================
-    # Return all 10 tools
+    # Return the analysis tools
     # =========================================================================
 
     return [
-        assess_metabolomics_quality,
-        filter_metabolomics_features,
-        handle_missing_values,
-        normalize_metabolomics,
-        correct_batch_effects,
-        run_metabolomics_statistics,
-        run_multivariate_analysis,
-        annotate_metabolites,
-        analyze_lipid_classes,
-        run_pathway_enrichment,
+        apply_tool_contract(assess_metabolomics_quality),
+        apply_tool_contract(filter_metabolomics_features),
+        apply_tool_contract(handle_missing_values),
+        apply_tool_contract(normalize_metabolomics),
+        apply_tool_contract(correct_batch_effects),
+        apply_tool_contract(run_metabolomics_statistics),
+        apply_tool_contract(run_multivariate_analysis),
+        apply_tool_contract(annotate_metabolites),
+        apply_tool_contract(analyze_lipid_classes),
     ]

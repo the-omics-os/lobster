@@ -20,7 +20,7 @@ def test_the_reply_warns_when_a_rank_test_cannot_reach_significance(dm, tools):
         {"modality_name": "m", "group_column": "group"}
     )
     assert "- Method: wilcoxon" in reply
-    assert "smallest possible p-value is 0.1" in reply
+    assert "smallest possible p-value of the rank test is 0.1" in reply
     assert "method='ttest'" in reply
 
 

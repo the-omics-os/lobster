@@ -19,9 +19,26 @@ import pandas as pd
 from scipy.stats import rankdata
 
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
+from lobster.core.tool_contract.errors import ToolRefusal
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+#: Fewest QC injections per batch for a run-order fit
+MIN_QC_PER_BATCH = 5
+
+#: Largest fraction of missing rows a feature may have before imputation
+MAX_MISSING_FRACTION_TO_IMPUTE = 0.5
+
+
+def label_mask(
+    obs: pd.DataFrame, label: str, column: str = "sample_type"
+) -> np.ndarray:
+    """Rows whose ``column`` equals ``label``, ignoring case and spaces."""
+    if column not in obs.columns:
+        return np.zeros(len(obs), dtype=bool)
+    values = obs[column].astype(str).str.strip().str.lower()
+    return (values == str(label).strip().lower()).to_numpy()
 
 
 class MetabolomicsPreprocessingError(Exception):
@@ -226,6 +243,8 @@ print(f"Normalized using { {{ method | repr }} }, log_transform={ {{ log_transfo
         batch_key: str,
         method: str,
         qc_label: str,
+        run_order_column: str = "",
+        group_column: str = "",
     ) -> AnalysisStep:
         """Create IR for batch effect correction."""
         return AnalysisStep(
@@ -241,7 +260,9 @@ adata_corrected, stats, _ = service.correct_batch_effects(
     adata,
     batch_key={{ batch_key | tojson }},
     method={{ method | tojson }},
-    qc_label={{ qc_label | tojson }}
+    qc_label={{ qc_label | tojson }},
+    run_order_column={{ run_order_column | tojson }},
+    group_column={{ group_column | tojson }}
 )
 print(f"Batch correction: { {{ method | repr }} }, {stats['n_batches']} batches")""",
             imports=[
@@ -251,6 +272,8 @@ print(f"Batch correction: { {{ method | repr }} }, {stats['n_batches']} batches"
                 "batch_key": batch_key,
                 "method": method,
                 "qc_label": qc_label,
+                "run_order_column": run_order_column,
+                "group_column": group_column,
             },
             parameter_schema={
                 "batch_key": ParameterSpec(
@@ -275,6 +298,20 @@ print(f"Batch correction: { {{ method | repr }} }, {stats['n_batches']} batches"
                     required=False,
                     description="Label for QC samples (required for qc_rlsc)",
                 ),
+                "run_order_column": ParameterSpec(
+                    param_type="str",
+                    papermill_injectable=True,
+                    default_value="",
+                    required=False,
+                    description="obs column with the injection order; empty = row order",
+                ),
+                "group_column": ParameterSpec(
+                    param_type="str",
+                    papermill_injectable=True,
+                    default_value="",
+                    required=False,
+                    description="obs column with study groups, checked for confounding",
+                ),
             },
             input_entities=["adata"],
             output_entities=["adata_corrected"],
@@ -298,9 +335,12 @@ print(f"Batch correction: { {{ method | repr }} }, {stats['n_batches']} batches"
         Args:
             adata: AnnData object with metabolomics data
             min_prevalence: Minimum fraction of samples with non-NaN values to keep feature
-            max_rsd: Maximum RSD threshold; requires var['rsd'] from quality assessment
-            blank_ratio_threshold: Maximum blank-to-sample intensity ratio
+            max_rsd: Maximum QC RSD (%); requires var['qc_rsd'] from quality
+                assessment with labelled QC rows
+            blank_ratio_threshold: Maximum blank-to-sample intensity ratio;
+                requires rows labelled ``blank_label``
             blank_label: Label for blank/solvent samples in obs['sample_type']
+                (case-insensitive)
 
         Returns:
             Tuple of (filtered AnnData, stats dict, AnalysisStep)
@@ -327,42 +367,45 @@ print(f"Batch correction: { {{ method | repr }} }, {stats['n_batches']} batches"
             # --- RSD filter ---
             n_removed_rsd = 0
             if max_rsd is not None:
-                if "rsd" in adata_filtered.var.columns:
-                    rsd_vals = adata_filtered.var["rsd"].values
-                    rsd_mask = np.where(np.isnan(rsd_vals), True, rsd_vals <= max_rsd)
-                    n_removed_rsd = int((~rsd_mask & keep_mask).sum())
-                    keep_mask &= rsd_mask
-                else:
-                    logger.warning(
-                        "max_rsd specified but var['rsd'] not found. "
-                        "Run assess_quality first. Skipping RSD filter."
+                # Reproducibility is measured on QC rows; the RSD over all rows
+                # also holds the biological differences the study looks for.
+                if "qc_rsd" not in adata_filtered.var.columns:
+                    raise ToolRefusal(
+                        "cannot filter on max_rsd",
+                        "the data has no QC RSD (var['qc_rsd']); the RSD over "
+                        "all samples includes the biological differences between "
+                        "groups.",
+                        "Run assess_metabolomics_quality with the QC rows "
+                        "labelled in obs['sample_type'], then filter its result.",
                     )
+                rsd_vals = adata_filtered.var["qc_rsd"].to_numpy(dtype=float)
+                rsd_mask = np.where(np.isnan(rsd_vals), True, rsd_vals <= max_rsd)
+                n_removed_rsd = int((~rsd_mask & keep_mask).sum())
+                keep_mask &= rsd_mask
 
             # --- Blank ratio filter ---
             n_removed_blank = 0
-            if (
-                blank_ratio_threshold is not None
-                and "sample_type" in adata_filtered.obs.columns
-            ):
-                blank_mask_obs = (
-                    adata_filtered.obs["sample_type"].astype(str).str.strip()
-                    == blank_label
-                )
-                sample_mask_obs = ~blank_mask_obs
-                if blank_mask_obs.any() and sample_mask_obs.any():
-                    blank_means = np.nanmean(X[blank_mask_obs.values], axis=0)
-                    sample_means = np.nanmean(X[sample_mask_obs.values], axis=0)
-                    with np.errstate(divide="ignore", invalid="ignore"):
-                        blank_ratio = np.where(
-                            sample_means > 0, blank_means / sample_means, 0.0
-                        )
-                    blank_feature_mask = blank_ratio <= blank_ratio_threshold
-                    n_removed_blank = int((~blank_feature_mask & keep_mask).sum())
-                    keep_mask &= blank_feature_mask
-                else:
-                    logger.warning(
-                        "No blank or sample entries found; skipping blank filter."
+            if blank_ratio_threshold is not None:
+                blank_rows = label_mask(adata_filtered.obs, blank_label)
+                if not blank_rows.any() or blank_rows.all():
+                    raise ToolRefusal(
+                        "cannot filter on blank_ratio_threshold",
+                        f"no row of obs['sample_type'] is labelled '{blank_label}'."
+                        if not blank_rows.any()
+                        else "every row is a blank, so there is nothing to compare.",
+                        "Label the blank rows in obs['sample_type'] (or pass "
+                        "their label as blank_label), or leave "
+                        "blank_ratio_threshold unset.",
                     )
+                blank_means = np.nanmean(X[blank_rows], axis=0)
+                sample_means = np.nanmean(X[~blank_rows], axis=0)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    blank_ratio = np.where(
+                        sample_means > 0, blank_means / sample_means, 0.0
+                    )
+                blank_feature_mask = blank_ratio <= blank_ratio_threshold
+                n_removed_blank = int((~blank_feature_mask & keep_mask).sum())
+                keep_mask &= blank_feature_mask
 
             # Apply filter
             adata_filtered = adata_filtered[:, keep_mask].copy()
@@ -386,6 +429,8 @@ print(f"Batch correction: { {{ method | repr }} }, {stats['n_batches']} batches"
             )
             return adata_filtered, stats, ir
 
+        except ToolRefusal:
+            raise
         except Exception as e:
             logger.exception(f"Error in feature filtering: {e}")
             raise MetabolomicsPreprocessingError(f"Feature filtering failed: {str(e)}")
@@ -434,6 +479,20 @@ print(f"Batch correction: { {{ method | repr }} }, {stats['n_batches']} batches"
                         "analysis_type": "metabolomics_imputation",
                     },
                     ir,
+                )
+
+            missing_fraction = np.isnan(X).mean(axis=0)
+            too_sparse = missing_fraction > MAX_MISSING_FRACTION_TO_IMPUTE
+            if too_sparse.any():
+                names = list(adata_imputed.var_names[too_sparse][:5])
+                raise ToolRefusal(
+                    "cannot impute these features",
+                    f"{int(too_sparse.sum())} features are missing in more than "
+                    f"{MAX_MISSING_FRACTION_TO_IMPUTE:.0%} of rows (for example "
+                    f"{', '.join(map(str, names))}); imputing them would invent "
+                    "most of their values.",
+                    "Run filter_metabolomics_features first (min_prevalence=0.5 "
+                    "or higher), then impute its result.",
                 )
 
             # Store raw before imputation
@@ -520,6 +579,8 @@ print(f"Batch correction: { {{ method | repr }} }, {stats['n_batches']} batches"
             ir = self._create_ir_impute_missing_values(method, knn_neighbors)
             return adata_imputed, stats, ir
 
+        except ToolRefusal:
+            raise
         except Exception as e:
             logger.exception(f"Error in missing value imputation: {e}")
             raise MetabolomicsPreprocessingError(f"Imputation failed: {str(e)}")
@@ -557,12 +618,26 @@ print(f"Batch correction: { {{ method | repr }} }, {stats['n_batches']} batches"
             else:
                 X = np.array(adata_norm.X, dtype=np.float64)
 
+            if log_transform and adata.uns.get("log_transformed") is True:
+                raise ToolRefusal(
+                    "cannot log-transform this data",
+                    "the data is already on a log scale "
+                    "(uns['log_transformed'] is set by an earlier step).",
+                    "Call normalize_metabolomics again with log_transform=False.",
+                )
+            finite = X[np.isfinite(X)]
+            looks_log = bool(finite.size and np.max(finite) < 50)
+
             # Store raw layer
             adata_norm.layers["pre_normalization"] = X.copy()
 
             # Apply normalization
             if method == "pqn":
-                X_norm, norm_factors = self._pqn_normalize(X)
+                # Blank rows hold solvent and contaminants, not the sample
+                # metabolome, so they do not shape the reference spectrum.
+                X_norm, norm_factors = self._pqn_normalize(
+                    X, reference_rows=~label_mask(adata_norm.obs, "blank")
+                )
             elif method == "tic":
                 X_norm, norm_factors = self._tic_normalize(X)
             elif method == "is":
@@ -591,10 +666,14 @@ print(f"Batch correction: { {{ method | repr }} }, {stats['n_batches']} batches"
             adata_norm.X = X_norm
             adata_norm.obs["norm_factor"] = norm_factors
             adata_norm.uns["normalization_method"] = method
+            adata_norm.uns["log_transformed"] = bool(
+                log_transform or adata.uns.get("log_transformed") is True
+            )
 
             stats = {
                 "method": method,
-                "log_transformed": log_transform,
+                "log_transformed": bool(log_transform),
+                "input_looks_log": looks_log and bool(log_transform),
                 "median_norm_factor": float(np.nanmedian(norm_factors)),
                 "normalization_range": [
                     float(np.nanmin(norm_factors)),
@@ -608,6 +687,8 @@ print(f"Batch correction: { {{ method | repr }} }, {stats['n_batches']} batches"
             ir = self._create_ir_normalize(method, log_transform, reference_sample)
             return adata_norm, stats, ir
 
+        except ToolRefusal:
+            raise
         except Exception as e:
             logger.exception(f"Error in normalization: {e}")
             raise MetabolomicsPreprocessingError(f"Normalization failed: {str(e)}")
@@ -618,6 +699,8 @@ print(f"Batch correction: { {{ method | repr }} }, {stats['n_batches']} batches"
         batch_key: str,
         method: str = "combat",
         qc_label: str = "QC",
+        run_order_column: str = "",
+        group_column: str = "",
     ) -> Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]:
         """
         Correct batch effects in metabolomics data.
@@ -626,62 +709,88 @@ print(f"Batch correction: { {{ method | repr }} }, {stats['n_batches']} batches"
             adata: AnnData object with metabolomics data
             batch_key: Column in obs containing batch labels
             method: Correction method:
-                - "combat": Parametric empirical Bayes (scanpy's sc.pp.combat)
-                - "median_centering": Per-batch median centering
-                - "qc_rlsc": QC-based signal correction using smoothing spline
-            qc_label: Label for QC samples (required for qc_rlsc)
+                - "combat": Parametric empirical Bayes (scanpy's sc.pp.combat);
+                  needs scanpy and at least 2 batches
+                - "median_centering": Per-batch median centering; at least 2 batches
+                - "qc_rlsc": QC-based signal correction: a LOWESS fit of the QC
+                  rows against run order within each batch, then every batch
+                  scaled to the QC median over all batches; works on one batch
+            qc_label: Label for QC samples in obs['sample_type'] (qc_rlsc)
+            run_order_column: Column in obs with the injection order (qc_rlsc);
+                "" uses the row order
+            group_column: Optional column in obs with study groups; correction
+                is refused when every group sits in a single batch
 
         Returns:
             Tuple of (corrected AnnData, stats dict, AnalysisStep)
         """
         try:
             logger.info(f"Starting batch correction with method: {method}")
-            adata_corrected = adata.copy()
-
-            if batch_key not in adata_corrected.obs.columns:
-                raise MetabolomicsPreprocessingError(
-                    f"Batch key '{batch_key}' not found in obs columns"
+            methods = ("combat", "median_centering", "qc_rlsc")
+            if method not in methods:
+                raise ToolRefusal(
+                    f"cannot correct batches with method '{method}'",
+                    "the method is not one this tool runs.",
+                    "Call the tool again with one of the valid methods.",
+                    valid_values=methods,
+                )
+            obs = adata.obs
+            if batch_key not in obs.columns:
+                raise ToolRefusal(
+                    "cannot correct batch effects",
+                    f"obs has no column '{batch_key}'.",
+                    "Pass the obs column that holds the batch labels as batch_key.",
+                    valid_values=list(obs.columns),
                 )
 
-            batch_labels = adata_corrected.obs[batch_key]
+            batch_labels = obs[batch_key].astype(str)
             batch_counts = batch_labels.value_counts().to_dict()
             n_batches = len(batch_counts)
 
-            if n_batches < 2:
-                logger.warning("Less than 2 batches found, skipping batch correction")
-                ir = self._create_ir_correct_batch_effects(batch_key, method, qc_label)
-                return (
-                    adata_corrected,
-                    {
-                        "method": method,
-                        "n_batches": n_batches,
-                        "correction_performed": False,
-                        "analysis_type": "metabolomics_batch_correction",
-                    },
-                    ir,
+            if n_batches < 2 and method != "qc_rlsc":
+                raise ToolRefusal(
+                    f"cannot run {method} on one batch",
+                    f"obs['{batch_key}'] holds a single batch, so there is no "
+                    "between-batch difference to remove.",
+                    "Use method='qc_rlsc' to correct drift within the batch, or "
+                    "skip batch correction.",
                 )
+            self._refuse_confounded(obs, batch_labels, group_column, qc_label)
 
+            adata_corrected = adata.copy()
             if hasattr(adata_corrected.X, "toarray"):
                 X = adata_corrected.X.toarray().astype(np.float64)
             else:
                 X = np.array(adata_corrected.X, dtype=np.float64)
 
-            adata_corrected.layers["pre_batch_correction"] = X.copy()
-
+            run_order_source = None
+            qc_per_batch = None
             if method == "combat":
                 X_corrected = self._combat_correction(X, batch_labels, adata_corrected)
             elif method == "median_centering":
                 X_corrected = self._median_centering_correction(X, batch_labels)
-            elif method == "qc_rlsc":
-                X_corrected = self._qc_rlsc_correction(
-                    X, batch_labels, adata_corrected.obs, qc_label
-                )
             else:
-                raise MetabolomicsPreprocessingError(
-                    f"Unknown batch correction method: {method}. "
-                    f"Choose from: combat, median_centering, qc_rlsc"
+                qc_rows = label_mask(obs, qc_label)
+                qc_per_batch = {
+                    str(b): int(qc_rows[(batch_labels == b).to_numpy()].sum())
+                    for b in batch_counts
+                }
+                short = {b: n for b, n in qc_per_batch.items() if n < MIN_QC_PER_BATCH}
+                if short:
+                    raise ToolRefusal(
+                        "cannot run qc_rlsc",
+                        f"a run-order fit needs at least {MIN_QC_PER_BATCH} QC "
+                        f"rows (obs['sample_type'] == '{qc_label}') in every "
+                        f"batch; QC rows per batch: {qc_per_batch}.",
+                        "Label the QC rows in obs['sample_type'], or use "
+                        "method='median_centering'.",
+                    )
+                order, run_order_source = self._run_order(obs, run_order_column)
+                X_corrected = self._qc_rlsc_correction(
+                    X, batch_labels.to_numpy(), qc_rows, order
                 )
 
+            adata_corrected.layers["pre_batch_correction"] = X
             adata_corrected.X = X_corrected
 
             stats = {
@@ -689,27 +798,99 @@ print(f"Batch correction: { {{ method | repr }} }, {stats['n_batches']} batches"
                 "n_batches": n_batches,
                 "batch_sizes": batch_counts,
                 "correction_performed": True,
-                "correction_summary": f"Applied {method} across {n_batches} batches",
+                "correction_summary": f"Applied {method} across {n_batches} "
+                + ("batch" if n_batches == 1 else "batches"),
                 "analysis_type": "metabolomics_batch_correction",
             }
+            if method == "qc_rlsc":
+                stats["qc_per_batch"] = qc_per_batch
+                stats["run_order"] = run_order_source
 
             logger.info(f"Batch correction complete: {method}, {n_batches} batches")
 
-            ir = self._create_ir_correct_batch_effects(batch_key, method, qc_label)
+            ir = self._create_ir_correct_batch_effects(
+                batch_key, method, qc_label, run_order_column, group_column
+            )
             return adata_corrected, stats, ir
 
+        except ToolRefusal:
+            raise
         except Exception as e:
             logger.exception(f"Error in batch correction: {e}")
             raise MetabolomicsPreprocessingError(f"Batch correction failed: {str(e)}")
+
+    @staticmethod
+    def _refuse_confounded(
+        obs: pd.DataFrame, batch_labels: pd.Series, group_column: str, qc_label: str
+    ) -> None:
+        """Refuse when every study group sits in a single batch."""
+        if not group_column:
+            return
+        if group_column not in obs.columns:
+            raise ToolRefusal(
+                "cannot check the design for confounding",
+                f"obs has no column '{group_column}'.",
+                "Pass the obs column with the study groups as group_column, or "
+                "leave it empty.",
+                valid_values=list(obs.columns),
+            )
+        groups = obs[group_column]
+        study = (
+            groups.notna().to_numpy()
+            & ~label_mask(obs, qc_label)
+            & ~label_mask(obs, "blank")
+        )
+        table = pd.crosstab(groups[study].astype(str), batch_labels[study])
+        if len(table) >= 2 and ((table > 0).sum(axis=1) == 1).all():
+            raise ToolRefusal(
+                "cannot correct batch effects",
+                f"batch and group are confounded: every group in "
+                f"obs['{group_column}'] sits in a single batch, so the correction "
+                "would remove the group effect with the batch effect.",
+                "Report the confound; compare groups only within a batch, or "
+                "skip batch correction.",
+            )
+
+    @staticmethod
+    def _run_order(obs: pd.DataFrame, run_order_column: str) -> Tuple[np.ndarray, str]:
+        """Injection order of every row and where it came from."""
+        if not run_order_column:
+            return np.arange(len(obs), dtype=float), "row order"
+        if run_order_column not in obs.columns:
+            raise ToolRefusal(
+                "cannot run qc_rlsc",
+                f"obs has no column '{run_order_column}'.",
+                "Pass the obs column with the injection order as "
+                "run_order_column, or leave it empty to use the row order.",
+                valid_values=list(obs.columns),
+            )
+        order = pd.to_numeric(obs[run_order_column], errors="coerce").to_numpy(
+            dtype=float
+        )
+        if np.isnan(order).any():
+            raise ToolRefusal(
+                "cannot run qc_rlsc",
+                f"obs['{run_order_column}'] has missing or non-numeric values.",
+                "Fill the injection order for every row, or leave "
+                "run_order_column empty to use the row order.",
+            )
+        return order, f"obs['{run_order_column}']"
 
     # =========================================================================
     # Private normalization helpers
     # =========================================================================
 
-    def _pqn_normalize(self, X: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-        """Probabilistic Quotient Normalization."""
-        # Reference = median spectrum across all samples
-        reference = np.nanmedian(X, axis=0)
+    def _pqn_normalize(
+        self, X: np.ndarray, reference_rows: Optional[np.ndarray] = None
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """Probabilistic Quotient Normalization.
+
+        The reference spectrum is the median over ``reference_rows`` (all rows
+        when not given or when it selects none); every row gets a factor.
+        """
+        if reference_rows is None or not np.any(reference_rows):
+            reference_rows = np.ones(X.shape[0], dtype=bool)
+        reference = np.nanmedian(X[reference_rows], axis=0)
 
         # Quotients = sample / reference for each feature
         with np.errstate(divide="ignore", invalid="ignore"):
@@ -841,40 +1022,23 @@ print(f"Batch correction: { {{ method | repr }} }, {stats['n_batches']} batches"
         batch_labels: pd.Series,
         adata: anndata.AnnData,
     ) -> np.ndarray:
-        """ComBat batch correction using scanpy if available, else manual."""
+        """ComBat batch correction with scanpy's ``sc.pp.combat``."""
         try:
             import scanpy as sc
+        except ImportError:
+            raise ToolRefusal(
+                "cannot run combat",
+                "ComBat needs scanpy, which is not installed.",
+                "Install scanpy (the package's batch extra), or use "
+                "method='median_centering'.",
+            ) from None
 
-            # Use scanpy's ComBat implementation
-            adata_temp = anndata.AnnData(
-                X=X.copy(), obs=adata.obs.copy(), var=adata.var.copy()
-            )
-            sc.pp.combat(adata_temp, key=batch_labels.name or "batch")
-            return adata_temp.X
-        except (ImportError, Exception) as e:
-            logger.info(f"scanpy ComBat unavailable ({e}), using manual implementation")
-            return self._manual_combat(X, batch_labels)
-
-    def _manual_combat(self, X: np.ndarray, batch_labels: pd.Series) -> np.ndarray:
-        """Manual ComBat-like batch correction (parametric empirical Bayes)."""
-        X_corrected = X.copy()
-        overall_means = np.nanmean(X, axis=0)
-        overall_stds = np.nanstd(X, axis=0)
-        overall_stds = np.where(overall_stds == 0, 1.0, overall_stds)
-
-        for batch in batch_labels.unique():
-            batch_mask = batch_labels == batch
-            batch_data = X[batch_mask]
-            batch_means = np.nanmean(batch_data, axis=0)
-            batch_stds = np.nanstd(batch_data, axis=0)
-            batch_stds = np.where(batch_stds == 0, 1.0, batch_stds)
-
-            for i in np.where(batch_mask)[0]:
-                X_corrected[i] = (
-                    (X[i] - batch_means) / batch_stds
-                ) * overall_stds + overall_means
-
-        return X_corrected
+        adata_temp = anndata.AnnData(
+            X=X.copy(), obs=adata.obs.copy(), var=adata.var.copy()
+        )
+        adata_temp.obs["_batch"] = batch_labels.to_numpy()
+        sc.pp.combat(adata_temp, key="_batch")
+        return np.asarray(adata_temp.X)
 
     def _median_centering_correction(
         self,
@@ -897,83 +1061,37 @@ print(f"Batch correction: { {{ method | repr }} }, {stats['n_batches']} batches"
     def _qc_rlsc_correction(
         self,
         X: np.ndarray,
-        batch_labels: pd.Series,
-        obs: pd.DataFrame,
-        qc_label: str,
+        batch_labels: np.ndarray,
+        qc_rows: np.ndarray,
+        order: np.ndarray,
     ) -> np.ndarray:
-        """QC-based signal correction using smoothing spline."""
+        """QC-RLSC: per batch and feature, divide by a LOWESS fit of the QC rows
+        against run order, then scale to the feature's QC median over all
+        batches, which also aligns the batches."""
+        from statsmodels.nonparametric.smoothers_lowess import lowess
+
         X_corrected = X.copy()
+        target = np.nanmedian(np.where(qc_rows[:, None], X, np.nan), axis=0)
 
-        if "sample_type" not in obs.columns:
-            logger.warning(
-                "obs['sample_type'] not found, falling back to median centering"
-            )
-            return self._median_centering_correction(X, batch_labels)
+        for batch in pd.unique(batch_labels):
+            in_batch = batch_labels == batch
+            batch_qc = in_batch & qc_rows
+            qc_order = order[batch_qc]
+            batch_order = order[in_batch]
 
-        qc_mask = obs["sample_type"].astype(str).str.strip() == qc_label
-        if qc_mask.sum() < 5:
-            logger.warning(
-                f"Only {qc_mask.sum()} QC samples found (< 5 minimum). "
-                f"Falling back to median centering."
-            )
-            return self._median_centering_correction(X, batch_labels)
-
-        # Create injection order (sample index)
-        injection_order = np.arange(X.shape[0], dtype=float)
-
-        for batch in batch_labels.unique():
-            batch_mask = batch_labels == batch
-            batch_qc_mask = batch_mask & qc_mask
-
-            if batch_qc_mask.sum() < 5:
-                logger.warning(
-                    f"Batch '{batch}': only {batch_qc_mask.sum()} QC samples. "
-                    f"Using median centering for this batch."
-                )
-                # Fallback to median centering for this batch
-                global_median = np.nanmedian(X, axis=0)
-                batch_data = X[batch_mask]
-                batch_median = np.nanmedian(batch_data, axis=0)
-                correction = global_median - batch_median
-                X_corrected[batch_mask] = batch_data + correction
-                continue
-
-            qc_order = injection_order[batch_qc_mask]
-            qc_data = X[batch_qc_mask]
-            batch_order = injection_order[batch_mask]
-
-            # For each feature, fit smoothing spline through QC samples
             for j in range(X.shape[1]):
-                qc_vals = qc_data[:, j]
+                qc_vals = X[batch_qc, j]
                 valid = ~np.isnan(qc_vals)
-
-                if valid.sum() < 3:
+                if valid.sum() < 3 or not np.isfinite(target[j]):
                     continue
-
-                try:
-                    from statsmodels.nonparametric.smoothers_lowess import lowess
-
-                    smoothed = lowess(
-                        qc_vals[valid],
-                        qc_order[valid],
-                        frac=0.5,
-                        return_sorted=True,
-                    )
-                    # Interpolate correction for all samples in this batch
-                    correction_at_qc = np.interp(
-                        batch_order, smoothed[:, 0], smoothed[:, 1]
-                    )
-                    median_qc = np.nanmedian(qc_vals[valid])
-                    if median_qc != 0:
-                        correction_factor = correction_at_qc / median_qc
-                        correction_factor = np.where(
-                            correction_factor == 0, 1.0, correction_factor
-                        )
-                        X_corrected[batch_mask, j] = (
-                            X[batch_mask, j] / correction_factor
-                        )
-                except Exception as e:
-                    logger.warning(f"LOWESS failed for feature {j}: {e}")
-                    continue
+                smoothed = lowess(
+                    qc_vals[valid], qc_order[valid], frac=0.5, return_sorted=True
+                )
+                fit = np.interp(batch_order, smoothed[:, 0], smoothed[:, 1])
+                fit = np.where(fit > 0, fit, np.nan)
+                corrected = X[in_batch, j] / fit * target[j]
+                X_corrected[in_batch, j] = np.where(
+                    np.isnan(fit), X[in_batch, j], corrected
+                )
 
         return X_corrected

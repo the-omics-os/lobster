@@ -5,8 +5,8 @@ metabolomics matrix stored in the case's own DataManagerV2. The harness fails
 when a tool stages, saves or writes a figure, or when the expected science
 output is missing.
 
-Network-bound tools (pathway enrichment against a live Enrichr-backed service) are skipped with
-a reason and reported by the mixin.
+The matrix is on a log2 scale and its QC rows carry no group, as the tools
+expect of a normalised study table.
 """
 
 import re
@@ -24,13 +24,13 @@ MODALITY = "metab"
 def _store_metabolomics(dm, monkeypatch):
     """Load a 12 sample x 20 metabolite matrix with m/z, QC samples and groups."""
     rng = np.random.default_rng(0)
-    x = rng.lognormal(mean=8.0, sigma=0.3, size=(12, 20))
+    x = np.log2(rng.lognormal(mean=8.0, sigma=0.3, size=(12, 20)))
     x[0, 3] = np.nan
     x[5, 7] = np.nan
     obs = pd.DataFrame(
         {
             "sample_type": ["QC"] * 4 + ["sample"] * 8,
-            "group": ["a"] * 6 + ["b"] * 6,
+            "group": [None] * 4 + ["a"] * 4 + ["b"] * 4,
             "batch": ["b1", "b2"] * 6,
         },
         index=[f"s{i}" for i in range(12)],
@@ -57,9 +57,9 @@ def _check(marker):
         for bad in ("not found", "unavailable", "traceback", "failed to"):
             assert bad not in low, f"reply carries {bad!r}: {text[:400]}"
         # A failure reply leads with the failure; later text may say "are not available".
-        assert not re.match(
-            r"\s*(❌\s*)?(error|not available)", first
-        ), f"reply is an error: {text[:400]}"
+        assert not re.match(r"\s*(❌\s*)?(error|not available)", first), (
+            f"reply is an error: {text[:400]}"
+        )
         assert marker.lower() in low, f"expected {marker!r}: {text[:400]}"
 
     return check
@@ -68,9 +68,9 @@ def _check(marker):
 def _new_modality(suffix):
     def check(reply, dm):
         names = dm.list_modalities()
-        assert any(
-            suffix in n for n in names
-        ), f"no modality matching {suffix!r}: {names}"
+        assert any(suffix in n for n in names), (
+            f"no modality matching {suffix!r}: {names}"
+        )
 
     return check
 
@@ -79,10 +79,6 @@ def _new_modality(suffix):
 class TestMetabolomicsExpertFigureContract(FigureContractTestMixin):
     agent_module = "lobster.agents.metabolomics.metabolomics_expert"
     factory_name = "metabolomics_expert"
-
-    figure_contract_skips = {
-        "run_pathway_enrichment": "needs a registered pathway_enrichment service",
-    }
 
     def figure_tool_cases(self):
         return [
