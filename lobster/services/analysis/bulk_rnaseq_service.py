@@ -1900,6 +1900,7 @@ Next suggested step: Import quantification data with tximport for differential e
         reference_condition: Optional[str] = None,
         condition_column: Optional[str] = None,
         batch_column: Optional[str] = None,
+        formula: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Create design matrix for common experimental designs.
@@ -1911,6 +1912,7 @@ Next suggested step: Import quantification data with tximport for differential e
             reference_condition: Reference level for condition
             condition_column: Condition column (alternative name)
             batch_column: Batch column (alternative name)
+            formula: Complete formula, when provided, instead of a condition-only design
 
         Returns:
             Dict[str, Any]: Design matrix information
@@ -1928,6 +1930,27 @@ Next suggested step: Import quantification data with tximport for differential e
 
             if actual_condition_col is None:
                 raise FormulaError("condition column must be specified")
+
+            if formula is not None:
+                references = (
+                    {actual_condition_col: reference_condition}
+                    if reference_condition is not None
+                    else None
+                )
+                components = self.formula_service.parse_formula(
+                    formula, metadata, references
+                )
+                result = self.formula_service.construct_design_matrix(
+                    components, metadata
+                )
+                if result["rank"] < result["n_coefficients"]:
+                    raise FormulaError(
+                        "Design matrix is rank deficient. Drop the confounded term "
+                        "or collect samples that break the confounding."
+                    )
+                result["formula"] = formula
+                result["reference_condition"] = reference_condition
+                return result
 
             return self.formula_service.create_simple_design(
                 metadata, actual_condition_col, actual_batch_col, reference_condition

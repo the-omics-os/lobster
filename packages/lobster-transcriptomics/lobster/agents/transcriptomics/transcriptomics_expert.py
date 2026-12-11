@@ -2353,6 +2353,20 @@ def transcriptomics_expert(
                 )
                 all_pass = False
 
+        if all_pass:
+            formula = "~" + " + ".join(
+                dict.fromkeys([group_key, *(design_factors or [])])
+            )
+            design_check = bulk_service.validate_experimental_design(adata.obs, formula)
+            warnings.extend(design_check["warnings"])
+            if not design_check["valid"]:
+                checks.append(
+                    ("Design matrix", "FAIL - " + "; ".join(design_check["errors"]))
+                )
+                all_pass = False
+            else:
+                checks.append(("Design matrix", "PASS"))
+
         # Build IR (validation only, no data modification)
         ir = AnalysisStep(
             operation="prepare_bulk_for_de",

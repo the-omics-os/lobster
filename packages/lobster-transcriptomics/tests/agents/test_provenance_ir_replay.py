@@ -290,6 +290,17 @@ RESULTS_KEY = "de_results_formula_condition_treated_vs_control"
 
 
 class TestFormulaDEToolIR:
+    def test_prepare_multifactor_design_replays(self, de_setup):
+        original, dm, tools = de_setup
+        tools["prepare_de_design"].invoke(
+            {"modality_name": "pb", "formula": "~batch + condition", "contrast": CONTRAST}
+        )
+        replayed = replay_ir(dm.last_ir("prepare_de_design"), adata=original.copy())["adata"]
+        stored = dm.modalities["pb"].uns["formula_design"]["design_matrix_info"]
+        rebuilt = replayed.uns["formula_design"]["design_matrix_info"]
+        assert stored["n_coefficients"] == rebuilt["n_coefficients"] == 3
+        np.testing.assert_array_equal(stored["design_matrix"], rebuilt["design_matrix"])
+
     def test_prepare_design_replays(self, de_setup):
         original, dm, tools = de_setup
         tools["prepare_de_design"].invoke(

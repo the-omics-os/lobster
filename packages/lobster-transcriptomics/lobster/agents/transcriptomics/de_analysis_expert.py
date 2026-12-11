@@ -785,6 +785,7 @@ def _de_design_ir(
             "design_result = bulk_service.create_formula_design(\n"
             "    metadata=adata.obs,\n"
             "    condition_col={{ contrast[0] | repr }},\n"
+            "    formula={{ formula | repr }},\n"
             "    reference_condition={{ reference_condition | repr }},\n"
             ")\n"
             "adata.uns['formula_design'] = {\n"
@@ -870,6 +871,7 @@ def _formula_de_ir(
             "design_result = bulk_service.create_formula_design(\n"
             "    metadata=adata.obs,\n"
             "    condition_col={{ contrast[0] | repr }},\n"
+            "    formula={{ formula | repr }},\n"
             "    reference_condition={{ reference_condition | repr }},\n"
             ")\n"
             "adata.uns['de_formula_design'] = {\n"
@@ -1366,6 +1368,7 @@ def de_analysis_expert(
                 metadata=adata.obs,
                 condition_col=contrast[0],
                 reference_condition=reference_condition,
+                formula=formula,
             )
 
             # Store design information in modality
@@ -2502,6 +2505,7 @@ def de_analysis_expert(
                 metadata=adata.obs,
                 condition_col=condition_col,
                 reference_condition=reference_condition,
+                formula=formula,
             )
 
             # Store design information
