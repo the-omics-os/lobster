@@ -31,6 +31,9 @@ class NullCatalog:
     def keep_path(self, path: Path) -> Optional[Path]:
         return None
 
+    def holds_recorded(self, path: Path, key: str) -> bool:
+        return False
+
     def begin_step(self, step: StepInfo) -> None:
         return None
 

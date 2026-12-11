@@ -224,10 +224,9 @@ class TestModalityAdapterConcreteMethods:
 
         # Should add provenance to uns
         assert "provenance" in result.uns
-        assert isinstance(result.uns["provenance"], list)
-        assert len(result.uns["provenance"]) == 1
+        assert isinstance(result.uns["provenance"], dict)
 
-        prov_entry = result.uns["provenance"][0]
+        prov_entry = result.uns["provenance"]["adapter"]
         assert prov_entry["adapter"] == "ConcreteModalityAdapter"
         assert prov_entry["modality"] == "concretemodality"
         assert prov_entry["source"] == source_info
@@ -241,15 +240,14 @@ class TestModalityAdapterConcreteMethods:
         adata = SingleCellDataFactory(config=SMALL_DATASET_CONFIG)
 
         # Add existing provenance
-        adata.uns["provenance"] = [{"existing": "entry"}]
+        adata.uns["provenance"] = {"existing": "entry"}
 
         source_info = {"path": "/data/test.csv"}
         result = adapter.add_provenance(adata, source_info)
 
-        # Should append to existing provenance
-        assert len(result.uns["provenance"]) == 2
-        assert result.uns["provenance"][0] == {"existing": "entry"}
-        assert "adapter" in result.uns["provenance"][1]
+        # Should keep existing provenance and add the adapter record
+        assert result.uns["provenance"]["existing"] == "entry"
+        assert result.uns["provenance"]["adapter"]["source"] == source_info
 
     def test_add_provenance_no_processing_params(self):
         """Test adding provenance without processing parameters."""
@@ -259,7 +257,7 @@ class TestModalityAdapterConcreteMethods:
         source_info = {"path": "/data/test.csv"}
         result = adapter.add_provenance(adata, source_info)
 
-        prov_entry = result.uns["provenance"][0]
+        prov_entry = result.uns["provenance"]["adapter"]
         assert prov_entry["processing_params"] == {}
 
 

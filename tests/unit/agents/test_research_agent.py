@@ -1050,6 +1050,32 @@ class TestFilterTypeCoercion:
         call_args = mock_content_service.search_literature.call_args[1]
         assert call_args["filters"] == {"date_range": {"start": "2020", "end": "2024"}}
 
+    @patch("lobster.agents.research.research_agent.create_react_agent")
+    @patch("lobster.agents.research.research_agent.create_llm")
+    @patch("lobster.services.data_access.content_access_service.ContentAccessService")
+    def test_search_literature_passes_every_source_to_service(
+        self,
+        mock_content_service_class,
+        mock_create_llm,
+        mock_create_agent,
+        mock_data_manager,
+    ):
+        """Unknown sources reach the service, which reports them, not dropped."""
+        mock_create_llm.return_value = Mock()
+        mock_create_agent.return_value = Mock()
+        mock_content_service = Mock()
+        mock_content_service.search_literature.return_value = ("ok", {}, Mock())
+        mock_content_service_class.return_value = mock_content_service
+
+        research_agent(mock_data_manager)
+        tools = mock_create_agent.call_args[1]["tools"]
+        search_literature_tool = next(t for t in tools if t.name == "search_literature")
+
+        search_literature_tool.func(query="CRISPR", sources=" PubMed, bioRxiv,arxiv ")
+
+        call_args = mock_content_service.search_literature.call_args[1]
+        assert call_args["sources"] == ["pubmed", "biorxiv", "arxiv"]
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--tb=short"])
