@@ -57,6 +57,20 @@ from lobster.services.analysis.proteomics_survival_service import (
 )
 from lobster.utils.logger import get_logger
 
+import numpy as np
+import pandas as pd
+
+#: A Cox fit needs this many events in all, and this many per parameter.
+MIN_EVENTS = 10
+MIN_EVENTS_PER_PARAMETER = 10
+#: Stratification methods of the Kaplan-Meier screen, and the group each compares.
+STRATIFY_METHODS = ("median", "tertile", "quartile")
+_STRATIFY_TEXT = {
+    "median": "top half versus the rest",
+    "tertile": "top third versus the rest",
+    "quartile": "top quarter versus the rest",
+}
+
 logger = get_logger(__name__)
 
 
@@ -127,6 +141,33 @@ def biomarker_discovery_expert(
     # Initialize stateless services
     network_service = WGCNALiteService()
     survival_service = ProteomicsSurvivalService()
+
+    def _survival_columns(adata, time_column, event_column, tool_name):
+        """Duration and event arrays, after the guards both survival tools share."""
+        what = f"{tool_name} cannot use '{time_column}' and '{event_column}'"
+        require_obs_column(adata, time_column, what=f"{tool_name} cannot use '{time_column}'")
+        require_obs_column(adata, event_column, what=f"{tool_name} cannot use '{event_column}'")
+        duration = pd.to_numeric(adata.obs[time_column], errors="coerce").to_numpy(dtype=float)
+        event = pd.to_numeric(adata.obs[event_column], errors="coerce").to_numpy(dtype=float)
+        codes = sorted(set(np.unique(event[~np.isnan(event)])) - {0.0, 1.0})
+        if codes:
+            raise ToolRefusal(
+                what,
+                f"the event column '{event_column}' holds codes other than 0 and 1: "
+                f"{codes}. Only 1 counts as an event; 2 (a competing event) would be "
+                "counted as censored without a word.",
+                "Recode competing events as censored (0) or drop those samples.",
+                valid_values=[0, 1],
+            )
+        n_bad = int(np.sum(~(duration > 0)))
+        if n_bad:
+            raise ToolRefusal(
+                what,
+                f"{n_bad} samples have a missing or non-positive value in "
+                f"'{time_column}'.",
+                "Drop or correct those samples, then call the tool again.",
+            )
+        return duration, event
 
     # =========================================================================
     # TOOL 1: Identify co-expression modules (WGCNA-lite)
@@ -355,6 +396,21 @@ def biomarker_discovery_expert(
             str: Cox regression results with significant hazard ratios
         """
         adata = require_modality(data_manager, modality_name)
+        duration, event = _survival_columns(
+            adata, time_column, event_column, "perform_survival_analysis"
+        )
+        n_events = int((event == 1).sum())
+        n_parameters = 1 + len(covariates or [])
+        if n_events < MIN_EVENTS or n_events < MIN_EVENTS_PER_PARAMETER * n_parameters:
+            raise ToolRefusal(
+                f"cannot fit Cox models on '{modality_name}'",
+                f"the data holds {n_events} events; a Cox model per protein with "
+                f"{n_parameters} parameter(s) needs at least "
+                f"{MIN_EVENTS_PER_PARAMETER * n_parameters} (10 events per parameter), "
+                "and no fewer than 10.",
+                "Use find_survival_biomarkers for a Kaplan-Meier screen, or a "
+                "cohort with a longer follow-up.",
+            )
 
         adata_copy = adata.copy()
 
@@ -401,8 +457,13 @@ def biomarker_discovery_expert(
         response += f"- Failed convergence: {stats['n_failed_convergence']}\n"
         response += f"- Low variance skipped: {stats['n_low_variance_skipped']}\n"
         response += f"- Valid samples: {stats['n_valid_samples']}\n"
-        response += f"- Total events: {stats['n_events']}\n"
-        response += f"- Median survival: {stats['median_survival_days']:.1f} days\n"
+        response += f"- Total events: {n_events} (event == 1)\n"
+        response += f"- Events per parameter: {n_events / n_parameters:.1f}\n"
+        response += (
+            f"- Median follow-up: {np.median(duration):.1f} days (all durations)\n"
+        )
+        response += f"- Kaplan-Meier median survival: {_km_median(duration, event)}\n"
+        response += f"- Penalizer (L2): {penalizer}\n"
 
         top_hr = stats.get("top_hazard_ratios", [])
         if top_hr:
@@ -444,6 +505,16 @@ def biomarker_discovery_expert(
     # TOOL 4: Batch Kaplan-Meier biomarker screening
     # =========================================================================
 
+    def _km_median(duration, event) -> str:
+        """Median survival time from the Kaplan-Meier curve, or 'not reached'."""
+        from lifelines import KaplanMeierFitter
+
+        kmf = KaplanMeierFitter().fit(duration, event)
+        median = float(kmf.median_survival_time_)
+        if not np.isfinite(median):
+            return f"not reached ({int((event == 1).sum())} events in {len(event)} samples)"
+        return f"{median:.1f} days"
+
     @tool
     def find_survival_biomarkers(
         modality_name: str,
@@ -465,14 +536,22 @@ def biomarker_discovery_expert(
             time_column: Column in obs with survival duration in days (default: 'PFS_days')
             event_column: Column in obs with event indicator (default: 'PFS_event')
             proteins: Specific proteins to test (default: all proteins in the modality)
-            stratify_method: Patient stratification method ('median', 'tertile', 'quartile', 'optimal')
+            stratify_method: Cutpoint of the high group ('median' = top half, 'tertile' = top third, 'quartile' = top quarter)
             fdr_threshold: FDR significance threshold (default: 0.05)
 
         Returns:
             str: Biomarker screening results with significant proteins
         """
         adata = require_modality(data_manager, modality_name)
-
+        _survival_columns(adata, time_column, event_column, "find_survival_biomarkers")
+        if stratify_method not in STRATIFY_METHODS:
+            raise ToolRefusal(
+                f"cannot screen survival biomarkers on '{modality_name}'",
+                f"'{stratify_method}' is not a stratification method this tool runs; "
+                "a cutpoint chosen on the same patients would give an optimistic p-value.",
+                "Use median or quartile.",
+                valid_values=list(STRATIFY_METHODS),
+            )
         adata_copy = adata.copy()
 
         result_adata, stats, ir = survival_service.batch_kaplan_meier(
@@ -485,7 +564,7 @@ def biomarker_discovery_expert(
         )
 
         # Store result as new modality
-        result_name = f"{modality_name}_km_biomarkers"
+        result_name = data_manager.unloaded_name(f"{modality_name}_km_biomarkers")
         data_manager.store_modality(
             name=result_name,
             adata=result_adata,
@@ -526,7 +605,7 @@ def biomarker_discovery_expert(
         if stats["proteins_not_found"]:
             response += f"- Not found in the data: {', '.join(stats['proteins_not_found'])}\n"
         response += f"- Significant biomarkers (FDR < {fdr_threshold}): {stats['n_significant']}\n"
-        response += f"- Stratification method: {stratify_method}\n"
+        response += f"- Stratification method: {stratify_method} ({_STRATIFY_TEXT[stratify_method]})\n"
 
         significant_proteins = stats.get("significant_proteins", [])
         if significant_proteins:
@@ -551,9 +630,6 @@ def biomarker_discovery_expert(
             )
             response += "Consider:\n"
             response += "- Increasing sample size\n"
-            response += (
-                "- Using 'optimal' stratification for better cutpoint selection\n"
-            )
             response += "- Relaxing the FDR threshold\n"
 
         response += f"\n**New modality created**: '{result_name}'"
