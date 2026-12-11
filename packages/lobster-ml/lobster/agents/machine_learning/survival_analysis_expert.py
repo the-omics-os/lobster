@@ -190,14 +190,16 @@ def survival_analysis_expert(
         service = SurvivalAnalysisService()
         adata_result, stats, ir = service.get_hazard_ratios(adata, top_n=top_n)
 
-        response = f"Top {top_n} hazard ratios:\n\n"
+        response = (
+            f"Top {top_n} hazard ratios (ranked by absolute Cox coefficient):\n\n"
+        )
         response += f"**Non-zero features**: {stats['n_nonzero_features']}\n\n"
 
         response += "| Rank | Feature | Coef | HR | Effect |\n"
         response += "|------|---------|------|-----|--------|\n"
 
-        for f in stats["top_features"]:
-            response += f"| {f['rank']} | {f['feature'][:20]} | {f['coefficient']:.3f} | {f['hazard_ratio']:.2f} | {f['effect']} |\n"
+        for rank, f in enumerate(stats["top_features"], 1):
+            response += f"| {rank} | {f['feature'][:20]} | {f['coefficient']:.3f} | {f['hazard_ratio']:.2f} | {f['effect']} |\n"
 
         response += "\n**Interpretation**: HR > 1 = increased risk, HR < 1 = protective"
 
