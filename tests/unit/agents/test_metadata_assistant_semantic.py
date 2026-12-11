@@ -15,7 +15,7 @@ import pytest
 
 try:
     from lobster.core.schemas.search import OntologyMatch
-    from lobster.services.vector.service import VectorSearchService
+    from lobster.services.vector.service import VectorSearchService as VectorSearchService
 
     HAS_VECTOR_SEARCH = True
 except ImportError:
@@ -24,7 +24,7 @@ except ImportError:
 try:
     from lobster.core.schemas.ontology import DiseaseMatch
     from lobster.services.metadata.disease_ontology_service import (
-        DiseaseOntologyService,
+        DiseaseOntologyService as DiseaseOntologyService,
     )
 
     HAS_ONTOLOGY_SERVICE = True

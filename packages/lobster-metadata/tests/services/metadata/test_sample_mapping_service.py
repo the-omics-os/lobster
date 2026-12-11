@@ -139,7 +139,7 @@ class TestSampleMappingServiceInit:
 
     def test_rapidfuzz_availability_logged(self, mock_data_manager, caplog):
         """Test that RapidFuzz availability is logged on initialization."""
-        service = SampleMappingService(data_manager=mock_data_manager)
+        SampleMappingService(data_manager=mock_data_manager)
         if not RAPIDFUZZ_AVAILABLE:
             assert "RapidFuzz not available" in caplog.text
 
