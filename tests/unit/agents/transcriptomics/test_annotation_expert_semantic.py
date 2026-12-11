@@ -244,7 +244,7 @@ class TestSemanticAnnotationBasic:
                 "lobster.agents.transcriptomics.annotation_expert.AnnotationTemplateService",
             ),
             patch(
-                "lobster.agents.transcriptomics.annotation_expert.create_react_agent",
+                "lobster.agents.expert_builder.create_react_agent",
             ) as mock_create,
         ):
             from lobster.agents.transcriptomics.annotation_expert import (
@@ -337,7 +337,7 @@ class TestSemanticToolDirect:
                 "lobster.agents.transcriptomics.annotation_expert.AnnotationTemplateService",
             ),
             patch(
-                "lobster.agents.transcriptomics.annotation_expert.create_react_agent",
+                "lobster.agents.expert_builder.create_react_agent",
             ) as mock_create,
         ):
             from lobster.agents.transcriptomics.annotation_expert import (
@@ -635,7 +635,7 @@ class TestConditionalRegistration:
                 "lobster.agents.transcriptomics.annotation_expert.AnnotationTemplateService",
             ),
             patch(
-                "lobster.agents.transcriptomics.annotation_expert.create_react_agent",
+                "lobster.agents.expert_builder.create_react_agent",
             ) as mock_create,
         ):
             from lobster.agents.transcriptomics.annotation_expert import (

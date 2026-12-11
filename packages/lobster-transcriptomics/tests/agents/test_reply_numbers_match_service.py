@@ -18,6 +18,7 @@ from lobster.core.runtime.data_manager import DataManagerV2
 parent_module = importlib.import_module(
     "lobster.agents.transcriptomics.transcriptomics_expert"
 )
+builder_module = importlib.import_module("lobster.agents.expert_builder")
 
 
 class Recorder:
@@ -44,9 +45,9 @@ class Recorder:
 def context(tmp_path, monkeypatch):
     dm = DataManagerV2(workspace_path=tmp_path / "workspace")
     settings = SimpleNamespace(get_agent_llm_params=lambda name: {})
-    monkeypatch.setattr(parent_module, "get_settings", lambda: settings)
-    monkeypatch.setattr(parent_module, "create_llm", lambda *a, **k: object())
-    monkeypatch.setattr(parent_module, "create_react_agent", lambda **kw: kw)
+    monkeypatch.setattr(builder_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(builder_module, "create_llm", lambda *a, **k: object())
+    monkeypatch.setattr(builder_module, "create_react_agent", lambda **kw: kw)
     switch = importlib.import_module("lobster.tools.code_tool_switch")
     monkeypatch.setattr(switch, "attach_code_tool", lambda tools, *a, **k: tools)
     graph = parent_module.transcriptomics_expert(dm)

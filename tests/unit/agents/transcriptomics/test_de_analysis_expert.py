@@ -259,7 +259,7 @@ class TestPseudobulkTools:
 
         with (
             patch(f"{module}.PseudobulkService") as service_class,
-            patch(f"{module}.create_react_agent") as build_agent,
+            patch("lobster.agents.expert_builder.create_react_agent") as build_agent,
         ):
             service = service_class.return_value
             # Keep returned stats distinct to detect changing the response's source.

@@ -31,6 +31,7 @@ from lobster.testing.provenance_replay import replay_ir
 parent_module = importlib.import_module(
     "lobster.agents.transcriptomics.transcriptomics_expert"
 )
+builder_module = importlib.import_module("lobster.agents.expert_builder")
 
 
 def _normalized(csr=False):
@@ -74,9 +75,9 @@ def _tools(tmp_path, monkeypatch, source):
     dm = DataManagerV2(workspace_path=tmp_path / "workspace")
     dm.store_modality("prepared", source.copy(), step="reduced")
     settings = SimpleNamespace(get_agent_llm_params=lambda name: {})
-    monkeypatch.setattr(parent_module, "get_settings", lambda: settings)
-    monkeypatch.setattr(parent_module, "create_llm", lambda *args, **kwargs: object())
-    monkeypatch.setattr(parent_module, "create_react_agent", lambda **kwargs: kwargs)
+    monkeypatch.setattr(builder_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(builder_module, "create_llm", lambda *args, **kwargs: object())
+    monkeypatch.setattr(builder_module, "create_react_agent", lambda **kwargs: kwargs)
     switch = importlib.import_module("lobster.tools.code_tool_switch")
     monkeypatch.setattr(
         switch, "attach_code_tool", lambda tools, *args, **kwargs: tools
