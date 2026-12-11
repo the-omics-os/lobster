@@ -4,7 +4,7 @@ Survival Analysis Service for time-to-event modeling.
 Provides Cox proportional hazards, Kaplan-Meier estimation,
 threshold optimization, and risk stratification for biomedical data.
 
-Requires: pip install lobster-ml[survival]
+Requires: scikit-survival (a dependency of lobster-ml).
 """
 
 import pickle  # nosec B403 - pickle of local model files
@@ -25,7 +25,95 @@ from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-__all__ = ["SurvivalAnalysisService"]
+__all__ = ["SurvivalAnalysisService", "SurvivalInputError"]
+
+SKSURV_MISSING = (
+    "scikit-survival is not installed. Install scikit-survival>=0.22 "
+    "(a dependency of lobster-ml), or reinstall lobster-ml."
+)
+
+#: Events the Cox, threshold and Kaplan-Meier tools need.
+MIN_EVENTS = 20
+
+#: Shown rows of a refusal that lists offending rows.
+_SHOWN_ROWS = 5
+
+
+class SurvivalInputError(ValueError):
+    """Survival inputs the analysis cannot use, with the next step.
+
+    Carries the fields of a tool refusal: what cannot be done, why, the next
+    step and the valid values.
+    """
+
+    def __init__(self, what: str, why: str, next_step: str, valid_values=()):
+        self.what = what
+        self.why = why
+        self.next_step = next_step
+        self.valid_values = tuple(str(v) for v in valid_values)
+        super().__init__(f"{what}: {why} {next_step}")
+
+
+def _row_names(adata: AnnData, mask: np.ndarray) -> str:
+    names = list(adata.obs_names[mask][:_SHOWN_ROWS])
+    more = int(mask.sum()) - len(names)
+    return ", ".join(names) + (f" and {more} more" if more > 0 else "")
+
+
+def survival_arrays(
+    adata: AnnData, time_column: str, event_column: str
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Times (float) and events (bool) from ``adata.obs``, or a SurvivalInputError.
+
+    The event column must hold only 0/1 or True/False: any other code (a
+    competing event, text) would be counted as an event. Times must be finite
+    and above zero, and no row may miss its time or event.
+    """
+    for column in (time_column, event_column):
+        if column not in adata.obs.columns:
+            raise SurvivalInputError(
+                f"cannot use column '{column}'",
+                f"adata.obs has no column '{column}'.",
+                "Call the tool again with one of the obs columns.",
+                list(adata.obs.columns),
+            )
+    raw_events = adata.obs[event_column]
+    raw_times = adata.obs[time_column]
+    missing = (raw_events.isna() | raw_times.isna()).to_numpy()
+    if missing.any():
+        raise SurvivalInputError(
+            f"cannot use columns '{time_column}' and '{event_column}'",
+            f"{int(missing.sum())} rows miss their time or event: "
+            f"{_row_names(adata, missing)}.",
+            "Drop or fix these rows, then call the tool again.",
+        )
+    values = set(raw_events.unique().tolist())
+    if not values <= {0, 1, True, False}:
+        raise SurvivalInputError(
+            f"cannot use event column '{event_column}'",
+            "it holds values other than 0/1 or True/False, which would all be "
+            "counted as events.",
+            "Recode the column to 0 = censored, 1 = event. Competing events "
+            "need a decision first.",
+            sorted(str(v) for v in values),
+        )
+    try:
+        times = raw_times.to_numpy(dtype=float)
+    except (TypeError, ValueError):
+        raise SurvivalInputError(
+            f"cannot use time column '{time_column}'",
+            "it does not hold numbers.",
+            "Pass the column that holds the time to event or censoring.",
+        ) from None
+    invalid = ~np.isfinite(times) | (times <= 0)
+    if invalid.any():
+        raise SurvivalInputError(
+            f"cannot use time column '{time_column}'",
+            f"{int(invalid.sum())} rows have a time that is not above zero or "
+            f"not finite: {_row_names(adata, invalid)}.",
+            "Drop or fix these rows, then call the tool again.",
+        )
+    return times, raw_events.to_numpy().astype(bool)
 
 
 class SurvivalAnalysisService:
@@ -363,6 +451,7 @@ print(f"\\nCox model complete: C-index={c_index:.3f}, {nonzero_features} feature
         subsample_fraction: float,
         quantile_clip: float,
         exclude_early_censored: bool,
+        random_state: Optional[int] = None,
     ) -> AnalysisStep:
         """
         Create Intermediate Representation for threshold optimization.
@@ -376,6 +465,7 @@ print(f"\\nCox model complete: C-index={c_index:.3f}, {nonzero_features} feature
             subsample_fraction: Fraction of data per subsample
             quantile_clip: Clip thresholds at this quantile
             exclude_early_censored: Exclude samples censored before time horizon
+            random_state: Seed of the subsampling
 
         Returns:
             AnalysisStep with threshold optimization pipeline code template
@@ -442,6 +532,13 @@ print(f"\\nCox model complete: C-index={c_index:.3f}, {nonzero_features} feature
                 required=False,
                 description="Exclude samples censored before time horizon (unknown outcome status)",
             ),
+            "random_state": ParameterSpec(
+                param_type="int",
+                papermill_injectable=True,
+                default_value=random_state,
+                required=False,
+                description="Seed of the subsampling (None = unseeded)",
+            ),
         }
 
         # 50+ line Jinja2 template
@@ -496,13 +593,14 @@ print(f"Testing {len(thresholds)} candidate thresholds")
 # 5. Subsampling threshold optimization
 # NOTE: This is subsampling (replace=False), NOT bootstrap (replace=True)
 print(f"Running { {{ n_iterations | repr }} } subsampling iterations...")
+rng = np.random.default_rng({{ random_state | repr }})
 all_mccs = []
 
 for i in range({{ n_iterations }}):
     # Subsample WITHOUT replacement (not bootstrap!)
     n_samples = len(risk_scores)
     n_subsample = int(n_samples * {{ subsample_fraction }})
-    indices = np.random.choice(n_samples, size=n_subsample, replace=False)
+    indices = rng.choice(n_samples, size=n_subsample, replace=False)
 
     subsample_scores = risk_scores[indices]
     subsample_outcome = binary_outcome[indices]
@@ -532,13 +630,14 @@ best_mcc_std = std_mccs[best_idx]
 print(f"\\nOptimal threshold: {best_threshold:.3f}")
 print(f"MCC: {best_mcc:.3f} ± {best_mcc_std:.3f}")
 
-# 7. Apply threshold to all data
+# 7. Apply threshold to all rows (excluded rows included)
+stored = (adata.obs[{{ risk_score_column | string | repr }}].values >= best_threshold).astype(int)
+adata.obs["risk_prediction"] = stored
+adata.obs["risk_category"] = np.where(stored == 1, "high_risk", "low_risk")
 predictions = (risk_scores >= best_threshold).astype(int)
-adata.obs["risk_prediction"] = predictions
-adata.obs["risk_category"] = np.where(predictions == 1, "high_risk", "low_risk")
 
-n_high_risk = predictions.sum()
-n_low_risk = len(predictions) - n_high_risk
+n_high_risk = stored.sum()
+n_low_risk = len(stored) - n_high_risk
 print(f"Risk stratification: {n_high_risk} high risk / {n_low_risk} low risk")
 
 # 8. Calculate final performance metrics
@@ -599,6 +698,7 @@ print(f"\\nThreshold optimization complete")
                 "subsample_fraction": subsample_fraction,
                 "quantile_clip": quantile_clip,
                 "exclude_early_censored": exclude_early_censored,
+                "random_state": random_state,
             },
             parameter_schema=parameter_schema,
             input_entities=["adata"],
@@ -950,7 +1050,7 @@ print(f"\\nHazard ratio extraction complete")
         self,
         events: np.ndarray,
         times: np.ndarray,
-        min_events: int = 20,
+        min_events: int = MIN_EVENTS,
     ) -> List[str]:
         """
         Validate survival data and return list of warnings.
@@ -967,25 +1067,30 @@ print(f"\\nHazard ratio extraction complete")
         # Fatal: No events (all censored)
         n_events = events.sum()
         if n_events == 0:
-            raise ValueError(
-                "No events observed (all samples censored). "
-                "Survival analysis requires at least some observed events."
+            raise SurvivalInputError(
+                "cannot analyse survival",
+                "No events observed (all samples censored).",
+                "Check the event column: 1 = event, 0 = censored.",
             )
 
         # Fatal: Invalid survival times
-        if np.any(times <= 0):
-            n_invalid = (times <= 0).sum()
-            raise ValueError(
-                f"{n_invalid} samples have invalid survival times (zero or negative). "
-                f"Ensure preprocessing removed invalid records."
+        times = np.asarray(times, dtype=float)
+        invalid = ~np.isfinite(times) | (times <= 0)
+        if invalid.any():
+            raise SurvivalInputError(
+                "cannot analyse survival",
+                f"{int(invalid.sum())} rows have invalid survival times (missing, "
+                "not finite, or not above zero).",
+                "Drop or fix these rows, then call the tool again.",
             )
 
         # Fatal: Too few events
         if n_events < min_events:
-            raise ValueError(
-                f"Only {n_events} events observed (minimum: {min_events}). "
-                f"Survival analysis with <{min_events} events produces unreliable estimates. "
-                f"Consider: (1) longer follow-up, (2) combining cohorts, or (3) simpler models."
+            raise SurvivalInputError(
+                "cannot analyse survival",
+                f"Only {int(n_events)} events observed (minimum: {min_events}); "
+                "below it the estimates are unreliable.",
+                "Use a longer follow-up or combine cohorts.",
             )
 
         # Warning: Very low event rate
@@ -997,6 +1102,30 @@ print(f"\\nHazard ratio extraction complete")
 
         return warnings
 
+    def _check_events_per_feature(self, n_events: int, n_features: int) -> List[str]:
+        """Refuse an unpenalised fit with as many features as events; warn below 10 per feature.
+
+        With features >= events the partial likelihood can be maximised without
+        limit, so the coefficients diverge and the training C-index nears 1.
+        """
+        if n_features >= n_events:
+            raise SurvivalInputError(
+                "cannot fit an unpenalised Cox model",
+                f"{n_features} features for {n_events} events: with at least as "
+                "many features as events the fit has no unique optimum and the "
+                "training C-index nears 1.",
+                "Pass l1_ratio for a penalised Cox model, or reduce the features "
+                "first.",
+                [f"at most {n_events - 1} features"],
+            )
+        if n_events / n_features < 10:
+            return [
+                f"{n_events / n_features:.1f} events per feature (fewer than 10): the "
+                "unpenalised coefficients and the C-index are unstable. Pass "
+                "l1_ratio for a penalised model, or reduce the features."
+            ]
+        return []
+
     def train_cox_model(
         self,
         adata: AnnData,
@@ -1004,8 +1133,8 @@ print(f"\\nHazard ratio extraction complete")
         event_column: str,
         feature_space_key: Optional[str] = None,
         test_adata: Optional[AnnData] = None,
-        regularized: bool = False,
-        l1_ratio: float = 0.5,
+        regularized: Optional[bool] = None,
+        l1_ratio: Optional[float] = None,
         alpha_min_ratio: float = 0.01,
         cv_folds: int = 5,
         fit_baseline_model: bool = True,
@@ -1014,9 +1143,12 @@ print(f"\\nHazard ratio extraction complete")
         """
         Train Cox proportional hazards model.
 
-        By default uses unregularized CoxPHSurvivalAnalysis (appropriate for
-        low-dimensional data). For high-dimensional data, use regularized=True
-        to enable CoxnetSurvivalAnalysis with CV-based alpha selection.
+        Without ``l1_ratio`` the model is unregularized CoxPHSurvivalAnalysis
+        (low-dimensional data). With ``l1_ratio`` (0 = ridge, 1 = lasso) or
+        ``regularized=True`` it is CoxnetSurvivalAnalysis: the alpha is chosen by
+        cross-validation inside a pipeline that standardizes every feature, and
+        the risk score is that pipeline's prediction, so feature scales do not
+        change it. The coefficients are per 1 SD of each feature.
 
         Args:
             adata: AnnData with features in X and survival info in obs
@@ -1026,9 +1158,10 @@ print(f"\\nHazard ratio extraction complete")
                               instead of adata.X as feature matrix.
                               Example: 'X_mofa' for integrated factors.
             test_adata: Optional held-out test set for unbiased C-index evaluation
-            regularized: Use regularized model with CV-based alpha selection
-            l1_ratio: Elastic net mixing parameter (0=L2, 1=L1, only if regularized=True)
-            alpha_min_ratio: Minimum alpha ratio for regularization path (only if regularized=True)
+            regularized: True forces the penalized model even without ``l1_ratio``;
+                None (default) picks by ``l1_ratio``
+            l1_ratio: Elastic net mixing parameter (0=L2, 1=L1); None = unpenalized
+            alpha_min_ratio: Minimum alpha ratio for regularization path (only if penalized)
             cv_folds: Number of cross-validation folds for alpha selection (only if regularized=True)
             fit_baseline_model: Whether to fit baseline hazard
             workspace_path: Optional workspace path for external model storage
@@ -1037,24 +1170,29 @@ print(f"\\nHazard ratio extraction complete")
             Tuple of (adata, stats, ir)
         """
         if not self._sksurv_available:
-            raise ImportError(
-                "scikit-survival not installed. Run: pip install lobster-ml[survival]"
-            )
+            raise ImportError(SKSURV_MISSING)
 
         from sksurv.metrics import concordance_index_censored
 
-        # Validate columns exist
-        if time_column not in adata.obs.columns:
-            raise ValueError(f"Time column '{time_column}' not found in adata.obs")
-        if event_column not in adata.obs.columns:
-            raise ValueError(f"Event column '{event_column}' not found in adata.obs")
+        if l1_ratio is None and regularized:
+            l1_ratio = 0.5  # elastic net: the penalized model with no ratio given
+        if l1_ratio is not None:
+            if not 0 <= l1_ratio <= 1:
+                raise SurvivalInputError(
+                    "cannot train a penalized Cox model",
+                    f"l1_ratio={l1_ratio} is outside [0, 1].",
+                    "Call again with l1_ratio between 0 (ridge) and 1 (lasso).",
+                )
+            regularized = True
+        elif regularized is None:
+            regularized = False
+
+        times, events = survival_arrays(adata, time_column, event_column)
 
         # Validate and extract features
         X, feature_names = self._validate_and_extract_features(adata, feature_space_key)
 
         # Create structured array for survival
-        events = adata.obs[event_column].astype(bool).values
-        times = adata.obs[time_column].values
         y = np.array(
             [(e, t) for e, t in zip(events, times)],
             dtype=[("event", bool), ("time", float)],
@@ -1068,6 +1206,8 @@ print(f"\\nHazard ratio extraction complete")
 
         # Validate survival data (raises on fatal issues)
         warnings = self._validate_survival_data(events, times)
+        if not regularized:
+            warnings += self._check_events_per_feature(int(events.sum()), X.shape[1])
 
         # Train model (regularized or unregularized)
         if not regularized:
@@ -1085,16 +1225,19 @@ print(f"\\nHazard ratio extraction complete")
             # Regularized: CoxnetSurvivalAnalysis with CV-based alpha selection
             from sksurv.linear_model import CoxnetSurvivalAnalysis
 
-            # Step 1: Fit initial model to get candidate alphas
+            X = np.asarray(X, dtype=float)
+            # Step 1: candidate alphas from the path on the standardized features,
+            # so the grid spans the same scales the model is fitted on
+            scaler = StandardScaler()
             coxnet_init = CoxnetSurvivalAnalysis(
                 l1_ratio=l1_ratio,
                 alpha_min_ratio=alpha_min_ratio,
                 fit_baseline_model=fit_baseline_model,
             )
-            coxnet_init.fit(X, y)
+            coxnet_init.fit(scaler.fit_transform(X), y)
             candidate_alphas = coxnet_init.alphas_
 
-            # Step 2: Cross-validate to select best alpha
+            # Step 2: Cross-validate to select the best alpha
             gcv = GridSearchCV(
                 make_pipeline(
                     StandardScaler(),
@@ -1110,11 +1253,19 @@ print(f"\\nHazard ratio extraction complete")
             )
             gcv.fit(X, y)
 
-            # Step 3: Get best model and alpha
-            model = gcv.best_estimator_.named_steps["coxnetsurvivalanalysis"]
-            coef = model.coef_.ravel()  # Already best alpha, single column
+            # Step 3: Keep the whole pipeline (scaler + model): it is what predicts
+            model = gcv.best_estimator_
+            best_est = model.named_steps["coxnetsurvivalanalysis"]
+            coef = best_est.coef_.ravel()  # Already best alpha, single column
             best_alpha = gcv.best_params_["coxnetsurvivalanalysis__alphas"][0]
             cv_score = gcv.best_score_
+            if not np.any(np.abs(coef) > 1e-8):
+                raise SurvivalInputError(
+                    "cannot store a penalized Cox model",
+                    "the cross-validated model has all coefficients equal to zero "
+                    f"(CV C-index {cv_score:.3f}): no feature enters the model.",
+                    "Check that the features are meaningful, or use more events.",
+                )
 
             logger.info(
                 f"Trained CoxnetSurvivalAnalysis: best_alpha={best_alpha:.4f}, CV C-index={cv_score:.3f}"
@@ -1134,6 +1285,7 @@ print(f"\\nHazard ratio extraction complete")
 
         # Identify non-zero features
         nonzero_features = np.sum(np.abs(coef) > 1e-8)
+        coef_scale = "per 1 SD" if regularized else "per unit"
 
         # Evaluate model performance (unbiased C-index)
         c_index_info = {}
@@ -1216,9 +1368,9 @@ print(f"\\nHazard ratio extraction complete")
             # Store reference in adata.uns (NOT the model itself)
             adata.uns["model_reference"] = {
                 "model_type": (
-                    "CoxPHSurvivalAnalysis"
-                    if not regularized
-                    else "CoxnetSurvivalAnalysis"
+                    "StandardScaler+CoxnetSurvivalAnalysis"
+                    if regularized
+                    else "CoxPHSurvivalAnalysis"
                 ),
                 "model_path": str(model_path),
                 "timestamp": timestamp,
@@ -1242,6 +1394,7 @@ print(f"\\nHazard ratio extraction complete")
                 "regularized": regularized,
                 "l1_ratio": l1_ratio if regularized else None,
                 "n_features_selected": nonzero_features,
+                "coefficient_scale": coef_scale,
             }
 
         # Build stats dict
@@ -1255,6 +1408,7 @@ print(f"\\nHazard ratio extraction complete")
             "l1_ratio": l1_ratio if regularized else None,
             "best_alpha": float(best_alpha) if best_alpha is not None else None,
             "feature_space_key": feature_space_key,  # For provenance
+            "coefficient_scale": coef_scale,
             **c_index_info,  # Merge C-index evaluation results
             "warnings": warnings,
         }
@@ -1368,6 +1522,7 @@ print(f"\\nHazard ratio extraction complete")
         subsample_fraction: float = 0.5,
         quantile_clip: float = 0.95,
         exclude_early_censored: bool = False,
+        random_state: Optional[int] = 42,
     ) -> Tuple[AnnData, Dict[str, Any], AnalysisStep]:
         """
         Find optimal threshold for binary classification using MCC optimization.
@@ -1386,20 +1541,24 @@ print(f"\\nHazard ratio extraction complete")
             subsample_fraction: Fraction of data per subsample (renamed from bootstrap_fraction)
             quantile_clip: Clip thresholds at this quantile to avoid outliers
             exclude_early_censored: Exclude samples censored before time horizon (see SAV-05)
+            random_state: Seed of the subsampling; the same call gives the same cut
+
+        Metrics are apparent: the cut is chosen and scored on the same rows. When
+        ``obs['ml_split']`` holds train and test rows, ``stats['held_out']`` adds
+        the metrics of a cut chosen on the train rows and scored on the test rows.
 
         Returns:
             Tuple of (adata, stats, ir)
         """
-        from sklearn.metrics import confusion_matrix, matthews_corrcoef
+        from sklearn.metrics import confusion_matrix
 
         if risk_score_column not in adata.obs.columns:
             raise ValueError(
                 f"Risk score column '{risk_score_column}' not found. Train Cox model first."
             )
 
+        times, events = survival_arrays(adata, time_column, event_column)
         risk_scores = adata.obs[risk_score_column].values
-        times = adata.obs[time_column].values
-        events = adata.obs[event_column].astype(bool).values
 
         # Validate survival data (raises on fatal issues)
         warnings = self._validate_survival_data(events, times)
@@ -1425,43 +1584,14 @@ print(f"\\nHazard ratio extraction complete")
             times = times[valid_mask]
             events = events[valid_mask]
 
-        # Get unique thresholds, clipped to avoid outliers
-        thresholds = np.unique(risk_scores)
-        threshold_clip = np.quantile(risk_scores, quantile_clip)
-        thresholds = thresholds[thresholds <= threshold_clip]
-
-        logger.info(f"Optimizing threshold with {n_iterations} subsampling iterations")
-
-        # Subsampling for robust threshold selection
-        # NOTE: Uses replace=False (subsampling), NOT replace=True (bootstrap)
-        all_mccs = []
-        for _ in range(n_iterations):
-            # Subsample: sample WITHOUT replacement from fraction of data
-            n_samples = len(risk_scores)
-            n_subsample = int(n_samples * subsample_fraction)
-            indices = np.random.choice(n_samples, size=n_subsample, replace=False)
-
-            subsample_scores = risk_scores[indices]
-            subsample_outcome = binary_outcome[indices]
-
-            # Calculate MCC for each threshold
-            mccs = []
-            for threshold in thresholds:
-                predicted = (subsample_scores >= threshold).astype(int)
-                mcc = matthews_corrcoef(subsample_outcome, predicted)
-                mccs.append(mcc)
-
-            all_mccs.append(mccs)
-
-        # Find best threshold (max mean MCC)
-        all_mccs = np.array(all_mccs)
-        mean_mccs = np.mean(all_mccs, axis=0)
-        std_mccs = np.std(all_mccs, axis=0)
-
-        best_idx = np.argmax(mean_mccs)
-        best_threshold = thresholds[best_idx]
-        best_mcc = mean_mccs[best_idx]
-        best_mcc_std = std_mccs[best_idx]
+        best_threshold, best_mcc, best_mcc_std = self._choose_threshold(
+            risk_scores,
+            binary_outcome,
+            n_iterations,
+            subsample_fraction,
+            quantile_clip,
+            np.random.default_rng(random_state),
+        )
 
         # Apply threshold to all data
         predictions = (risk_scores >= best_threshold).astype(int)
@@ -1476,10 +1606,11 @@ print(f"\\nHazard ratio extraction complete")
         npv = tn / (tn + fn) if (tn + fn) > 0 else 0
         accuracy = (tp + tn) / (tp + tn + fp + fn)
 
-        # Store in adata
+        # Store in adata: every row gets a category, excluded rows included
+        stored = (adata.obs[risk_score_column].to_numpy() >= best_threshold).astype(int)
         adata = adata.copy()
-        adata.obs["risk_prediction"] = predictions
-        adata.obs["risk_category"] = np.where(predictions == 1, "high_risk", "low_risk")
+        adata.obs["risk_prediction"] = stored
+        adata.obs["risk_category"] = np.where(stored == 1, "high_risk", "low_risk")
 
         # Calculate censoring stats
         n_censored_before_horizon = int(
@@ -1513,14 +1644,26 @@ print(f"\\nHazard ratio extraction complete")
                 "fn": int(fn),
                 "tp": int(tp),
             },
-            "n_high_risk": int(predictions.sum()),
-            "n_low_risk": int(len(predictions) - predictions.sum()),
+            "n_high_risk": int(stored.sum()),
+            "n_low_risk": int(len(stored) - stored.sum()),
             "n_iterations": n_iterations,
             "subsample_fraction": subsample_fraction,
             "resampling_method": "subsampling",
             "exclude_early_censored": exclude_early_censored,
             "n_censored_before_horizon": n_censored_before_horizon,
             "n_samples_used": len(risk_scores),
+            "random_state": random_state,
+            "held_out": self._held_out_threshold(
+                adata.obs["ml_split"].to_numpy()[valid_mask]
+                if "ml_split" in adata.obs
+                else None,
+                risk_scores,
+                binary_outcome,
+                n_iterations,
+                subsample_fraction,
+                quantile_clip,
+                random_state,
+            ),
             "warnings": warnings,
         }
 
@@ -1533,6 +1676,7 @@ print(f"\\nHazard ratio extraction complete")
             subsample_fraction=subsample_fraction,
             quantile_clip=quantile_clip,
             exclude_early_censored=exclude_early_censored,
+            random_state=random_state,
         )
 
         logger.info(
@@ -1540,6 +1684,136 @@ print(f"\\nHazard ratio extraction complete")
         )
 
         return adata, stats, ir
+
+    def _choose_threshold(
+        self,
+        risk_scores: np.ndarray,
+        binary_outcome: np.ndarray,
+        n_iterations: int,
+        subsample_fraction: float,
+        quantile_clip: float,
+        rng: np.random.Generator,
+    ) -> Tuple[float, float, float]:
+        """Cut with the highest mean MCC over subsamples: (cut, mean MCC, SD of MCC)."""
+        from sklearn.metrics import matthews_corrcoef
+
+        # Get unique thresholds, clipped to avoid outliers
+        thresholds = np.unique(risk_scores)
+        threshold_clip = np.quantile(risk_scores, quantile_clip)
+        thresholds = thresholds[thresholds <= threshold_clip]
+
+        logger.info(f"Optimizing threshold with {n_iterations} subsampling iterations")
+
+        # Subsampling WITHOUT replacement (not bootstrap)
+        n_samples = len(risk_scores)
+        n_subsample = int(n_samples * subsample_fraction)
+        all_mccs = []
+        for _ in range(n_iterations):
+            indices = rng.choice(n_samples, size=n_subsample, replace=False)
+            subsample_scores = risk_scores[indices]
+            subsample_outcome = binary_outcome[indices]
+            all_mccs.append(
+                [
+                    matthews_corrcoef(
+                        subsample_outcome, (subsample_scores >= t).astype(int)
+                    )
+                    for t in thresholds
+                ]
+            )
+
+        all_mccs = np.array(all_mccs)
+        mean_mccs = np.mean(all_mccs, axis=0)
+        best_idx = np.argmax(mean_mccs)
+        return (
+            thresholds[best_idx],
+            mean_mccs[best_idx],
+            np.std(all_mccs, axis=0)[best_idx],
+        )
+
+    def _held_out_threshold(
+        self,
+        split: Optional[np.ndarray],
+        risk_scores: np.ndarray,
+        binary_outcome: np.ndarray,
+        n_iterations: int,
+        subsample_fraction: float,
+        quantile_clip: float,
+        random_state: Optional[int],
+    ) -> Optional[Dict[str, Any]]:
+        """Metrics of a cut chosen on the train rows and scored on the test rows.
+
+        ``None`` without an ``ml_split`` column holding both train and test rows.
+        """
+        from sklearn.metrics import confusion_matrix, matthews_corrcoef
+
+        if split is None:
+            return None
+        train, test = split == "train", split == "test"
+        if not train.any() or not test.any():
+            return None
+        cut, _, _ = self._choose_threshold(
+            risk_scores[train],
+            binary_outcome[train],
+            n_iterations,
+            subsample_fraction,
+            quantile_clip,
+            np.random.default_rng(random_state),
+        )
+        predicted = (risk_scores[test] >= cut).astype(int)
+        truth = binary_outcome[test].astype(int)
+        tn, fp, fn, tp = confusion_matrix(truth, predicted, labels=[0, 1]).ravel()
+        return {
+            "threshold": float(cut),
+            "n_train": int(train.sum()),
+            "n_test": int(test.sum()),
+            "mcc": float(matthews_corrcoef(truth, predicted)),
+            "sensitivity": float(tp / (tp + fn)) if (tp + fn) else 0.0,
+            "specificity": float(tn / (tn + fp)) if (tn + fp) else 0.0,
+            "accuracy": float((tp + tn) / len(truth)),
+        }
+
+    def _median_with_ci(
+        self,
+        events: np.ndarray,
+        times: np.ndarray,
+        km_time: np.ndarray,
+        km_survival: np.ndarray,
+    ) -> Tuple[Optional[float], Optional[Tuple[float, float]]]:
+        """Median survival with a log-log 95% confidence interval (Greenwood variance)."""
+        median = self._calculate_median_survival(km_time, km_survival)
+        if median is None:
+            return None, None
+        at_risk = np.array([(times >= t).sum() for t in km_time], dtype=float)
+        events_at = np.array(
+            [((times == t) & events).sum() for t in km_time], dtype=float
+        )
+        with np.errstate(divide="ignore", invalid="ignore"):
+            term = events_at / (at_risk * (at_risk - events_at))
+        term[at_risk <= 1] = 0.0
+        idx = min(int(np.searchsorted(km_time, median)), len(km_survival) - 1)
+        var = float(np.cumsum(term)[idx])
+        s = float(km_survival[idx])
+        if not np.isfinite(var) or var <= 0 or not 0 < s < 1:
+            return float(median), None
+        from scipy.stats import norm
+
+        se_loglog = np.sqrt(var) / abs(np.log(s))
+        z = norm.ppf(0.975)
+        lower = self._first_time_below(km_time, km_survival, s ** np.exp(z * se_loglog))
+        upper = self._first_time_below(
+            km_time, km_survival, s ** np.exp(-z * se_loglog)
+        )
+        return float(median), (
+            float(km_time.min() if lower is None else lower),
+            float(km_time.max() if upper is None else upper),
+        )
+
+    @staticmethod
+    def _first_time_below(
+        km_time: np.ndarray, km_survival: np.ndarray, level: float
+    ) -> Optional[float]:
+        hits = np.where(km_survival <= level)[0]
+        return float(km_time[hits[0]]) if len(hits) else None
 
     def _calculate_median_survival(
         self,
@@ -1585,14 +1859,11 @@ print(f"\\nHazard ratio extraction complete")
             Tuple of (adata, stats, ir)
         """
         if not self._sksurv_available:
-            raise ImportError(
-                "scikit-survival not installed. Run: pip install lobster-ml[survival]"
-            )
+            raise ImportError(SKSURV_MISSING)
 
         from sksurv.nonparametric import kaplan_meier_estimator
 
-        times = adata.obs[time_column].values
-        events = adata.obs[event_column].astype(bool).values
+        times, events = survival_arrays(adata, time_column, event_column)
 
         # Validate survival data (raises on fatal issues)
         warnings = self._validate_survival_data(events, times)
@@ -1608,15 +1879,17 @@ print(f"\\nHazard ratio extraction complete")
                 "survival": km_survival.tolist(),
             }
 
-            # Median survival time (first crossing of 0.5)
-            median_survival = self._calculate_median_survival(km_time, km_survival)
+            median_survival, median_ci = self._median_with_ci(
+                events, times, km_time, km_survival
+            )
 
             stats = {
                 "n_samples": len(times),
                 "n_events": int(events.sum()),
                 "n_censored": int(len(events) - events.sum()),
                 "event_rate": float(events.mean()),
-                "median_survival": float(median_survival) if median_survival else None,
+                "median_survival": median_survival,
+                "median_ci": median_ci,
                 "max_time": float(times.max()),
                 "min_time": float(times.min()),
                 # Full survival table data
@@ -1647,36 +1920,39 @@ print(f"\\nHazard ratio extraction complete")
                     "survival": km_survival.tolist(),
                 }
 
-                # Median survival time (first crossing of 0.5)
-                median_surv = self._calculate_median_survival(km_time, km_survival)
+                # Median survival time (first crossing of 0.5) with a log-log CI
+                median_surv, ci = self._median_with_ci(
+                    g_events, g_times, km_time, km_survival
+                )
 
                 group_stats[str(group)] = {
                     "n_samples": int(mask.sum()),
                     "n_events": int(g_events.sum()),
                     "n_censored": int(mask.sum() - g_events.sum()),
                     "event_rate": float(g_events.mean()),
-                    "median_survival": float(median_surv) if median_surv else None,
+                    "median_survival": median_surv,
+                    "median_ci": ci,
                     "max_time": float(g_times.max()),
                 }
 
             adata.uns["kaplan_meier"] = km_results
 
-            # Log-rank test between groups (if 2 groups)
-            if len(groups) == 2:
+            # Log-rank test across all groups (2 or more)
+            if len(groups) >= 2:
                 from sksurv.compare import compare_survival
 
-                group_indicator = adata.obs[group_column].values
+                group_indicator = np.asarray(
+                    [str(g) for g in adata.obs[group_column].values]
+                )
                 y = np.array(
                     [(e, t) for e, t in zip(events, times)],
                     dtype=[("event", bool), ("time", float)],
                 )
 
-                try:
-                    chi2, p_value = compare_survival(y, group_indicator)
-                    group_stats["log_rank_chi2"] = float(chi2)
-                    group_stats["log_rank_p_value"] = float(p_value)
-                except Exception as e:
-                    logger.warning(f"Log-rank test failed: {e}")
+                chi2, p_value = compare_survival(y, group_indicator)
+                group_stats["log_rank_chi2"] = float(chi2)
+                group_stats["log_rank_p_value"] = float(p_value)
+                group_stats["log_rank_groups"] = int(len(groups))
 
             stats = {
                 "n_groups": len(groups),
@@ -1759,7 +2035,7 @@ print(f"\\nHazard ratio extraction complete")
             "sksurv_available": self._sksurv_available,
             "ready": self._sksurv_available,
             "install_command": (
-                "pip install lobster-ml[survival]"
+                "pip install 'scikit-survival>=0.22'"
                 if not self._sksurv_available
                 else None
             ),

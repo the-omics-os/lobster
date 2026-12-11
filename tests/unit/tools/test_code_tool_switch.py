@@ -27,7 +27,7 @@ from lobster.tools.code_tool_switch import (
 )
 
 AGENT = "proteomics_expert"
-CODE_EXEC = {"categories": ["CODE_EXEC"], "provenance": False}
+CODE_EXEC = {"categories": ["CODE_EXEC"], "provenance": True}
 
 
 @pytest.fixture(autouse=True)
@@ -487,11 +487,16 @@ def _build_graph(tmp_path, enabled_agents, expected_workers, **options):
         config = configs[path]
         module_name, factory_name = path.rsplit(".", 1)
         module = importlib.import_module(module_name)
+        from lobster.agents import expert_builder
+
+        target = expert_builder if hasattr(module, "build_expert") else module
+        assert hasattr(target, "create_llm")
+        assert hasattr(target, "create_react_agent")
 
         def factory(**kwargs):
             with (
-                patch.object(module, "create_llm", return_value=MagicMock()),
-                patch.object(module, "create_react_agent", side_effect=lambda **kw: kw),
+                patch.object(target, "create_llm", return_value=MagicMock()),
+                patch.object(target, "create_react_agent", side_effect=lambda **kw: kw),
             ):
                 agent = getattr(module, factory_name)(
                     data_manager=kwargs["data_manager"],

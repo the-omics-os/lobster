@@ -28,6 +28,14 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: The feature selections select_ml_features computes.
+FEATURE_SELECTIONS = ("highly_variable", "pca", "all", "marker_genes")
+
+SCANPY_MISSING = (
+    "feature_selection='highly_variable' needs scanpy, which is not installed. "
+    "Install lobster-ml[singlecell], or use feature_selection='pca' or 'all'."
+)
+
 # Exported notebooks pass one ``adata`` from cell to cell, but ML steps work on
 # named modalities (a dataset, its splits, their features). ML IR cells keep
 # them in ``lobster_modalities``. Each ML cell first checks whether a non-ML
@@ -657,9 +665,12 @@ class MLPreparationService:
                             result["files"][f"{split}_target"] = str(
                                 output_dir / f"{modality_name}_{split}_y.pt"
                             )
-            except ImportError:
-                logger.warning("PyTorch not available, falling back to NumPy")
-                framework = "sklearn"
+            except ImportError as error:
+                raise ImportError(
+                    f"framework='pytorch' needs torch, which is not installed "
+                    f"({error}). Install lobster-ml[ml], or export with "
+                    "framework='sklearn'."
+                ) from error
 
         # Export metadata
         metadata = {
@@ -1007,51 +1018,63 @@ print(f"Recommendations: {recommendations}")
         adata_ml = adata.copy()
         n_tied_features_trimmed = 0
 
-        if feature_selection == "highly_variable":
-            try:
-                import scanpy as sc
+        if feature_selection not in FEATURE_SELECTIONS:
+            raise ValueError(
+                f"Unknown feature_selection '{feature_selection}'. "
+                f"Use one of: {', '.join(FEATURE_SELECTIONS)}."
+            )
 
-                if "highly_variable" not in adata_ml.var.columns:
-                    sc.pp.highly_variable_genes(adata_ml, n_top_genes=n_features)
-                    keep, n_tied_features_trimmed = _top_highly_variable(
-                        adata_ml.var, n_features
-                    )
-                else:
-                    keep = adata_ml.var.highly_variable
-                adata_ml = adata_ml[:, keep]
-            except ImportError:
-                variances = np.var(adata_ml.X, axis=0)
-                if hasattr(variances, "A1"):
-                    variances = variances.A1
-                top_var_indices = np.argsort(variances)[-n_features:]
-                adata_ml = adata_ml[:, top_var_indices]
+        if feature_selection == "highly_variable":
+            if "highly_variable" in adata_ml.var.columns:
+                keep = adata_ml.var.highly_variable
+            else:
+                try:
+                    import scanpy as sc
+                except ImportError:
+                    raise ImportError(SCANPY_MISSING) from None
+                sc.pp.highly_variable_genes(adata_ml, n_top_genes=n_features)
+                keep, n_tied_features_trimmed = _top_highly_variable(
+                    adata_ml.var, n_features
+                )
+            adata_ml = adata_ml[:, keep]
 
         elif feature_selection == "pca":
-            try:
-                import scanpy as sc
-
-                if "X_pca" not in adata_ml.obsm:
-                    sc.pp.pca(adata_ml, n_comps=min(n_features, adata_ml.shape[1] - 1))
+            n_comps = min(n_features, adata_ml.shape[1] - 1)
+            if "X_pca" in adata_ml.obsm:
                 pca_data = adata_ml.obsm["X_pca"][:, :n_features]
-                adata_ml = anndata.AnnData(
-                    X=pca_data,
-                    obs=adata_ml.obs.copy(),
-                    var=pd.DataFrame(
-                        index=[f"PC{i + 1}" for i in range(pca_data.shape[1])]
-                    ),
-                )
-            except ImportError:
-                logger.warning(
-                    "Scanpy not available, using variance-based selection instead of PCA"
-                )
-                variances = np.var(adata_ml.X, axis=0)
-                if hasattr(variances, "A1"):
-                    variances = variances.A1
-                top_var_indices = np.argsort(variances)[-n_features:]
-                adata_ml = adata_ml[:, top_var_indices]
+            else:
+                try:
+                    import scanpy as sc
+
+                    sc.pp.pca(adata_ml, n_comps=n_comps)
+                    pca_data = adata_ml.obsm["X_pca"][:, :n_features]
+                except ImportError:
+                    # Without scanpy: the same zero-centred PCA from scikit-learn.
+                    from sklearn.decomposition import PCA
+
+                    X = (
+                        adata_ml.X.toarray()
+                        if hasattr(adata_ml.X, "toarray")
+                        else adata_ml.X
+                    )
+                    pca_data = PCA(n_components=n_comps, random_state=0).fit_transform(
+                        np.asarray(X, dtype=float)
+                    )
+            adata_ml = anndata.AnnData(
+                X=pca_data,
+                obs=adata_ml.obs.copy(),
+                var=pd.DataFrame(
+                    index=[f"PC{i + 1}" for i in range(pca_data.shape[1])]
+                ),
+            )
 
         elif feature_selection == "marker_genes":
-            if "rank_genes_groups" in adata_ml.uns:
+            if "rank_genes_groups" not in adata_ml.uns:
+                raise ValueError(
+                    "feature_selection='marker_genes' needs uns['rank_genes_groups'] "
+                    "from a differential expression run."
+                )
+            else:
                 marker_genes = []
                 groups_key = adata_ml.uns["rank_genes_groups"]["params"]["groupby"]
                 for group in adata_ml.obs[groups_key].unique():
@@ -1062,12 +1085,12 @@ print(f"Recommendations: {recommendations}")
                 # Sorted so the selected features do not depend on set ordering.
                 marker_genes = sorted(set(marker_genes))[:n_features]
                 available_markers = [g for g in marker_genes if g in adata_ml.var_names]
-                if available_markers:
-                    adata_ml = adata_ml[:, available_markers]
-                else:
-                    logger.warning("No marker genes found, using highly variable genes")
-            else:
-                logger.warning("No marker genes found, using highly variable genes")
+                if not available_markers:
+                    raise ValueError(
+                        "None of the marker genes in uns['rank_genes_groups'] is in "
+                        "this modality's features."
+                    )
+                adata_ml = adata_ml[:, available_markers]
 
         if handle_zeros == "remove":
             from scipy.sparse import issparse

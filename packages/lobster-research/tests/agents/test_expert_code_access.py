@@ -23,7 +23,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 GLOBAL_ENV_VAR = "LOBSTER_CODE_TOOL"
-CODE_EXEC = {"categories": ["CODE_EXEC"], "provenance": False}
+CODE_EXEC = {"categories": ["CODE_EXEC"], "provenance": True}
 
 #: Every first-party agent (entry point name), installed or not. A release install
 #: must provide all of them.
@@ -324,7 +324,10 @@ def test_agent_source_uses_the_switch(entry_name):
     keywords = {k.arg: ast.unparse(k.value) for k in call.keywords}
     if getattr(call.func, "id", getattr(call.func, "attr", None)) == "build_expert":
         # The builder keys the switch and the recorded name on the registry name.
-        assert ast.unparse(call.args[0]) == "AGENT_CONFIG.name"
+        registry_name = (
+            ast.unparse(call.args[0]) if call.args else keywords.get("registry_name")
+        )
+        assert registry_name == "AGENT_CONFIG.name"
         assert keywords.get("code_tool_default") == "AGENT_CONFIG.code_tool_default"
         assert "code_tool" not in keywords
         return

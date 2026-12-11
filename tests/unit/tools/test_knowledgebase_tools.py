@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from lobster.core.tool_contract.protocol import parse_tool_error
 from lobster.tools.knowledgebase_tools import (
     _lazy,
     _map_to_ensembl_external_db,
@@ -795,8 +796,9 @@ class TestVariantConsequenceTool:
         tool = create_variant_consequence_tool(mock_data_manager)
         result = tool.invoke({"notation": "9:g.22125503G>C"})
 
-        assert "Error predicting variant consequences" in result
-        assert "VEP service unavailable" in result
+        reply = parse_tool_error(result)
+        assert reply.kind == "failed"
+        assert "VEP service unavailable" in reply.why
         mock_data_manager.log_tool_usage.assert_not_called()
 
     @patch("lobster.services.data_access.ensembl_service.EnsemblService")
@@ -1020,8 +1022,9 @@ class TestSequenceRetrievalTool:
         tool = create_sequence_retrieval_tool(mock_data_manager)
         result = tool.invoke({"ensembl_id": "INVALID_ID"})
 
-        assert "Error retrieving sequence" in result
-        assert "Invalid Ensembl ID format" in result
+        reply = parse_tool_error(result)
+        assert reply.kind == "failed"
+        assert "Invalid Ensembl ID format" in reply.why
         mock_data_manager.log_tool_usage.assert_not_called()
 
     @patch("lobster.services.data_access.ensembl_service.EnsemblService")

@@ -230,13 +230,17 @@ class TestMatching:
 
 class TestInvisibleChildDetection:
     def test_flags_capabilities_described_only_by_an_unreachable_child(self, live):
-        """survival_analysis_expert's handoff text names Cox and hazard ratios, but
-        supervisor_accessible=False means it is never rendered. The vocabulary exists
-        and needs lifting to the parent -- a different fix from authoring new text."""
+        """metadata_assistant's filter_samples_by is described only by its hidden child
+        (supervisor_accessible=False), so the vocabulary needs lifting to the parent.
+        Survival is supervisor-reachable since ST-4, so it no longer appears here."""
         _, _, _, records = live
         liftable = [r for r in records if r.described_in_invisible_child]
         assert liftable, "expected at least one liftable capability"
-        assert any("survival" in r.module or "survival" in r.name for r in liftable)
+        assert any(
+            r.module == "lobster.agents.metadata_assistant.metadata_assistant"
+            and r.name == "filter_samples_by"
+            for r in liftable
+        )
 
 
 class TestBaselineGate:

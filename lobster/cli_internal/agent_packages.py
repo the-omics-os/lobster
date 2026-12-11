@@ -104,6 +104,6 @@ CHILD_AGENTS = {
         "biomarker_discovery_expert",
         "peptide_expert",
     ),
-    "machine_learning_expert": ("feature_selection_expert", "survival_analysis_expert"),
+    "machine_learning_expert": ("survival_analysis_expert",),
     "drug_discovery_expert": ("cheminformatics_expert",),
 }

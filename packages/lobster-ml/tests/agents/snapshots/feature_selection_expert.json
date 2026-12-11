@@ -1,0 +1,46 @@
+{
+  "create_llm_names": [
+    "feature_selection_expert"
+  ],
+  "graph_name": "feature_selection_expert",
+  "graph_nodes": [
+    "agent",
+    "tools"
+  ],
+  "prompt_sha256_normalized": "a77e525edd290b6987ebdef07d23f7476f70cf496df57335151b1f11e76f3d75",
+  "state_class": "lobster.agents.machine_learning.state.FeatureSelectionExpertState",
+  "tool_names": [
+    "run_stability_selection",
+    "run_lasso_selection",
+    "run_variance_filter",
+    "enrich_pathways_for_selected_features",
+    "get_feature_selection_results"
+  ],
+  "tools": [
+    {
+      "args_schema_sha256": "a02927bda34c9af0a1b2dec056ab32d1b97bd5e001dacb94d094c8138df5b204",
+      "description_sha256": "aefd04f57f510caa1a67c40ca5ccfd11cba385581033ca96b15274b3191f8b96",
+      "name": "run_stability_selection"
+    },
+    {
+      "args_schema_sha256": "3e36138ae71da3abfc8856730348d69d63877eebdba7a90c0a699a99a41cf5e0",
+      "description_sha256": "8de8e0e4e173b2f96959ac99ff313ebd32f8f126c46279cb13c1d4a27f61196e",
+      "name": "run_lasso_selection"
+    },
+    {
+      "args_schema_sha256": "f216ca8b6b2b758233842a96bff2ba9eced232db91fd85eb4c545176fb3f32c0",
+      "description_sha256": "d805508be7b1d00447a9e6153190c9448328d7c293aad8552116cceb41412e19",
+      "name": "run_variance_filter"
+    },
+    {
+      "args_schema_sha256": "c45d2f10b5c5dd2719ac88fb533ee08938afbb0caa99b64b9a6ec2aad963ed45",
+      "description_sha256": "b8c072fe24a5df91d0003f33d4b19bde92d113ec6b4a7b9253457c6b65c3ec32",
+      "name": "enrich_pathways_for_selected_features"
+    },
+    {
+      "args_schema_sha256": "6a97c530ae583cd49151cff516597e279ee218b1516b2d587741150aeceb9676",
+      "description_sha256": "3d810abb41b88e5920251532c5570a76619a8eac009d0ed061d9e5dbf5b1ec91",
+      "name": "get_feature_selection_results"
+    }
+  ]
+}
