@@ -1131,13 +1131,14 @@ sc.tl.paga(adata, groups={{ cluster_key | string | repr }})
             cluster_to_celltype = {}
             for cluster_id in adata_annotated.obs[cluster_key].unique():
                 cluster_str = str(cluster_id)
-                if cluster_str in cluster_annotations:
-                    best_match = max(
-                        cluster_annotations[cluster_str].items(), key=lambda x: x[1]
-                    )
-                    cluster_to_celltype[cluster_id] = best_match[0]
-                else:
-                    cluster_to_celltype[cluster_id] = "Unknown"
+                best_match = max(
+                    cluster_annotations.get(cluster_str, {}).items(),
+                    key=lambda x: x[1],
+                    default=("Unassigned", 0.0),
+                )
+                cluster_to_celltype[cluster_id] = (
+                    best_match[0] if best_match[1] > 0 else "Unassigned"
+                )
 
             # Map cluster annotations to cells
             cell_types = adata_annotated.obs[cluster_key].map(cluster_to_celltype)
@@ -1883,7 +1884,7 @@ repair_marker_names(adata)
         cluster_key: Optional[str] = None,
     ) -> Dict[str, Dict[str, float]]:
         """
-        Calculate marker gene scores for each cluster from AnnData object.
+        Score marker expression as cluster mean minus the mean in all other cells.
 
         Args:
             adata: AnnData object with clustering results
@@ -1923,17 +1924,12 @@ repair_marker_names(adata)
 
                 if available_markers:
                     try:
-                        # Calculate mean expression of markers in this cluster
                         subset = adata[cluster_cells, available_markers]
+                        outside = adata[~cluster_cells, available_markers]
 
-                        if subset.shape[0] > 0:  # Check if any cells match
-                            if hasattr(subset.X, "toarray"):
-                                marker_expression = subset.X.toarray().mean(axis=0)
-                            else:
-                                marker_expression = subset.X.mean(axis=0)
-
-                            # Calculate score as mean of available markers
-                            score = float(np.mean(marker_expression))
+                        if subset.n_obs > 0 and outside.n_obs > 0:
+                            # Basal expression alone is not marker enrichment.
+                            score = float(subset.X.mean() - outside.X.mean())
                             cluster_scores[cluster][cell_type] = score
                         else:
                             cluster_scores[cluster][cell_type] = 0.0
