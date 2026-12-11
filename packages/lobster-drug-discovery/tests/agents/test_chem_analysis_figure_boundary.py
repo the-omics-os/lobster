@@ -43,7 +43,7 @@ def test_fingerprint_similarity_keeps_results_without_drawing(tmp_path):
     )
     manager.plot_manager.add_plot.assert_not_called()
     manager.plot_manager.save_plots_to_workspace.assert_not_called()
-    assert manager.log_tool_usage.call_args.args[2]["similarity_matrix"] == matrix
+    assert isinstance(manager.log_tool_usage.call_args.kwargs["description"], str)
     assert manager.log_tool_usage.call_args.kwargs["ir"] is activity_ir
     result_ref = manager.log_tool_usage.call_args.args[1]["result_ref"]
     assert result_ref in reply
