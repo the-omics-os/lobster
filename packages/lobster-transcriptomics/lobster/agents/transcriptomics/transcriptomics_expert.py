@@ -1991,15 +1991,20 @@ def transcriptomics_expert(
 
         adata = data_manager.get_modality(modality_name)
 
-        # A normalised matrix is not normalised again: its X is already
-        # scaled and the raw counts are in layers['counts'].
-        if "counts" in adata.layers and not np.allclose(
-            np.asarray(adata.X, dtype=float), np.asarray(adata.layers["counts"])
-        ):
+        # Bulk normalization materializes dense arrays; compare those same values
+        # rather than asking numpy to coerce a scipy sparse object.
+        already_normalized = "normalization" in adata.uns
+        if "counts" in adata.layers:
+            values = adata.X.toarray() if hasattr(adata.X, "toarray") else np.asarray(adata.X)
+            counts = adata.layers["counts"]
+            counts = counts.toarray() if hasattr(counts, "toarray") else np.asarray(counts)
+            already_normalized |= not np.equal(values, np.round(values)).all()
+            already_normalized |= not np.allclose(values, counts)
+        if already_normalized:
             raise ToolRefusal(
                 f"cannot normalize '{modality_name}'",
-                "the matrix is already normalized and keeps its raw counts in "
-                "layers['counts'].",
+                "normalization metadata is present, or X is fractional or differs "
+                "from the saved raw counts in layers['counts'].",
                 "normalise from layers['counts'] in a new call on the raw modality",
             )
 

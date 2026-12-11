@@ -426,6 +426,10 @@ print(f"Filtered to {adata.n_vars} genes (removed {int(np.sum(~keep))})")
                     adata.layers["counts"] = adata.X.toarray()
                 else:
                     adata.layers["counts"] = np.asarray(adata.X).copy()
+            elif sparse.issparse(adata.layers["counts"]):
+                # All normalization methods read dense counts, including pyDESeq2's
+                # DataFrame constructor. Materialize only this working copy's layer.
+                adata.layers["counts"] = adata.layers["counts"].toarray()
 
             stats: Dict[str, Any] = {
                 "analysis_type": "bulk_normalization",
