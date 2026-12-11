@@ -233,7 +233,7 @@ class TestGenomicsExpertContract(ToolContractTestMixin):
             else {
                 "load_plink": Skip(
                     SkipReason.OPTIONAL_DEPENDENCY,
-                    "needs bed-reader (lobster-genomics[plink])",
+                    "needs bed-reader (a required dependency of lobster-genomics)",
                     "bed-reader",
                     {"file_path": str(PLINK_BED), "modality_name": "x"},
                 )

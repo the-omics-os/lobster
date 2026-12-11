@@ -41,6 +41,8 @@ dependencies = [
     "leidenalg>=0.9.0",
     "igraph>=0.10.4",
     "pydeseq2>=0.5.2",
+    # Gene identifier conversion (convert_gene_identifiers); a small pure-Python wheel.
+    "mygene>=3.2",
 ]
 
 [project.optional-dependencies]

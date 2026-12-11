@@ -30,6 +30,11 @@ dependencies = [
     "statsmodels>=0.14.0",
 ]
 
+[project.optional-dependencies]
+# ComBat batch correction (correct_batch_effects with method='combat'). scanpy brings
+# numba and llvmlite, so it stays optional; median centering needs nothing extra.
+batch = ["scanpy>=1.12"]
+
 [project.urls]
 Homepage = "https://omics-os.com"
 Documentation = "https://docs.omics-os.com/docs"

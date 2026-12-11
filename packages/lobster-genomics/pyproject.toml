@@ -36,10 +36,9 @@ dependencies = [
     "statsmodels>=0.14.0",
     # No Windows wheel, and its build needs htslib: VCF reading needs WSL 2 there.
     "cyvcf2>=0.30.0; sys_platform != 'win32'",
+    # PLINK .bed/.bim/.fam reading (load_plink); wheels for every supported platform.
+    "bed-reader>=1.0",
 ]
-
-[project.optional-dependencies]
-genebe = ["genebe>=0.2.0"]
 
 [project.urls]
 Homepage = "https://omics-os.com"

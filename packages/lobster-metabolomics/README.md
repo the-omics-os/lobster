@@ -6,6 +6,9 @@ Metabolomics analysis for LC-MS, GC-MS, and NMR untargeted metabolomics workflow
 
 ```bash
 pip install lobster-metabolomics
+
+# ComBat batch correction needs scanpy
+pip install 'lobster-metabolomics[batch]'
 ```
 
 ## Agents

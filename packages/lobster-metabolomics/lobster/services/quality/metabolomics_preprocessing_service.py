@@ -1029,8 +1029,8 @@ print(f"Batch correction: { {{ method | repr }} }, {stats['n_batches']} batches"
             raise ToolRefusal(
                 "cannot run combat",
                 "ComBat needs scanpy, which is not installed.",
-                "Install scanpy (the package's batch extra), or use "
-                "method='median_centering'.",
+                "Install the batch extra (pip install 'lobster-metabolomics[batch]'), "
+                "or use method='median_centering'.",
             ) from None
 
         adata_temp = anndata.AnnData(

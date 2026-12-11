@@ -78,9 +78,14 @@ imbalanced = [
 tuning = [
     "hyperopt>=0.2.7",
 ]
+# Single-cell feature preparation (highly variable genes); scanpy brings numba and
+# llvmlite, so it stays optional.
+singlecell = [
+    "scanpy>=1.12",
+]
 # All ML dependencies
 full = [
-    "lobster-ml[xgboost,multiomics,ml,survival,interpretability,imbalanced,tuning]",
+    "lobster-ml[xgboost,multiomics,ml,survival,interpretability,imbalanced,tuning,singlecell]",
 ]
 
 [project.urls]
