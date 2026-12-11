@@ -44,18 +44,15 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 import pandas as pd
 from langchain_core.tools import tool
-from langgraph.prebuilt import create_react_agent
 
 from lobster.agents.transcriptomics.prompts import create_transcriptomics_expert_prompt
 from lobster.agents.transcriptomics.shared_tools import create_shared_tools
 from lobster.agents.transcriptomics.state import TranscriptomicsExpertState
+from lobster.agents.expert_builder import build_expert
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,
-    validate_inference_binding,
 )
-from lobster.config.llm_factory import create_llm
-from lobster.config.settings import get_settings
 from lobster.core import session_inputs
 from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.core.runtime.data_manager import DataManagerV2
@@ -264,33 +261,6 @@ def transcriptomics_expert(
     Returns:
         Configured ReAct agent with transcriptomics analysis capabilities
     """
-    strict_binding = validate_inference_binding(inference_context, model_factory)
-    model_params = {}
-    if not strict_binding:
-        settings = get_settings()
-        model_params = settings.get_agent_llm_params("transcriptomics_expert")
-    llm = create_llm(
-        "transcriptomics_expert",
-        model_params,
-        provider_override=provider_override,
-        model_override=model_override,
-        workspace_path=workspace_path,
-        **(
-            {"inference_context": inference_context, "model_factory": model_factory}
-            if strict_binding
-            else {}
-        ),
-    )
-
-    # Normalize callbacks to a flat list (fix double-nesting bug)
-    if callback_handler and hasattr(llm, "with_config"):
-        callbacks = (
-            callback_handler
-            if isinstance(callback_handler, list)
-            else [callback_handler]
-        )
-        llm = llm.with_config(callbacks=callbacks)
-
     # Initialize services
     quality_service = QualityService()
     preprocessing_service = PreprocessingService()
@@ -2565,28 +2535,24 @@ Please check:
     # Combine all direct tools
     direct_tools = shared_tools + clustering_tools + sc_analysis_tools + bulk_tools
 
-    # Add delegation tools if provided (annotation_expert, de_analysis_expert)
     tools = direct_tools
-    if delegation_tools:
-        tools = tools + delegation_tools
 
     # Create system prompt
     system_prompt = create_transcriptomics_expert_prompt()
 
-    from lobster.tools.code_tool_switch import attach_code_tool
-
-    tools = attach_code_tool(
-        tools,
-        data_manager,
+    return build_expert(
         AGENT_CONFIG.name,
-        default=AGENT_CONFIG.code_tool_default,
-        tool_agent_name=agent_name,
-    )
-
-    return create_react_agent(
-        model=llm,
-        tools=tools,
-        prompt=system_prompt,
-        name=agent_name,
+        data_manager,
+        tools,
+        system_prompt,
+        agent_name=agent_name,
+        delegation_tools=delegation_tools,
         state_schema=TranscriptomicsExpertState,
+        callback_handler=callback_handler,
+        workspace_path=workspace_path,
+        provider_override=provider_override,
+        model_override=model_override,
+        inference_context=inference_context,
+        model_factory=model_factory,
+        code_tool_default=AGENT_CONFIG.code_tool_default,
     )

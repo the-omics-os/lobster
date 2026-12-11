@@ -42,17 +42,14 @@ from typing import List, Optional
 
 import pandas as pd
 from langchain_core.tools import tool
-from langgraph.prebuilt import create_react_agent
 
 from lobster.agents.state import SingleCellExpertState
 from lobster.agents.transcriptomics.prompts import create_annotation_expert_prompt
+from lobster.agents.expert_builder import build_expert
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,
-    validate_inference_binding,
 )
-from lobster.config.llm_factory import create_llm
-from lobster.config.settings import get_settings
 from lobster.core import session_inputs
 from lobster.core.component_registry import component_registry
 from lobster.core.export_scope import WORKSPACE_EXPORT_MESSAGE, outside_workspace
@@ -115,33 +112,6 @@ def annotation_expert(
     Returns:
         A LangGraph ReAct agent configured for cell type annotation
     """
-
-    strict_binding = validate_inference_binding(inference_context, model_factory)
-    model_params = {}
-    if not strict_binding:
-        settings = get_settings()
-        model_params = settings.get_agent_llm_params("annotation_expert")
-    llm = create_llm(
-        "annotation_expert",
-        model_params,
-        provider_override=provider_override,
-        model_override=model_override,
-        workspace_path=workspace_path,
-        **(
-            {"inference_context": inference_context, "model_factory": model_factory}
-            if strict_binding
-            else {}
-        ),
-    )
-
-    # Normalize callbacks to a flat list (fix double-nesting bug)
-    if callback_handler and hasattr(llm, "with_config"):
-        callbacks = (
-            callback_handler
-            if isinstance(callback_handler, list)
-            else [callback_handler]
-        )
-        llm = llm.with_config(callbacks=callbacks)
 
     # Initialize services for annotation
     manual_annotation_service = ManualAnnotationService()
@@ -1847,27 +1817,26 @@ Use this mapping to apply consistent annotations to similar datasets."""
     if has_vector_search:
         base_tools.append(annotate_cell_types_semantic)
 
-    tools = base_tools + (delegation_tools or [])
+    tools = base_tools
 
     # -------------------------
     # SYSTEM PROMPT
     # -------------------------
     system_prompt = create_annotation_expert_prompt()
 
-    from lobster.tools.code_tool_switch import attach_code_tool
-
-    tools = attach_code_tool(
-        tools,
-        data_manager,
+    return build_expert(
         AGENT_CONFIG.name,
-        default=AGENT_CONFIG.code_tool_default,
-        tool_agent_name=agent_name,
-    )
-
-    return create_react_agent(
-        model=llm,
-        tools=tools,
-        prompt=system_prompt,
-        name=agent_name,
+        data_manager,
+        tools,
+        system_prompt,
+        agent_name=agent_name,
+        delegation_tools=delegation_tools,
         state_schema=AnnotationExpertState,
+        callback_handler=callback_handler,
+        workspace_path=workspace_path,
+        provider_override=provider_override,
+        model_override=model_override,
+        inference_context=inference_context,
+        model_factory=model_factory,
+        code_tool_default=AGENT_CONFIG.code_tool_default,
     )
