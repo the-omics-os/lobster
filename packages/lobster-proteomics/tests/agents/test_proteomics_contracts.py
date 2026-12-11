@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 import anndata as ad
+import pytest
 import numpy as np
 import pandas as pd
 
@@ -22,6 +23,20 @@ from lobster.testing.contract_kit import (
     SkipReason,
     ToolContractTestMixin,
 )
+
+@pytest.fixture(autouse=True)
+def _no_redis_pool(monkeypatch):
+    """Run as on a machine without Redis: the rate limiter then makes no connection.
+
+    The kit counts any connection attempt as a leak, and the rate limiter pings
+    localhost on first use. With no pool, the limiter is disabled, as it is
+    outside a server deployment.
+    """
+    import lobster.tools.rate_limiter as rate_limiter
+
+    monkeypatch.setattr(rate_limiter, "_POOL_INITIALIZED", True)
+    monkeypatch.setattr(rate_limiter, "_REDIS_POOL", None)
+
 
 EXPORTS = Path(__file__).resolve().parents[1] / "fixtures" / "exports"
 PROT = "proteins"
@@ -382,11 +397,21 @@ def assert_n_vars(dm, name, n):
 STRING_REPLY = RecordedResponse(r"string-db\.org/api/json/network", json.dumps(STRING_EDGES).encode())
 
 # gseapy.enrichr posts the gene list to addList, then reads the gene table.
+ENRICHR_TABLE = (
+    b"Term\tOverlap\tP-value\tAdjusted P-value\tOld P-value\tOld Adjusted P-value\t"
+    b"Odds Ratio\tCombined Score\tGenes\n"
+    b"Cell cycle\t4/30\t0.0001\t0.002\t0.0001\t0.002\t9.1\t80.0\tCDK1;CCNB1;PLK1;AURKA\n"
+)
 ENRICHR_REPLIES = [
-    RecordedResponse(r"maayanlab\.cloud/Enrichr/addList", b'{"userListId": 1, "shortId": "abc123"}'),
     RecordedResponse(
-        r"maayanlab\.cloud/Enrichr/view\?|maayanlab\.cloud/Enrichr/geneSetLibrary\?",
-        b"term\toverlap\tp-value\tadjusted p-value\nKEGG_2021_HUMAN_Cell_cycle\t4/30\t0.0001\t0.002\nGO_Biological_Process_2023\t3/30\t0.001\t0.02\n",
+        r"maayanlab\.cloud/Enrichr/datasetStatistics",
+        b'{"statistics": [{"libraryName": "KEGG_2021_Human"}]}',
+    ),
+    RecordedResponse(r"maayanlab\.cloud/Enrichr/addList", b'{"userListId": 1, "shortId": "abc123"}'),
+    RecordedResponse(r"maayanlab\.cloud/Enrichr/export\?", ENRICHR_TABLE),
+    RecordedResponse(
+        r"maayanlab\.cloud/Enrichr/view\?",
+        b'{"genes": ["CDK1", "CCNB1", "PLK1", "AURKA"], "description": "Gene list"}',
     ),
 ]
 
