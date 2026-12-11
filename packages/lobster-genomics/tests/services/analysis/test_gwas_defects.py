@@ -8,7 +8,10 @@ from anndata import AnnData
 pytest.importorskip("sgkit")
 sm = pytest.importorskip("statsmodels.api")
 
-from lobster.services.analysis.gwas_service import GWASService  # noqa: E402
+from lobster.services.analysis.gwas_service import (  # noqa: E402
+    GWASService,
+    UncalledGenotypesError,
+)
 
 N, M = 300, 200
 
@@ -164,9 +167,9 @@ def structured_cohort():
     return adata
 
 
-def test_pca_on_missing_calls():
-    """A cohort with uncalled genotypes gets PCs: an uncalled genotype takes the
-    variant's mean observed dosage, the stats count them, and the input is unchanged."""
+def test_pca_refuses_uncalled_genotypes():
+    """PCA needs every genotype called: uncalled ones are refused, not filled in,
+    and the input is unchanged."""
     adata = structured_cohort()
     rng = np.random.default_rng(3)
     missing = rng.random(adata.X.shape) < 0.05
@@ -176,14 +179,48 @@ def test_pca_on_missing_calls():
     adata.layers["GT"] = gt.copy()
     n_missing = int(missing.sum())
 
-    adata_pca, stats, _ = GWASService().calculate_pca(adata, ld_prune=False)
-    assert stats["n_missing_calls"] == n_missing
-    assert stats["missing_call_rule"] == "mean dosage of the variant"
-    assert "PC1" in adata_pca.obs
-    assert np.asarray(adata_pca.obsm["X_pca"]).shape == (adata.n_obs, 10)
+    with pytest.raises(UncalledGenotypesError) as caught:
+        GWASService().calculate_pca(adata, ld_prune=False)
+    assert caught.value.n_uncalled == n_missing
+    assert caught.value.n_variants == int(missing.any(axis=0).sum())
+    assert "PC1" not in adata.obs
     assert (np.asarray(adata.layers["GT"]) == -1).sum() == n_missing
 
-    complete, _, _ = GWASService().calculate_pca(structured_cohort(), ld_prune=False)
-    pc1 = np.asarray(adata_pca.obsm["X_pca"])[:, 0]
-    ref = np.asarray(complete.obsm["X_pca"])[:, 0]
-    assert abs(np.corrcoef(pc1, ref)[0, 1]) > 0.95
+
+def test_pca_refuses_an_all_missing_variant():
+    adata = structured_cohort()
+    gt = np.asarray(adata.X, dtype=float).copy()
+    gt[:, 0] = np.nan
+    adata.X = gt.copy()
+    adata.layers["GT"] = gt.copy()
+
+    with pytest.raises(UncalledGenotypesError) as caught:
+        GWASService().calculate_pca(adata, ld_prune=False)
+    assert caught.value.n_variants == 1
+
+
+def test_pca_ignores_uncalled_genotypes_pruned_away():
+    """With LD pruning, only the retained variants are checked: a missing call
+    in a variant the pruning removes does not block PCA."""
+    adata = structured_cohort()
+    gt = np.asarray(adata.X, dtype=float).copy()
+    gt[:, 1] = gt[:, 0]  # v1 duplicates v0, so pruning keeps one of them
+    gt[7, 1] = -1
+    adata.X = gt.copy()
+    adata.layers["GT"] = gt.copy()
+
+    with pytest.raises(UncalledGenotypesError):
+        GWASService().calculate_pca(adata, ld_prune=False)
+    pca, stats, _ = GWASService().calculate_pca(adata, ld_prune=True)
+    assert "v1" not in GWASService().ld_prune_variants(adata)[0].var_names
+    assert stats["n_variants_used"] == adata.n_vars - 1
+    assert np.asarray(pca.obsm["X_pca"]).shape == (adata.n_obs, 10)
+
+
+def test_pca_fully_called_runs():
+    """Fully called input runs and returns the PCs with no refusal."""
+    adata = structured_cohort()
+    pca, stats, _ = GWASService().calculate_pca(adata, ld_prune=False)
+    assert stats["n_variants_used"] == adata.n_vars
+    assert np.asarray(pca.obsm["X_pca"]).shape == (adata.n_obs, 10)
+    assert "n_missing_calls" not in stats

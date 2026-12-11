@@ -48,6 +48,7 @@ from lobster.core.tool_contract.apply import apply_tool_contract
 from lobster.core.tool_contract.errors import ToolRefusal, require_modality
 from lobster.services.analysis.gwas_service import (
     GWASService,
+    UncalledGenotypesError,
     looks_plink_coded,
     recode_plink_phenotype,
 )
@@ -923,11 +924,20 @@ Lambda GC > 1.1 suggests uncorrected population structure.
         )
 
         # Run PCA
-        adata_pca, stats, ir = gwas_service.calculate_pca(
-            adata=adata,
-            n_components=n_components,
-            ld_prune=ld_prune,
-        )
+        try:
+            adata_pca, stats, ir = gwas_service.calculate_pca(
+                adata=adata,
+                n_components=n_components,
+                ld_prune=ld_prune,
+            )
+        except UncalledGenotypesError as error:
+            raise ToolRefusal(
+                f"'{modality_name}' has {error.n_uncalled:,} uncalled genotypes "
+                f"in {error.n_variants:,} variants",
+                "PCA needs every genotype of the variants it uses called; it does not fill them in.",
+                f"Call filter_variants on '{modality_name}' with min_call_rate=1.0, "
+                "then call calculate_pca on the filtered modality.",
+            ) from error
 
         # Save as new modality
         pca_modality_name = f"{modality_name}_pca"
@@ -965,12 +975,6 @@ Lambda GC > 1.1 suggests uncorrected population structure.
             )
         else:
             response += "\n- LD pruning: Not performed"
-
-        if stats.get("n_missing_calls"):
-            response += (
-                f"\n- Uncalled genotypes: {stats['n_missing_calls']:,}, each taken as the "
-                "variant's mean observed dosage"
-            )
 
         response += f"""
 
