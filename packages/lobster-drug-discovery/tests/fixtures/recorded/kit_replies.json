@@ -43,7 +43,7 @@
     "page_meta": {"total_count": 1, "next": null}
   },
   "indications": {
-    "data": {"drug": {"id": "CHEMBL25", "name": "ASPIRIN", "maximumClinicalTrialPhase": 4, "drugType": "Small molecule", "mechanismsOfAction": {"rows": [{"mechanismOfAction": "Cyclooxygenase inhibitor", "targets": [{"id": "ENSG00000073756", "approvedSymbol": "PTGS2"}]}]}, "indications": {"count": 1, "rows": [{"disease": {"id": "EFO_0000537", "name": "hypertension"}, "maxPhaseForIndication": 2, "references": []}]}}}
+    "data": {"drug": {"id": "CHEMBL25", "name": "ASPIRIN", "maximumClinicalStage": "APPROVAL", "drugType": "Small molecule", "mechanismsOfAction": {"rows": [{"mechanismOfAction": "Cyclooxygenase inhibitor", "targets": [{"id": "ENSG00000073756", "approvedSymbol": "PTGS2"}]}]}, "indications": {"count": 1, "rows": [{"disease": {"id": "EFO_0000537", "name": "hypertension"}, "maxClinicalStage": "PHASE_2"}]}}}
   },
   "cas_ethanol": {
     "PropertyTable": {"Properties": [{"CID": 702, "CanonicalSMILES": "CCO", "ConnectivitySMILES": "CCO", "MolecularFormula": "C2H6O", "MolecularWeight": "46.07", "IUPACName": "ethanol"}]}
