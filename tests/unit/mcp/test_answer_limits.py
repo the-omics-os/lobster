@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -19,6 +20,8 @@ from lobster.cli_internal.mcp_stdio import (
     ThreadRunner,
     ToolError,
 )
+from lobster.core.runs import Decision
+from lobster.services.interaction.component_schemas import DecisionRequest
 from tests.unit.mcp.test_answer import (  # noqa: F401  (fixtures)
     SELECT,
     SLIDER,
@@ -38,6 +41,8 @@ from tests.unit.mcp.test_run import (  # noqa: F401  (fixtures)
     run_args,
     wait_terminal,
 )
+
+DATA = Path(__file__).parent / "data"
 
 
 def summary(kind, payload, question="Q?", fallback=None, version=1):
@@ -108,6 +113,78 @@ def test_view_cuts_the_fallback_prompt_of_the_kinds_that_keep_it():
     assert shown["fallback_prompt"].endswith(mcp_decision.CUT)
 
 
+def ask_view(request):
+    """The ``needs_decision`` decision a host sees for typed *request*."""
+    decision = Decision(request["decision_id"], "lg_1", "run_1", request)
+    return mcp_decision.public(mcp_decision.view(decision.summary()))
+
+
+def test_a_typed_request_reaches_the_host_with_every_field():
+    # A seven-field QC request a model asked over MCP: 8,519 characters, which
+    # a fallback_prompt cut at SHOWN_MAX_CHARS ended inside the second field.
+    request = json.loads((DATA / "ask_qc_seven_fields.json").read_text())
+    shown = ask_view(request)
+    text = json.dumps(shown, ensure_ascii=False)
+    assert list(shown)[:5] == [
+        "decision_id",
+        "request_version",
+        "question",
+        "kind",
+        "answer_shapes",
+    ]
+    assert shown["kind"] == "ask/1"
+    assert shown["answer_shapes"] == [
+        "the answer in words, covering every field in fields"
+    ]
+    assert shown["fields"] == request["fields"]
+    assert [f["key"] for f in shown["fields"]] == [
+        "gene_band",
+        "mito_cutoff",
+        "count_floor",
+        "hb",
+        "ribo",
+        "doublets",
+        "gene_filter",
+    ]
+    assert shown["checks"] == request["checks"]
+    assert mcp_decision.CUT not in text and "fields_left_out" not in shown
+    assert len(text) < mcp_stdio.STATUS_MAX_CHARS // 2
+
+
+def test_a_typed_request_past_the_limits_says_what_it_left_out():
+    option = {"id": "o", "label": "L", "details": "d" * 300}
+    fields = [
+        {
+            "key": f"f{n}",
+            "type": "choice",
+            "question": f"Field {n}?",
+            "details": "x" * 10_000,
+            "options": [{**option, "id": f"o{i}"} for i in range(60)],
+            "default": "o0",
+        }
+        for n in range(40)
+    ]
+    request = {
+        "schema": "lobster.ask/1",
+        "decision_id": "dec_big",
+        "request_version": 1,
+        "question": "Q?",
+        "fields": fields,
+    }
+    shown = ask_view(request)
+    assert len(json.dumps(shown)) < mcp_stdio.STATUS_MAX_CHARS
+    first = shown["fields"][0]
+    assert first["default"] == "o0" and first["options"][0] == option | {"id": "o0"}
+    assert len(first["details"]) == mcp_decision.SHOWN_MAX_CHARS
+    assert first["details"].endswith(mcp_decision.CUT)
+    assert len(first["options"]) == mcp_decision.MAX_OPTIONS
+    assert first["options_truncated"] is True and first["options_total"] == 60
+    kept = len(shown["fields"])
+    assert 0 < kept < 40 and shown["fields_total"] == 40
+    assert shown["fields_left_out"] == [f"f{n}" for n in range(kept, 40)]
+    assert "fields_left_out" in shown["fields_left_out_note"]
+
+
 def test_view_leaves_a_small_question_alone():
     shown = mcp_decision.view(
         summary("select", {"question": "Q?", "options": ["a", "b"]})
@@ -174,6 +251,82 @@ def test_live_status_of_a_huge_question_stays_under_the_status_bound(
         server, "lobster_answer", answer_args(run_id, waiting, BIG_OPTIONS[2999])
     )
     assert reply["answer"] == {"selected": BIG_OPTIONS[2999], "index": 2999}
+    assert wait_terminal(server, run_id)["status"] == "completed"
+
+
+def largest_ask(big_fields, pad="k"):
+    """A valid typed request with every list past what is shown and every
+    text at its limit: 80 fields with 60 options each (*big_fields*), or 80
+    fields with a question only; 60 checks and 60 problems in both. Keys are
+    padded with *pad*: a character outside ASCII takes up to twelve in JSON."""
+    text = "t" * mcp_decision.SHOWN_MAX_CHARS
+    more = mcp_decision.MAX_OPTIONS + 10
+    options = [{"id": f"o{i}", "label": text, "details": text} for i in range(more)]
+
+    def key(n):
+        return f"f{n:03d}".ljust(mcp_decision.LEFT_OUT_NAME_MAX_CHARS + 20, pad)
+
+    def field(n):
+        if big_fields:
+            return {"key": key(n), "type": "choice", "question": text,
+                    "details": text, "options": options}  # fmt: skip
+        if n == 0:  # the field the checks name must be a choice
+            return {"key": key(n), "type": "choice", "options": [{"id": "o0"}]}
+        return {"key": key(n), "type": "text", "question": text}
+
+    request = {
+        "schema": "lobster.ask/1",
+        "decision_id": "dec-largest",
+        "request_version": 1,
+        "question": text,
+        "fields": [field(n) for n in range(more + 20)],
+        "checks": [{"check": "reason_required", "field": key(0), "options": ["o0"]}]
+        * more,
+        "problems": [{"path": text, "message": text}] * more,
+    }
+    DecisionRequest.model_validate(request)
+    return {
+        "type": "interrupt",
+        "interrupt_id": "lg_1",
+        "data": {**request, "ask_id": "call_1"},
+    }
+
+
+@pytest.mark.parametrize(
+    "big_fields, pad",
+    [(True, "k"), (False, "k"), (False, "\u732b"), (False, "\U0001f99e")],
+    ids=["big-fields", "many-fields", "cjk-keys", "emoji-keys"],
+)
+def test_live_status_of_the_largest_typed_request_stays_under_the_status_bound(
+    engine, server, tmp_path, data, big_fields, pad
+):
+    _opened, script = engine
+    script.update(events=[largest_ask(big_fields, pad)], resume_events=[COMPLETE])
+    run_id = start(server, tmp_path, data)
+    waiting = wait_waiting(server, run_id)
+    assert len(json.dumps(waiting)) < mcp_stdio.STATUS_MAX_CHARS
+    decision = waiting["decision"]
+    assert list(decision)[:5] == [
+        "decision_id",
+        "request_version",
+        "question",
+        "kind",
+        "answer_shapes",
+    ]
+    assert decision["fields_total"] == 80
+    left = decision["fields_left_out"]
+    assert len(left) == mcp_decision.MAX_OPTIONS
+    assert decision["fields_left_out_truncated"] is True
+    assert left[0].startswith(f"f{len(decision['fields']):03d}")
+    assert all(
+        len(json.dumps(name)) - 2 <= mcp_decision.LEFT_OUT_NAME_MAX_CHARS
+        and name.endswith(mcp_decision.CUT)
+        for name in left
+    )
+    assert decision["problems_total"] == 60 and decision["checks_total"] == 60
+    assert "fields_left_out_note" in decision and "fallback_prompt" not in decision
+    reply = call(server, "lobster_answer", answer_args(run_id, waiting, "all keep"))
+    assert reply["outcome"] == "answered"
     assert wait_terminal(server, run_id)["status"] == "completed"
 
 
