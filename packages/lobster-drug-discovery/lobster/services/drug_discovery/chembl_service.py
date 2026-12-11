@@ -11,10 +11,13 @@ All methods handle HTTP errors gracefully and return error information
 in the stats dict rather than raising exceptions to the caller.
 """
 
+import math
 from typing import Any, Dict, List, Optional, Tuple
 
 from lobster.agents.drug_discovery.config import (
+    CENSORED_RELATIONS,
     CHEMBL_API_BASE,
+    CONCENTRATION_UNITS_TO_NM,
     DEFAULT_HTTP_TIMEOUT,
     DEFAULT_SEARCH_LIMIT,
 )
@@ -28,6 +31,80 @@ logger = get_logger(__name__)
 # same 100), and the most records one call reads.
 ACTIVITY_PAGE_SIZE = 100
 MAX_BIOACTIVITY_RECORDS = 1000
+
+
+def activity_in_nanomolar(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Read one activity record as a comparable potency, or say why it is not.
+
+    Returns ``value_nM`` together with ``comparable``, ``censored`` and a
+    ``why`` that names what stopped it. A record joins a potency ranking only
+    when it is a molar concentration and not a bound.
+    """
+    units = (record.get("standard_units") or "").strip()
+    relation = (record.get("standard_relation") or "").strip()
+    raw = record.get("standard_value")
+    try:
+        value = float(raw) if raw is not None else None
+    except (ValueError, TypeError):
+        value = None
+
+    censored = relation in CENSORED_RELATIONS
+    factor = CONCENTRATION_UNITS_TO_NM.get(units)
+
+    if value is None or not math.isfinite(value) or value < 0:
+        why = "no finite nonnegative standard_value"
+    elif factor is None:
+        why = (
+            f"'{units}' is not a molar concentration"
+            if units
+            else "the record carries no unit"
+        )
+    elif censored:
+        why = f"'{relation}' makes the value a bound, not a measurement"
+    elif relation != "=":
+        why = "no exact standard_relation"
+    elif not math.isfinite(value * factor):
+        why = "the concentration exceeds the numeric range"
+    else:
+        why = ""
+
+    return {
+        "value_nM": value * factor if not why else None,
+        "value": raw,
+        "units": units,
+        "relation": relation,
+        "censored": censored,
+        "comparable": not why,
+        "why": why,
+    }
+
+
+def summarize_potency(records: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The best comparable potency of a set of activity records, and what was
+    left out of it.
+
+    ``best_value_nM`` is ``None`` when no record is a molar concentration
+    measurement, which is a different statement from a missing value: it says
+    the records exist but cannot be ranked against each other.
+    """
+    readings = [activity_in_nanomolar(record) for record in records]
+    comparable = [r for r in readings if r["comparable"]]
+    censored = [r for r in readings if r["censored"]]
+    not_comparable = [r for r in readings if not r["comparable"] and not r["censored"]]
+    best = min((r["value_nM"] for r in comparable), default=None)
+    return {
+        "best_value_nM": best,
+        "n_records": len(readings),
+        "n_comparable": len(comparable),
+        "n_censored": len(censored),
+        "n_not_comparable": len(not_comparable),
+        "units_not_comparable": sorted(
+            {r["units"] for r in not_comparable if r["units"]}
+        ),
+        "bounds": [
+            f"{r['relation']} {r['value']} {r['units']}".strip() for r in censored
+        ],
+    }
 
 
 class ChEMBLService(BaseAPIService):
@@ -187,21 +264,18 @@ print(f"Read {len(activities)} of {total} bioactivity records for { {{ chembl_id
                 f"with {activity_type} data"
             ),
             library="httpx",
-            code_template="""# Find compounds tested against a ChEMBL target
-import httpx
-
-params = {
-    "target_chembl_id": {{ target_chembl_id | tojson }},
-    "standard_type": {{ activity_type | tojson }},
-    "format": "json",
-    "limit": {{ limit }},
-}
-response = httpx.get({{ (base_url ~ '/activity') | repr }}, params=params, timeout={{ timeout }})
-response.raise_for_status()
-data = response.json()
-activities = data.get("activities", [])
-print(f"Found {len(activities)} { {{ activity_type | repr }} } records for target { {{ target_chembl_id | repr }} }")""",
-            imports=["import httpx"],
+            code_template="""from lobster.services.drug_discovery.chembl_service import ChEMBLService
+_, stats, _ = ChEMBLService().get_target_compounds(
+    {{ target_chembl_id | tojson }}, activity_type={{ activity_type | tojson }}, limit={{ limit }}
+)
+if stats.get("error"):
+    raise RuntimeError(stats["error"])
+for compound in stats['compounds']:
+    print(compound['molecule_chembl_id'], compound['best_value_nM'], 'nM')
+print('Censored:', stats['n_censored'], 'not comparable:', stats['n_not_comparable'])""",
+            imports=[
+                "from lobster.services.drug_discovery.chembl_service import ChEMBLService"
+            ],
             parameters={
                 "target_chembl_id": target_chembl_id,
                 "activity_type": activity_type,
@@ -234,7 +308,7 @@ print(f"Found {len(activities)} { {{ activity_type | repr }} } records for targe
                 ),
             },
             input_entities=[],
-            output_entities=["target_compound_results"],
+            output_entities=["stats"],
         )
 
     # =========================================================================
@@ -395,8 +469,7 @@ print(f"Found {len(activities)} { {{ activity_type | repr }} } records for targe
         truncated = error is not None or has_next or n_read < total_count
         if error is not None:
             coverage = (
-                f"{n_read} of {total_count} activities "
-                f"(a later page failed: {error})"
+                f"{n_read} of {total_count} activities (a later page failed: {error})"
             )
         elif truncated and n_read >= max_records:
             coverage = (
@@ -434,6 +507,17 @@ print(f"Found {len(activities)} { {{ activity_type | repr }} } records for targe
             }
             activities.append(record)
 
+        # Per activity type, the best potency that can be compared, and what
+        # had to be left out of it. Without this a caller reaching for the
+        # lowest standard_value gets whichever unit happens to be smallest.
+        by_type: Dict[str, List[Dict[str, Any]]] = {}
+        for record in activities:
+            by_type.setdefault(record["standard_type"], []).append(record)
+        potency_summary = {
+            std_type: summarize_potency(records)
+            for std_type, records in by_type.items()
+        }
+
         stats = {
             "chembl_id": chembl_id,
             "target_chembl_id": target_chembl_id,
@@ -443,6 +527,7 @@ print(f"Found {len(activities)} { {{ activity_type | repr }} } records for targe
             "max_records": max_records,
             "coverage": coverage,
             "activity_type_counts": activity_type_counts,
+            "potency_summary": potency_summary,
             "activities": activities,
             "analysis_type": "chembl_bioactivity",
         }
@@ -504,18 +589,28 @@ print(f"Found {len(activities)} { {{ activity_type | repr }} } records for targe
 
         activities_raw: List[Dict[str, Any]] = data.get("activities", [])
 
-        # Aggregate by compound, keeping the best (lowest) value for each
+        # Aggregate by compound, keeping its best comparable potency. A record
+        # in mass concentration, in a dose unit or carrying a '>' relation is
+        # counted and reported, but never ranked against a molar measurement.
         compound_map: Dict[str, Dict[str, Any]] = {}
+        n_censored = 0
+        n_not_comparable = 0
+        units_not_comparable: set = set()
+        units_seen: Dict[str, int] = {}
         for act in activities_raw:
             mol_id = act.get("molecule_chembl_id", "")
             if not mol_id:
                 continue
 
-            std_value = act.get("standard_value")
-            try:
-                numeric_value = float(std_value) if std_value is not None else None
-            except (ValueError, TypeError):
-                numeric_value = None
+            reading = activity_in_nanomolar(act)
+            if reading["units"]:
+                units_seen[reading["units"]] = units_seen.get(reading["units"], 0) + 1
+            if reading["censored"]:
+                n_censored += 1
+            elif not reading["comparable"]:
+                n_not_comparable += 1
+                if reading["units"]:
+                    units_not_comparable.add(reading["units"])
 
             pchembl = act.get("pchembl_value")
             try:
@@ -523,52 +618,79 @@ print(f"Found {len(activities)} { {{ activity_type | repr }} } records for targe
             except (ValueError, TypeError):
                 pchembl_float = None
 
-            if mol_id not in compound_map:
-                compound_map[mol_id] = {
+            entry = compound_map.setdefault(
+                mol_id,
+                {
                     "molecule_chembl_id": mol_id,
                     "molecule_pref_name": act.get("molecule_pref_name", ""),
-                    "best_value": numeric_value,
-                    "best_units": act.get("standard_units", ""),
-                    "best_pchembl": pchembl_float,
-                    "n_measurements": 1,
+                    "best_value_nM": None,
+                    "best_units": "",
+                    "best_pchembl": None,
+                    "n_measurements": 0,
+                    "n_comparable": 0,
                     "canonical_smiles": act.get("canonical_smiles", ""),
-                }
-            else:
-                compound_map[mol_id]["n_measurements"] += 1
-                # Keep the most potent (lowest) value
-                existing = compound_map[mol_id]["best_value"]
-                if numeric_value is not None and (
-                    existing is None or numeric_value < existing
-                ):
-                    compound_map[mol_id]["best_value"] = numeric_value
-                    compound_map[mol_id]["best_units"] = act.get("standard_units", "")
-                # Keep the highest pChEMBL (more potent)
-                existing_p = compound_map[mol_id]["best_pchembl"]
-                if pchembl_float is not None and (
-                    existing_p is None or pchembl_float > existing_p
-                ):
-                    compound_map[mol_id]["best_pchembl"] = pchembl_float
+                },
+            )
+            entry["n_measurements"] += 1
 
-        # Sort compounds by potency (lowest value first, None last)
+            if reading["comparable"]:
+                entry["n_comparable"] += 1
+                if (
+                    entry["best_value_nM"] is None
+                    or reading["value_nM"] < entry["best_value_nM"]
+                ):
+                    entry["best_value_nM"] = reading["value_nM"]
+                    entry["best_units"] = "nM"
+
+            # Keep the highest pChEMBL (more potent). pChEMBL is -log10 of a
+            # molar value, so it is comparable across the molar units.
+            if (
+                reading["comparable"]
+                and pchembl_float is not None
+                and math.isfinite(pchembl_float)
+                and (
+                    entry["best_pchembl"] is None
+                    or pchembl_float > entry["best_pchembl"]
+                )
+            ):
+                entry["best_pchembl"] = pchembl_float
+
+        # Only compounds with a comparable measurement can be ranked.
         compounds = sorted(
-            compound_map.values(),
-            key=lambda c: (
-                c["best_value"] if c["best_value"] is not None else float("inf")
-            ),
+            (c for c in compound_map.values() if c["best_value_nM"] is not None),
+            key=lambda c: c["best_value_nM"],
         )
+        unranked = [
+            {
+                "molecule_chembl_id": c["molecule_chembl_id"],
+                "molecule_pref_name": c["molecule_pref_name"],
+                "n_measurements": c["n_measurements"],
+                "best_pchembl": c["best_pchembl"],
+            }
+            for c in compound_map.values()
+            if c["best_value_nM"] is None
+        ]
 
         stats = {
             "target_chembl_id": target_chembl_id,
             "activity_type": activity_type,
             "n_activities": len(activities_raw),
-            "n_unique_compounds": len(compounds),
+            "n_unique_compounds": len(compound_map),
             "compounds": compounds,
+            "unranked_compounds": unranked,
+            "n_censored": n_censored,
+            "n_not_comparable": n_not_comparable,
+            "units_not_comparable": sorted(units_not_comparable),
+            "units_seen": units_seen,
             "has_more": data.get("page_meta", {}).get("next") is not None,
             "analysis_type": "chembl_target_compounds",
         }
 
         logger.info(
-            f"Target compound search complete: {len(compounds)} unique compounds "
-            f"from {len(activities_raw)} {activity_type} records for {target_chembl_id}"
+            f"Target compound search complete: {len(compounds)} of "
+            f"{len(compound_map)} unique compounds ranked in nM "
+            f"from {len(activities_raw)} {activity_type} records for "
+            f"{target_chembl_id} ({n_censored} censored, "
+            f"{n_not_comparable} not a molar concentration)"
         )
         return None, stats, ir
