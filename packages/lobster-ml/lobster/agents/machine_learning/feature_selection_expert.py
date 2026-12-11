@@ -27,7 +27,6 @@ from lobster.agents.machine_learning.state import FeatureSelectionExpertState
 from lobster.agents.expert_builder import build_expert
 from lobster.config.inference_context import BoundModelFactory, InferenceContext
 from lobster.core.runtime.data_manager import DataManagerV2
-from lobster.tools.workspace_tool import create_list_modalities_tool
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -61,16 +60,6 @@ def feature_selection_expert(
 
     # Get feature selection tools
     fs_tools = create_feature_selection_tools(data_manager, agent_name=agent_name)
-
-    # Use shared tool from workspace_tool.py (consistent with data_expert and supervisor)
-    list_available_modalities = create_list_modalities_tool(
-        data_manager, agent_name="feature_selection_expert"
-    )
-    list_available_modalities.metadata = {
-        "categories": ["UTILITY"],
-        "provenance": False,
-    }
-    list_available_modalities.tags = ["UTILITY"]
 
     @tool
     def get_feature_selection_results(modality_name: str) -> str:
@@ -113,9 +102,7 @@ def feature_selection_expert(
     return build_expert(
         AGENT_CONFIG.name,
         data_manager,
-        with_tool_contract(
-            fs_tools + [list_available_modalities, get_feature_selection_results]
-        ),
+        with_tool_contract(fs_tools + [get_feature_selection_results]),
         create_feature_selection_expert_prompt(),
         agent_name=agent_name,
         state_schema=FeatureSelectionExpertState,

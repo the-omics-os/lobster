@@ -206,34 +206,10 @@ def survival_analysis_expert(
     get_hazard_ratios.metadata = {"categories": ["UTILITY"], "provenance": False}
     get_hazard_ratios.tags = ["UTILITY"]
 
-    @tool
-    def check_survival_availability() -> str:
-        """Check if survival analysis dependencies are available."""
-        from lobster.services.analysis.survival_analysis_service import (
-            SurvivalAnalysisService,
-        )
-
-        service = SurvivalAnalysisService()
-        avail = service.check_availability()
-
-        if avail["ready"]:
-            return "Survival analysis dependencies available. Ready to run Cox models and Kaplan-Meier analysis."
-        else:
-            return f"Survival analysis not available. Install with: {avail['install_command']}"
-
-    check_survival_availability.metadata = {
-        "categories": ["UTILITY"],
-        "provenance": False,
-    }
-    check_survival_availability.tags = ["UTILITY"]
-
     return build_expert(
         AGENT_CONFIG.name,
         data_manager,
-        with_tool_contract(
-            survival_tools
-            + [check_survival_data, get_hazard_ratios, check_survival_availability]
-        ),
+        with_tool_contract(survival_tools + [check_survival_data, get_hazard_ratios]),
         create_survival_analysis_expert_prompt(),
         agent_name=agent_name,
         state_schema=SurvivalAnalysisExpertState,
