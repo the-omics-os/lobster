@@ -20,7 +20,6 @@
     "run_gwas",
     "calculate_pca",
     "clump_results",
-    "annotate_variants",
     "summarize_modality"
   ],
   "tools": [
@@ -73,11 +72,6 @@
       "args_schema_sha256": "4a4ca02880d2d44ea7dfa4c74369e4c71418df249b04f0e172b96e6f18f59a3f",
       "description_sha256": "17ce74412cef0e0015eea81121d5d7be95c692757b8a7705d57f42082a15777e",
       "name": "clump_results"
-    },
-    {
-      "args_schema_sha256": "40a9073e635bafed87395b8c0780dd184769d21d550768607ac31a937bce24e1",
-      "description_sha256": "6af7196a01c3c67c32e2aeb66f05ac39369f21ae47af7bbeb61c753bf4ce7931",
-      "name": "annotate_variants"
     },
     {
       "args_schema_sha256": "2a484e7c8567deca645e53ff2189cecae4648c75c252e529f1a38dc792ed1f54",
