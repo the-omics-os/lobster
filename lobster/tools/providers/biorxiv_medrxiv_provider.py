@@ -768,13 +768,36 @@ class BioRxivMedRxivProvider(BasePublicationProvider):
         if not date_range:
             end = date.today()
             return f"{end - timedelta(days=30)}/{end}"
-        if isinstance(date_range, str):
-            return date_range
-
         expected = (
-            'expected {"start": "YYYY" or "YYYY-MM-DD", "end": ...} '
-            'or "YYYY-MM-DD/YYYY-MM-DD"'
+            'expected "YYYY-MM-DD/YYYY-MM-DD" '
+            'or {"start": "YYYY" or "YYYY-MM-DD", "end": ...}'
         )
+        if isinstance(date_range, str):
+            # The API's string form, checked like the dict below: two full
+            # ISO dates, start <= end, start <= today.
+            match = re.fullmatch(
+                r"\s*(\d{4}-\d{2}-\d{2})\s*/\s*(\d{4}-\d{2}-\d{2})\s*",
+                date_range,
+            )
+            if not match:
+                raise ValueError(f"Invalid date_range {date_range!r}: {expected}")
+            try:
+                start, end = (
+                    datetime.strptime(part, "%Y-%m-%d").date() for part in match.groups()
+                )
+            except ValueError:
+                raise ValueError(f"Invalid date_range {date_range!r}: {expected}") from None
+            today = date.today()
+            if start > end:
+                raise ValueError(
+                    f"Invalid date_range {date_range!r}: start is after end"
+                )
+            if start > today:
+                raise ValueError(
+                    f"Invalid date_range {date_range!r}: start is after today ({today})"
+                )
+            return f"{start}/{min(end, today)}"
+
         if not isinstance(date_range, dict) or not date_range.get("start"):
             raise ValueError(f"Invalid date_range {date_range!r}: {expected}")
 

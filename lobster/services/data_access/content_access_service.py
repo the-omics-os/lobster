@@ -57,6 +57,12 @@ _CACHE_REFUSED_LOG = (
 )
 
 
+def _strip_leading_heading(text: str) -> str:
+    """Drop a reply's first line when it is a level-2 heading."""
+    first, _, rest = str(text).partition("\n")
+    return rest.lstrip("\n") if first.startswith("## ") else str(text)
+
+
 def searchable_dataset_types(registry: "ProviderRegistry") -> set:
     """Dataset types that at least one registered provider can discover.
 
@@ -554,7 +560,12 @@ class ContentAccessService:
                 results = blocks[0][1]
             else:
                 stats["providers_used"] = providers_used
-                results = "\n\n".join(f"## {label}\n\n{text}" for label, text in blocks)
+                # A provider's reply opens with its own "## <Source> Search
+                # Results" heading; under a label that heading doubles up.
+                results = "\n\n".join(
+                    f"## {label}\n\n{_strip_leading_heading(text)}"
+                    for label, text in blocks
+                )
             if failed:
                 stats["failed_sources"] = failed
 
