@@ -116,16 +116,27 @@ class TestGPUDetector:
             patch.object(GPUDetector, "check_apple_silicon", return_value=False),
             patch(
                 "lobster.core.component_registry.get_install_command",
-                return_value="uv tool install lobster-ai --with 'lobster-ai[ml]'",
+                return_value="uv tool install lobster-ai --with 'lobster-ml[ml]'",
             ) as mock_install_cmd,
         ):
             recommendation = GPUDetector.get_hardware_recommendation()
 
         assert (
             recommendation["command"]
-            == "uv tool install lobster-ai --with 'lobster-ai[ml]'"
+            == "uv tool install lobster-ai --with 'lobster-ml[ml]'"
         )
-        mock_install_cmd.assert_called_once_with("ml", is_extra=True)
+        mock_install_cmd.assert_called_once_with("lobster-ml[ml]")
+        # The named extra exists and installs scVI.
+        import tomllib
+        from pathlib import Path
+
+        pyproject = (
+            Path(__file__).resolve().parents[3] / "packages/lobster-ml/pyproject.toml"
+        )
+        extras = tomllib.loads(pyproject.read_text())["project"][
+            "optional-dependencies"
+        ]
+        assert any(r.startswith("scvi-tools") for r in extras["ml"])
 
     def test_check_scvi_availability_ready(self):
         """Test scVI availability check when dependencies are installed."""
