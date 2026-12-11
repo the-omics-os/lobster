@@ -641,6 +641,10 @@ def phase2_llm_abstract_extraction(
             f"(confidence: {disease_info['confidence']:.2f}, "
             f"enriched {len(pub_samples)} samples)"
         )
+        log.append(
+            f"  - ⚠️ {pub_id}: disease label taken from the publication abstract and "
+            f"applied to all {len(pub_samples)} samples; per-sample case/control status was not checked"
+        )
 
     return enriched_count, log
 

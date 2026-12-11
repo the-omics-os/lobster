@@ -144,6 +144,20 @@ def _llm_records(dm, mp):
     )
 
 
+def _mixed_records(dm, mp):
+    _llm_records(dm, mp)
+    samples = dm.metadata_store[KEY]["samples"]
+    samples[0]["sample_title"] = "CRC patient donor_1"
+    samples[1]["sample_title"] = "Healthy control donor_2"
+    (dm.workspace_path / "metadata" / f"{ENTRY}_metadata.json").write_text(
+        json.dumps(
+            {
+                "content": "We compare one colorectal cancer patient with one healthy control."
+            }
+        )
+    )
+
+
 def _vectors(dm, mp):
     use_fake_vector_service(
         mp,
@@ -209,6 +223,19 @@ def _llm_enriched(reply, dm):
     saved = dm.workspace_path / "metadata" / f"{KEY}.json"
     assert json.loads(saved.read_text())["data"]["samples"] == samples
     assert "Final Coverage**: 100.0%" in reply
+
+
+def _mixed_abstract_warning(reply, dm):
+    assert (
+        "disease label taken from the publication abstract and applied to all 2 samples; "
+        "per-sample case/control status was not checked"
+    ) in reply
+    samples = dm.metadata_store[KEY]["samples"]
+    assert len(samples) == 2
+    assert all(sample["disease_source"] == "abstract_llm" for sample in samples)
+    saved = dm.workspace_path / "metadata" / f"{KEY}.json"
+    stored = json.loads(saved.read_text())["data"]["samples"]
+    assert all(sample["disease_source"] == "abstract_llm" for sample in stored)
 
 
 def _status_updated(reply, dm):
@@ -326,6 +353,22 @@ class TestMetadataAssistantContract(ToolContractTestMixin):
                             "disease": "crc",
                             "confidence": 0.95,
                             "evidence": "Both participants have colorectal cancer.",
+                        }
+                    ),
+                ),
+            ),
+            ToolCase(
+                "enrich_samples_with_disease",
+                {"workspace_key": KEY, "enrichment_mode": "hybrid"},
+                _mixed_records,
+                _mixed_abstract_warning,
+                label="project-level abstract warning",
+                model_replies=(
+                    json.dumps(
+                        {
+                            "disease": "crc",
+                            "confidence": 0.95,
+                            "evidence": "The publication compares colorectal cancer with healthy controls.",
                         }
                     ),
                 ),
