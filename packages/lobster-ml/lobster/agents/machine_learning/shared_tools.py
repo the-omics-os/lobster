@@ -10,6 +10,7 @@ from typing import List, Optional
 
 from langchain_core.tools import tool
 
+from lobster.core.export_scope import WORKSPACE_EXPORT_MESSAGE, WorkspaceExportError
 from lobster.core.figures.errors import ManagedPathError
 from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
 from lobster.core.runtime.data_manager import DataManagerV2
@@ -388,6 +389,9 @@ def create_feature_selection_tools(
         except ManagedPathError:
             # The CSV target is inside the managed figure folder: nothing was written.
             return MANAGED_EXPORT_MESSAGE
+        except WorkspaceExportError:
+            # The CSV target leads out of the session workspace: nothing was written.
+            return WORKSPACE_EXPORT_MESSAGE
         except ValueError as e:
             # No selection, or several without choosing one
             raise ToolRefusal(
