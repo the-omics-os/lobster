@@ -1682,6 +1682,41 @@ def transcriptomics_expert(
                 f"({best_overlap} matches)"
             )
 
+        # Many unmatched samples, or a whole group of the sheet unmatched, means
+        # the wrong ID column or ID spelling: refuse before obs changes.
+        sheet_columns = list(map(str, meta_df.columns))
+        if sample_id_column not in meta_df.columns:
+            raise ToolRefusal(
+                f"cannot match the sample sheet to '{modality_name}'",
+                f"the sheet has no column '{sample_id_column}'.",
+                "Check the sample ID column, then call the tool again.",
+                valid_values=sheet_columns,
+            )
+        sheet_ids = meta_df[sample_id_column]
+        missing = set(adata.obs_names) - set(sheet_ids)
+        whole_groups = []
+        if missing:
+            row_unmatched = ~sheet_ids.isin(adata.obs_names)
+            for col in meta_df.columns:
+                if col == sample_id_column or meta_df[col].nunique() > len(meta_df) / 2:
+                    continue
+                by_level = row_unmatched.groupby(meta_df[col]).all()
+                whole_groups += [f"{col}={level}" for level in by_level[by_level].index]
+        if len(missing) > 0.2 * adata.n_obs or whole_groups:
+            why = (
+                f"{len(missing)} of {adata.n_obs} samples have no row in the sheet "
+                f"(first: {', '.join(sorted(map(str, missing))[:3])})"
+            )
+            if whole_groups:
+                why += f", and no sheet row of {', '.join(whole_groups[:3])} matches a sample"
+            raise ToolRefusal(
+                f"cannot match the sample sheet to '{modality_name}'",
+                why + ".",
+                "Check the sample ID column: its values must equal the modality's "
+                f"sample names (first: {', '.join(map(str, adata.obs_names[:3]))}).",
+                valid_values=sheet_columns,
+            )
+
         # Left-join on sample IDs: the sheet's columns obs lacks
         cols_added, matched, unmatched = add_sample_columns(
             adata, meta_df, sample_id_column
