@@ -1,0 +1,130 @@
+{
+ "create_llm_names": [
+  "proteomics_expert"
+ ],
+ "graph_name": "proteomics_expert",
+ "graph_nodes": [
+  "agent",
+  "tools"
+ ],
+ "prompt_sha256_normalized": "da8dd70324938b1b375fb5887991d3c056515773c7394bd64377a32fd35ea901",
+ "state_class": "lobster.agents.proteomics.state.ProteomicsExpertState",
+ "tool_names": [
+  "check_proteomics_status",
+  "assess_proteomics_quality",
+  "import_proteomics_data",
+  "import_ptm_sites",
+  "import_affinity_data",
+  "filter_proteomics_data",
+  "normalize_proteomics_data",
+  "correct_batch_effects",
+  "summarize_peptide_to_protein",
+  "normalize_ptm_to_protein",
+  "assess_lod_quality",
+  "normalize_bridge_samples",
+  "assess_cross_platform_concordance",
+  "analyze_proteomics_patterns",
+  "impute_missing_values",
+  "select_variable_proteins",
+  "create_proteomics_summary",
+  "validate_antibody_specificity",
+  "correct_plate_effects"
+ ],
+ "tools": [
+  {
+   "args_schema_sha256": "da1a58cb9a820dfd3647152e85b07cdf34d8cc39af0406e2c3c70369aa10c924",
+   "description_sha256": "5a7a5a1d86caedb1526b541226d78a62c08e3f82085021615d91b1f75616974d",
+   "name": "check_proteomics_status"
+  },
+  {
+   "args_schema_sha256": "61e46755e7c70fd5df8116243e969862a6119c6443bc525a7049c9697ef98828",
+   "description_sha256": "7efbbe8afa121caa8b37343547539b4ce5d89ddba1dd1293c8e02b2cd5c6670b",
+   "name": "assess_proteomics_quality"
+  },
+  {
+   "args_schema_sha256": "3c6adbc4b694f9eb3e9b3ca7fe0a1a3fa81de7637338be606df9c2ba0eba9250",
+   "description_sha256": "827b7ad2b5351c886644f1334edf7f1231625b396a93806539df7c17827c61d9",
+   "name": "import_proteomics_data"
+  },
+  {
+   "args_schema_sha256": "5d8bba05f03e4c6eb17dd1e2e584c315e7ed52ff6ba72dcf98bbd33e1677cde3",
+   "description_sha256": "3ef33da56c97258c8b63e50a580880a8b823e39115801c0af27c37a565e6491d",
+   "name": "import_ptm_sites"
+  },
+  {
+   "args_schema_sha256": "df94f23972dc02e2ed13155ccb68dcfa6a614a85d8c8a2a355eed2a2af659137",
+   "description_sha256": "33e68607d38728f52bd295f2e256d054b69ade10049c0b26bd1592f7c3e13da2",
+   "name": "import_affinity_data"
+  },
+  {
+   "args_schema_sha256": "2c80e165311107ff9cde1395464008d802e22f23e3ea87fd4b9f41f9ff340c6d",
+   "description_sha256": "d7e728468749187458e1f8dd7adc22d08bd0cd5bf30824d552b77bc9e3ba8c32",
+   "name": "filter_proteomics_data"
+  },
+  {
+   "args_schema_sha256": "8169138d3c359f92870931eef3cee1bb8cfa0e1f0617d8348a19590bc94b9677",
+   "description_sha256": "0de98a084aad15e2fe09e344809e0163bec181d139e0944dc13361ed124f86aa",
+   "name": "normalize_proteomics_data"
+  },
+  {
+   "args_schema_sha256": "f16f35d041825bb530066efc3e77aa69b59093a404bc8a5862663f1351c13663",
+   "description_sha256": "376eff265b2dfd2993982c336da813292e0e8b82b7b8458537f28ffc37c76cf8",
+   "name": "correct_batch_effects"
+  },
+  {
+   "args_schema_sha256": "a5da68144c19f28a689ae9d2ab7ebee3caa991a46a4881cc5eda2bf8bfedad5b",
+   "description_sha256": "b2abdedd253618f0ce48a191770916cd436d5418acc3649ccee8d21dcb8224bb",
+   "name": "summarize_peptide_to_protein"
+  },
+  {
+   "args_schema_sha256": "7ee68658f4c0122be265f83a26d699291d3a768d45df57c94512c36c7d202f38",
+   "description_sha256": "2c6e80dfe8da17d9a787203dcaf5ed7afa856df76f231b92ebcb7c716a4e83ae",
+   "name": "normalize_ptm_to_protein"
+  },
+  {
+   "args_schema_sha256": "1f795c11921ae8ee93a20f1e02d0e2dca799e153ae2166570d18d256e808ac7e",
+   "description_sha256": "d2325216e76ea8da47c2bd18bddd22e40b81f1d961a21a1dace6e8c8b7ce72b2",
+   "name": "assess_lod_quality"
+  },
+  {
+   "args_schema_sha256": "8d498ae8d4bb208a22157cd74e0331fdaa9fef7cfcbb5c3f87ecba88e6429b4a",
+   "description_sha256": "56925e9f2e18d268a9c4c8b4aa85a7e0e57c381f3ef2ec62393170bdd97c768c",
+   "name": "normalize_bridge_samples"
+  },
+  {
+   "args_schema_sha256": "56826d9a0358842678fcccba7c7a156bf74ce25f7cd7d3e9df0efbbff28506ee",
+   "description_sha256": "75c520d2989671a95fc51dd45e984b69a69f007e31844af30bf14e793a83adce",
+   "name": "assess_cross_platform_concordance"
+  },
+  {
+   "args_schema_sha256": "820d0bfd162e1bab12d1cea8f132092c18e41aa671c6d4edd8be2fc50fde9061",
+   "description_sha256": "6858bde841076efbbbfbd25d4ac4e7d8725e75ea228862047a277f6a105e1d17",
+   "name": "analyze_proteomics_patterns"
+  },
+  {
+   "args_schema_sha256": "b7d144599cb7d01d92932423aa602c439ebe23f5323ac568e5d8a0d7684b7fc2",
+   "description_sha256": "3ec2e625fe81a2e7067cba85c6bbc913f38e5d6b73fa3bdcde0b1d6c6c56648b",
+   "name": "impute_missing_values"
+  },
+  {
+   "args_schema_sha256": "259249fee8483e5725c7602f8a0ed1aca2abb378c761217789176729fbaf742b",
+   "description_sha256": "9f9296d7150feaee21f2aecdf0589e5e5a4f2e71b4bcbbc787811be985464019",
+   "name": "select_variable_proteins"
+  },
+  {
+   "args_schema_sha256": "bc1ded925359f52a491ad4679bcec4b4e9f303a80391aea353c4b218039b6951",
+   "description_sha256": "339beb890adf4ef8fbea443f747475bd762c12367c0f9021633188257c0e984b",
+   "name": "create_proteomics_summary"
+  },
+  {
+   "args_schema_sha256": "08048a3b8ef915f79252a8a3f213ac9b6be223ba72bb16dfbfd6f5dfd67464e7",
+   "description_sha256": "1f2bfb9e1d302360391a4f690c5a06af93c85220c5ab5cfeae71e0c6a785750e",
+   "name": "validate_antibody_specificity"
+  },
+  {
+   "args_schema_sha256": "38ab3384048c8d98b9997f26b5d430511702b744ba51a763d5e7b6409ab4f5c9",
+   "description_sha256": "c293aa33f938c82d858e76cb5a219340ef38b519e4b73cebf9f668ab39659583",
+   "name": "correct_plate_effects"
+  }
+ ]
+}
