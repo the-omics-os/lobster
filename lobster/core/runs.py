@@ -103,9 +103,10 @@ class Decision:
         }
 
     def _ask_summary(self, request: Dict[str, Any]) -> Dict[str, Any]:
-        """A typed request as one ``ask/1`` component: a surface that shows text
-        only (an MCP host) gets the fields as ``fallback_prompt`` and answers
-        in words, which ask_user takes as a ``free_text`` answer."""
+        """A typed request as one ``ask/1`` component: ``data`` is the request
+        (an MCP host is shown its fields, ``mcp_decision.view``) and
+        ``fallback_prompt`` the whole request in words; such a host answers in
+        words, which ask_user takes as a ``free_text`` answer."""
         question = str(request.get("question") or "")
         return {
             "decision_id": self.decision_id,
