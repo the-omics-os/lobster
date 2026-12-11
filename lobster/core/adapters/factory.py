@@ -70,6 +70,20 @@ def builtin_adapter_factories() -> Dict[str, Callable[[], Any]]:
             data_type="affinity", strict_validation=False
         )
 
+    # Metabolomics adapters (LC-MS, GC-MS, NMR feature tables)
+    try:
+        from lobster.core.adapters.metabolomics_adapter import (
+            create_gc_ms_adapter,
+            create_lc_ms_adapter,
+            create_nmr_adapter,
+        )
+    except ImportError:
+        logger.debug("Metabolomics adapters not available")
+    else:
+        factories["metabolomics_lc_ms"] = create_lc_ms_adapter
+        factories["metabolomics_gc_ms"] = create_gc_ms_adapter
+        factories["metabolomics_nmr"] = create_nmr_adapter
+
     # Genomics adapters (optional; registered together or not at all)
     try:
         from lobster.core.adapters.genomics.plink_adapter import PLINKAdapter
