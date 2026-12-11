@@ -2553,8 +2553,8 @@ def transcriptomics_expert(
 
 
     # AQUADIF metadata
-    prepare_bulk_for_de.metadata = {"categories": ["PREPROCESS"], "provenance": True}
-    prepare_bulk_for_de.tags = ["PREPROCESS"]
+    prepare_bulk_for_de.metadata = {"categories": ["QUALITY"], "provenance": True}
+    prepare_bulk_for_de.tags = ["QUALITY"]
 
     # =========================================================================
     # COLLECT ALL TOOLS

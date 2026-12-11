@@ -1478,8 +1478,8 @@ def de_analysis_expert(
                 "Change the input named in the reason, then call the tool again.",
             ) from e
 
-    prepare_de_design.metadata = {"categories": ["PREPROCESS"], "provenance": True}
-    prepare_de_design.tags = ["PREPROCESS"]
+    prepare_de_design.metadata = {"categories": ["ANALYZE"], "provenance": True}
+    prepare_de_design.tags = ["ANALYZE"]
 
     @tool
     def run_differential_expression(
@@ -3491,8 +3491,8 @@ def de_analysis_expert(
         return response
 
 
-    filter_de_results.metadata = {"categories": ["FILTER"], "provenance": True}
-    filter_de_results.tags = ["FILTER"]
+    filter_de_results.metadata = {"categories": ["ANALYZE"], "provenance": True}
+    filter_de_results.tags = ["ANALYZE"]
 
     @tool
     def export_de_results(
