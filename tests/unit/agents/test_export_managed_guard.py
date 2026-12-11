@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from lobster.core.export_scope import WORKSPACE_EXPORT_MESSAGE, WORKSPACE_EXPORT_REASON
+from lobster.core.export_scope import WORKSPACE_EXPORT_REASON
 from lobster.core.figures.export_guard import (
     MANAGED_EXPORT_MESSAGE,
     MANAGED_EXPORT_REASON,
