@@ -30,6 +30,7 @@ from lobster.services.quality.quality_service import (
     QualityService,
     qc_flags_kept,
 )
+from lobster.core.tool_contract.errors import ToolRefusal, require_modality
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -163,98 +164,88 @@ def create_shared_tools(
         Returns:
             Formatted status report string
         """
-        try:
-            if modality_name == "":
-                modalities = data_manager.list_modalities()
-                if not modalities:
-                    return (
-                        "No modalities loaded. Please ask the data expert to load "
-                        "a transcriptomics dataset first."
-                    )
-
-                response = f"Available modalities ({len(modalities)}):\n"
-                for mod_name in modalities:
-                    adata = data_manager.get_modality(mod_name)
-                    data_type = detect_data_type(adata)
-                    data_type_label = (
-                        "cells" if data_type == "single_cell" else "samples"
-                    )
-                    response += (
-                        f"- **{mod_name}**: {adata.n_obs} {data_type_label} x "
-                        f"{adata.n_vars} genes [{data_type}]\n"
-                    )
-
-                return response
-
-            else:
-                # Check specific modality
-                if modality_name not in data_manager.list_modalities():
-                    return (
-                        f"Modality '{modality_name}' not found. "
-                        f"Available: {data_manager.list_modalities()}"
-                    )
-
-                adata = data_manager.get_modality(modality_name)
-                metrics = data_manager.get_quality_metrics(modality_name)
-                data_type = detect_data_type(adata)
-                obs_label = "cells" if data_type == "single_cell" else "samples"
-
-                response = (
-                    f"Modality '{modality_name}' ready for analysis:\n"
-                    f"- **Data type**: {data_type.replace('_', ' ').title()}\n"
-                    f"- **Shape**: {adata.n_obs} {obs_label} x {adata.n_vars} genes\n"
-                    f"- **Obs columns**: {list(adata.obs.columns)}\n"
-                    f"- **Var columns**: {list(adata.var.columns)[:5]}...\n"
+        if modality_name == "":
+            modalities = data_manager.list_modalities()
+            if not modalities:
+                return (
+                    "No modalities loaded. Please ask the data expert to load "
+                    "a transcriptomics dataset first."
                 )
 
-                if "total_counts" in metrics:
-                    response += f"- **Total counts**: {metrics['total_counts']:,.0f}\n"
-                if "mean_counts_per_obs" in metrics:
+            response = f"Available modalities ({len(modalities)}):\n"
+            for mod_name in modalities:
+                adata = data_manager.get_modality(mod_name)
+                data_type = detect_data_type(adata)
+                data_type_label = (
+                    "cells" if data_type == "single_cell" else "samples"
+                )
+                response += (
+                    f"- **{mod_name}**: {adata.n_obs} {data_type_label} x "
+                    f"{adata.n_vars} genes [{data_type}]\n"
+                )
+
+            return response
+
+        else:
+            # Check specific modality
+            adata = require_modality(data_manager, modality_name)
+            metrics = data_manager.get_quality_metrics(modality_name)
+            data_type = detect_data_type(adata)
+            obs_label = "cells" if data_type == "single_cell" else "samples"
+
+            response = (
+                f"Modality '{modality_name}' ready for analysis:\n"
+                f"- **Data type**: {data_type.replace('_', ' ').title()}\n"
+                f"- **Shape**: {adata.n_obs} {obs_label} x {adata.n_vars} genes\n"
+                f"- **Obs columns**: {list(adata.obs.columns)}\n"
+                f"- **Var columns**: {list(adata.var.columns)[:5]}...\n"
+            )
+
+            if "total_counts" in metrics:
+                response += f"- **Total counts**: {metrics['total_counts']:,.0f}\n"
+            if "mean_counts_per_obs" in metrics:
+                response += (
+                    f"- **Mean counts/{obs_label[:-1]}**: "
+                    f"{metrics['mean_counts_per_obs']:.1f}\n"
+                )
+
+            # Add data-type specific checks
+            if data_type == "single_cell":
+                if adata.n_obs > 1000:
                     response += (
-                        f"- **Mean counts/{obs_label[:-1]}**: "
-                        f"{metrics['mean_counts_per_obs']:.1f}\n"
+                        f"- **Dataset size**: Large ({adata.n_obs:,} cells) - "
+                        "suitable for clustering\n"
+                    )
+                elif adata.n_obs > 100:
+                    response += (
+                        f"- **Dataset size**: Medium ({adata.n_obs:,} cells) - "
+                        "good for analysis\n"
+                    )
+                else:
+                    response += (
+                        f"- **Dataset size**: Small ({adata.n_obs:,} cells) - "
+                        "may limit analysis\n"
+                    )
+            else:  # bulk
+                if adata.n_obs < 6:
+                    response += (
+                        f"- **Sample size**: Small ({adata.n_obs} samples) - "
+                        "may limit statistical power\n"
+                    )
+                elif adata.n_obs < 20:
+                    response += (
+                        f"- **Sample size**: Moderate ({adata.n_obs} samples) - "
+                        "good for analysis\n"
+                    )
+                else:
+                    response += (
+                        f"- **Sample size**: Large ({adata.n_obs} samples) - "
+                        "excellent statistical power\n"
                     )
 
-                # Add data-type specific checks
-                if data_type == "single_cell":
-                    if adata.n_obs > 1000:
-                        response += (
-                            f"- **Dataset size**: Large ({adata.n_obs:,} cells) - "
-                            "suitable for clustering\n"
-                        )
-                    elif adata.n_obs > 100:
-                        response += (
-                            f"- **Dataset size**: Medium ({adata.n_obs:,} cells) - "
-                            "good for analysis\n"
-                        )
-                    else:
-                        response += (
-                            f"- **Dataset size**: Small ({adata.n_obs:,} cells) - "
-                            "may limit analysis\n"
-                        )
-                else:  # bulk
-                    if adata.n_obs < 6:
-                        response += (
-                            f"- **Sample size**: Small ({adata.n_obs} samples) - "
-                            "may limit statistical power\n"
-                        )
-                    elif adata.n_obs < 20:
-                        response += (
-                            f"- **Sample size**: Moderate ({adata.n_obs} samples) - "
-                            "good for analysis\n"
-                        )
-                    else:
-                        response += (
-                            f"- **Sample size**: Large ({adata.n_obs} samples) - "
-                            "excellent statistical power\n"
-                        )
+            analysis_results["details"]["data_status"] = response
+            return response
 
-                analysis_results["details"]["data_status"] = response
-                return response
-
-        except Exception as e:
-            logger.error(f"Error checking data status: {e}")
-            return f"Error checking data status: {str(e)}"
 
     # AQUADIF metadata
     check_data_status.metadata = {"categories": ["UTILITY"], "provenance": False}
@@ -284,21 +275,8 @@ def create_shared_tools(
             max_ribo_pct: Max ribo %. Default: 50 (SC), 100 (bulk).
         """
         try:
-            if modality_name == "":
-                return (
-                    "Please specify modality_name for quality assessment. "
-                    "Use check_data_status() to see available modalities."
-                )
-
-            # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                return (
-                    f"Modality '{modality_name}' not found. "
-                    f"Available: {data_manager.list_modalities()}"
-                )
-
             # Get the modality and auto-detect type
-            adata = data_manager.get_modality(modality_name)
+            adata = require_modality(data_manager, modality_name)
             # Declared stage precondition: QC statistics are
             # defined on raw counts and are silently different on normalized input.
             stage_warning = check_input_stage(
@@ -422,11 +400,11 @@ Proceed with filtering and normalization for downstream analysis."""
             return response
 
         except QualityError as e:
-            logger.error(f"Quality assessment error: {e}")
-            return f"Quality assessment failed: {str(e)}"
-        except Exception as e:
-            logger.error(f"Error in quality assessment: {e}")
-            return f"Error in quality assessment: {str(e)}"
+            raise ToolRefusal(
+                "cannot run assess_data_quality",
+                str(e),
+                "Change the input named in the reason, then call the tool again.",
+            ) from e
 
     # AQUADIF metadata
     assess_data_quality.metadata = {"categories": ["QUALITY"], "provenance": True}
@@ -464,126 +442,118 @@ Proceed with filtering and normalization for downstream analysis."""
             max_ribo_percent: Optional ribosomal percentage ceiling. None (default) disables it.
                 Raw counts are preserved in adata.raw, not a counts layer.
         """
-        try:
-            # Reject an explicit unsupported request before retrieval can
-            # materialize a backed object or restore/spill a modality.
-            if normalization_method is not None:
-                _validate_normalization_method(normalization_method)
+        # Reject an explicit unsupported request before retrieval can
+        # materialize a backed object or restore/spill a modality.
+        if normalization_method is not None:
+            _validate_normalization_method(normalization_method)
 
-            # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                return (
-                    f"Modality '{modality_name}' not found. "
-                    f"Available: {data_manager.list_modalities()}"
-                )
+        # Get the modality and auto-detect type
+        adata = require_modality(data_manager, modality_name)
+        data_type = detect_data_type(adata)
+        defaults = get_qc_defaults(data_type)
 
-            # Get the modality and auto-detect type
-            adata = data_manager.get_modality(modality_name)
-            data_type = detect_data_type(adata)
-            defaults = get_qc_defaults(data_type)
+        # Apply defaults for unspecified parameters
+        min_genes_per_cell = (
+            min_genes_per_cell
+            if min_genes_per_cell is not None
+            else defaults["min_genes"]
+        )
+        max_genes_per_cell = (
+            max_genes_per_cell
+            if max_genes_per_cell is not None
+            else defaults["max_genes"]
+        )
+        min_cells_per_gene = (
+            min_cells_per_gene
+            if min_cells_per_gene is not None
+            else defaults["min_cells_per_gene"]
+        )
+        max_mito_percent = (
+            max_mito_percent
+            if max_mito_percent is not None
+            else defaults["max_mt_pct"]
+        )
+        normalization_method = (
+            normalization_method
+            if normalization_method is not None
+            else defaults["normalization_method"]
+        )
+        target_sum = (
+            target_sum if target_sum is not None else defaults["target_sum"]
+        )
 
-            # Apply defaults for unspecified parameters
-            min_genes_per_cell = (
-                min_genes_per_cell
-                if min_genes_per_cell is not None
-                else defaults["min_genes"]
-            )
-            max_genes_per_cell = (
-                max_genes_per_cell
-                if max_genes_per_cell is not None
-                else defaults["max_genes"]
-            )
-            min_cells_per_gene = (
-                min_cells_per_gene
-                if min_cells_per_gene is not None
-                else defaults["min_cells_per_gene"]
-            )
-            max_mito_percent = (
-                max_mito_percent
-                if max_mito_percent is not None
-                else defaults["max_mt_pct"]
-            )
-            normalization_method = (
-                normalization_method
-                if normalization_method is not None
-                else defaults["normalization_method"]
-            )
-            target_sum = (
-                target_sum if target_sum is not None else defaults["target_sum"]
-            )
+        # Handle None max_genes for bulk (use very high value)
+        effective_max_genes = (
+            max_genes_per_cell if max_genes_per_cell is not None else 100000
+        )
 
-            # Handle None max_genes for bulk (use very high value)
-            effective_max_genes = (
-                max_genes_per_cell if max_genes_per_cell is not None else 100000
+        logger.info(
+            f"Processing {data_type} modality '{modality_name}': "
+            f"{adata.shape[0]} obs x {adata.shape[1]} vars"
+        )
+
+        # Use preprocessing service
+        adata_processed, processing_stats, ir = (
+            preprocessing_service.filter_and_normalize_cells(
+                adata=adata,
+                min_genes_per_cell=min_genes_per_cell,
+                max_genes_per_cell=effective_max_genes,
+                min_cells_per_gene=min_cells_per_gene,
+                max_mito_percent=max_mito_percent,
+                max_ribo_percent=max_ribo_percent,
+                normalization_method=normalization_method,
+                target_sum=target_sum,
             )
+        )
 
-            logger.info(
-                f"Processing {data_type} modality '{modality_name}': "
-                f"{adata.shape[0]} obs x {adata.shape[1]} vars"
-            )
+        # Save as new modality
+        filtered_modality_name = data_manager.unloaded_name(
+            f"{modality_name}_filtered_normalized"
+        )
+        data_manager.store_modality(
+            name=filtered_modality_name,
+            adata=adata_processed,
+            parent_name=modality_name,
+            step="filtered_normalized",
+            step_summary=f"Filtered and normalized: {processing_stats['cells_retained_pct']:.1f}% cells retained",
+        )
 
-            # Use preprocessing service
-            adata_processed, processing_stats, ir = (
-                preprocessing_service.filter_and_normalize_cells(
-                    adata=adata,
-                    min_genes_per_cell=min_genes_per_cell,
-                    max_genes_per_cell=effective_max_genes,
-                    min_cells_per_gene=min_cells_per_gene,
-                    max_mito_percent=max_mito_percent,
-                    max_ribo_percent=max_ribo_percent,
-                    normalization_method=normalization_method,
-                    target_sum=target_sum,
-                )
-            )
+        # Save to file if requested
+        if save_result:
+            save_path = f"{filtered_modality_name}.h5ad"
+            data_manager.save_modality(filtered_modality_name, save_path)
 
-            # Save as new modality
-            filtered_modality_name = data_manager.unloaded_name(
-                f"{modality_name}_filtered_normalized"
-            )
-            data_manager.store_modality(
-                name=filtered_modality_name,
-                adata=adata_processed,
-                parent_name=modality_name,
-                step="filtered_normalized",
-                step_summary=f"Filtered and normalized: {processing_stats['cells_retained_pct']:.1f}% cells retained",
-            )
+        # Log the operation
+        applied_parameters = {
+            "modality_name": modality_name,
+            "result_modality_name": filtered_modality_name,
+            "data_type": data_type,
+            "min_genes_per_cell": min_genes_per_cell,
+            "max_genes_per_cell": effective_max_genes,
+            "min_cells_per_gene": min_cells_per_gene,
+            "max_mito_percent": max_mito_percent,
+            "max_ribo_percent": max_ribo_percent,
+            "normalization_method": normalization_method,
+            "target_sum": target_sum,
+        }
+        data_manager.log_tool_usage(
+            tool_name="filter_and_normalize",
+            parameters=applied_parameters,
+            description=f"{data_type} filtered and normalized {modality_name}",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            # Save to file if requested
-            if save_result:
-                save_path = f"{filtered_modality_name}.h5ad"
-                data_manager.save_modality(filtered_modality_name, save_path)
+        # Format professional response
+        original_shape = processing_stats["original_shape"]
+        final_shape = processing_stats["final_shape"]
+        obs_retained_pct = processing_stats["cells_retained_pct"]
+        genes_retained_pct = processing_stats["genes_retained_pct"]
 
-            # Log the operation
-            applied_parameters = {
-                "modality_name": modality_name,
-                "result_modality_name": filtered_modality_name,
-                "data_type": data_type,
-                "min_genes_per_cell": min_genes_per_cell,
-                "max_genes_per_cell": effective_max_genes,
-                "min_cells_per_gene": min_cells_per_gene,
-                "max_mito_percent": max_mito_percent,
-                "max_ribo_percent": max_ribo_percent,
-                "normalization_method": normalization_method,
-                "target_sum": target_sum,
-            }
-            data_manager.log_tool_usage(
-                tool_name="filter_and_normalize",
-                parameters=applied_parameters,
-                description=f"{data_type} filtered and normalized {modality_name}",
-                ir=ir,
-                agent=agent_name,
-            )
+        obs_label = "cells" if data_type == "single_cell" else "samples"
+        type_label = data_type.replace("_", " ").title()
 
-            # Format professional response
-            original_shape = processing_stats["original_shape"]
-            final_shape = processing_stats["final_shape"]
-            obs_retained_pct = processing_stats["cells_retained_pct"]
-            genes_retained_pct = processing_stats["genes_retained_pct"]
-
-            obs_label = "cells" if data_type == "single_cell" else "samples"
-            type_label = data_type.replace("_", " ").title()
-
-            response = f"""Successfully filtered and normalized modality '{modality_name}'!
+        response = f"""Successfully filtered and normalized modality '{modality_name}'!
 
 **Data Type**: {type_label}
 
@@ -604,57 +574,54 @@ Proceed with filtering and normalization for downstream analysis."""
 
 **New modality created**: '{filtered_modality_name}'"""
 
-            response += (
-                "\n\n**QC flags carried into this result:** "
-                + _qc_flags_line(
-                    adata_processed,
-                    {
-                        "min_genes_per_cell": min_genes_per_cell,
-                        "max_genes_per_cell": max_genes_per_cell,
-                        "max_mito_percent": max_mito_percent,
-                        "max_ribo_percent": max_ribo_percent,
-                    },
-                    obs_label,
-                )
-                + ".\nThe thresholds in this result are fixed defaults (or the values you set); "
-                "they are not fitted to this dataset."
+        response += (
+            "\n\n**QC flags carried into this result:** "
+            + _qc_flags_line(
+                adata_processed,
+                {
+                    "min_genes_per_cell": min_genes_per_cell,
+                    "max_genes_per_cell": max_genes_per_cell,
+                    "max_mito_percent": max_mito_percent,
+                    "max_ribo_percent": max_ribo_percent,
+                },
+                obs_label,
             )
+            + ".\nThe thresholds in this result are fixed defaults (or the values you set); "
+            "they are not fitted to this dataset."
+        )
 
-            response += (
-                "\n\n**Applied parameters (actual):**\n```json\n"
-                + json.dumps(applied_parameters, indent=2)
-                + "\n```"
-            )
-            failures = {
-                "filter_failure_cohort": processing_stats["filter_failure_cohort"],
-                "filter_failures_independent": processing_stats[
-                    "filter_failures_independent"
-                ],
-                "combined_cells_removed": processing_stats["cells_removed"],
-                "combined_genes_removed": processing_stats["genes_removed"],
-            }
-            response += (
-                "\n\n**Independent criterion failures on the original pre-filter cohort:**\n```json\n"
-                + json.dumps(failures, indent=2)
-                + "\n```"
-            )
-            response += "\nThe min_cells_per_gene criterion counts genes; other criteria count observations. Counts overlap: do not sum them. Combined totals reflect the actual ordered filters. Null ribosomal failures mean the filter was disabled."
+        response += (
+            "\n\n**Applied parameters (actual):**\n```json\n"
+            + json.dumps(applied_parameters, indent=2)
+            + "\n```"
+        )
+        failures = {
+            "filter_failure_cohort": processing_stats["filter_failure_cohort"],
+            "filter_failures_independent": processing_stats[
+                "filter_failures_independent"
+            ],
+            "combined_cells_removed": processing_stats["cells_removed"],
+            "combined_genes_removed": processing_stats["genes_removed"],
+        }
+        response += (
+            "\n\n**Independent criterion failures on the original pre-filter cohort:**\n```json\n"
+            + json.dumps(failures, indent=2)
+            + "\n```"
+        )
+        response += "\nThe min_cells_per_gene criterion counts genes; other criteria count observations. Counts overlap: do not sum them. Combined totals reflect the actual ordered filters. Null ribosomal failures mean the filter was disabled."
 
-            if save_result:
-                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
+        if save_result:
+            response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
-            response += "\n\nNext recommended steps: " + (
-                "doublet detection, then clustering and cell type annotation."
-                if data_type == "single_cell"
-                else "differential expression analysis between experimental groups."
-            )
+        response += "\n\nNext recommended steps: " + (
+            "doublet detection, then clustering and cell type annotation."
+            if data_type == "single_cell"
+            else "differential expression analysis between experimental groups."
+        )
 
-            analysis_results["details"]["filter_normalize"] = response
-            return response
+        analysis_results["details"]["filter_normalize"] = response
+        return response
 
-        except Exception as e:
-            logger.error(f"Error in filtering/normalization: {e}")
-            return f"Error filtering and normalizing modality: {str(e)}"
 
     # AQUADIF metadata
     filter_and_normalize.metadata = {
@@ -684,149 +651,145 @@ Proceed with filtering and normalization for downstream analysis."""
         Returns:
             Formatted analysis summary report
         """
-        try:
-            summary = "# Transcriptomics Analysis Summary\n\n"
+        summary = "# Transcriptomics Analysis Summary\n\n"
 
-            # Add analysis steps if any
-            if analysis_results["details"]:
-                summary += "## Analysis Steps Performed\n\n"
-                for step, details in analysis_results["details"].items():
-                    summary += f"### {step.replace('_', ' ').title()}\n"
-                    summary += f"{details}\n\n"
-            else:
-                summary += (
-                    "No analyses have been performed yet. "
-                    "Run some analysis tools first.\n\n"
-                )
-
-            # Add current modality status
-            modalities = data_manager.list_modalities()
-            if modalities:
-                if modality_name and modality_name in modalities:
-                    # Specific modality summary
-                    summary += f"## Modality Details: {modality_name}\n\n"
-                    adata = data_manager.get_modality(modality_name)
-                    data_type = detect_data_type(adata)
-                    obs_label = "cells" if data_type == "single_cell" else "samples"
-
-                    summary += (
-                        f"- **Data type**: {data_type.replace('_', ' ').title()}\n"
-                    )
-                    summary += f"- **Shape**: {adata.n_obs} {obs_label} x {adata.n_vars} genes\n"
-                    summary += f"- **Obs columns**: {list(adata.obs.columns)}\n"
-                    summary += f"- **Var columns**: {list(adata.var.columns)}\n"
-
-                    # Check for analysis indicators
-                    _known_cluster_names = {
-                        "leiden",
-                        "louvain",
-                        "seurat_clusters",
-                        "cluster",
-                    }
-                    cluster_cols = [
-                        c
-                        for c in adata.obs.columns
-                        if c in _known_cluster_names
-                        or c.startswith(("leiden_", "louvain_", "RNA_snn_res"))
-                    ]
-                    if cluster_cols:
-                        summary += f"- **Clustering**: {', '.join(cluster_cols)}\n"
-                    if "cell_type" in adata.obs.columns:
-                        summary += "- **Cell type annotation**: Performed\n"
-                    if "qc_pass" in adata.obs.columns:
-                        summary += "- **QC assessment**: Performed\n"
-
-                else:
-                    # All modalities summary
-                    summary += f"## Current Modalities ({len(modalities)})\n\n"
-
-                    # Categorize by data type
-                    sc_modalities = []
-                    bulk_modalities = []
-
-                    for mod_name in modalities:
-                        try:
-                            adata = data_manager.get_modality(mod_name)
-                            data_type = detect_data_type(adata)
-                            if data_type == "single_cell":
-                                sc_modalities.append((mod_name, adata))
-                            else:
-                                bulk_modalities.append((mod_name, adata))
-                        except (
-                            Exception
-                        ):  # nosec B110 # Best-effort modality inventory ignores unreadable entries.
-                            pass
-
-                    if sc_modalities:
-                        summary += "### Single-Cell Modalities\n"
-                        for mod_name, adata in sc_modalities:
-                            summary += (
-                                f"- **{mod_name}**: {adata.n_obs} cells x "
-                                f"{adata.n_vars} genes\n"
-                            )
-
-                            # Add key single-cell columns if present
-                            _sc_key_names = {
-                                "leiden",
-                                "louvain",
-                                "seurat_clusters",
-                                "cluster",
-                                "cell_type",
-                                "doublet_score",
-                                "qc_pass",
-                            }
-                            key_cols = [
-                                col
-                                for col in adata.obs.columns
-                                if col in _sc_key_names
-                                or col.startswith(
-                                    ("leiden_", "louvain_", "RNA_snn_res")
-                                )
-                            ]
-                            if key_cols:
-                                summary += f"  - Annotations: {', '.join(key_cols)}\n"
-                        summary += "\n"
-
-                    if bulk_modalities:
-                        summary += "### Bulk RNA-seq Modalities\n"
-                        for mod_name, adata in bulk_modalities:
-                            summary += (
-                                f"- **{mod_name}**: {adata.n_obs} samples x "
-                                f"{adata.n_vars} genes\n"
-                            )
-
-                            # Add key bulk columns if present
-                            key_cols = [
-                                col
-                                for col in adata.obs.columns
-                                if col.lower()
-                                in [
-                                    "condition",
-                                    "treatment",
-                                    "group",
-                                    "batch",
-                                    "time_point",
-                                ]
-                            ]
-                            if key_cols:
-                                summary += (
-                                    f"  - Experimental design: {', '.join(key_cols)}\n"
-                                )
-                        summary += "\n"
-
-            else:
-                summary += "## No Modalities Loaded\n\n"
-                summary += "Please load transcriptomics data to begin analysis.\n"
-
-            analysis_results["summary"] = summary
-            logger.info(
-                f"Created analysis summary with {len(analysis_results['details'])} steps"
+        # Add analysis steps if any
+        if analysis_results["details"]:
+            summary += "## Analysis Steps Performed\n\n"
+            for step, details in analysis_results["details"].items():
+                summary += f"### {step.replace('_', ' ').title()}\n"
+                summary += f"{details}\n\n"
+        else:
+            summary += (
+                "No analyses have been performed yet. "
+                "Run some analysis tools first.\n\n"
             )
-            return summary
 
-        except Exception as e:
-            logger.error(f"Error creating analysis summary: {e}")
-            return f"Error creating analysis summary: {str(e)}"
+        # Add current modality status
+        modalities = data_manager.list_modalities()
+        if modalities:
+            if modality_name and modality_name in modalities:
+                # Specific modality summary
+                summary += f"## Modality Details: {modality_name}\n\n"
+                adata = data_manager.get_modality(modality_name)
+                data_type = detect_data_type(adata)
+                obs_label = "cells" if data_type == "single_cell" else "samples"
+
+                summary += (
+                    f"- **Data type**: {data_type.replace('_', ' ').title()}\n"
+                )
+                summary += f"- **Shape**: {adata.n_obs} {obs_label} x {adata.n_vars} genes\n"
+                summary += f"- **Obs columns**: {list(adata.obs.columns)}\n"
+                summary += f"- **Var columns**: {list(adata.var.columns)}\n"
+
+                # Check for analysis indicators
+                _known_cluster_names = {
+                    "leiden",
+                    "louvain",
+                    "seurat_clusters",
+                    "cluster",
+                }
+                cluster_cols = [
+                    c
+                    for c in adata.obs.columns
+                    if c in _known_cluster_names
+                    or c.startswith(("leiden_", "louvain_", "RNA_snn_res"))
+                ]
+                if cluster_cols:
+                    summary += f"- **Clustering**: {', '.join(cluster_cols)}\n"
+                if "cell_type" in adata.obs.columns:
+                    summary += "- **Cell type annotation**: Performed\n"
+                if "qc_pass" in adata.obs.columns:
+                    summary += "- **QC assessment**: Performed\n"
+
+            else:
+                # All modalities summary
+                summary += f"## Current Modalities ({len(modalities)})\n\n"
+
+                # Categorize by data type
+                sc_modalities = []
+                bulk_modalities = []
+
+                for mod_name in modalities:
+                    try:
+                        adata = data_manager.get_modality(mod_name)
+                        data_type = detect_data_type(adata)
+                        if data_type == "single_cell":
+                            sc_modalities.append((mod_name, adata))
+                        else:
+                            bulk_modalities.append((mod_name, adata))
+                    except (
+                        Exception
+                    ):  # nosec B110 # Best-effort modality inventory ignores unreadable entries.
+                        pass
+
+                if sc_modalities:
+                    summary += "### Single-Cell Modalities\n"
+                    for mod_name, adata in sc_modalities:
+                        summary += (
+                            f"- **{mod_name}**: {adata.n_obs} cells x "
+                            f"{adata.n_vars} genes\n"
+                        )
+
+                        # Add key single-cell columns if present
+                        _sc_key_names = {
+                            "leiden",
+                            "louvain",
+                            "seurat_clusters",
+                            "cluster",
+                            "cell_type",
+                            "doublet_score",
+                            "qc_pass",
+                        }
+                        key_cols = [
+                            col
+                            for col in adata.obs.columns
+                            if col in _sc_key_names
+                            or col.startswith(
+                                ("leiden_", "louvain_", "RNA_snn_res")
+                            )
+                        ]
+                        if key_cols:
+                            summary += f"  - Annotations: {', '.join(key_cols)}\n"
+                    summary += "\n"
+
+                if bulk_modalities:
+                    summary += "### Bulk RNA-seq Modalities\n"
+                    for mod_name, adata in bulk_modalities:
+                        summary += (
+                            f"- **{mod_name}**: {adata.n_obs} samples x "
+                            f"{adata.n_vars} genes\n"
+                        )
+
+                        # Add key bulk columns if present
+                        key_cols = [
+                            col
+                            for col in adata.obs.columns
+                            if col.lower()
+                            in [
+                                "condition",
+                                "treatment",
+                                "group",
+                                "batch",
+                                "time_point",
+                            ]
+                        ]
+                        if key_cols:
+                            summary += (
+                                f"  - Experimental design: {', '.join(key_cols)}\n"
+                            )
+                    summary += "\n"
+
+        else:
+            summary += "## No Modalities Loaded\n\n"
+            summary += "Please load transcriptomics data to begin analysis.\n"
+
+        analysis_results["summary"] = summary
+        logger.info(
+            f"Created analysis summary with {len(analysis_results['details'])} steps"
+        )
+        return summary
+
 
     # AQUADIF metadata
     create_analysis_summary.metadata = {"categories": ["UTILITY"], "provenance": False}
@@ -864,109 +827,105 @@ Proceed with filtering and normalization for downstream analysis."""
         Returns:
             Formatted report with selected genes and next-step guidance
         """
-        try:
-            if modality_name not in data_manager.list_modalities():
-                return (
-                    f"Modality '{modality_name}' not found. "
-                    f"Available: {data_manager.list_modalities()}"
-                )
-
-            adata = data_manager.get_modality(modality_name)
-            logger.info(
-                f"Selecting features for '{modality_name}' using method='{method}' "
-                f"(n_top_genes={n_top_genes})"
+        if modality_name not in data_manager.list_modalities():
+            return (
+                f"Modality '{modality_name}' not found. "
+                f"Available: {data_manager.list_modalities()}"
             )
 
-            if method == "deviance":
-                adata_result, stats, ir = (
-                    preprocessing_service.select_features_deviance(
-                        adata, n_top_genes=n_top_genes
-                    )
-                )
-            elif method == "hvg":
-                adata_result, stats, ir = preprocessing_service.select_features_hvg(
-                    adata, n_top_genes=n_top_genes, flavor=flavor
-                )
-            else:
-                return (
-                    f"Unknown method '{method}'. Use 'deviance' (recommended, on raw counts) "
-                    f"or 'hvg' (on normalized data)."
-                )
+        adata = data_manager.get_modality(modality_name)
+        logger.info(
+            f"Selecting features for '{modality_name}' using method='{method}' "
+            f"(n_top_genes={n_top_genes})"
+        )
 
-            # Store as new modality
-            result_name = f"{modality_name}_hvg_selected"
-            data_manager.store_modality(
-                name=result_name,
-                adata=adata_result,
-                parent_name=modality_name,
-                step="feature_selected",
-                step_summary=f"Feature selection ({method}): {stats['n_features_selected']} genes selected",
+        if method == "deviance":
+            adata_result, stats, ir = (
+                preprocessing_service.select_features_deviance(
+                    adata, n_top_genes=n_top_genes
+                )
+            )
+        elif method == "hvg":
+            adata_result, stats, ir = preprocessing_service.select_features_hvg(
+                adata, n_top_genes=n_top_genes, flavor=flavor
+            )
+        else:
+            return (
+                f"Unknown method '{method}'. Use 'deviance' (recommended, on raw counts) "
+                f"or 'hvg' (on normalized data)."
             )
 
-            data_manager.log_tool_usage(
-                tool_name="select_variable_features",
-                parameters={
-                    "modality_name": modality_name,
-                    # Real stored output name, so the DAG's artifact edge resolves.
-                    "result_modality_name": result_name,
-                    "method": method,
-                    "n_top_genes": n_top_genes,
-                    "flavor": stats.get("flavor") if method == "hvg" else None,
-                    "n_features_selected": stats["n_features_selected"],
-                    "requested_parameters": {
-                        "method": method,
-                        "n_top_genes": n_top_genes,
-                        "flavor": flavor,
-                    },
-                },
-                description=f"Selected {stats['n_features_selected']} features using {method}",
-                ir=ir,
-                agent=agent_name,
-            )
+        # Store as new modality
+        result_name = f"{modality_name}_hvg_selected"
+        data_manager.store_modality(
+            name=result_name,
+            adata=adata_result,
+            parent_name=modality_name,
+            step="feature_selected",
+            step_summary=f"Feature selection ({method}): {stats['n_features_selected']} genes selected",
+        )
 
-            # Build response
-            response = f"""Feature selection complete for '{modality_name}'!
-
-**Method**: {method}{f" (flavor={flavor})" if method == "hvg" else " (binomial deviance)"}
-**Genes selected**: {stats['n_features_selected']} / {stats['original_n_genes']} ({stats['selection_rate']:.1f}%)
-**Top 10 genes**: {', '.join(stats['top_10_genes'])}"""
-
-            if stats.get("warning"):
-                response += f"\n\n**Warning**: {stats['warning']}"
-
-            response += f"\n\n**New modality created**: '{result_name}'"
-            payload = {
-                "input_modality_name": modality_name,
+        data_manager.log_tool_usage(
+            tool_name="select_variable_features",
+            parameters={
+                "modality_name": modality_name,
+                # Real stored output name, so the DAG's artifact edge resolves.
                 "result_modality_name": result_name,
+                "method": method,
+                "n_top_genes": n_top_genes,
+                "flavor": stats.get("flavor") if method == "hvg" else None,
+                "n_features_selected": stats["n_features_selected"],
                 "requested_parameters": {
                     "method": method,
                     "n_top_genes": n_top_genes,
                     "flavor": flavor,
                 },
-                "applied_parameters": {
-                    "method": stats["method"],
-                    "n_features_selected": int(stats["n_features_selected"]),
-                    "flavor": stats.get("flavor") if method == "hvg" else None,
-                },
-            }
-            response += (
-                "\n\n**Applied parameters (JSON):**\n```json\n"
-                + json.dumps(payload, allow_nan=False)
-                + "\n```"
-            )
+            },
+            description=f"Selected {stats['n_features_selected']} features using {method}",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            # Next-step guidance based on method
-            if method == "deviance":
-                response += "\n\n**Next steps**: filter_and_normalize() → run_pca()"
-            else:
-                response += "\n\n**Next steps**: run_pca() for dimensionality reduction"
+        # Build response
+        response = f"""Feature selection complete for '{modality_name}'!
 
-            analysis_results["details"]["feature_selection"] = response
-            return response
+**Method**: {method}{f" (flavor={flavor})" if method == "hvg" else " (binomial deviance)"}
+**Genes selected**: {stats['n_features_selected']} / {stats['original_n_genes']} ({stats['selection_rate']:.1f}%)
+**Top 10 genes**: {', '.join(stats['top_10_genes'])}"""
 
-        except Exception as e:
-            logger.error(f"Error in feature selection: {e}")
-            return f"Error selecting features: {str(e)}"
+        if stats.get("warning"):
+            response += f"\n\n**Warning**: {stats['warning']}"
+
+        response += f"\n\n**New modality created**: '{result_name}'"
+        payload = {
+            "input_modality_name": modality_name,
+            "result_modality_name": result_name,
+            "requested_parameters": {
+                "method": method,
+                "n_top_genes": n_top_genes,
+                "flavor": flavor,
+            },
+            "applied_parameters": {
+                "method": stats["method"],
+                "n_features_selected": int(stats["n_features_selected"]),
+                "flavor": stats.get("flavor") if method == "hvg" else None,
+            },
+        }
+        response += (
+            "\n\n**Applied parameters (JSON):**\n```json\n"
+            + json.dumps(payload, allow_nan=False)
+            + "\n```"
+        )
+
+        # Next-step guidance based on method
+        if method == "deviance":
+            response += "\n\n**Next steps**: filter_and_normalize() → run_pca()"
+        else:
+            response += "\n\n**Next steps**: run_pca() for dimensionality reduction"
+
+        analysis_results["details"]["feature_selection"] = response
+        return response
+
 
     # AQUADIF metadata
     select_variable_features.metadata = {"categories": ["FILTER"], "provenance": True}
@@ -1006,63 +965,62 @@ Proceed with filtering and normalization for downstream analysis."""
                 "This tool is not available in the current configuration."
             )
 
-        try:
-            if modality_name not in data_manager.list_modalities():
-                return (
-                    f"Modality '{modality_name}' not found. "
-                    f"Available: {data_manager.list_modalities()}"
-                )
-
-            adata = data_manager.get_modality(modality_name)
-            logger.info(f"Running PCA for '{modality_name}' (n_comps={n_comps})")
-
-            # Declared stage precondition: PCA on raw counts does not satisfy
-            # the normalization prerequisite. Warn and proceed, with the
-            # declaration held by a contract test.
-            stage_warning = check_input_stage(
-                adata,
-                accepted=PCA_ACCEPTED_STAGES,
-                tool_name="run_pca",
+        if modality_name not in data_manager.list_modalities():
+            return (
+                f"Modality '{modality_name}' not found. "
+                f"Available: {data_manager.list_modalities()}"
             )
 
-            adata_result, stats, ir = clustering_service.run_pca(
-                adata,
-                n_comps=n_comps,
-                scale_data=scale_data,
-                use_highly_variable=use_highly_variable,
-            )
+        adata = data_manager.get_modality(modality_name)
+        logger.info(f"Running PCA for '{modality_name}' (n_comps={n_comps})")
 
-            result_name = f"{modality_name}_pca"
-            data_manager.store_modality(
-                name=result_name,
-                adata=adata_result,
-                parent_name=modality_name,
-                # Declared, not inferred: name-suffix inference reads only the TERMINAL
-                # suffix, so "<x>_filtered_normalized_pca" would report "raw".
-                step="reduced",
-                step_summary=f"PCA: {stats['n_comps_computed']} components, {stats['variance_explained']}% variance",
-            )
+        # Declared stage precondition: PCA on raw counts does not satisfy
+        # the normalization prerequisite. Warn and proceed, with the
+        # declaration held by a contract test.
+        stage_warning = check_input_stage(
+            adata,
+            accepted=PCA_ACCEPTED_STAGES,
+            tool_name="run_pca",
+        )
 
-            data_manager.log_tool_usage(
-                tool_name="run_pca",
-                parameters={
-                    "modality_name": modality_name,
-                    # Real stored output name, so the DAG's artifact edge resolves.
-                    "result_modality_name": result_name,
-                    "n_comps": stats["n_comps_computed"],
-                    "n_features_used": stats["n_features_used"],
-                    "scale_data": stats["scaled"],
-                    "use_highly_variable": use_highly_variable,
-                    "requested_parameters": stats["requested_parameters"],
-                    "applied_parameters": stats["applied_parameters"],
-                    "parameter_adjustments": stats["parameter_adjustments"],
-                },
-                description=f"PCA with {stats['n_comps_computed']} components on {modality_name}",
-                ir=ir,
-                agent=agent_name,
-            )
+        adata_result, stats, ir = clustering_service.run_pca(
+            adata,
+            n_comps=n_comps,
+            scale_data=scale_data,
+            use_highly_variable=use_highly_variable,
+        )
 
-            response = f"""PCA complete for '{modality_name}'!
+        result_name = f"{modality_name}_pca"
+        data_manager.store_modality(
+            name=result_name,
+            adata=adata_result,
+            parent_name=modality_name,
+            # Declared, not inferred: name-suffix inference reads only the TERMINAL
+            # suffix, so "<x>_filtered_normalized_pca" would report "raw".
+            step="reduced",
+            step_summary=f"PCA: {stats['n_comps_computed']} components, {stats['variance_explained']}% variance",
+        )
+
+        data_manager.log_tool_usage(
+            tool_name="run_pca",
+            parameters={
+                "modality_name": modality_name,
+                # Real stored output name, so the DAG's artifact edge resolves.
+                "result_modality_name": result_name,
+                "n_comps": stats["n_comps_computed"],
+                "n_features_used": stats["n_features_used"],
+                "scale_data": stats["scaled"],
+                "use_highly_variable": use_highly_variable,
+                "requested_parameters": stats["requested_parameters"],
+                "applied_parameters": stats["applied_parameters"],
+                "parameter_adjustments": stats["parameter_adjustments"],
+            },
+            description=f"PCA with {stats['n_comps_computed']} components on {modality_name}",
+            ir=ir,
+            agent=agent_name,
+        )
+
+        response = f"""PCA complete for '{modality_name}'!
 
 **Components computed**: {stats['n_comps_computed']}
 **Variance explained**: {stats['variance_explained']}%
@@ -1073,25 +1031,22 @@ Proceed with filtering and normalization for downstream analysis."""
 
 **Next steps**: compute_neighbors_and_embed() for UMAP/tSNE visualization"""
 
-            payload = {
-                "input_modality_name": modality_name,
-                "result_modality_name": result_name,
-                "requested_parameters": stats["requested_parameters"],
-                "applied_parameters": stats["applied_parameters"],
-                "parameter_adjustments": stats["parameter_adjustments"],
-            }
-            response += (
-                "\n\n**Applied parameters (JSON):**\n```json\n"
-                + json.dumps(payload, allow_nan=False)
-                + "\n```"
-            )
-            response = prepend_stage_warning(response, stage_warning)
-            analysis_results["details"]["pca"] = response
-            return response
+        payload = {
+            "input_modality_name": modality_name,
+            "result_modality_name": result_name,
+            "requested_parameters": stats["requested_parameters"],
+            "applied_parameters": stats["applied_parameters"],
+            "parameter_adjustments": stats["parameter_adjustments"],
+        }
+        response += (
+            "\n\n**Applied parameters (JSON):**\n```json\n"
+            + json.dumps(payload, allow_nan=False)
+            + "\n```"
+        )
+        response = prepend_stage_warning(response, stage_warning)
+        analysis_results["details"]["pca"] = response
+        return response
 
-        except Exception as e:
-            logger.error(f"Error in PCA: {e}")
-            return f"Error running PCA: {str(e)}"
 
     # AQUADIF metadata
     run_pca.metadata = {"categories": ["ANALYZE"], "provenance": True}
@@ -1129,55 +1084,54 @@ Proceed with filtering and normalization for downstream analysis."""
                 "This tool is not available in the current configuration."
             )
 
-        try:
-            if modality_name not in data_manager.list_modalities():
-                return (
-                    f"Modality '{modality_name}' not found. "
-                    f"Available: {data_manager.list_modalities()}"
-                )
-
-            adata = data_manager.get_modality(modality_name)
-            logger.info(
-                f"Computing neighbors + {embedding_method} for '{modality_name}'"
+        if modality_name not in data_manager.list_modalities():
+            return (
+                f"Modality '{modality_name}' not found. "
+                f"Available: {data_manager.list_modalities()}"
             )
 
-            adata_result, stats, ir = clustering_service.compute_neighbors_and_embed(
-                adata,
-                n_neighbors=n_neighbors,
-                n_pcs=n_pcs,
-                embedding_method=embedding_method,
-                use_rep=use_rep,
-            )
+        adata = data_manager.get_modality(modality_name)
+        logger.info(
+            f"Computing neighbors + {embedding_method} for '{modality_name}'"
+        )
 
-            result_name = f"{modality_name}_embedded"
-            data_manager.store_modality(
-                name=result_name,
-                adata=adata_result,
-                parent_name=modality_name,
-                step="embedded",
-                step_summary=f"{embedding_method.upper()} embedding computed",
-            )
+        adata_result, stats, ir = clustering_service.compute_neighbors_and_embed(
+            adata,
+            n_neighbors=n_neighbors,
+            n_pcs=n_pcs,
+            embedding_method=embedding_method,
+            use_rep=use_rep,
+        )
 
-            data_manager.log_tool_usage(
-                tool_name="compute_neighbors_and_embed",
-                parameters={
-                    "modality_name": modality_name,
-                    # Real stored output name, so the DAG's artifact edge resolves.
-                    "result_modality_name": result_name,
-                    "n_neighbors": stats["n_neighbors_used"],
-                    "n_pcs": stats["n_pcs_used"],
-                    "use_rep": stats["use_rep"],
-                    "embedding_method": stats["embedding_method"],
-                    "requested_parameters": stats["requested_parameters"],
-                    "applied_parameters": stats["applied_parameters"],
-                    "parameter_adjustments": stats["parameter_adjustments"],
-                },
-                description=f"Computed neighbors + {embedding_method} on {modality_name}",
-                ir=ir,
-                agent=agent_name,
-            )
+        result_name = f"{modality_name}_embedded"
+        data_manager.store_modality(
+            name=result_name,
+            adata=adata_result,
+            parent_name=modality_name,
+            step="embedded",
+            step_summary=f"{embedding_method.upper()} embedding computed",
+        )
 
-            response = f"""Neighbors + {embedding_method.upper()} embedding complete for '{modality_name}'!
+        data_manager.log_tool_usage(
+            tool_name="compute_neighbors_and_embed",
+            parameters={
+                "modality_name": modality_name,
+                # Real stored output name, so the DAG's artifact edge resolves.
+                "result_modality_name": result_name,
+                "n_neighbors": stats["n_neighbors_used"],
+                "n_pcs": stats["n_pcs_used"],
+                "use_rep": stats["use_rep"],
+                "embedding_method": stats["embedding_method"],
+                "requested_parameters": stats["requested_parameters"],
+                "applied_parameters": stats["applied_parameters"],
+                "parameter_adjustments": stats["parameter_adjustments"],
+            },
+            description=f"Computed neighbors + {embedding_method} on {modality_name}",
+            ir=ir,
+            agent=agent_name,
+        )
+
+        response = f"""Neighbors + {embedding_method.upper()} embedding complete for '{modality_name}'!
 
 **Neighbors**: {stats['n_neighbors_used']}
 **PCs used**: {stats['n_pcs_used']}
@@ -1187,24 +1141,21 @@ Proceed with filtering and normalization for downstream analysis."""
 
 **Next steps**: Use cluster_cells() for Leiden clustering, or visualize directly"""
 
-            payload = {
-                "input_modality_name": modality_name,
-                "result_modality_name": result_name,
-                "requested_parameters": stats["requested_parameters"],
-                "applied_parameters": stats["applied_parameters"],
-                "parameter_adjustments": stats["parameter_adjustments"],
-            }
-            response += (
-                "\n\n**Applied parameters (JSON):**\n```json\n"
-                + json.dumps(payload, allow_nan=False)
-                + "\n```"
-            )
-            analysis_results["details"]["embedding"] = response
-            return response
+        payload = {
+            "input_modality_name": modality_name,
+            "result_modality_name": result_name,
+            "requested_parameters": stats["requested_parameters"],
+            "applied_parameters": stats["applied_parameters"],
+            "parameter_adjustments": stats["parameter_adjustments"],
+        }
+        response += (
+            "\n\n**Applied parameters (JSON):**\n```json\n"
+            + json.dumps(payload, allow_nan=False)
+            + "\n```"
+        )
+        analysis_results["details"]["embedding"] = response
+        return response
 
-        except Exception as e:
-            logger.error(f"Error in neighbors/embedding: {e}")
-            return f"Error computing neighbors/embedding: {str(e)}"
 
     # AQUADIF metadata
     compute_neighbors_and_embed.metadata = {
