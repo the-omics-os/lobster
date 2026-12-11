@@ -102,3 +102,11 @@ def test_retired_name_in_a_preset_resolves_to_its_owner(
         AGENT_PRESETS, "retired-test", {"agents": [retired], "description": ""}
     )
     assert expand_preset("retired-test") == [RETIRED_AGENT_NAMES[retired]]
+
+
+def test_resolver_under_strict_raises_for_an_unknown_name_in_config_toml(
+    tmp_path, strict
+):
+    _write_config(tmp_path, 'enabled = ["no_such_expert"]\n')
+    with pytest.raises(AgentConfigError, match="no_such_expert"):
+        AgentConfigResolver(tmp_path).resolve_enabled_agents()

@@ -10,6 +10,7 @@ from lobster.agents import graph
 from lobster.config import agent_registry
 from lobster.config.agent_registry import (
     RETIRED_AGENT_NAMES,
+    AgentRegistryConfig,
     canonical_agent_name,
     get_all_agent_names,
 )
@@ -84,3 +85,96 @@ def test_missing_agents_get_one_reason_each():
         "tier": graph.REASON_TIER,
         "other": graph.REASON_NOT_IN_CONFIG,
     }
+
+
+# -- end to end: the graph built from real and broken agent configs ----------
+
+
+def raising_factory(**kwargs):
+    raise RuntimeError("factory went wrong")
+
+
+@pytest.fixture
+def graph_agents(monkeypatch):
+    """research_agent (real) plus fakes: one raises, one fails to import, one is tier-gated."""
+    from lobster.core.component_registry import component_registry
+
+    real = component_registry.list_agents()
+    agents = {
+        "research_agent": real["research_agent"],
+        "machine_learning_expert": AgentRegistryConfig(
+            name="machine_learning_expert",
+            display_name="ML",
+            description="",
+            factory_function=f"{__name__}.raising_factory",
+        ),
+        "raising_expert": AgentRegistryConfig(
+            name="raising_expert",
+            display_name="Raising",
+            description="",
+            factory_function=f"{__name__}.raising_factory",
+        ),
+        "import_broken_expert": AgentRegistryConfig(
+            name="import_broken_expert",
+            display_name="Broken",
+            description="",
+            factory_function="lobster.agents.no_such_module.create_broken",
+        ),
+        "tier_expert": AgentRegistryConfig(
+            name="tier_expert",
+            display_name="Tier",
+            description="",
+            factory_function=f"{__name__}.raising_factory",
+            tier_requirement="enterprise",
+        ),
+    }
+    monkeypatch.setattr(component_registry, "list_agents", lambda: dict(agents))
+    return agents
+
+
+def _build(tmp_path, tier="enterprise", **kwargs):
+    from lobster.agents.graph import create_bioinformatics_graph
+    from lobster.core.runtime.data_manager import DataManagerV2
+
+    manager = DataManagerV2(workspace_path=tmp_path)
+    _, metadata = create_bioinformatics_graph(
+        manager, subscription_tier=tier, interactive=False, **kwargs
+    )
+    return metadata
+
+
+def test_a_factory_that_raises_is_reported_in_the_graph_metadata(
+    graph_agents, tmp_path
+):
+    metadata = _build(tmp_path, enabled_agents=["research_agent", "raising_expert"])
+    assert metadata.failed_agents["raising_expert"] == graph.REASON_FACTORY_RAISED
+    assert "raising_expert" not in [a.name for a in metadata.available_agents]
+    assert "research_agent" in [a.name for a in metadata.available_agents]
+
+
+def test_an_import_failure_is_reported_in_the_graph_metadata(graph_agents, tmp_path):
+    metadata = _build(
+        tmp_path, enabled_agents=["research_agent", "import_broken_expert"]
+    )
+    assert metadata.failed_agents["import_broken_expert"] == graph.REASON_IMPORT_FAILED
+
+
+def test_a_retired_name_in_the_enabled_list_builds_its_owner(graph_agents, tmp_path):
+    metadata = _build(
+        tmp_path, enabled_agents=["research_agent", "feature_selection_expert"]
+    )
+    # The owner runs in place of the retired name; its factory raises here,
+    # so the owner shows as failed and the retired name does not appear.
+    assert metadata.failed_agents["machine_learning_expert"] == (
+        graph.REASON_FACTORY_RAISED
+    )
+    assert "feature_selection_expert" not in metadata.failed_agents
+
+
+def test_tier_and_config_omissions_carry_distinct_labels(graph_agents, tmp_path):
+    metadata = _build(
+        tmp_path, tier="free", enabled_agents=["research_agent", "tier_expert"]
+    )
+    assert metadata.failed_agents["tier_expert"] == graph.REASON_TIER
+    assert metadata.failed_agents["raising_expert"] == graph.REASON_NOT_IN_CONFIG
+    assert graph.REASON_TIER != graph.REASON_NOT_IN_CONFIG
