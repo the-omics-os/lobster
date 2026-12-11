@@ -339,3 +339,321 @@ def de_recorded_cases():
             writes=("uns:gsea_results",),
         ),
     ]
+
+
+PARENT_WRITES = {
+    "run_pca": ("obsm:X_pca", "uns:pca"),
+    "compute_neighbors_and_embed": (
+        "obsm:X_umap",
+        "obsp:connectivities",
+        "obsp:distances",
+        "uns:neighbors",
+        "uns:umap",
+    ),
+    "cluster_cells": (
+        "obs:leiden",
+        "obs:leiden_res1_0",
+        "var:deviance_score",
+        "var:highly_deviant",
+        "obsm:X_pca",
+        "obsm:X_umap",
+        "obsp:connectivities",
+        "obsp:distances",
+        "uns:clustering_results",
+        "uns:log1p",
+        "uns:neighbors",
+        "uns:pca",
+        "uns:rank_genes_groups",
+        "uns:resolutions_tested",
+        "uns:umap_distance_warning",
+    ),
+    "subcluster_cells": ("obs:leiden_subcluster",),
+    "find_marker_genes": ("uns:rank_genes_groups", "uns:rank_genes_groups_filtered"),
+    "compute_trajectory": (
+        "obs:dpt_pseudotime",
+        "obsm:X_diffmap",
+        "obsp:connectivities",
+        "obsp:distances",
+        "uns:diffmap_evals",
+        "uns:iroot",
+        "uns:neighbors",
+    ),
+}
+
+
+class DeterministicScrublet:
+    """A deterministic backend double, not a scientific Scrublet qualification."""
+
+    def __init__(self, matrix, **kwargs):
+        assert np.isfinite(matrix).all() and np.equal(matrix, np.floor(matrix)).all()
+        self.scores = np.linspace(0, 1, len(matrix))
+
+    def scrub_doublets(self, **kwargs):
+        return self.scores, self.scores > 0.9
+
+    def call_doublets(self, threshold):
+        return self.scores > threshold
+
+
+def setup_doublet_source(dm, monkeypatch):
+    from types import SimpleNamespace
+
+    import lobster.services.analysis.enhanced_singlecell_service as singlecell
+    from .test_figure_contract import _store_sc
+
+    _store_sc(dm, monkeypatch)
+    monkeypatch.setattr(singlecell, "SCRUBLET_AVAILABLE", True)
+    monkeypatch.setattr(
+        singlecell,
+        "scr",
+        SimpleNamespace(Scrublet=DeterministicScrublet),
+        raising=False,
+    )
+
+
+def _assert_parent_data(name, args, reply, dm):
+    from .test_figure_contract import BULK, SC
+
+    assert parse_tool_error(reply) is None, reply
+    if name == "import_bulk_counts":
+        table = pd.read_csv(args["file_path"], index_col=0)
+        result = dm.get_modality("bulk_csv")
+        np.testing.assert_array_equal(result.X, table.T.to_numpy())
+        np.testing.assert_array_equal(result.layers["counts"], table.T.to_numpy())
+        assert result.obs_names.tolist() == table.columns.tolist()
+        return
+    source_name = args.get("modality_name", SC)
+    source = dm.get_modality(source_name)
+    outputs = {
+        "assess_data_quality": SC + "_quality_assessed",
+        "filter_and_normalize": SC + "_filtered_normalized",
+        "select_variable_features": SC + "_hvg_selected",
+        "run_pca": SC + "_pca",
+        "compute_neighbors_and_embed": SC + "_embedded",
+        "cluster_cells": SC + "_clustered",
+        "subcluster_cells": SC + "_subclustered",
+        "evaluate_clustering_quality": SC + "_quality_evaluated",
+        "find_marker_genes": SC + "_markers",
+        "detect_doublets": SC + "_doublets_detected",
+        "integrate_batches": SC + "_integrated",
+        "compute_trajectory": SC + "_trajectory",
+        "assess_bulk_sample_quality": BULK + "_quality_assessed",
+        "filter_bulk_genes": BULK + "_filtered",
+        "normalize_bulk_counts": BULK + "_normalized",
+        "detect_batch_effects": BULK + "_batch_assessed",
+    }
+    result = dm.get_modality(outputs[name]) if name in outputs else source
+    if name in ("check_data_status", "create_analysis_summary"):
+        assert source.shape == (120, 30)
+        assert set(source.obs["cluster"]) == {"0", "1"}
+        assert set(dm.list_modalities()) == {SC}
+    elif name == "merge_sample_metadata":
+        sheet = pd.read_csv(args["metadata_file"]).set_index("sample")
+        for column in ("batch", "sex"):
+            assert (
+                source.obs[column].tolist()
+                == sheet.loc[source.obs_names, column].tolist()
+            )
+    elif name == "assess_data_quality":
+        np.testing.assert_array_equal(result.X, source.X)
+        np.testing.assert_array_equal(result.obs["n_counts"], source.X.sum(axis=1))
+        assert result.obs["qc_pass"].isin([True, False]).all()
+    elif name == "filter_and_normalize":
+        np.testing.assert_array_equal(result.layers["counts"], source.X)
+        expected = np.log1p(source.X / source.X.sum(axis=1, keepdims=True) * 1e4)
+        np.testing.assert_allclose(result.X, expected, rtol=1e-6)
+    elif name == "select_variable_features":
+        assert result.n_vars == 30
+        assert result.var["highly_deviant"].sum() == 30
+        np.testing.assert_array_equal(result.X, source.X)
+    elif name == "run_pca":
+        assert result.obsm["X_pca"].shape[0] == source.n_obs
+        assert np.isfinite(result.obsm["X_pca"]).all()
+        assert len(result.uns["pca"]["variance"]) == result.obsm["X_pca"].shape[1]
+        assert (result.uns["pca"]["variance"] >= 0).all()
+    elif name == "compute_neighbors_and_embed":
+        assert result.obsm["X_umap"].shape == (source.n_obs, 2)
+        assert np.isfinite(result.obsm["X_umap"]).all()
+        assert result.obsp["connectivities"].shape == (source.n_obs, source.n_obs)
+    elif name in ("cluster_cells", "subcluster_cells"):
+        column = "leiden" if name == "cluster_cells" else "leiden_subcluster"
+        assert set(result.obs_names) == set(source.obs_names)
+        assert result.obs_names.is_unique
+        assert result.obs[column].notna().all()
+        assert result.obs[column].nunique() >= 2
+        assert result.obs[column].value_counts().sum() == source.n_obs
+        rows = source.obs_names.get_indexer(result.obs_names)
+        columns = source.var_names.get_indexer(result.var_names)
+        assert (rows >= 0).all() and (columns >= 0).all()
+        np.testing.assert_array_equal(
+            result.layers["counts"], source.layers["counts"][np.ix_(rows, columns)]
+        )
+    elif name == "evaluate_clustering_quality":
+        from sklearn.metrics import silhouette_score
+
+        expected = silhouette_score(
+            source.obsm["X_pca"], source.obs[args["cluster_key"]]
+        )
+        assert f"{expected:.4f}" in reply
+        np.testing.assert_array_equal(result.X, source.X)
+    elif name == "find_marker_genes":
+        for key in ("rank_genes_groups", "rank_genes_groups_filtered"):
+            ranked = result.uns[key]
+            assert set(ranked["names"].dtype.names) == {"0", "1"}
+            assert set(ranked["names"]["0"]) - {""} <= set(source.var_names)
+            assert set(ranked["names"]["1"]) - {""} <= set(source.var_names)
+            for group in ("0", "1"):
+                assert np.isfinite(ranked["scores"][group]).all()
+    elif name == "detect_doublets":
+        scores = np.linspace(0, 1, source.n_obs)
+        np.testing.assert_array_equal(result.obs["doublet_score"], scores)
+        np.testing.assert_array_equal(result.obs["predicted_doublet"], scores > 0.9)
+    elif name == "integrate_batches":
+        assert result.shape == source.shape
+        assert np.isfinite(result.X).all()
+        np.testing.assert_array_equal(result.layers["counts"], source.layers["counts"])
+        assert (
+            result.obs["batch"].tolist()
+            == source.obs.loc[result.obs_names, "batch"].tolist()
+        )
+    elif name == "compute_trajectory":
+        time = result.obs["dpt_pseudotime"]
+        assert time.between(0, 1).all()
+        assert time.iloc[result.uns["iroot"]] == 0
+        np.testing.assert_array_equal(result.X, source.X)
+    elif name == "assess_bulk_sample_quality":
+        correlation = np.asarray(result.uns["sample_correlation_matrix"])
+        assert correlation.shape == (12, 12)
+        np.testing.assert_allclose(np.diag(correlation), np.ones(12))
+        np.testing.assert_array_equal(result.X, source.X)
+    elif name == "filter_bulk_genes":
+        counts = np.asarray(source.X)
+        keep = (counts.sum(axis=0) >= args.get("min_counts", 10)) & (
+            (counts > 0).sum(axis=0) >= args.get("min_samples", 3)
+        )
+        assert result.var_names.equals(source.var_names[keep])
+        np.testing.assert_array_equal(result.X, counts[:, keep])
+    elif name == "normalize_bulk_counts":
+        counts = np.asarray(source.X, dtype=np.float64)
+        logs = np.log(counts)
+        factors = np.exp(np.median(logs - logs.mean(axis=0), axis=1))
+        np.testing.assert_allclose(result.X, counts / factors[:, None], rtol=1e-12)
+        np.testing.assert_array_equal(result.layers["counts"], counts)
+    elif name == "detect_batch_effects":
+        effects = result.uns["batch_effects"]
+        assert set(effects["batch_variance_pcs"]) == {f"PC{i}" for i in range(1, 6)}
+        assert all(0 <= v <= 1 for v in effects["batch_variance_pcs"].values())
+        np.testing.assert_allclose(
+            effects["batch_variance_mean"],
+            np.mean(list(effects["batch_variance_pcs"].values())),
+        )
+        np.testing.assert_array_equal(result.X, source.X)
+    elif name == "prepare_bulk_for_de":
+        assert source.obs["group"].value_counts().to_dict() == {"ctrl": 6, "treat": 6}
+        assert "READY" in reply
+        assert set(dm.list_modalities()) == {BULK}
+    else:
+        raise AssertionError(f"No data assertion for {name}")
+
+
+def parent_tool_cases():
+    from .test_figure_contract import (
+        SC,
+        TestTranscriptomicsExpertFigureContract,
+        _store_sc,
+    )
+
+    cases = []
+    for recipe in TestTranscriptomicsExpertFigureContract().figure_tool_cases():
+
+        def check(reply, dm, recipe=recipe):
+            recipe.assert_success(reply, dm)
+            _assert_parent_data(recipe.tool_name, recipe.args, reply, dm)
+
+        cases.append(
+            ToolCase(
+                recipe.tool_name,
+                recipe.args,
+                (
+                    setup_doublet_source
+                    if recipe.tool_name == "detect_doublets"
+                    else recipe.setup
+                ),
+                check,
+                writes=PARENT_WRITES.get(recipe.tool_name, ()),
+            )
+        )
+    for name in ("check_data_status", "create_analysis_summary"):
+        args = {"modality_name": SC}
+
+        def check_utility(reply, dm, name=name, args=args):
+            _assert_parent_data(name, args, reply, dm)
+
+        cases.append(ToolCase(name, args, _store_sc, check_utility))
+    return cases
+
+
+def setup_conversion_source(dm, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    import requests
+
+    from .test_figure_contract import BULK, _bulk_adata
+
+    source = _bulk_adata()
+    source.var_names = [f"ENSG{i:011d}" for i in range(source.n_vars)]
+    source.layers["counts"] = source.X.copy()
+    dm.store_modality(BULK, source)
+    dm._conversion_before = dm.get_modality(BULK).copy()
+
+    class RecordedMyGene:
+        def querymany(self, ids, **kwargs):
+            response = requests.post(
+                "https://mygene.info/v3/query",
+                data={"q": ",".join(ids), **kwargs},
+                timeout=10,
+            )
+            response.raise_for_status()
+            return response.json()
+
+    monkeypatch.setitem(
+        sys.modules, "mygene", SimpleNamespace(MyGeneInfo=RecordedMyGene)
+    )
+
+
+def assert_conversion_result(reply, dm):
+    from .test_figure_contract import BULK
+
+    assert parse_tool_error(reply) is None, reply
+    source = dm.get_modality(BULK)
+    before = dm._conversion_before
+    np.testing.assert_array_equal(source.X, before.X)
+    np.testing.assert_array_equal(source.layers["counts"], before.layers["counts"])
+    pd.testing.assert_frame_equal(source.obs, before.obs)
+    pd.testing.assert_frame_equal(source.var, before.var)
+    assert set(dm.list_modalities()) == {BULK, BULK + "_converted"}
+    result = dm.get_modality(BULK + "_converted")
+    assert result.var_names.tolist() == [f"SYM{i}" for i in range(20)]
+    assert result.var["original_id"].tolist() == before.var_names.tolist()
+    np.testing.assert_array_equal(result.X, before.X)
+    np.testing.assert_array_equal(result.layers["counts"], before.layers["counts"])
+    assert "**New modality created**: 'bulk_converted'" in reply
+
+
+def parent_recorded_cases():
+    return [
+        RecordedResponseCase(
+            "convert_gene_identifiers",
+            {"modality_name": "bulk"},
+            setup_conversion_source,
+            assert_conversion_result,
+            [
+                RecordedResponse(
+                    r"mygene\.info/v3/query",
+                    Path(__file__).parents[1]
+                    / "fixtures/recorded/mygene_synthetic.json",
+                )
+            ],
+        )
+    ]

@@ -4,7 +4,54 @@ import pytest
 
 from lobster.testing.contract_kit import Skip, SkipReason, ToolContractTestMixin
 
-from .contract_cases import de_recorded_cases, de_tool_cases
+from .contract_cases import (
+    de_recorded_cases,
+    de_tool_cases,
+    parent_recorded_cases,
+    parent_tool_cases,
+)
+
+
+@pytest.mark.contract
+class TestTranscriptomicsToolContract(ToolContractTestMixin):
+    agent_module = "lobster.agents.transcriptomics.transcriptomics_expert"
+    factory_name = "transcriptomics_expert"
+    expected_tools = {
+        "check_data_status",
+        "create_analysis_summary",
+        "assess_data_quality",
+        "filter_and_normalize",
+        "select_variable_features",
+        "run_pca",
+        "compute_neighbors_and_embed",
+        "cluster_cells",
+        "subcluster_cells",
+        "evaluate_clustering_quality",
+        "find_marker_genes",
+        "detect_doublets",
+        "integrate_batches",
+        "compute_trajectory",
+        "import_bulk_counts",
+        "merge_sample_metadata",
+        "assess_bulk_sample_quality",
+        "filter_bulk_genes",
+        "normalize_bulk_counts",
+        "detect_batch_effects",
+        "convert_gene_identifiers",
+        "prepare_bulk_for_de",
+    }
+
+    tool_contract_skips = {
+        "convert_gene_identifiers": Skip(
+            SkipReason.NETWORK, "Covered by the recorded-response contract case."
+        )
+    }
+
+    def tool_cases(self):
+        return parent_tool_cases()
+
+    def recorded_response_cases(self):
+        return parent_recorded_cases()
 
 
 @pytest.mark.contract
