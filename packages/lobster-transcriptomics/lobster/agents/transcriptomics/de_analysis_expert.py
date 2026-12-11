@@ -3741,16 +3741,19 @@ def de_analysis_expert(
                 valid_values=list(results_df.columns),
             )
 
-        # Identify p-value column
-        pval_col = None
-        for col_name in ["padj", "pvalue_adj", "FDR", "pvalue", "p_adj"]:
-            if col_name in results_df.columns:
-                pval_col = col_name
-                break
-
         # Build ranked gene DataFrame with columns ['gene', 'score']
-        if ranking_metric == "signed_pvalue" and pval_col is not None:
-            # score = -log10(pvalue) * sign(log2FoldChange)
+        if ranking_metric == "signed_pvalue":
+            pval_col = next(
+                (col for col in ("pvalue", "pval", "p_value", "pvals") if col in results_df),
+                None,
+            )
+            if pval_col is None:
+                raise ToolRefusal(
+                    f"cannot rank genes of {de_results_key!r} by signed p-value",
+                    "the table has no raw p-value column; adjusted p-values are not raw p-values.",
+                    "Run DE with raw p-values, or choose ranking_metric='log2fc'.",
+                )
+            # score = -log10(raw pvalue) * sign(log2FoldChange)
             pvals = results_df[pval_col].fillna(1.0).clip(lower=1e-300)
             scores = -np.log10(pvals) * np.sign(results_df[lfc_col].fillna(0))
         else:
