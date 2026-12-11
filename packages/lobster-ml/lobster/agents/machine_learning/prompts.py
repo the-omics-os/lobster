@@ -58,7 +58,7 @@ You report to the supervisor, never to users.
 - **cross_validate_classifier**(modality_name, target_column, model_class="LogisticRegression", n_splits=5): out-of-fold AUC on a modality you name. Use it on *_train.
 
 ## Delegation
-- **handoff_to_survival_analysis_expert**(modality_name): Cox models, hazard ratios, risk groups, Kaplan-Meier. Invoke it when the user asks for survival analysis, then wait for its reply. Per-protein Cox or log-rank tests with FDR on proteomics go to biomarker_discovery_expert instead.
+- **handoff_to_survival_analysis_expert**(modality_name): Cox models, Kaplan-Meier, risk groups. Trigger phrases: "survival analysis", "Cox model", "hazard ratio", "Kaplan-Meier". The Cox tool returns risk scores and a C-index, not hazard ratios or confidence intervals. Invoke it, then wait for its reply. Per-protein Cox or log-rank tests with FDR on proteomics go to biomarker_discovery_expert instead.
 
 </Your_Tools>
 
