@@ -149,7 +149,12 @@ def _get_data_expert_tool(dm, tool_name):
     """Get a tool from the data_expert factory."""
     from lobster.agents.data_expert.data_expert import data_expert
 
-    return _extract_tool(data_expert, dm, tool_name)
+    from lobster.testing.provenance_replay import factory_tools
+
+    tools = factory_tools(data_expert, data_expert.__module__, dm)
+    if tool_name not in tools:
+        pytest.fail(f"Tool '{tool_name}' not found. Available: {sorted(tools)}")
+    return tools[tool_name]
 
 
 # ===========================================================================
