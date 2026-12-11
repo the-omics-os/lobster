@@ -1799,10 +1799,11 @@ print(f"\\nHazard ratio extraction complete")
 
         se_loglog = np.sqrt(var) / abs(np.log(s))
         z = norm.ppf(0.975)
-        lower = self._first_time_below(km_time, km_survival, s ** np.exp(z * se_loglog))
-        upper = self._first_time_below(
+        # The higher survival level is crossed first, so it gives the lower bound.
+        lower = self._first_time_below(
             km_time, km_survival, s ** np.exp(-z * se_loglog)
         )
+        upper = self._first_time_below(km_time, km_survival, s ** np.exp(z * se_loglog))
         return float(median), (
             float(km_time.min() if lower is None else lower),
             float(km_time.max() if upper is None else upper),
