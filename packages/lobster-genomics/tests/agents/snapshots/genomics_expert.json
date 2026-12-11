@@ -7,7 +7,7 @@
     "agent",
     "tools"
   ],
-  "prompt_sha256_normalized": "6d3d9cc4a709e072e89d10c155bd49d188978c41178bad05421687b72e92a09c",
+  "prompt_sha256_normalized": "95a87c5d6598d136c5e9a8a58d4999dfbcda131de32401e268f9e5c318c3e3e1",
   "state_class": "lobster.agents.genomics.state.GenomicsExpertState",
   "tool_names": [
     "load_vcf",
