@@ -184,8 +184,14 @@ class TestCoxModelAlphaSelection:
         if not service._sksurv_available:
             pytest.skip("scikit-survival not installed")
 
+        # Features that carry a signal: on pure noise the cross-validated model is
+        # a null model, which the service refuses to store.
+        signal = survival_adata.copy()
+        rng = np.random.default_rng(0)
+        t_event = rng.exponential(10 / np.exp(signal.X[:, 0]))
+        signal.obs["time"] = np.minimum(t_event, signal.obs["time"])
         adata, stats, ir = service.train_cox_model(
-            survival_adata,
+            signal,
             time_column="time",
             event_column="event",
             regularized=True,

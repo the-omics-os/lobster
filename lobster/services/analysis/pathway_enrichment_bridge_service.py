@@ -601,22 +601,22 @@ print(f"\\nResults stored in adata.uns['pathway_enrichment']")
                 "sources": sources,
                 "fdr_threshold": fdr_threshold,
             },
-            parameter_schema=[
-                ParameterSpec(
+            parameter_schema={
+                "gene_list": ParameterSpec(
                     param_type="List[str]",
                     papermill_injectable=True,
                     default_value=None,
                     required=True,
                     description="Selected gene symbols for enrichment",
                 ),
-                ParameterSpec(
+                "sources": ParameterSpec(
                     param_type="List[str]",
                     papermill_injectable=True,
                     default_value=["go", "reactome"],
                     required=False,
                     description="INDRA sources to query (go, reactome, wikipathways, etc.)",
                 ),
-                ParameterSpec(
+                "fdr_threshold": ParameterSpec(
                     param_type="float",
                     papermill_injectable=True,
                     default_value=0.05,
@@ -624,7 +624,7 @@ print(f"\\nResults stored in adata.uns['pathway_enrichment']")
                     validation_rule="0 < fdr_threshold <= 1",
                     description="FDR significance threshold",
                 ),
-            ],
+            },
             input_entities=["adata", "selected_genes"],
             output_entities=["adata_with_enrichment"],
         )
