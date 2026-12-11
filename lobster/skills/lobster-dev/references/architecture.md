@@ -1,4 +1,4 @@
-# Architecture — Lobster AI 1.2
+# Architecture — Lobster AI 1.3
 
 Read implementation source when changing a contract. This reference describes the
 local engine, not a Python/Go Cloud-client contract.
@@ -89,7 +89,7 @@ a saved revision has figure/revision identity and associated execution data.
 A preview is not a saved revision. Do not directly write catalog files or use a
 Plotly variable as evidence that a save happened.
 
-Custom code explicitly calls `submit_figure`. No auto-capture is performed in 1.2.
+Custom code explicitly calls `submit_figure`. No auto-capture is performed.
 A saved edit loads an exact revision and submits with that same `parent`; a new
 revision preserves the old one. Frozen source data must be supplied explicitly
 when regeneration data is needed. Template recipe metadata is a declaration,

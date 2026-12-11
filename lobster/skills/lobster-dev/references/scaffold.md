@@ -120,10 +120,15 @@ boundaries are not collapsed by `__init__.py`. Do not edit installed site-packag
 `lobster validate-plugin` inspects namespace/entry points, config position, factory
 parameters, AQUADIF metadata/provenance, import boundaries and figure-contract
 declarations, including flat agent modules. A crashed check fails while the other
-checks continue. Optional-dependency flags that silently disable tools are failures.
-Figure declarations use public tool names; duplicate implementations need separate
-agent declarations. This remains a static presence check, not proof of correct
-factory routing. Results vary with package contents; do not hardcode a result count.
+checks continue. A tool that a dependency flag or failed import leaves unbound
+fails: keep the tool bound and refuse with an install hint. A service
+availability flag that only changes behavior inside a bound tool passes.
+Contract declarations it cannot read as literals are warnings; see
+[testing.md](testing.md#static-validator-vs-executed-tests) for what it
+recognizes. Figure declarations use public tool names; duplicate implementations
+need separate agent declarations. This remains a static presence check, not
+proof of correct factory routing or that any case ran. It validates agent
+plugins only: a package needs `lobster.agents` entry points. Results vary with package contents; do not hardcode a result count.
 It does not execute the science. Like AgentContractTestMixin, it fails a
 provenance tool whose only `log_tool_usage` call passes `ir=None`.
 

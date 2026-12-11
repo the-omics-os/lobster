@@ -1,4 +1,4 @@
-# Testing Plugins and Scientific Outputs — Lobster AI 1.2
+# Testing Plugins and Scientific Outputs — Lobster AI 1.3
 
 Passing a structural check is not scientific qualification. Test the actual tool,
 data transformation, refusal and saved-file outcome using representative inputs.
@@ -30,6 +30,25 @@ The bundled skill `scripts/validate_plugin.py` runs the installed engine's
 `lobster validate-plugin`, so both give the same checks and exit code.
 Neither command produces an assurance about scientific correctness.
 
+The validator reads test declarations without running them. It recognizes
+`FigureToolCase`, `ToolCase`, `RecordedResponseCase`, `ChainStep`, package-local
+recipe helpers that the tests call, and kit skip declarations. A declaration it
+cannot read as a literal is a warning, not a pass. Passing these presence checks
+does not mean the cases ran. In one narrow case it defers to the kit: when a
+`ToolContractTestMixin` class has a nonliteral case or skip, the literal names in
+that class's `expected_tools` pass with a warning that names
+`test_tool_contract_coverage`, which enforces coverage when the tests run.
+All-literal mismatches and `FigureContractTestMixin` checks are unchanged.
+
+Metadata assigned to `enable_sync_fallback(tool)` (the core identity helper) is
+read as the original tool's metadata; other wrappers the reader does not know
+stay subject to its limits. A tool that a dependency flag or a failed import
+leaves unbound fails the guard check: keep the tool bound and refuse with an
+install hint. A service availability flag that only changes behavior inside a
+bound tool is not a missing tool. The command validates agent plugins: a
+package needs `lobster.agents` entry points, so a provider-only or TUI-only
+distribution is not an agent plugin.
+
 ## Agent/AQUADIF Contract
 
 Use the current attribute names:
@@ -55,9 +74,8 @@ The mixin checks factory parameters, AGENT_CONFIG, tool metadata/categories,
 provenance calls, independent metadata objects and collection schemas. It rejects
 deprecated `handoff_tools`; factories use `delegation_tools`. When
 `is_parent_agent=True`, the minimum is IMPORT + QUALITY + (ANALYZE or DELEGATE).
-Do not label a missing scientific tool tested by disabling a gate. Generated
-placeholder factories can start with
-`tools_required=False`, but working plugins should require actual tools.
+Do not label a missing scientific tool tested by disabling a gate. The scaffold
+generates `tools_required = True`; working plugins keep it.
 
 Mock inference construction through the real factory's source path when needed.
 A MagicMock graph or manually fabricated tool list does not demonstrate what the

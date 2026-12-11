@@ -1,4 +1,4 @@
-# AQUADIF Tool Contract — Lobster AI 1.2
+# AQUADIF Tool Contract — Lobster AI 1.3
 
 Every tool declares its primary operation, optional secondary categories and
 provenance requirement. Category declarations and tests must describe what the
@@ -114,11 +114,12 @@ Analysis output and figure saving are separate responsibilities:
   modalities, fit models or save to disk.
 - A figure producer uses the central saved-figure path. Preview is not a revision.
 - Custom code explicitly calls `submit_figure`; unsubmitted Figure variables are
-  warned about but not saved in 1.2.
+  warned about but not saved.
 - Editing requires an exact saved revision ref and that same `parent` on submit;
   source/config behavior is explicit, not inferred from a variable name.
 
-Use `FigureContractTestMixin` with representative valid `FigureToolCase` entries
+Use `ToolContractTestMixin` (it runs the same figure checks) or
+`FigureContractTestMixin` with representative valid `FigureToolCase` entries
 and scientific output assertions. Ordinary covered tools need cases or explicit
 skip reasons; transitional producers cannot be skipped and require a saving
 case. Preview cases (`save_plot=False`) do not satisfy that saving requirement.
@@ -127,8 +128,13 @@ See [testing.md](testing.md).
 
 ## Static vs Runtime Checks
 
-`AgentContractTestMixin` validates factory/config/schema/category/IR contracts.
-It rejects literal hollow IR and unreadable tool source.
+`AgentContractTestMixin` is a declaration check: it validates factory/config/
+schema/category/IR contracts and rejects literal hollow IR and unreadable tool
+source. `ToolContractTestMixin` (`lobster.testing`) is the executed per-agent
+contract a new or changed expert adopts: it runs every bound tool on a real
+DataManagerV2 and checks the category rule, the error reply, the inventory and
+IR. `FigureContractTestMixin` also executes its figure cases; the kit includes
+those figure checks.
 `lobster validate-plugin` statically inspects package declarations and fails a
 provenance tool that only calls `log_tool_usage(ir=None)`, as the contract does.
 Figure declaration checks are not execution tests.
@@ -143,7 +149,10 @@ mocked and report skipped cases separately from executed behavior.
 
 `AquadifMonitor` lives in `lobster/core/governance/aquadif_monitor.py`. It observes
 invocations/category distribution and provenance calls; monitoring does not turn
-an absent IR or unsupported figure behavior into a passing contract.
+an absent IR or unsupported figure behavior into a passing contract, and it does
+not block or redirect calls. Categories are not only a build-time declaration:
+DELEGATE tools bypass the process tool lock at run time so handoffs do not
+deadlock. Categories do not order scientific steps or route models.
 
 ## Migration and Code Access
 

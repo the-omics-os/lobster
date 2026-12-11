@@ -16,7 +16,8 @@ lobster skills install [--harness claude-code|codex|cursor|os|pi] [--dry-run]
 `lobster skills install` never replaces a skill folder it did not create.
 Plain `lobster-ai` is small and includes the default provider, Omics-OS Cloud;
 `lobster init` installs the analysis packages and other providers the user picks.
-`'lobster-ai[full]'` installs everything at once (a larger install).
+`'lobster-ai[full]'` installs all ten agent packages, every provider, the classic
+TUI and the optional data readers at once (a larger install); `[lamin]` is separate.
 
 ## Projects
 

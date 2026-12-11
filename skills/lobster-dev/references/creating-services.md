@@ -1,4 +1,4 @@
-# Creating Stateless Services — Lobster AI 1.2
+# Creating Stateless Services — Lobster AI 1.3
 
 A scientific service performs a bounded operation on supplied data. It does not
 own the session, route agents, construct an LLM or silently save a figure.

@@ -41,6 +41,32 @@ Typed inference refusals must not be worked around by switching credentials,
 authority or an unrelated scientific fallback. Report the limitation and ask for
 an authorized next step.
 
+A tool that cannot do its work replies `Tool error (refused): ...` (a guard said
+no) or `Tool error (failed): ...` (something broke), with `Why:`, `Next step:`
+and, for a refusal, `Valid values:` lines. Follow the next step; do not repeat a
+failed call unchanged. An expert that fails, runs out of steps or returns no text
+gives the supervisor a `Handoff status:` line, which stays English in every
+language; the supervisor's own reply follows in the user's language.
+
+Agent loading is loud. A bad `config.toml`, unknown preset or unknown agent name
+is logged as an error; `LOBSTER_STRICT=1` makes it fatal. The first reply after
+the graph loads names the agents not in this session, with a reason each (not
+installed, import failed, factory raised, filtered by tier, not in config).
+Retired names resolve to their new owner with one warning:
+`feature_selection_expert` to `machine_learning_expert`, and
+`clinical_dev_expert` and `pharmacogenomics_expert` to `drug_discovery_expert`.
+This applies to `config.toml` and to stored sessions.
+
+`LOBSTER_TOOL_CALL_LOG=1` (exactly `1`; off by default) writes a local diagnostic
+log, `<workspace>/.lobster/sessions/<session id>/tool_calls.jsonl`: a start and
+an end line for every tool call of every agent (agent, tool, AQUADIF categories,
+arguments, the first 2,000 characters of the result, error, duration) and a
+session summary at exit. Values under secret-like key names and recognized
+credentials in URL queries are masked; other research data, such as paths,
+sample names and gene lists, can remain clear text. A new file is created with
+mode 0600; an existing file keeps its permissions. It is not a sanitized support
+attachment: read it before sharing it.
+
 Default/relative analysis exports use the workspace's `exports/` directory; inspect
 returned paths rather than assuming files were written to the shell's current
 directory. Notebook export is a selected subset of recorded steps, not evidence
