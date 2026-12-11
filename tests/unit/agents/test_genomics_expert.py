@@ -9,8 +9,7 @@ This module tests the genomics expert agent's core functionality including:
 - Subscription tier handling (PREMIUM only)
 """
 
-from typing import Any, Dict
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock
 
 import numpy as np
 import pandas as pd
@@ -210,7 +209,7 @@ class TestGenomicsExpertDataManagerIntegration:
 
     def test_agent_lists_modalities(self, mock_data_manager):
         """Test that agent can list available modalities."""
-        agent = genomics_expert(mock_data_manager)
+        genomics_expert(mock_data_manager)
 
         # Verify mock is configured
         modalities = mock_data_manager.list_modalities()
@@ -230,9 +229,9 @@ class TestGenomicsExpertConfiguration:
         """Test that genomics_expert is registered in ComponentRegistry."""
         from lobster.core.component_registry import component_registry
 
-        assert component_registry.has_agent(
-            "genomics_expert"
-        ), "genomics_expert should be discoverable via ComponentRegistry"
+        assert component_registry.has_agent("genomics_expert"), (
+            "genomics_expert should be discoverable via ComponentRegistry"
+        )
         config = component_registry.get_agent("genomics_expert")
 
         # Verify basic configuration
@@ -245,9 +244,9 @@ class TestGenomicsExpertConfiguration:
         assert config.handoff_tool_name == "handoff_to_genomics_expert"
 
         # Verify agent is supervisor-accessible
-        assert (
-            config.supervisor_accessible is True
-        ), "genomics_expert should be supervisor-accessible"
+        assert config.supervisor_accessible is True, (
+            "genomics_expert should be supervisor-accessible"
+        )
 
     def test_agent_in_premium_tier(self):
         """Test that genomics_expert is in PREMIUM tier."""
@@ -257,9 +256,9 @@ class TestGenomicsExpertConfiguration:
         premium_agents = get_tier_agents("premium")
 
         # genomics_expert should be in PREMIUM tier
-        assert (
-            "genomics_expert" in premium_agents
-        ), f"genomics_expert should be in premium tier. Found: {premium_agents}"
+        assert "genomics_expert" in premium_agents, (
+            f"genomics_expert should be in premium tier. Found: {premium_agents}"
+        )
 
     def test_agent_adapters_registered_in_data_manager(self):
         """Test that genomics adapters are registered in DataManagerV2."""
@@ -348,9 +347,9 @@ class TestGenomicsExpertPrompts:
             ]
             found_count = sum(1 for term in key_terms if term.lower() in prompt.lower())
 
-            assert (
-                found_count >= 3
-            ), f"System prompt should mention genomics concepts, found {found_count}/{len(key_terms)} terms"
+            assert found_count >= 3, (
+                f"System prompt should mention genomics concepts, found {found_count}/{len(key_terms)} terms"
+            )
 
         except ImportError:
             pytest.skip("Prompts module not found")
