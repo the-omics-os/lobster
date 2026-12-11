@@ -43,9 +43,13 @@ class HTTPError(Exception):
         "x-amz-credential",
         "x_amz_credential",
         "ClIeNt-SeCrEt",
+        "refresh_token",
+        "id_token",
+        "authToken",
+        "x-api-key",
     ],
 )
-@pytest.mark.parametrize("separator", ["?", "&"])
+@pytest.mark.parametrize("separator", ["?", "&", "%26"])
 def test_query_credentials_are_masked_in_both_error_rendering_paths(
     parameter, separator
 ):
@@ -105,6 +109,45 @@ def test_presigned_s3_query_credentials_are_masked_together(separator):
         assert all(f"{name}=***" in text for name in parameters)
         assert "X-Amz-Expires=60" in text
         assert "partNumber=1" in text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "?db=gds%26refresh_token=SECRET%26retmode=json",
+        "?token=SECRET%26db=gds%26retmode=json",
+        "?db=gds%26id_token=SECRET&retmode=json",
+    ],
+)
+def test_encoded_query_separators_preserve_nonsecret_values(text):
+    assert mask_query_credentials(text) == text.replace("SECRET", "***")
+    error = HTTPError(text)
+    failure = ToolFailure.from_exception(error, what="search did not finish")
+    for rendered in (
+        failure.text,
+        render_tool_error(failure),
+        render_tool_error(error),
+    ):
+        assert "SECRET" not in rendered
+        assert "db=gds" in rendered
+        assert "retmode=json" in rendered
+
+
+@pytest.mark.parametrize("name", ["monkey", "keyword", "AWSAccessKeyId"])
+@pytest.mark.parametrize("separator", ["?", "&", "%26"])
+def test_nonsecret_key_suffixes_are_not_masked(name, separator):
+    text = f"{separator}{name}=VISIBLE&db=gds&retmode=json"
+    assert mask_query_credentials(text) == text
+    error = HTTPError(text)
+    failure = ToolFailure.from_exception(error, what="search did not finish")
+    for rendered in (
+        failure.text,
+        render_tool_error(failure),
+        render_tool_error(error),
+    ):
+        assert f"{name}=VISIBLE" in rendered
+        assert "db=gds" in rendered
+        assert "retmode=json" in rendered
 
 
 def test_query_masker_preserves_nonquery_text_and_message_layout():

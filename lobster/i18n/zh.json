@@ -1,4 +1,5 @@
 {
+  "session.invalid_id": "会话 ID 必须是单个文件夹名，不能包含路径分隔符或控制字符。",
   "cli.app.help": "🦞 Lobster by Omics-OS — 用对话做生物信息分析",
   "cli.config.help": "查看和修改 Lobster 的配置",
   "cli.config.workspace": "使用哪个工作目录",
