@@ -238,6 +238,41 @@ def _install(monkeypatch, name, build_tools, prompt, children=None):
     monkeypatch.setitem(sys.modules, name, module)
 
 
+def _install_built(monkeypatch, name, prompt):
+    """A toy agent whose factory builds through build_expert, so its module has
+    no create_llm or create_react_agent of its own."""
+    from lobster.agents.expert_builder import build_expert
+
+    module = types.ModuleType(name)
+    module.AGENT_CONFIG = AgentRegistryConfig(
+        name=name,
+        display_name=name,
+        description="toy agent",
+        factory_function=f"{name}.toy_expert",
+        child_agents=["toy_child"],
+    )
+
+    def toy_expert(
+        data_manager,
+        callback_handler=None,
+        agent_name=name,
+        delegation_tools=None,
+        workspace_path=None,
+    ):
+        return build_expert(
+            name,
+            data_manager,
+            _good_tools(data_manager),
+            prompt,
+            agent_name=agent_name,
+            delegation_tools=delegation_tools,
+            code_tool=False,
+        )
+
+    module.toy_expert = toy_expert
+    monkeypatch.setitem(sys.modules, name, module)
+
+
 @pytest.fixture(autouse=True)
 def toy_agents(monkeypatch):
     from lobster.core.component_registry import component_registry
@@ -477,6 +512,32 @@ def test_inventory_coverage_and_prompt_fail_on_the_bad_agent(tmp_path):
         "ask_toy_model · coverage: no ToolCase, no recorded case, no Skip" in coverage
     )
     prompt = _failure(BadToy(), "test_prompt_names_bound_tools", tmp_path)
+    assert (
+        "run_missing_tool · prompt: named in the prompt but not a bound tool" in prompt
+    )
+
+
+def test_the_prompt_of_an_agent_built_through_build_expert_is_checked(
+    monkeypatch, tmp_path
+):
+    _install_built(monkeypatch, "lobster_kit_toy_built", GOOD_PROMPT)
+    _install_built(monkeypatch, "lobster_kit_toy_built_bad", BAD_PROMPT)
+    # imported by the module but not called: the builder's call is the one to see
+    monkeypatch.setattr(
+        sys.modules["lobster_kit_toy_built_bad"],
+        "create_react_agent",
+        create_react_agent,
+        raising=False,
+    )
+
+    class Built(GoodToy):
+        agent_module = "lobster_kit_toy_built"
+
+    class BuiltBad(GoodToy):
+        agent_module = "lobster_kit_toy_built_bad"
+
+    _run(Built(), "test_prompt_names_bound_tools", tmp_path / "good")
+    prompt = _failure(BuiltBad(), "test_prompt_names_bound_tools", tmp_path)
     assert (
         "run_missing_tool · prompt: named in the prompt but not a bound tool" in prompt
     )
