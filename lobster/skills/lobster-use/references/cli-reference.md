@@ -25,7 +25,8 @@ reference require Python engine **1.2.2+**. Install plain `lobster-ai`, then let
 `lobster init --non-interactive` install the analysis packages with `--preset`
 (scrna-basic, scrna-full, multiomics-full) or `--agents a,b`; without them a plain
 install can leave **no specialist agents**. Inspect installed/enabled task agents.
-`'lobster-ai[full]'` installs everything at once (a larger install).
+`'lobster-ai[full]'` installs all ten agent packages, every provider, the classic
+TUI and the optional data readers at once (a larger install); `[lamin]` is separate.
 
 ```bash
 # Fresh approved POSIX project/environment; do not replace an existing .venv

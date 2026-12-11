@@ -1,4 +1,4 @@
-# Code Layout — Lobster AI 1.2
+# Code Layout — Lobster AI 1.3
 
 Paths below are relative to the engine repository root. Installed namespace
 packages can occupy multiple source directories; inspect their entry points and

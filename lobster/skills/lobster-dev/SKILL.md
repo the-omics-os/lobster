@@ -87,8 +87,8 @@ same checks and exit code. Neither replaces the package's executed contract test
    primary category first, parameterized collection types in its schema.
 7. Ordinary scientific tools should provide results and template suggestions,
    not silently save figures. Use the shared saved-figure path for a figure producer.
-8. Run the current `AgentContractTestMixin` and `FigureContractTestMixin` cases.
-   A metadata declaration or placeholder reply assertion is not an execution check.
+8. Adopt the executed `ToolContractTestMixin` (it includes the figure checks);
+   `AgentContractTestMixin` checks declarations only, which is not execution.
 9. Preserve raw-count source for DESeq2; never round normalized values to satisfy
    count validation. Drawing a figure must not rerun an analysis unnecessarily.
 10. Propagate terminal `InferenceRefused` through recovery handlers; do not switch
