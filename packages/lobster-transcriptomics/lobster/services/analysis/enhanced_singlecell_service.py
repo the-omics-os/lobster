@@ -268,6 +268,29 @@ def _looks_like_raw_counts(matrix: Any) -> bool:
         return False
 
 
+def log_normalize_counts_for_ranking(adata: anndata.AnnData) -> Optional[str]:
+    """Log-normalize the matrix marker ranking reads when it holds raw counts.
+
+    Ranking reads ``.raw.X`` when ``.raw`` exists, else ``.X``. When that matrix
+    holds raw counts it is normalized to 1e4 per cell and log1p-transformed in
+    place (``.raw`` keeps its full gene universe). Returns ``".raw.X"`` or ``".X"``
+    for the matrix normalized, or None when it already held transformed values.
+    The service and the exported marker cell both call this.
+    """
+    use_raw = adata.raw is not None
+    if not _looks_like_raw_counts(adata.raw.X if use_raw else adata.X):
+        return None
+    if use_raw:
+        raw_adata = adata.raw.to_adata()
+        sc.pp.normalize_total(raw_adata, target_sum=1e4)
+        sc.pp.log1p(raw_adata)
+        adata.raw = raw_adata
+        return ".raw.X"
+    sc.pp.normalize_total(adata, target_sum=1e4)
+    sc.pp.log1p(adata)
+    return ".X"
+
+
 class EnhancedSingleCellService:
     """
     Stateless enhanced service for single-cell RNA-seq analysis.
@@ -1547,25 +1570,13 @@ print(f"Annotated {adata.obs['cell_type'].nunique()} cell types "
             # use_raw was also hardcoded True, which fails outright when .raw is
             # unset; it now follows whether .raw actually exists.
             use_raw = adata_markers.raw is not None
-            matrix_used = adata_markers.raw.X if use_raw else adata_markers.X
-
-            if _looks_like_raw_counts(matrix_used):
-                target = ".raw.X" if use_raw else ".X"
+            normalized_for_ranking = log_normalize_counts_for_ranking(adata_markers)
+            if normalized_for_ranking:
                 logger.warning(
-                    f"Marker gene ranking received raw counts in {target}; "
-                    f"normalizing and log1p-transforming before ranking. "
+                    f"Marker gene ranking received raw counts in {normalized_for_ranking}; "
+                    f"normalized and log1p-transformed them before ranking. "
                     f"Ranking raw counts produces depth-driven marker sets."
                 )
-                if use_raw:
-                    # Log-normalize .raw in place of itself so the full gene
-                    # universe is preserved — that is the point of .raw.
-                    raw_adata = adata_markers.raw.to_adata()
-                    sc.pp.normalize_total(raw_adata, target_sum=1e4)
-                    sc.pp.log1p(raw_adata)
-                    adata_markers.raw = raw_adata
-                else:
-                    sc.pp.normalize_total(adata_markers, target_sum=1e4)
-                    sc.pp.log1p(adata_markers)
 
             # Run differential expression analysis
             # Note: Only pass 'groups' parameter if explicitly set (not None)
@@ -1701,6 +1712,7 @@ print(f"Annotated {adata.obs['cell_type'].nunique()} cell types "
                 min_pct=min_pct,
                 max_out_pct=max_out_pct,
                 groups_analyzed=executed_groups,
+                normalized_for_ranking=normalized_for_ranking,
             )
 
             if defer_x_copy:
@@ -1725,11 +1737,14 @@ print(f"Annotated {adata.obs['cell_type'].nunique()} cell types "
         max_out_pct: float,
         groups: Optional[List[str]] = None,
         groups_analyzed: Optional[List[str]] = None,
+        normalized_for_ranking: Optional[str] = None,
     ) -> AnalysisStep:
         """Create AnalysisStep IR for marker gene detection with filtering.
 
         ``groups`` restricts which groups are compared (and their order); it is
         passed only when the session passed it, as the service does.
+        ``normalized_for_ranking`` records which matrix the session log-normalized
+        before ranking (".raw.X", ".X" or None); the cell checks it takes the same branch.
         """
 
         code_template = """
@@ -1737,6 +1752,15 @@ print(f"Annotated {adata.obs['cell_type'].nunique()} cell types "
 import anndata
 import scanpy as sc
 from scipy import sparse
+
+# Rankings need log-normalized values: raw counts in the ranked matrix are normalized
+# and log1p-transformed first, by the helper the session called.
+# The session normalized: {{ normalized_for_ranking | repr }}
+if log_normalize_counts_for_ranking(adata) != {{ normalized_for_ranking | repr }}:
+    raise ValueError(
+        "The ranked matrix was not normalized for ranking as in the session "
+        "({{ normalized_for_ranking }}): this is not the session's input."
+    )
 
 # Rank on .raw when it exists (Scanpy's use_raw default).
 marker_use_raw = adata.raw is not None
@@ -1818,8 +1842,11 @@ repair_marker_names(adata)
                 "import scanpy as sc",
                 "from scipy import sparse",
                 "from lobster.core.utils.h5ad_utils import repair_marker_names",
+                "from lobster.services.analysis.enhanced_singlecell_service import "
+                "log_normalize_counts_for_ranking",
             ],
             parameters={
+                "normalized_for_ranking": normalized_for_ranking,
                 "groupby": groupby,
                 "groups": list(groups) if groups is not None else None,
                 "groups_analyzed": (
