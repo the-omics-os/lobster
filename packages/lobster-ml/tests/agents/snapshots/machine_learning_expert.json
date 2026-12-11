@@ -25,7 +25,7 @@
       "name": "check_ml_ready_modalities"
     },
     {
-      "args_schema_sha256": "577fc7aa0a4c3743cdef2b09857feb5cb8032e0fa5f5eecdfb3ded13da3b4319",
+      "args_schema_sha256": "ecfcaf15fd1256c51b5d25663f628df8319c4dd3d5c35643c976c4206ccfcbb8",
       "description_sha256": "1c0eaa0600dd9a1af1800d97c0a85aa61c01cf2c26a3064ed5d0b992369acee3",
       "name": "prepare_ml_features"
     },
