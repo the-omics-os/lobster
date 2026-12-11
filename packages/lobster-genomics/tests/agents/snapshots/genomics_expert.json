@@ -45,8 +45,8 @@
       "name": "filter_samples"
     },
     {
-      "args_schema_sha256": "c706f7569c7bca24916869d2d0042e75da0198a661c94b5aec06c7efa025d2a0",
-      "description_sha256": "e2d9b7ba57af73d47882d6649a9ea610e1f645a945e2f3de200f10a608795aed",
+      "args_schema_sha256": "34a9419f6f0f866842615ee7470baa1dafa7eec2eb83b87456c7686e0d9c14e6",
+      "description_sha256": "7f8203232cff6021e0868ac89c59663747a7f4ad544dd2d98e9d09972af092c5",
       "name": "filter_variants"
     },
     {

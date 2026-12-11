@@ -626,9 +626,9 @@ adata = adapter.from_source(
     @tool
     def filter_variants(
         modality_name: str,
-        min_call_rate: float = 0.99,
-        min_maf: float = 0.01,
-        min_hwe_p: float = 1e-10,
+        min_call_rate: Optional[float] = None,
+        min_maf: Optional[float] = None,
+        min_hwe_p: Optional[float] = None,
     ) -> str:
         """
         Filter variants based on QC metrics.
@@ -640,9 +640,10 @@ adata = adapter.from_source(
 
         Args:
             modality_name: Name of modality with QC metrics
-            min_call_rate: Minimum call rate threshold (default: 0.99)
-            min_maf: Minimum MAF threshold (default: 0.01)
-            min_hwe_p: Minimum HWE p-value (default: 1e-10 for WGS, 1e-6 for SNP arrays)
+            min_call_rate: Minimum call rate; omit to keep the assess_quality value (else 0.99)
+            min_maf: Minimum MAF; omit to keep the assess_quality value (else 0.01)
+            min_hwe_p: Minimum HWE p-value; omit to keep the assess_quality value (else 1e-10)
+            With no threshold given, the qc_pass flag of assess_quality decides.
 
         Returns:
             str: Filtering summary with removal statistics
