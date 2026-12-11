@@ -1,0 +1,212 @@
+{
+ "data": {
+  "target": {
+   "approvedName": "BRCA1 DNA repair associated",
+   "approvedSymbol": "BRCA1",
+   "associatedDiseases": {
+    "count": 1324,
+    "rows": [
+     {
+      "datatypeScores": [
+       {
+        "id": "literature",
+        "score": 0.9984727309333157
+       },
+       {
+        "id": "genetic_association",
+        "score": 0.9857814423386521
+       },
+       {
+        "id": "genetic_literature",
+        "score": 0.607930797611621
+       }
+      ],
+      "score": 0.8436508158150241
+     },
+     {
+      "datatypeScores": [
+       {
+        "id": "literature",
+        "score": 0.40300598598830056
+       },
+       {
+        "id": "animal_model",
+        "score": 0.40179666241146067
+       },
+       {
+        "id": "genetic_association",
+        "score": 0.9179786150922271
+       },
+       {
+        "id": "genetic_literature",
+        "score": 0.8855819352769478
+       }
+      ],
+      "score": 0.8278837838347972
+     },
+     {
+      "datatypeScores": [
+       {
+        "id": "literature",
+        "score": 0.06068838056824011
+       },
+       {
+        "id": "genetic_association",
+        "score": 0.9142416903942767
+       },
+       {
+        "id": "genetic_literature",
+        "score": 0.8405653132713544
+       }
+      ],
+      "score": 0.8173531116391729
+     }
+    ]
+   },
+   "id": "ENSG00000012048",
+   "safetyLiabilities": [],
+   "tractability": [
+    {
+     "label": "Approved Drug",
+     "modality": "SM",
+     "value": false
+    },
+    {
+     "label": "Advanced Clinical",
+     "modality": "SM",
+     "value": false
+    },
+    {
+     "label": "Phase 1 Clinical",
+     "modality": "SM",
+     "value": false
+    },
+    {
+     "label": "Structure with Ligand",
+     "modality": "SM",
+     "value": false
+    },
+    {
+     "label": "High-Quality Ligand",
+     "modality": "SM",
+     "value": false
+    },
+    {
+     "label": "High-Quality Pocket",
+     "modality": "SM",
+     "value": false
+    },
+    {
+     "label": "Med-Quality Pocket",
+     "modality": "SM",
+     "value": false
+    },
+    {
+     "label": "Druggable Family",
+     "modality": "SM",
+     "value": true
+    },
+    {
+     "label": "Approved Drug",
+     "modality": "AB",
+     "value": false
+    },
+    {
+     "label": "Advanced Clinical",
+     "modality": "AB",
+     "value": false
+    },
+    {
+     "label": "Phase 1 Clinical",
+     "modality": "AB",
+     "value": false
+    },
+    {
+     "label": "UniProt loc high conf",
+     "modality": "AB",
+     "value": false
+    },
+    {
+     "label": "GO CC high conf",
+     "modality": "AB",
+     "value": true
+    },
+    {
+     "label": "UniProt loc med conf",
+     "modality": "AB",
+     "value": false
+    },
+    {
+     "label": "UniProt SigP or TMHMM",
+     "modality": "AB",
+     "value": false
+    },
+    {
+     "label": "GO CC med conf",
+     "modality": "AB",
+     "value": false
+    },
+    {
+     "label": "Human Protein Atlas loc",
+     "modality": "AB",
+     "value": false
+    },
+    {
+     "label": "Approved Drug",
+     "modality": "PR",
+     "value": false
+    },
+    {
+     "label": "Advanced Clinical",
+     "modality": "PR",
+     "value": false
+    },
+    {
+     "label": "Phase 1 Clinical",
+     "modality": "PR",
+     "value": false
+    },
+    {
+     "label": "Literature",
+     "modality": "PR",
+     "value": false
+    },
+    {
+     "label": "UniProt Ubiquitination",
+     "modality": "PR",
+     "value": true
+    },
+    {
+     "label": "Database Ubiquitination",
+     "modality": "PR",
+     "value": true
+    },
+    {
+     "label": "Half-life Data",
+     "modality": "PR",
+     "value": false
+    },
+    {
+     "label": "Small Molecule Binder",
+     "modality": "PR",
+     "value": true
+    },
+    {
+     "label": "Approved Drug",
+     "modality": "OC",
+     "value": false
+    },
+    {
+     "label": "Advanced Clinical",
+     "modality": "OC",
+     "value": false
+    },
+    {
+     "label": "Phase 1 Clinical",
+     "modality": "OC",
+     "value": false
+    }
+   ]
+  }
+ }
+}

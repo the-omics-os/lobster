@@ -11,6 +11,8 @@ __all__ = [
     "PUBCHEM_API_BASE",
     "CLINICALTRIALS_API_BASE",
     "TARGET_EVIDENCE_WEIGHTS",
+    "TARGET_MODALITY_NAMES",
+    "DRUGGED_MODALITIES",
     "SYNERGY_THRESHOLDS",
     "LIPINSKI_RULES",
     "ADMET_THRESHOLDS",
@@ -45,6 +47,23 @@ TARGET_EVIDENCE_WEIGHTS = {
     "pathogenicity": 0.15,
     "literature": 0.10,
 }
+
+# =============================================================================
+# Open Targets Tractability Modalities
+# =============================================================================
+
+# Open Targets writes the modality of a tractability bucket as a two-letter
+# code. Anything that matches on a modality, or shows one to a user, reads it
+# from here; a comparison against spelled-out names silently matches nothing.
+TARGET_MODALITY_NAMES = {
+    "SM": "small molecule",
+    "AB": "antibody",
+    "PR": "protac",
+    "OC": "other clinical modality",
+}
+
+# The modalities that count as "this target has been drugged".
+DRUGGED_MODALITIES = frozenset(TARGET_MODALITY_NAMES)
 
 # =============================================================================
 # Synergy Model Thresholds
