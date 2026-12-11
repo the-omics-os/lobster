@@ -348,6 +348,24 @@ def test_gd13_research_note_on_prioritize_and_lookup(vtools):
     assert "Valid values: id, hgvs, region" in reply
 
 
+def test_lookup_variant_without_clinvar_still_replies(vtools):
+    """A variant with no ClinVar significance gets the same report, not an empty reply."""
+    dm, t = vtools
+    entry = json.loads(VEP_BODY)[0]
+    for cv in entry.get("colocated_variants", []):
+        cv.pop("clin_sig", None)
+    with patch(
+        "lobster.services.data_access.ensembl_service.EnsemblService.get_variant_consequences",
+        return_value=[entry],
+    ):
+        reply = t["lookup_variant"].invoke(
+            {"notation": "17:7676154-7676154:1/C", "notation_type": "region"}
+        )
+    assert isinstance(reply, str) and "## Comprehensive Variant Report" in reply
+    assert "Clinical Significance" not in reply
+    assert "Research prioritization, not a diagnosis or an ACMG class." in reply
+
+
 def test_r2_r3_query_tools_removed_and_source_named(vtools):
     """G-20: no query tool re-annotates in silence; the reply names the source."""
     dm, t = vtools

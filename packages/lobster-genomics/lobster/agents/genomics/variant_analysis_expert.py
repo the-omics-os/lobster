@@ -640,9 +640,9 @@ def variant_analysis_expert(
             for sig in unique_sigs:
                 lines.append(f"- {sig}")
 
-            lines.append(f"\n**Note**: {NOT_A_DIAGNOSIS}")
+        lines.append(f"\n**Note**: {NOT_A_DIAGNOSIS}")
 
-            return "\n".join(lines)
+        return "\n".join(lines)
 
     lookup_variant.metadata = {"categories": ["UTILITY"], "provenance": False}
     lookup_variant.tags = ["UTILITY"]
