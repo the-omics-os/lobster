@@ -876,7 +876,13 @@ You can now analyze this dataset using the appropriate analysis tools.
             reraise_inference_refusal(e)
             logger.error(f"Error loading modality {modality_name}: {e}", exc_info=True)
             raise ToolFailure.from_exception(
-                e, what="load_modality did not finish"
+                e,
+                what=(
+                    f"load_modality did not finish: file_path={file_path!r}, "
+                    f"adapter={adapter!r}, dataset_type={dataset_type!r}. "
+                    "Hints: verify file exists with list_files or glob_files. "
+                    "Check adapter name with get_adapter_info()."
+                ),
             ) from e
 
     load_modality.metadata = {"categories": ["IMPORT"], "provenance": True}
