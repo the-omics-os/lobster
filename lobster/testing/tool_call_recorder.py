@@ -178,9 +178,14 @@ class ToolCallRecorder(BaseCallbackHandler):
                 "parent_run_id": str(parent_run_id) if parent_run_id else None,
             }
             self._calls[run_id] = {**call, "started": time.perf_counter()}
-            arguments = redact(inputs if inputs is not None else input_str)
             record = {"event": "start", "time": _now(), **call}
-            text = json.dumps(arguments, default=str)
+            if inputs is None:
+                try:
+                    inputs = json.loads(input_str)
+                except (TypeError, ValueError):
+                    record["arguments_chars"] = len(input_str)
+                    record["arguments_note"] = "Input is not valid JSON; text omitted."
+            text = json.dumps(redact(inputs), default=str)
             if len(text) > ARGUMENT_CHARS:
                 record["arguments"] = None
                 record["arguments_head"] = text[:ARGUMENT_CHARS]

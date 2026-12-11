@@ -7,6 +7,7 @@ import logging
 import subprocess
 import sys
 import textwrap
+from uuid import uuid4
 
 import pytest
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
@@ -111,6 +112,44 @@ def test_secrets_are_replaced_at_any_depth_by_key_name(tmp_path):
         "rows": 2,
         "session": {"Access_Token": REDACTED},
     }
+
+
+@pytest.mark.parametrize(
+    "input_str, expected",
+    [
+        ('{"api_key":"SECRET"}', {"api_key": REDACTED}),
+        (
+            '{"items":[{"access_token":"SECRET"}],"n":2}',
+            {"items": [{"access_token": REDACTED}], "n": 2},
+        ),
+    ],
+)
+def test_json_input_string_is_redacted_when_inputs_are_absent(
+    tmp_path, input_str, expected
+):
+    recorder = open_tool_call_log(tmp_path, "s1")
+    recorder.on_tool_start({"name": "fetch"}, input_str, run_id=uuid4(), inputs=None)
+    recorder.close()
+    path = _log_path(tmp_path)
+    assert "SECRET" not in path.read_text()
+    start, _ = _lines(path)
+    assert start["arguments"] == expected
+
+
+@pytest.mark.parametrize(
+    "input_str", ["not JSON SECRET", "{'api_key':'SECRET'}", "SECRET" + "x" * 9000]
+)
+def test_unparseable_input_string_records_only_length_and_note(tmp_path, input_str):
+    recorder = open_tool_call_log(tmp_path, "s1")
+    recorder.on_tool_start({"name": "fetch"}, input_str, run_id=uuid4(), inputs=None)
+    recorder.close()
+    path = _log_path(tmp_path)
+    assert "SECRET" not in path.read_text()
+    start, _ = _lines(path)
+    assert start["arguments"] is None
+    assert start["arguments_chars"] == len(input_str)
+    assert start["arguments_note"] == "Input is not valid JSON; text omitted."
+    assert "arguments_head" not in start
 
 
 def test_only_the_head_of_a_long_result_is_written(tmp_path):
