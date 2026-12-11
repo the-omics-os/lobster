@@ -222,7 +222,15 @@ def data_expert(
                 report it; do not retry the same entry unchanged.
         """
         try:
-            requirement = ImportRequirement.parse(data_requirement)
+            try:
+                requirement = ImportRequirement.parse(data_requirement)
+            except ValueError as error:
+                raise ToolRefusal(
+                    what="Cannot use this download requirement",
+                    why=str(error),
+                    next_step="Use an empty data_requirement or 'gene_counts'.",
+                    valid_values=["", "gene_counts"],
+                ) from error
             # 1. RETRIEVE QUEUE ENTRY
             if entry_id not in [
                 e.entry_id for e in data_manager.download_queue.list_entries()
@@ -230,8 +238,11 @@ def data_expert(
                 available = [
                     e.entry_id for e in data_manager.download_queue.list_entries()
                 ]
-                return (
-                    f"Error: Queue entry '{entry_id}' not found. Available: {available}"
+                raise ToolRefusal(
+                    what=f"Cannot download queue entry '{entry_id}'",
+                    why="The entry does not exist in the download queue.",
+                    next_step="Call get_queue_status and use an available entry ID, or prepare a new download first.",
+                    valid_values=available,
                 )
 
             entry = data_manager.download_queue.get_entry(entry_id)
@@ -245,8 +256,11 @@ def data_expert(
 
             if requirement.active:
                 if entry.database.lower() != "geo":
-                    raise ValueError(
-                        "data_requirement='gene_counts' is supported only for GEO queue entries."
+                    raise ToolRefusal(
+                        what=f"Cannot apply gene_counts to a {entry.database} download",
+                        why="data_requirement='gene_counts' is supported only for GEO queue entries.",
+                        next_step="Use a GEO queue entry, or leave data_requirement empty.",
+                        valid_values=["geo"],
                     )
                 if entry.status == DownloadStatus.COMPLETED:
                     stored = data_manager.modalities.get(entry.modality_name)
@@ -509,36 +523,16 @@ You can now analyze this dataset using the appropriate analysis tools.
                         "file that meets the requirement. Do not retry this entry unchanged."
                     ),
                 ) from download_error
+            except ToolCallError:
+                raise
             except Exception as download_error:
                 reraise_inference_refusal(download_error)
                 logger.error(
                     f"Download failed for {entry.dataset_id}: {download_error}"
                 )
-
-                response = f"## Download Failed: {entry.dataset_id}\n\n"
-                response += "❌ **Status**: Download failed\n"
-                response += f"- **Error**: {download_error}\n"
-                response += f"- **Database**: {entry.database}\n"
-                response += f"- **Queue entry**: `{entry_id}` (FAILED)\n"
-                response += "\n**Troubleshooting**:\n"
-                response += f"1. Check dataset availability: {entry.dataset_id}\n"
-                response += "2. Verify URLs are accessible\n"
-                response += "3. Try a different download strategy:\n"
-                response += '   - strategy_override="MATRIX_FIRST"\n'
-                response += '   - strategy_override="SUPPLEMENTARY_FIRST"\n'
-                response += '   - strategy_override="H5_FIRST"\n'
-                response += "4. Try different concatenation mode:\n"
-                response += (
-                    '   - concatenation_strategy="union" (preserves all genes)\n'
-                )
-                response += (
-                    '   - concatenation_strategy="intersection" (only common genes)\n'
-                )
-                response += (
-                    "5. Review error log: `get_queue_status(status_filter='FAILED')`\n"
-                )
-
-                return reclaimed + response
+                raise ToolFailure.from_exception(
+                    download_error, what=f"Download of {entry.dataset_id} did not finish"
+                ) from download_error
 
         except ManagedPathError:
             return MANAGED_EXPORT_MESSAGE
@@ -547,7 +541,9 @@ You can now analyze this dataset using the appropriate analysis tools.
         except Exception as e:
             reraise_inference_refusal(e)
             logger.error(f"Error in execute_download_from_queue: {e}")
-            return f"Error processing queue entry '{entry_id}': {str(e)}"
+            raise ToolFailure.from_exception(
+                e, what="execute_download_from_queue did not finish"
+            ) from e
 
     execute_download_from_queue.metadata = {
         "categories": ["IMPORT"],

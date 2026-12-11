@@ -14,7 +14,7 @@ pytest.importorskip("scanpy")
 from lobster.agents.data_expert.data_expert import data_expert
 from lobster.core.queues.download_queue import DownloadQueue
 from lobster.core.tool_contract.apply import apply_tool_contract
-from lobster.core.tool_contract.protocol import parse_tool_error
+from lobster.core.tool_contract.protocol import FAILURE_NEXT_STEP, parse_tool_error
 from lobster.core.schemas.download_queue import (
     DownloadQueueEntry,
     DownloadStatus,
@@ -112,24 +112,6 @@ def test_empty_requirement_literal_legacy_report_and_log(
         arguments["data_requirement"] = ""
     if failure:
         orchestrator.execute_download.side_effect = RuntimeError("synthetic failure")
-        expected = (
-            "## Download Failed: GSE_SYNTHETIC\n\n"
-            "❌ **Status**: Download failed\n"
-            "- **Error**: synthetic failure\n"
-            "- **Database**: geo\n"
-            "- **Queue entry**: `queue_synthetic` (FAILED)\n"
-            "\n**Troubleshooting**:\n"
-            "1. Check dataset availability: GSE_SYNTHETIC\n"
-            "2. Verify URLs are accessible\n"
-            "3. Try a different download strategy:\n"
-            '   - strategy_override="MATRIX_FIRST"\n'
-            '   - strategy_override="SUPPLEMENTARY_FIRST"\n'
-            '   - strategy_override="H5_FIRST"\n'
-            "4. Try different concatenation mode:\n"
-            '   - concatenation_strategy="union" (preserves all genes)\n'
-            '   - concatenation_strategy="intersection" (only common genes)\n'
-            "5. Review error log: `get_queue_status(status_filter='FAILED')`\n"
-        )
     else:
         expected = (
             "\n✅ **Download completed successfully**\n\n"
@@ -141,7 +123,15 @@ def test_empty_requirement_literal_legacy_report_and_log(
             "Samples: 2\nFeatures: 2\nConcatenation: auto\n\n"
             "You can now analyze this dataset using the appropriate analysis tools.\n"
         )
-    assert tool.invoke(arguments).encode() == expected.encode()
+    response = tool.invoke(arguments)
+    if failure:
+        error = parse_tool_error(response)
+        assert error is not None and error.kind == "failed"
+        assert error.what == "Download of GSE_SYNTHETIC did not finish"
+        assert error.why == "RuntimeError: synthetic failure"
+        assert error.next_step == FAILURE_NEXT_STEP
+    else:
+        assert response.encode() == expected.encode()
     orchestrator.execute_download.assert_called_once_with(
         ENTRY_ID, None, return_ir=True
     )
