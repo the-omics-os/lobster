@@ -23,6 +23,7 @@ What each test proves is in the reference ``skills/lobster-dev/references/testin
 from __future__ import annotations
 
 import ast
+import functools
 import hashlib
 import importlib
 import os
@@ -48,6 +49,7 @@ from typing import (
 from unittest.mock import MagicMock
 
 from lobster.testing import contract_doubles as doubles
+from lobster.testing.agent_snapshot import BUILDER_MODULE
 from lobster.testing.contract_mixins import (
     PRODUCER_DATASET_FIELDS,
     FigureContractTestMixin,
@@ -1225,14 +1227,21 @@ class ToolContractTestMixin(FigureContractTestMixin):
         module = importlib.import_module(self.factory_module or self.agent_module)
         captured: Dict[str, Any] = {}
 
-        def capture(dm, mp):
-            real = module.create_react_agent
-
+        def recording(real):
             def create_react_agent(*args, **kwargs):
                 captured["prompt"] = kwargs.get("prompt")
                 return real(*args, **kwargs)
 
-            mp.setattr(module, "create_react_agent", create_react_agent)
+            return create_react_agent
+
+        def capture(dm, mp):
+            # The factory's module, and the expert builder for a factory that
+            # builds through build_expert; each only where the name is imported.
+            builder = importlib.import_module(BUILDER_MODULE)
+            for target in dict.fromkeys((module, builder)):
+                if hasattr(target, "create_react_agent"):
+                    real = target.create_react_agent
+                    mp.setattr(target, "create_react_agent", recording(real))
 
         with self._context(tmp_path / "prompt", capture) as ctx:
             tools = dict(ctx.tools)
@@ -1454,10 +1463,11 @@ class ToolContractTestMixin(FigureContractTestMixin):
             for variant in doubles.VARIANTS:
                 escape = served = None
                 if case.replace_function:
-                    escape = (
-                        lambda mp, v=variant: doubles.replace_function(  # noqa: E731
-                            mp, case.replace_function, case.responses[0], v
-                        )
+                    escape = functools.partial(
+                        doubles.replace_function,
+                        dotted=case.replace_function,
+                        response=case.responses[0],
+                        variant=variant,
                     )
                 else:
                     served = doubles.serve(case.responses, variant)

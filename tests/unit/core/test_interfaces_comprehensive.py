@@ -6,10 +6,8 @@ methods and default implementations in the interface classes to improve
 test coverage and ensure all functionality is properly tested.
 """
 
-import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
-from unittest.mock import MagicMock, Mock, patch
+from typing import Any, Dict, List
 
 import anndata as ad
 import numpy as np
@@ -21,7 +19,7 @@ from lobster.core.interfaces.backend import IDataBackend
 from lobster.core.interfaces.base_client import BaseClient
 from lobster.core.interfaces.validator import IValidator, ValidationResult
 from tests.mock_data.base import SMALL_DATASET_CONFIG
-from tests.mock_data.factories import ProteomicsDataFactory, SingleCellDataFactory
+from tests.mock_data.factories import SingleCellDataFactory
 
 # ===============================================================================
 # Concrete Method Testing for IModalityAdapter
