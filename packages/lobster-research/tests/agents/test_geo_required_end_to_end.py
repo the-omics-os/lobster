@@ -15,6 +15,8 @@ pytest.importorskip("scanpy")
 
 from lobster.agents.data_expert.data_expert import data_expert
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.tool_contract.apply import apply_tool_contract
+from lobster.core.tool_contract.protocol import parse_tool_error
 from lobster.core.schemas.download_queue import DownloadQueueEntry, DownloadStatus
 from lobster.services.data_access.geo.parser import GEOParser
 from lobster.services.data_access.geo_download_service import GEODownloadService
@@ -75,7 +77,9 @@ def fixture_import(tmp_path):
     with patch.object(DownloadOrchestrator, "_register_default_services"):
         orchestrator = DownloadOrchestrator(manager)
     orchestrator.register_service(wrapper)
-    tool = factory_tools(data_expert, MODULE, manager)["execute_download_from_queue"]
+    tool = apply_tool_contract(
+        factory_tools(data_expert, MODULE, manager)["execute_download_from_queue"]
+    )
     return manager, metadata, geo, payloads, downloaded, entry, orchestrator, tool
 
 
@@ -98,8 +102,11 @@ def invoke(setup, **arguments):
 
 def assert_refusal(setup, result):
     manager, metadata, geo, payloads, downloaded, entry, orchestrator, tool = setup
-    assert "Import Refused" in result
-    assert "choose another dataset" in result and "report" in result
+    assert result.startswith("Tool error (refused): ")
+    reply = parse_tool_error(result)
+    assert reply.what == f"Import refused for {entry.dataset_id}"
+    assert entry.dataset_id in reply.why
+    assert "choose another dataset" in reply.next_step and "report" in reply.next_step
     assert "Do not retry this entry unchanged" in result
     assert "Try a different" not in result
     assert "different download strategy" not in result

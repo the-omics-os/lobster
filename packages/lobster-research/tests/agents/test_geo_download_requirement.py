@@ -13,6 +13,8 @@ pytest.importorskip("scanpy")
 
 from lobster.agents.data_expert.data_expert import data_expert
 from lobster.core.queues.download_queue import DownloadQueue
+from lobster.core.tool_contract.apply import apply_tool_contract
+from lobster.core.tool_contract.protocol import parse_tool_error
 from lobster.core.schemas.download_queue import (
     DownloadQueueEntry,
     DownloadStatus,
@@ -53,7 +55,9 @@ def queue_tool(tmp_path):
     ir = object()
     orchestrator = MagicMock()
     orchestrator.execute_download.return_value = (MODALITY, {}, ir)
-    tool = factory_tools(data_expert, MODULE, dm)["execute_download_from_queue"]
+    tool = apply_tool_contract(
+        factory_tools(data_expert, MODULE, dm)["execute_download_from_queue"]
+    )
     with patch(f"{MODULE}.DownloadOrchestrator", return_value=orchestrator):
         yield tool, dm, entry, orchestrator, ir
 
@@ -195,7 +199,11 @@ def test_structured_refusal_reaches_tool_without_generic_retry_advice(queue_tool
     )
     orchestrator.execute_download.side_effect = error
     result = tool.invoke({"entry_id": ENTRY_ID, "data_requirement": "gene_counts"})
-    assert error.to_message() in result
+    assert result.startswith("Tool error (refused): ")
+    reply = parse_tool_error(result)
+    assert reply.what == f"Import refused for {DATASET_ID}"
+    assert DATASET_ID in reply.why and "fractional values" in reply.why
+    assert "choose another dataset" in reply.next_step
     assert "synthetic_gene_counts.tsv" in result and "fractional values" in result
     assert "Do not retry this entry unchanged" in result
     assert 'strategy_override="' not in result
@@ -233,18 +241,25 @@ def test_real_queue_wrapper_tool_refusal_is_failed_and_rerunnable(tmp_path, stat
     with patch.object(DownloadOrchestrator, "_register_default_services"):
         orchestrator = DownloadOrchestrator(dm)
     orchestrator.register_service(wrapper)
-    tool = factory_tools(data_expert, MODULE, dm)["execute_download_from_queue"]
+    tool = apply_tool_contract(
+        factory_tools(data_expert, MODULE, dm)["execute_download_from_queue"]
+    )
     with patch(f"{MODULE}.DownloadOrchestrator", return_value=orchestrator):
         for attempt in range(2):
             result = tool.invoke(
                 {"entry_id": ENTRY_ID, "data_requirement": "gene_counts"}
             )
-            assert error.to_message() in result
-            assert "Import Refused" in result and 'strategy_override="' not in result
+            assert result.startswith("Tool error (refused): ")
+            reply = parse_tool_error(result)
+            assert reply.what == f"Import refused for {DATASET_ID}"
+            assert DATASET_ID in reply.why and "fractional values" in reply.why
+            assert "choose another dataset" in reply.next_step
+            assert 'strategy_override="' not in result
             failed = dm.download_queue.get_entry(ENTRY_ID)
             assert failed.status == DownloadStatus.FAILED
             assert len(failed.error_log) == attempt + 1
             assert "ImportRequirementNotMet" in failed.error_log[-1]
+            assert error.to_message() in failed.error_log[-1]
             assert dm.modalities == {} and dm.calls == []
     assert geo.download_dataset.call_count == 2
 

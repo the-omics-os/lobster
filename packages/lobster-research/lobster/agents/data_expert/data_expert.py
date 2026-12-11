@@ -59,7 +59,12 @@ from lobster.core.exceptions import HdfReadRefusal, reraise_inference_refusal
 from lobster.core.figures.errors import ManagedPathError
 from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
 from lobster.core.runtime.data_manager import DataManagerV2, RecordedInputError
-from lobster.core.tool_contract.errors import ToolFailure, ToolRefusal, require_modality
+from lobster.core.tool_contract.errors import (
+    ToolCallError,
+    ToolFailure,
+    ToolRefusal,
+    require_modality,
+)
 from lobster.core.runtime.workspace import WORKSPACE_FOLDER_NAME
 from lobster.core.schemas.download_queue import DownloadStatus, ValidationStatus
 
@@ -496,11 +501,14 @@ You can now analyze this dataset using the appropriate analysis tools.
                 return MANAGED_EXPORT_MESSAGE  # nothing downloaded; not a failure
             except ImportRequirementNotMet as download_error:
                 logger.error(f"Import refused for {entry.dataset_id}: {download_error}")
-                return reclaimed + (
-                    f"## Import Refused: {entry.dataset_id}\n\n"
-                    f"- **Queue entry**: `{entry_id}` (FAILED)\n\n"
-                    f"{download_error.to_message()}"
-                )
+                raise ToolRefusal(
+                    what=f"Import refused for {entry.dataset_id}",
+                    why=download_error.to_message(),
+                    next_step=(
+                        "choose another dataset, or report that this series has no "
+                        "file that meets the requirement. Do not retry this entry unchanged."
+                    ),
+                ) from download_error
             except Exception as download_error:
                 reraise_inference_refusal(download_error)
                 logger.error(
@@ -534,6 +542,8 @@ You can now analyze this dataset using the appropriate analysis tools.
 
         except ManagedPathError:
             return MANAGED_EXPORT_MESSAGE
+        except ToolCallError:
+            raise
         except Exception as e:
             reraise_inference_refusal(e)
             logger.error(f"Error in execute_download_from_queue: {e}")
