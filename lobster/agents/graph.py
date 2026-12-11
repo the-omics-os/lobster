@@ -816,6 +816,36 @@ REASON_TIER = "filtered by tier"
 REASON_NOT_IN_CONFIG = "not in config"
 
 
+_REASON_KEYS = {
+    REASON_NOT_INSTALLED: "not_installed",
+    REASON_IMPORT_FAILED: "import_failed",
+    REASON_FACTORY_RAISED: "factory_raised",
+    REASON_TIER: "tier",
+    REASON_NOT_IN_CONFIG: "not_in_config",
+}
+_AGENT_NAME = re.compile(r"[a-z0-9_]+")
+
+
+def failed_agents_notice(failed: Dict[str, str]) -> str:
+    """The first-reply notice for agents left out of the graph; "" when none.
+
+    Names come from a plain-name pattern and reasons from the fixed table, one
+    line per reason in table order, so every reply reads the same.
+    """
+    names_by_reason: Dict[str, List[str]] = {}
+    for name, reason in sorted(failed.items()):
+        if reason in _REASON_KEYS and _AGENT_NAME.fullmatch(name):
+            names_by_reason.setdefault(reason, []).append(name)
+    lines = [
+        f"- {_t('agents.reason.' + _REASON_KEYS[reason])}: {', '.join(names_by_reason[reason])}"
+        for reason in _REASON_KEYS
+        if reason in names_by_reason
+    ]
+    if not lines:
+        return ""
+    return _t("agents.failed_notice", agents="\n".join(lines))
+
+
 def _missing_agent_reasons(
     requested: List[str],
     all_agents: Dict,
