@@ -53,6 +53,7 @@ from uuid import UUID
 from langchain_core.callbacks import BaseCallbackHandler
 
 from lobster.core.export_scope import assert_inside_workspace
+from lobster.core.tool_contract.errors import mask_query_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -109,9 +110,9 @@ def _text(value: Any) -> str:
             try:
                 value = json.loads(value)
             except ValueError:
-                return value
+                return mask_query_credentials(value)
         else:
-            return value
+            return mask_query_credentials(value)
     return json.dumps(redact(value), default=str)
 
 
@@ -226,7 +227,9 @@ class ToolCallRecorder(BaseCallbackHandler):
     def on_tool_error(
         self, error: BaseException, *, run_id: UUID, **kwargs: Any
     ) -> None:
-        self._end(run_id, None, f"{type(error).__name__}: {error}")
+        self._end(
+            run_id, None, mask_query_credentials(f"{type(error).__name__}: {error}")
+        )
 
     def close(self) -> None:
         """Write the AQUADIF summary and close the file; later calls do nothing."""

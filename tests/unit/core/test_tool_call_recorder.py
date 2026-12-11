@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import pytest
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.prebuilt import create_react_agent
 
@@ -184,6 +184,37 @@ def test_a_raised_error_is_recorded_on_the_end_line(tmp_path):
     _, end, _ = _lines(_log_path(tmp_path))
     assert end["event"] == "end" and end["result_head"] is None
     assert end["error"] == "RuntimeError: disk is full"
+
+
+@pytest.mark.parametrize("channel", ["result", "error", "error_reply"])
+@pytest.mark.parametrize("long", [False, True])
+def test_query_credentials_are_masked_in_result_and_error_heads(
+    tmp_path, channel, long
+):
+    text = "https://example.test/data?api_key="
+    if long:
+        text = "x" * (RESULT_HEAD_CHARS - len(text) - 40) + text
+    text += "SECRET" * (20 if long else 1) + "&db=gds"
+    run_id = uuid4()
+    recorder = open_tool_call_log(tmp_path, "s1")
+    recorder.on_tool_start({"name": "fetch"}, "{}", run_id=run_id, inputs={})
+    if channel == "error":
+        recorder.on_tool_error(RuntimeError(text), run_id=run_id)
+    else:
+        output = (
+            ToolMessage(content=text, tool_call_id="call", status="error")
+            if channel == "error_reply"
+            else text
+        )
+        recorder.on_tool_end(output, run_id=run_id)
+    recorder.close()
+    path = _log_path(tmp_path)
+    assert "SECRET" not in path.read_text()
+    _, end, _ = _lines(path)
+    field = "error" if channel == "error" else "result_head"
+    assert "api_key=***&db=gds" in end[field]
+    if channel == "error_reply":
+        assert "api_key=***&db=gds" in end["error"]
 
 
 def test_each_line_is_on_disk_when_the_process_is_killed_in_a_tool(tmp_path):
