@@ -45,8 +45,6 @@ Repository = "https://github.com/the-omics-os/lobster"
 [project.entry-points."lobster.agents"]
 drug_discovery_expert = "lobster.agents.drug_discovery.drug_discovery_expert:AGENT_CONFIG"
 cheminformatics_expert = "lobster.agents.drug_discovery.cheminformatics_expert:AGENT_CONFIG"
-clinical_dev_expert = "lobster.agents.drug_discovery.clinical_dev_expert:AGENT_CONFIG"
-pharmacogenomics_expert = "lobster.agents.drug_discovery.pharmacogenomics_expert:AGENT_CONFIG"
 
 [project.entry-points."lobster.states"]
 DrugDiscoveryExpertState = "lobster.agents.drug_discovery.state:DrugDiscoveryExpertState"
