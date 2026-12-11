@@ -7,7 +7,7 @@
   "agent",
   "tools"
  ],
- "prompt_sha256_normalized": "3916be130786993b32adc5ddf412befe6b02689ed38ac25ce0493d2f412a1653",
+ "prompt_sha256_normalized": "c0941f5a4612282062e7edc1bf826caa6bd29d0e9b4f04aa68fb329ec9b324c9",
  "state_class": "lobster.agents.visualization_state.VisualizationExpertState",
  "tool_names": [
   "check_visualization_readiness",
@@ -25,37 +25,37 @@
  ],
  "tools": [
   {
-   "args_schema_sha256": "5cac53d6cc22ba26d32f265e4425a96edc9354a45ec16b43df8f2bb3b650d121",
-   "description_sha256": "ff1ff33bcae221fcc3f8a97d7d800c401f923ff9b83f3b83eb386d56417171d3",
+   "args_schema_sha256": "a08fe010f608cded3b3d760dac86238f96570be971fa2950b8e3b9b272b82dde",
+   "description_sha256": "e9baaa4663d0c84a82fa588370b7c0a7114d274c4d8392ac007b72ddcf1a4119",
    "name": "check_visualization_readiness"
   },
   {
-   "args_schema_sha256": "6ebc4752036ca03843f0c78894b37ad70713036acb5ee427c3425acf7129e9f1",
-   "description_sha256": "ee16e90c708d924d449d58d402998714229dc200672119d9219c68def1e436cb",
+   "args_schema_sha256": "a64745eb97f12be820076a146163592e4391cbaf967493caec000ab8f01e9971",
+   "description_sha256": "ad62dabbbff5d2df64101764f7fca310669321300eb22db712d3d4a39d2a7a2e",
    "name": "create_umap_plot"
   },
   {
-   "args_schema_sha256": "952c5e87df8fd9005d6f9525cdf83b7a5ece0f3b899b4ab071781d6cd09c5477",
-   "description_sha256": "30e12f781a58108948b14b75488d8e17f89be52dae1f7371ba6ae94317651114",
+   "args_schema_sha256": "bf501b430833b607758cf1d2d9926b5aac4dc85d6152514b7ec2703651403318",
+   "description_sha256": "95ae5dfb1a3b8081e9d62b290f6a3d5e8a00ec69449f6806fd2a000dd783f6d2",
    "name": "create_qc_plots"
   },
   {
-   "args_schema_sha256": "d272f974ef7b3663ea0dd16db86fd84621c32a94476429f51c1ec812e73db54a",
+   "args_schema_sha256": "a99ab1396029a74046c8b86c58945c78c4bcecdfeb72ab0ed2391444156d80fc",
    "description_sha256": "1143b690cbd62f4ef369cac9a9e7f6c6e434594fef32525fcad9ab3379ce1691",
    "name": "create_violin_plot"
   },
   {
-   "args_schema_sha256": "5839eabc214363a62d7b464ee1654bb1a2c4bec36d1a7a835a6c2b9d07e0d64a",
+   "args_schema_sha256": "b3851a0647a8a107331c5a55833e8cd5fa6df53b7311a4ace424cd9972827f67",
    "description_sha256": "e3d227b5d6e1a5ab55bb6fbcb2510cf2c2b3c7d4a18003ce95aaa59480243e5c",
    "name": "create_feature_plot"
   },
   {
-   "args_schema_sha256": "5b27cc9f6d1fedf3f4d10bb0ecb7502aa7c138cd999ace6b6a970af0362c080b",
+   "args_schema_sha256": "4d5540f2a6019228ddf87a8bb31f18ad5aeb0f9089eafd3e69813e501e26a635",
    "description_sha256": "c641156d64f5c56cced590c26673ff06bc886f897dfacf63d4fc5933e5618337",
    "name": "create_dot_plot"
   },
   {
-   "args_schema_sha256": "3e4101c6347337141a7c7abfa04dee1077adda7c025d2cba12977ed892227160",
+   "args_schema_sha256": "a4ee10f6baa58ca5a4c0e42051c57fa0a9ff88905a4e12b6a2b538e8606e1bf0",
    "description_sha256": "3e13854cbb9faa43ffd50133aca5151b8ce39d4da0c90ad574da812e64565cde",
    "name": "create_heatmap"
   },
@@ -75,8 +75,8 @@
    "name": "get_visualization_history"
   },
   {
-   "args_schema_sha256": "657c366c74a94103ad067a2610944365214b02c9d2ba607b0b9d7e0925274c7b",
-   "description_sha256": "1c08d47e30ec3af36b482cc2cd954a5a52f408347ff78e755f41a3cdc4bd86e2",
+   "args_schema_sha256": "8ecd33a5f2442a3dd247371d68b4daf69ff59fd56fc6188c5227b98d729460bc",
+   "description_sha256": "648c8d60a8ef1c9fe457ea5965df48ef6f53cc53cb50f7ba3c9b727fae98c482",
    "name": "report_visualization_complete"
   },
   {
