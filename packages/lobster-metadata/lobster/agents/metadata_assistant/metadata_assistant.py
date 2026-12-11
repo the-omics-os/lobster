@@ -1513,8 +1513,8 @@ Which approach would you prefer?"""
             logger.error(f"Unexpected filtering error: {e}", exc_info=True)
             raise ToolFailure.from_exception(e, what='filter_samples_by did not finish') from e
 
-    filter_samples_by.metadata = {"categories": ["FILTER"], "provenance": True}
-    filter_samples_by.tags = ["FILTER"]
+    filter_samples_by.metadata = {"categories": ["UTILITY"], "provenance": True}
+    filter_samples_by.tags = ["UTILITY"]
 
     # =========================================================================
     # Phase 4c NEW TOOLS: Publication Queue Processing (3 tools)
