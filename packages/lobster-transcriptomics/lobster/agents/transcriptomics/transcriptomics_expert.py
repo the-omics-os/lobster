@@ -64,7 +64,7 @@ from lobster.services.analysis.bulk_import import (
 from lobster.services.analysis.bulk_preprocessing_service import (
     BulkPreprocessingService,
 )
-from lobster.services.analysis.bulk_rnaseq_service import BulkRNASeqService
+from lobster.services.analysis.bulk_rnaseq_service import BulkRNASeqError, BulkRNASeqService
 from lobster.services.analysis.clustering_service import (
     ClusteringError,
     ClusteringService,
@@ -2084,6 +2084,7 @@ def transcriptomics_expert(
         modality_name: str,
         source_type: str = "auto",
         target_type: str = "symbol",
+        species: str = "human",
     ) -> str:
         """
         Convert gene identifiers between Ensembl, Symbol, and Entrez formats using mygene.
@@ -2097,6 +2098,7 @@ def transcriptomics_expert(
             modality_name: Name of the modality to convert
             source_type: Source ID type ('ensembl', 'entrez', 'symbol', 'auto')
             target_type: Target ID type ('symbol', 'ensembl', 'entrez')
+            species: MyGene.info species name or taxonomy ID (default: 'human')
 
         Returns:
             Conversion summary (converted count, unmapped genes)
@@ -2155,7 +2157,7 @@ def transcriptomics_expert(
             raise ToolRefusal(
                 "cannot convert gene identifiers",
                 "the optional dependency mygene is not installed.",
-                "Install mygene (pip install mygene), then call the tool again.",
+                "Install the gene-ID extra (pip install 'lobster-transcriptomics[gene-id]'), then call the tool again.",
             ) from e
 
         # Strip Ensembl version suffixes
@@ -2169,7 +2171,7 @@ def transcriptomics_expert(
             query_ids,
             scopes=scope,
             fields=field,
-            species="human",
+            species=species,
             returnall=True,
         )
 
@@ -2194,15 +2196,21 @@ def transcriptomics_expert(
             if value:
                 mapping[query] = str(value)
 
-        # Store original IDs and apply new ones
-        adata.var["original_id"] = gene_ids
-        new_names = []
-        for i, gene in enumerate(gene_ids):
-            query = query_ids[i] if source_type == "ensembl" else gene
-            new_names.append(mapping.get(query, gene))
-
-        adata.var_names = pd.Index(new_names)
-        adata.var_names_make_unique()
+        frozen_mapping = {
+            gene: mapping.get(query_ids[i] if source_type == "ensembl" else gene, gene)
+            for i, gene in enumerate(gene_ids)
+        }
+        try:
+            adata, conversion_stats = bulk_service._convert_gene_identifiers(
+                adata, frozen_mapping, scopes=scope, fields=field, species=species
+            )
+        except BulkRNASeqError as e:
+            raise ToolRefusal(
+                "cannot convert gene identifiers",
+                str(e),
+                "Check source_type (ensembl, symbol or entrez). For a count-input error, use the original counts modality with aligned raw counts and no varm/varp annotations.",
+                valid_values=["ensembl", "symbol", "entrez"],
+            ) from e
 
         n_converted = sum(
             1
@@ -2229,19 +2237,23 @@ def transcriptomics_expert(
             operation="convert_gene_identifiers",
             tool_name="convert_gene_identifiers",
             description=f"Converted gene IDs from {source_type} to {target_type}",
-            library="mygene",
+            library="scipy",
             code_template=(
-                "import mygene\n"
-                "mg = mygene.MyGeneInfo()\n"
-                "results = mg.querymany(adata.var_names, scopes={{ scope | repr }}, "
-                "fields={{ field | repr }}, species='human')"
+                "if adata.n_vars != {{ n_rows_before }}:\n"
+                "    raise ValueError('Gene-ID conversion needs the recorded input feature count.')\n"
+                "adata, conversion_stats = BulkRNASeqService(results_dir=Path.cwd())._convert_gene_identifiers(\n"
+                "    adata, {{ mapping | repr }}, scopes={{ scope | repr }}, "
+                "fields={{ field | repr }}, species={{ species | repr }})"
             ),
-            imports=["import mygene"],
+            imports=[
+                "from pathlib import Path",
+                "from lobster.services.analysis.bulk_rnaseq_service import BulkRNASeqService",
+            ],
             parameters={
                 "source_type": source_type,
                 "target_type": target_type,
-                "scope": scope,
-                "field": field,
+                "mapping": frozen_mapping,
+                **conversion_stats,
             },
             parameter_schema={},
         )
@@ -2252,6 +2264,7 @@ def transcriptomics_expert(
                 "modality_name": modality_name,
                 "source_type": source_type,
                 "target_type": target_type,
+                **conversion_stats,
             },
             description=f"Converted gene IDs: {source_type} -> {target_type}",
             ir=ir,
@@ -2263,11 +2276,20 @@ def transcriptomics_expert(
             f"**Conversion Details:**\n"
             f"- Source type: {source_type}\n"
             f"- Target type: {target_type}\n"
+            f"- Species: {species}\n"
             f"- Genes converted: {n_converted:,}\n"
             f"- Genes unmapped: {n_unmapped:,}\n"
             f"- Original IDs saved in: adata.var['original_id']\n"
         )
 
+        if conversion_stats["n_groups_collapsed"]:
+            response += (
+                f"- Collapsed groups: {conversion_stats['n_groups_collapsed']:,}; "
+                f"features {conversion_stats['n_rows_before']:,} -> {conversion_stats['n_rows_after']:,}\n"
+            )
+        for key, label in (("dropped_var_columns", "var"), ("dropped_raw_var_columns", "raw.var")):
+            if conversion_stats[key]:
+                response += f"- Dropped conflicting {label} columns: {', '.join(conversion_stats[key])}\n"
         if unmapped_genes:
             response += (
                 f"\n**Unmapped genes** (first 10): {', '.join(unmapped_genes)}\n"
