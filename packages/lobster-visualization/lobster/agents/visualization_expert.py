@@ -29,10 +29,10 @@ AGENT_CONFIG = AgentRegistryConfig(
 )
 
 # === Heavy imports below ===
+import difflib
 from pathlib import Path
 from typing import Annotated, List, Optional
 
-import numpy as np
 import pandas as pd
 from langchain_core.tools import InjectedToolCallId, tool
 from langgraph.prebuilt import create_react_agent
@@ -53,6 +53,7 @@ from lobster.core.figures.records import (
     STATUSES,
     CommitResult,
 )
+from lobster.figure_templates._style import HOUSE_COLORS
 from lobster.core.figures.saver import (
     HEADER_NONE,
     HEADER_PENDING,
@@ -60,49 +61,25 @@ from lobster.core.figures.saver import (
     outcome_state,
     summarize,
 )
-from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.tool_contract.apply import apply_tool_contract
+from lobster.core.tool_contract.errors import ToolCallError, ToolRefusal, require_modality
+from lobster.core.utils.cluster_keys import list_cluster_key_candidates
 from lobster.services.visualization.visualization_service import (
+    QC_COLUMNS,
+    SAMPLE_COLUMNS,
+    UMAP_DOWNSAMPLE_ABOVE,
+    UMAP_DOWNSAMPLE_SEED,
     SingleCellVisualizationService,
+    matrix_source,
+    plot_step,
 )
+
+# Kept name of the drawing recipe builder, now in the service (V-14).
+_plot_ir = plot_step
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
-
-
-def _plot_ir(
-    tool_name: str,
-    service_method: str,
-    plot_kwargs: dict,
-    description: str,
-    replayable: bool = False,
-) -> AnalysisStep:
-    """Notebook drawing recipe; QC computations belong to their analysis step."""
-    kwargs_template = "".join(
-        f"    {name}={{{{ plot_kwargs[{name!r}] | repr }}}},\n" for name in plot_kwargs
-    )
-    return AnalysisStep(
-        operation=f"lobster.visualization.{service_method}",
-        tool_name=tool_name,
-        description=description,
-        library="plotly",
-        code_template=(
-            "from lobster.services.visualization.visualization_service import (\n"
-            "    SingleCellVisualizationService,\n"
-            ")\n\n"
-            f"fig = SingleCellVisualizationService().{service_method}(\n"
-            "    adata=adata,\n"
-            f"{kwargs_template}"
-            ")\n"
-            "fig.show()"
-        ),
-        imports=[],
-        parameters={"plot_kwargs": dict(plot_kwargs)},
-        parameter_schema={},
-        input_entities=["adata"],
-        output_entities=["adata", "fig"] if replayable else ["fig"],
-        replayable=replayable,
-    )
 
 
 def visualization_expert(
@@ -171,6 +148,9 @@ def visualization_expert(
             logger.warning("Unable to discard an unavailable staged figure")
 
     def _failure_reply(staged_id, exc, tool_name):
+        if isinstance(exc, ToolCallError):
+            _discard_failed_stage(staged_id)
+            raise exc  # a refusal is rendered by the tool contract
         _discard_failed_stage(staged_id)
         summary = failure_summary(exc)
         normalized = []
@@ -239,49 +219,134 @@ def visualization_expert(
 
     @tool
     def check_visualization_readiness(modality_name: str) -> str:
-        """Check if modality has required data for visualization."""
-        try:
-            if modality_name not in data_manager.list_modalities():
-                return f"Modality '{modality_name}' not found"
-            adata = data_manager.get_modality(modality_name)
-            available_plots = []
-            if "X_umap" in adata.obsm:
-                available_plots.append("UMAP")
-            if "X_pca" in adata.obsm:
-                available_plots.append("PCA")
-            if "X_tsne" in adata.obsm:
-                available_plots.append("t-SNE")
-            _known_cluster_names = {"leiden", "louvain", "seurat_clusters", "cluster"}
-            has_clusters = any(
-                c in _known_cluster_names
-                or c.startswith(("leiden_", "louvain_", "RNA_snn_res"))
-                for c in adata.obs.columns
+        """Check which figures the tools can draw from a loaded modality."""
+        adata = require_modality(data_manager, modality_name)
+        obs = adata.obs
+        embeddings = [k for k in ("X_umap", "X_tsne", "X_pca") if k in adata.obsm]
+        drawable = [f"create_umap_plot(basis={k})" for k in embeddings]
+        if "X_umap" in embeddings and len(adata.var_names):
+            drawable.append("create_feature_plot")
+        qc_columns = [c for c in QC_COLUMNS if c in obs.columns]
+        if len(qc_columns) == len(QC_COLUMNS):
+            drawable.append("create_qc_plots")
+        clusters = list_cluster_key_candidates(adata)
+        groupable = [
+            c
+            for c in obs.columns
+            if c not in clusters
+            and (
+                pd.api.types.is_categorical_dtype(obs[c])
+                or pd.api.types.is_object_dtype(obs[c])
+                or pd.api.types.is_bool_dtype(obs[c])
             )
-            if has_clusters:
-                available_plots.append("Cluster-based plots")
-            if "cell_type" in adata.obs.columns:
-                available_plots.append("Cell type plots")
-            # Check for batch information
-            batch_cols = [
-                col
-                for col in adata.obs.columns
-                if any(b in col.lower() for b in ["batch", "sample", "donor"])
-            ]
-            if batch_cols:
-                available_plots.append("Batch composition plots")
-            return f"""Visualization readiness for '{modality_name}':
-- Available plots: {", ".join(available_plots) if available_plots else "None"}
-- Data shape: {adata.n_obs} × {adata.n_vars}
-- Has raw data: {"✓" if adata.raw else "✗"}
-- Embeddings: {list(adata.obsm.keys()) if adata.obsm else "None"}"""
-        except Exception as e:
-            return f"Error checking visualization readiness: {str(e)}"
+        ]
+        if len(adata.var_names) and (clusters or groupable):
+            drawable += ["create_violin_plot", "create_dot_plot", "create_heatmap"]
+        if clusters:
+            drawable.append("create_cluster_composition_plot")
+        if "variance_ratio" in adata.uns.get("pca", {}):
+            drawable.append("create_elbow_plot")
+        stored = sorted(
+            k
+            for k, v in adata.uns.items()
+            if isinstance(v, dict) and ("names" in v or "results" in v)
+        )
+        return (
+            f"Visualization readiness for '{modality_name}':\n"
+            f"- Available plots: {', '.join(sorted({d.split('(')[0] for d in drawable})) or 'None'}\n"
+            f"- Data shape: {adata.n_obs} × {adata.n_vars}\n"
+            f"- Has raw data: {'yes' if adata.raw else 'no'}\n"
+            f"- Embeddings: {sorted(adata.obsm.keys()) if adata.obsm else 'None'}\n"
+            f"- QC columns: {len(qc_columns)} of {len(QC_COLUMNS)}\n"
+            f"cluster_columns={','.join(clusters) or 'none'}\n"
+            f"groupby_columns={','.join(map(str, groupable)) or 'none'}\n"
+            f"stored_results={','.join(stored) or 'none'}\n"
+            f"drawable={','.join(drawable) or 'none'}"
+        )
 
     check_visualization_readiness.metadata = {
         "categories": ["UTILITY"],
         "provenance": False,
     }
     check_visualization_readiness.tags = ["UTILITY"]
+
+    def _stage(fig, title, dataset_info):
+        staged_id, stats, _ = data_manager.plot_manager.add_plot(
+            plot=fig,
+            title=title,
+            source="visualization_expert",
+            dataset_info=dataset_info,
+            modalities=data_manager.modalities,
+            current_dataset=data_manager.current_dataset,
+        )
+        _require_staged(staged_id, stats)
+        return staged_id
+
+    def _group(adata, key, argument):
+        """The obs column named by ``key``; a missing one is refused with candidates."""
+        if key in adata.obs.columns:
+            return key
+        candidates = list_cluster_key_candidates(adata) + [
+            c
+            for c in adata.obs.columns
+            if pd.api.types.is_categorical_dtype(adata.obs[c])
+            or pd.api.types.is_object_dtype(adata.obs[c])
+        ]
+        raise ToolRefusal(
+            f"cannot group by '{key}'",
+            f"obs has no column '{key}'.",
+            f"Call the tool again with one of these {argument} values.",
+            valid_values=list(dict.fromkeys(candidates)),
+        )
+
+    def _genes(adata, genes, use_raw, what):
+        """Genes found in the matrix read; none found is refused, missing ones named."""
+        if use_raw and adata.raw is None:
+            raise ToolRefusal(
+                f"cannot draw {what} from raw data",
+                "use_raw=True but this modality has no .raw.",
+                "Call the tool again with use_raw=False to read X.",
+                valid_values=[False],
+            )
+        source, matrix = matrix_source(adata, use_raw)
+        found = [g for g in genes if g in source.var_names]
+        if not found:
+            raise ToolRefusal(
+                f"cannot draw {what}",
+                f"none of the genes {list(genes)} is in {matrix} "
+                f"({source.n_vars} features).",
+                f"Check the symbols; the feature names of {matrix} are the reference.",
+                valid_values=difflib.get_close_matches(
+                    list(genes), [str(n) for n in source.var_names], n=20
+                ),
+            )
+        missing = [g for g in genes if g not in source.var_names]
+        return found, missing, matrix
+
+    def _colour_warning(adata, column):
+        counts = adata.obs[column].astype(str).value_counts()
+        n_colours = len(HOUSE_COLORS)
+        if len(counts) > n_colours:
+            yield (
+                f"warning={len(counts)} categories drawn with {n_colours} colours; "
+                "colours repeat"
+            )
+
+    def _warnings(adata, column):
+        yield from _colour_warning(adata, column)
+        counts = adata.obs[column].astype(str).value_counts()
+        small = [f"{g}:{n}" for g, n in counts.items() if n < 30]
+        if small:
+            yield f"warning=groups under 30 observations: {','.join(small)}"
+
+    def _float_warning(adata, column):
+        if pd.api.types.is_float_dtype(adata.obs[column]):
+            n = adata.obs[column].nunique()
+            return (
+                f"warning=float column {column} is drawn as {n} categories; "
+                "pass a categorical column or a gene for a colour scale"
+            )
+        return None
 
     @tool
     def create_umap_plot(
@@ -291,17 +356,33 @@ def visualization_expert(
         point_size: Optional[int] = None,
         title: Optional[str] = None,
         save_plot: bool = True,
+        basis: str = "X_umap",
     ) -> str:
-        """Draw a stored UMAP, then save a revision only on success.
+        """Draw a stored 2-D embedding, then save a revision only on success.
 
         Call check_visualization_readiness first; color_by is an existing obs
-        column (never assume leiden). save_plot=False discards the drawing; no view is delivered.
+        column or gene (never assume leiden). basis is the obsm key of the
+        embedding (X_umap, X_tsne, X_pca). save_plot=False discards the
+        drawing; no view is delivered.
         """
         staged_id = None
         try:
-            if modality_name not in data_manager.list_modalities():
-                return f"Modality '{modality_name}' not found"
-            adata = data_manager.get_modality(modality_name)
+            adata = require_modality(data_manager, modality_name)
+            if basis not in adata.obsm:
+                raise ToolRefusal(
+                    f"cannot draw the embedding '{basis}'",
+                    f"obsm has no key '{basis}'.",
+                    "Call the tool again with one of the stored embeddings.",
+                    valid_values=sorted(adata.obsm.keys()),
+                )
+            if color_by not in adata.obs.columns and color_by not in adata.var_names:
+                raise ToolRefusal(
+                    f"cannot colour by '{color_by}'",
+                    f"'{color_by}' is neither an obs column nor a gene.",
+                    "Call the tool again with one of these columns.",
+                    valid_values=list_cluster_key_candidates(adata)
+                    + list(map(str, adata.obs.columns)),
+                )
             if point_size is None:
                 n_cells = adata.n_obs
                 point_size = (
@@ -313,34 +394,43 @@ def visualization_expert(
                 "color_by": color_by,
                 "point_size": point_size,
                 "title": title or f"UMAP - {color_by}",
+                "basis": basis,
             }
             fig = visualization_service.create_umap_plot(adata=adata, **plot_kwargs)
-            details = f"plot_type=umap modality_name={modality_name} color_by={color_by} cells={adata.n_obs} point_size={point_size}"
-            staged_id, stats, _ = data_manager.plot_manager.add_plot(
-                plot=fig,
-                title=f"UMAP - {color_by}",
-                source="visualization_expert",
-                dataset_info={
+            details = f"plot_type=umap basis={basis} modality_name={modality_name} color_by={color_by} cells={adata.n_obs} point_size={point_size}"
+            if adata.n_obs > UMAP_DOWNSAMPLE_ABOVE:
+                drawn = sum(len(t.x) for t in fig.data if t.x is not None)
+                details += f" drawn={drawn} of {adata.n_obs} seed={UMAP_DOWNSAMPLE_SEED}"
+            if color_by in adata.obs.columns:
+                warning = _float_warning(adata, color_by)
+                if warning:
+                    details += "\n" + warning
+                details += "".join(
+                    "\n" + w for w in _colour_warning(adata, color_by)
+                )
+            staged_id = _stage(
+                fig,
+                f"UMAP - {color_by}",
+                {
                     "modality_name": modality_name,
                     "plot_type": "umap",
+                    "basis": basis,
                     "color_by": color_by,
                     "n_cells": adata.n_obs,
                     "parameters": {"point_size": point_size, "title": title},
                 },
-                modalities=data_manager.modalities,
-                current_dataset=data_manager.current_dataset,
             )
-            _require_staged(staged_id, stats)
             activity = data_manager.log_tool_usage(
                 tool_name="create_umap_plot",
                 parameters={
                     "modality_name": modality_name,
                     "color_by": color_by,
+                    "basis": basis,
                     "save_plot": save_plot,
                     "tool_call_id": tool_call_id,
                 },
                 description="Prepared UMAP figure",
-                ir=_plot_ir(
+                ir=plot_step(
                     "create_umap_plot",
                     "create_umap_plot",
                     plot_kwargs,
@@ -366,73 +456,59 @@ def visualization_expert(
     def create_qc_plots(
         modality_name: str,
         tool_call_id: Annotated[str, InjectedToolCallId],
-        metrics: List[str] = None,
+        metrics: Optional[List[str]] = None,
         save_plot: bool = True,
     ) -> str:
-        """Draw stored QC metrics; run assess_data_quality first. Dry runs deliver no view."""
+        """Draw stored QC metrics; run assess_data_quality first. Dry runs deliver no view.
+
+        metrics names stored QC columns (n_genes, n_counts, percent_mito, ...)
+        for one panel each; None draws the full QC figure.
+        """
         staged_id = None
         try:
-            if modality_name not in data_manager.list_modalities():
-                return f"Modality '{modality_name}' not found"
-            adata = data_manager.get_modality(modality_name)
-            is_de_modality = (
-                "_de_" in modality_name.lower()
-                or modality_name.lower().startswith("de_")
-                or "differential" in modality_name.lower()
-            )
-            is_small_subset = adata.n_vars < 1000
-            if is_de_modality or is_small_subset:
-                return f"""⚠️ Cannot create QC plots for '{modality_name}'
-QC metrics are intended for full datasets, not filtered DE/gene subsets.
-Current modality: {adata.n_obs} cells × {adata.n_vars} genes.
-Detection: {"DE result modality" if is_de_modality else "Small gene subset (<1000 genes)"}.
-Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap drawings."""
-            required_qc_metrics = {
-                "n_genes",
-                "n_counts",
-                "gene_detection_rate",
-                "log10_counts",
-                "log10_genes",
-                "percent_mito",
-                "percent_ribo",
-                "percent_hb",
-            }
-            if not required_qc_metrics.issubset(adata.obs.columns):
-                return (
-                    f"STATUS: FAILED\nmodality_name={modality_name}\n"
-                    "QC metrics are not ready. Run assess_data_quality "
-                    "first, then draw the full QC-assessed modality. "
-                    "Drawing does not compute QC metrics."
+            adata = require_modality(data_manager, modality_name)
+            present = [c for c in QC_COLUMNS if c in adata.obs.columns]
+            if len(present) < len(QC_COLUMNS):
+                missing = [c for c in QC_COLUMNS if c not in adata.obs.columns]
+                raise ToolRefusal(
+                    f"cannot draw QC plots for '{modality_name}'",
+                    "QC metrics are not ready; missing metrics: "
+                    + ", ".join(missing)
+                    + ". Drawing does not compute QC metrics.",
+                    "Run assess_data_quality on the full QC-assessed dataset, "
+                    "then call the tool again.",
+                    valid_values=present,
                 )
-            if metrics is None:
-                metrics = [
-                    column
-                    for column in ("n_genes_by_counts", "total_counts", "pct_counts_mt")
-                    if column in adata.obs.columns
-                ]
+            if metrics is not None:
+                unknown = [m for m in metrics if m not in present]
+                if unknown:
+                    raise ToolRefusal(
+                        f"cannot draw QC metrics {unknown}",
+                        "these are not stored QC columns.",
+                        "Call the tool again with stored QC metrics.",
+                        valid_values=present,
+                    )
                 if not metrics:
-                    metrics = adata.obs.select_dtypes(
-                        include=[np.number]
-                    ).columns.tolist()[:3]
-            if not metrics:
-                return "No suitable QC metrics found; run assess_data_quality first"
-            plot_kwargs = {"title": f"QC Plots - {modality_name}"}
+                    raise ToolRefusal(
+                        "cannot draw QC plots without metrics",
+                        "metrics was an empty list.",
+                        "Call the tool again with stored QC metrics.",
+                        valid_values=present,
+                    )
+            plot_kwargs = {"title": f"QC Plots - {modality_name}", "metrics": metrics}
             fig = visualization_service.create_qc_plots(adata=adata, **plot_kwargs)
-            details = f"plot_type=qc modality_name={modality_name} metrics={','.join(metrics)} cells={adata.n_obs}"
-            staged_id, stats, _ = data_manager.plot_manager.add_plot(
-                plot=fig,
-                title=f"QC Plots - {modality_name}",
-                source="visualization_expert",
-                dataset_info={
+            panels = ",".join(metrics) if metrics is not None else "full"
+            details = f"plot_type=qc modality_name={modality_name} metrics={panels} cells={adata.n_obs}"
+            staged_id = _stage(
+                fig,
+                f"QC Plots - {modality_name}",
+                {
                     "modality_name": modality_name,
                     "plot_type": "qc",
                     "metrics": metrics,
                     "n_cells": adata.n_obs,
                 },
-                modalities=data_manager.modalities,
-                current_dataset=data_manager.current_dataset,
             )
-            _require_staged(staged_id, stats)
             activity = data_manager.log_tool_usage(
                 tool_name="create_qc_plots",
                 parameters={
@@ -442,7 +518,7 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
                     "tool_call_id": tool_call_id,
                 },
                 description="Prepared QC figure from stored analysis metrics",
-                ir=_plot_ir(
+                ir=plot_step(
                     "create_qc_plots",
                     "create_qc_plots",
                     plot_kwargs,
@@ -465,35 +541,36 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
         genes: List[str],
         groupby: str,
         tool_call_id: Annotated[str, InjectedToolCallId],
+        use_raw: Optional[bool] = None,
         save_plot: bool = True,
     ) -> str:
         """Draw supplied genes by an existing group column; dry runs discard the drawing."""
         staged_id = None
         try:
-            if modality_name not in data_manager.list_modalities():
-                return f"Modality '{modality_name}' not found"
-            adata = data_manager.get_modality(modality_name)
-            available_genes = [gene for gene in genes if gene in adata.var_names]
-            if not available_genes:
-                return f"None of the specified genes {genes} found in {modality_name}"
-            plot_kwargs = {"genes": available_genes, "groupby": groupby}
+            adata = require_modality(data_manager, modality_name)
+            groupby = _group(adata, groupby, "groupby")
+            available_genes, missing, matrix = _genes(adata, genes, use_raw, "a violin plot")
+            plot_kwargs = {
+                "genes": available_genes,
+                "groupby": groupby,
+                "use_raw": use_raw,
+            }
             fig = visualization_service.create_violin_plot(adata=adata, **plot_kwargs)
-            details = f"plot_type=violin modality_name={modality_name} genes={','.join(available_genes)} groupby={groupby} cells={adata.n_obs}"
-            staged_id, stats, _ = data_manager.plot_manager.add_plot(
-                plot=fig,
-                title=f"Violin Plot - {', '.join(available_genes[:3])}{'...' if len(available_genes) > 3 else ''}",
-                source="visualization_expert",
-                dataset_info={
+            details = f"plot_type=violin modality_name={modality_name} genes={','.join(available_genes)} groupby={groupby} cells={adata.n_obs} matrix={matrix}"
+            if missing:
+                details += f"\ngenes_missing={','.join(missing)}"
+            details += "".join("\n" + w for w in _warnings(adata, groupby))
+            staged_id = _stage(
+                fig,
+                f"Violin Plot - {', '.join(available_genes[:3])}{'...' if len(available_genes) > 3 else ''}",
+                {
                     "modality_name": modality_name,
                     "plot_type": "violin",
                     "genes": available_genes,
                     "groupby": groupby,
                     "n_cells": adata.n_obs,
                 },
-                modalities=data_manager.modalities,
-                current_dataset=data_manager.current_dataset,
             )
-            _require_staged(staged_id, stats)
             activity = data_manager.log_tool_usage(
                 tool_name="create_violin_plot",
                 parameters={
@@ -504,7 +581,7 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
                     "tool_call_id": tool_call_id,
                 },
                 description="Prepared violin figure",
-                ir=_plot_ir(
+                ir=plot_step(
                     "create_violin_plot",
                     "create_violin_plot",
                     plot_kwargs,
@@ -531,7 +608,7 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
         modality_name: str,
         genes: List[str],
         tool_call_id: Annotated[str, InjectedToolCallId],
-        use_raw: bool = True,
+        use_raw: Optional[bool] = None,
         ncols: int = 2,
         point_size: Optional[int] = None,
         save_plot: bool = True,
@@ -539,12 +616,8 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
         """Draw gene expression on a stored UMAP; no statistical fitting."""
         staged_id = None
         try:
-            if modality_name not in data_manager.list_modalities():
-                return f"Modality '{modality_name}' not found"
-            adata = data_manager.get_modality(modality_name)
-            available_genes = [gene for gene in genes if gene in adata.var_names]
-            if not available_genes:
-                return f"None of the specified genes {genes} found in {modality_name}"
+            adata = require_modality(data_manager, modality_name)
+            available_genes, missing, matrix = _genes(adata, genes, use_raw, "a feature plot")
             plot_kwargs = {
                 "genes": available_genes,
                 "use_raw": use_raw,
@@ -552,12 +625,13 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
                 "point_size": point_size,
             }
             fig = visualization_service.create_feature_plot(adata=adata, **plot_kwargs)
-            details = f"plot_type=feature modality_name={modality_name} genes={','.join(available_genes[:5])} n_genes={len(available_genes)} ncols={ncols} use_raw={use_raw}"
-            staged_id, stats, _ = data_manager.plot_manager.add_plot(
-                plot=fig,
-                title=f"Feature Plot - {', '.join(available_genes[:3])}{'...' if len(available_genes) > 3 else ''}",
-                source="visualization_expert",
-                dataset_info={
+            details = f"plot_type=feature modality_name={modality_name} genes={','.join(available_genes[:5])} n_genes={len(available_genes)} ncols={ncols} matrix={matrix}"
+            if missing:
+                details += f"\ngenes_missing={','.join(missing)}"
+            staged_id = _stage(
+                fig,
+                f"Feature Plot - {', '.join(available_genes[:3])}{'...' if len(available_genes) > 3 else ''}",
+                {
                     "modality_name": modality_name,
                     "plot_type": "feature",
                     "genes": available_genes,
@@ -568,10 +642,7 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
                         "point_size": point_size,
                     },
                 },
-                modalities=data_manager.modalities,
-                current_dataset=data_manager.current_dataset,
             )
-            _require_staged(staged_id, stats)
             activity = data_manager.log_tool_usage(
                 tool_name="create_feature_plot",
                 parameters={
@@ -581,7 +652,7 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
                     "tool_call_id": tool_call_id,
                 },
                 description="Prepared feature figure",
-                ir=_plot_ir(
+                ir=plot_step(
                     "create_feature_plot",
                     "create_feature_plot",
                     plot_kwargs,
@@ -609,19 +680,16 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
         genes: List[str],
         groupby: str,
         tool_call_id: Annotated[str, InjectedToolCallId],
-        use_raw: bool = True,
+        use_raw: Optional[bool] = None,
         standard_scale: str = "var",
         save_plot: bool = True,
     ) -> str:
         """Draw marker gene means/percent-expressing; groupby is an existing column."""
         staged_id = None
         try:
-            if modality_name not in data_manager.list_modalities():
-                return f"Modality '{modality_name}' not found"
-            adata = data_manager.get_modality(modality_name)
-            available_genes = [gene for gene in genes if gene in adata.var_names]
-            if not available_genes:
-                return f"None of the specified genes {genes} found in {modality_name}"
+            adata = require_modality(data_manager, modality_name)
+            groupby = _group(adata, groupby, "groupby")
+            available_genes, missing, matrix = _genes(adata, genes, use_raw, "a dot plot")
             plot_kwargs = {
                 "genes": available_genes,
                 "groupby": groupby,
@@ -629,12 +697,14 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
                 "standard_scale": standard_scale,
             }
             fig = visualization_service.create_dot_plot(adata=adata, **plot_kwargs)
-            details = f"plot_type=dot modality_name={modality_name} n_genes={len(available_genes)} groupby={groupby} use_raw={use_raw} scale={standard_scale} size=percent_expressing color=mean_expression"
-            staged_id, stats, _ = data_manager.plot_manager.add_plot(
-                plot=fig,
-                title=f"Dot Plot - {groupby}",
-                source="visualization_expert",
-                dataset_info={
+            details = f"plot_type=dot modality_name={modality_name} n_genes={len(available_genes)} groupby={groupby} matrix={matrix} scale={standard_scale} size=percent_expressing color=mean_expression"
+            if missing:
+                details += f"\ngenes_missing={','.join(missing)}"
+            details += "".join("\n" + w for w in _warnings(adata, groupby))
+            staged_id = _stage(
+                fig,
+                f"Dot Plot - {groupby}",
+                {
                     "modality_name": modality_name,
                     "plot_type": "dot",
                     "genes": available_genes,
@@ -645,10 +715,7 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
                         "standard_scale": standard_scale,
                     },
                 },
-                modalities=data_manager.modalities,
-                current_dataset=data_manager.current_dataset,
             )
-            _require_staged(staged_id, stats)
             activity = data_manager.log_tool_usage(
                 tool_name="create_dot_plot",
                 parameters={
@@ -659,7 +726,7 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
                     "tool_call_id": tool_call_id,
                 },
                 description="Prepared dot figure",
-                ir=_plot_ir(
+                ir=plot_step(
                     "create_dot_plot",
                     "create_dot_plot",
                     plot_kwargs,
@@ -668,7 +735,12 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
                 agent=agent_name,
             )
             return _finish_figure(
-                staged_id, activity, tool_call_id, "create_dot_plot", save_plot, details
+                staged_id,
+                activity,
+                tool_call_id,
+                "create_dot_plot",
+                save_plot,
+                details,
             )
         except Exception as exc:
             return _failure_reply(staged_id, exc, "create_dot_plot")
@@ -682,7 +754,7 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
         groupby: str,
         tool_call_id: Annotated[str, InjectedToolCallId],
         genes: Optional[List[str]] = None,
-        use_raw: bool = True,
+        use_raw: Optional[bool] = None,
         n_top_genes: int = 5,
         standard_scale: bool = True,
         save_plot: bool = True,
@@ -690,9 +762,13 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
         """Draw expression heatmap from explicit genes or stored marker results."""
         staged_id = None
         try:
-            if modality_name not in data_manager.list_modalities():
-                return f"Modality '{modality_name}' not found"
-            adata = data_manager.get_modality(modality_name)
+            adata = require_modality(data_manager, modality_name)
+            groupby = _group(adata, groupby, "groupby")
+            missing = []
+            if genes is not None:
+                _, missing, matrix = _genes(adata, genes, use_raw, "a heatmap")
+            else:
+                matrix = matrix_source(adata, use_raw)[1]
             plot_kwargs = {
                 "genes": genes,
                 "groupby": groupby,
@@ -701,26 +777,26 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
                 "standard_scale": standard_scale,
             }
             fig = visualization_service.create_heatmap(adata=adata, **plot_kwargs)
-            details = f"plot_type=heatmap modality_name={modality_name} groupby={groupby} genes={len(genes) if genes else 'stored_markers'} n_top_genes={n_top_genes} use_raw={use_raw} standard_scale={standard_scale}"
-            staged_id, stats, _ = data_manager.plot_manager.add_plot(
-                plot=fig,
-                title=f"Heatmap - {groupby}",
-                source="visualization_expert",
-                dataset_info={
+            drawn = [str(g) for g in fig.data[0].y] if fig.data else []
+            details = f"plot_type=heatmap modality_name={modality_name} groupby={groupby} genes={','.join(drawn) if genes else 'stored_markers'} n_genes={len(drawn)} n_top_genes={n_top_genes} matrix={matrix} standard_scale={standard_scale}"
+            if missing:
+                details += f"\ngenes_missing={','.join(missing)}"
+            details += "".join("\n" + w for w in _warnings(adata, groupby))
+            staged_id = _stage(
+                fig,
+                f"Heatmap - {groupby}",
+                {
                     "modality_name": modality_name,
                     "plot_type": "heatmap",
                     "groupby": groupby,
-                    "n_genes": len(genes) if genes else "auto",
+                    "n_genes": len(drawn),
                     "parameters": {
                         "use_raw": use_raw,
                         "n_top_genes": n_top_genes,
                         "standard_scale": standard_scale,
                     },
                 },
-                modalities=data_manager.modalities,
-                current_dataset=data_manager.current_dataset,
             )
-            _require_staged(staged_id, stats)
             activity = data_manager.log_tool_usage(
                 tool_name="create_heatmap",
                 parameters={
@@ -730,7 +806,7 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
                     "tool_call_id": tool_call_id,
                 },
                 description="Prepared heatmap figure",
-                ir=_plot_ir(
+                ir=plot_step(
                     "create_heatmap",
                     "create_heatmap",
                     plot_kwargs,
@@ -757,28 +833,22 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
         """Draw stored PCA variance explained; does not compute PCA."""
         staged_id = None
         try:
-            if modality_name not in data_manager.list_modalities():
-                return f"Modality '{modality_name}' not found"
-            adata = data_manager.get_modality(modality_name)
+            adata = require_modality(data_manager, modality_name)
             plot_kwargs = {"n_pcs": n_pcs}
             fig = visualization_service.create_elbow_plot(adata=adata, **plot_kwargs)
             details = (
                 f"plot_type=elbow modality_name={modality_name} requested_n_pcs={n_pcs}"
             )
-            staged_id, stats, _ = data_manager.plot_manager.add_plot(
-                plot=fig,
-                title="PCA Elbow Plot",
-                source="visualization_expert",
-                dataset_info={
+            staged_id = _stage(
+                fig,
+                "PCA Elbow Plot",
+                {
                     "modality_name": modality_name,
                     "plot_type": "elbow",
                     "n_pcs": n_pcs,
                     "parameters": {"n_pcs": n_pcs},
                 },
-                modalities=data_manager.modalities,
-                current_dataset=data_manager.current_dataset,
             )
-            _require_staged(staged_id, stats)
             activity = data_manager.log_tool_usage(
                 tool_name="create_elbow_plot",
                 parameters={
@@ -788,7 +858,7 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
                     "tool_call_id": tool_call_id,
                 },
                 description="Prepared elbow figure",
-                ir=_plot_ir(
+                ir=plot_step(
                     "create_elbow_plot",
                     "create_elbow_plot",
                     plot_kwargs,
@@ -822,9 +892,18 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
         """Draw cluster counts/composition using an existing cluster column."""
         staged_id = None
         try:
-            if modality_name not in data_manager.list_modalities():
-                return f"Modality '{modality_name}' not found"
-            adata = data_manager.get_modality(modality_name)
+            adata = require_modality(data_manager, modality_name)
+            cluster_col = _group(adata, cluster_col, "cluster_col")
+            if sample_col is not None and sample_col not in adata.obs.columns:
+                raise ToolRefusal(
+                    f"cannot compose by sample column '{sample_col}'",
+                    f"obs has no column '{sample_col}'.",
+                    "Call the tool again with one of these columns, or without sample_col.",
+                    valid_values=list(map(str, adata.obs.columns)),
+                )
+            chosen = sample_col or next(
+                (c for c in SAMPLE_COLUMNS if c in adata.obs.columns), None
+            )
             plot_kwargs = {
                 "cluster_col": cluster_col,
                 "sample_col": sample_col,
@@ -833,12 +912,14 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
             fig = visualization_service.create_cluster_composition_plot(
                 adata=adata, **plot_kwargs
             )
-            details = f"plot_type=composition modality_name={modality_name} cluster_col={cluster_col} sample_col={sample_col or 'auto'} normalize={normalize}"
-            staged_id, stats, _ = data_manager.plot_manager.add_plot(
-                plot=fig,
-                title=f"Cluster Composition - {cluster_col}",
-                source="visualization_expert",
-                dataset_info={
+            details = f"plot_type=composition modality_name={modality_name} cluster_col={cluster_col} sample_col={chosen or 'none'} normalize={normalize}"
+            if chosen:
+                counts = adata.obs[chosen].value_counts(sort=False)
+                details += f" cells_per_sample={','.join(f'{k}:{v}' for k, v in counts.items())}"
+            staged_id = _stage(
+                fig,
+                f"Cluster Composition - {cluster_col}",
+                {
                     "modality_name": modality_name,
                     "plot_type": "composition",
                     "cluster_col": cluster_col,
@@ -849,10 +930,7 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
                         "normalize": normalize,
                     },
                 },
-                modalities=data_manager.modalities,
-                current_dataset=data_manager.current_dataset,
             )
-            _require_staged(staged_id, stats)
             activity = data_manager.log_tool_usage(
                 tool_name="create_cluster_composition_plot",
                 parameters={
@@ -863,11 +941,13 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
                     "tool_call_id": tool_call_id,
                 },
                 description="Prepared cluster composition figure",
-                ir=_plot_ir(
+                ir=plot_step(
                     "create_cluster_composition_plot",
                     "create_cluster_composition_plot",
                     plot_kwargs,
-                    f"Cluster composition of '{modality_name}' by {sample_col}",
+                    f"Cluster composition of '{modality_name}' by sample column '{chosen}'"
+                    if chosen
+                    else f"Cluster sizes of '{modality_name}' (no sample column)",
                 ),
                 agent=agent_name,
             )
@@ -891,24 +971,16 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
     @tool
     def get_visualization_history() -> str:
         """Read LEGACY visualization history, not the managed figure catalog."""
-        try:
-            history, _, _ = data_manager.plot_manager.get_visualization_history(
-                limit=10
-            )
-            if not history:
-                return "LEGACY history is empty. This does not mean no managed figures exist; use the canonical workspace figure listing."
-            response = "LEGACY Visualization History (not managed revisions):\n\n"
-            for index, record in enumerate(history, 1):
-                metadata = record.get("metadata", {})
-                response += f"{index}. {metadata.get('type', 'unknown')} for {metadata.get('modality', 'unknown')}\n"
-                response += f"   Legacy plot ID: {record.get('plot_id', 'N/A')}\n"
-                response += f"   Created: {record.get('timestamp', 'N/A')}\n\n"
-            return (
-                response
-                + "For managed figure revisions, use the canonical workspace listing."
-            )
-        except Exception as exc:
-            return f"Error retrieving legacy history: {exc}"
+        history, _, _ = data_manager.plot_manager.get_visualization_history(limit=10)
+        if not history:
+            return "LEGACY history is empty. This does not mean no managed figures exist; use the canonical workspace figure listing."
+        response = "LEGACY Visualization History (not managed revisions):\n\n"
+        for index, record in enumerate(history, 1):
+            metadata = record.get("metadata", {})
+            response += f"{index}. {metadata.get('type', 'unknown')} for {metadata.get('modality', 'unknown')}\n"
+            response += f"   Legacy plot ID: {record.get('plot_id', 'N/A')}\n"
+            response += f"   Created: {record.get('timestamp', 'N/A')}\n\n"
+        return response + "For managed figure revisions, use the canonical workspace listing."
 
     get_visualization_history.metadata = {
         "categories": ["UTILITY"],
@@ -916,26 +988,43 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
     }
     get_visualization_history.tags = ["UTILITY"]
 
+    def _saved_refs():
+        return [
+            entry["figure_ref"]
+            for entry in getattr(data_manager, "latest_plots", [])
+            if isinstance(entry, dict) and entry.get("figure_ref")
+        ]
+
     @tool
     def report_visualization_complete(
-        requesting_agent: str, plot_id: str, status: str = "success", message: str = ""
+        requesting_agent: str,
+        figure_ref: str,
+        plot_id: Optional[str] = None,
+        status: str = "success",
+        message: str = "",
     ) -> str:
-        """Report visualization completion back to supervisor."""
+        """Report visualization completion back to supervisor.
+
+        figure_ref is a saved figure revision ref; plot_id is its former
+        argument name and is read as the same value.
+        """
+        ref = figure_ref or plot_id or ""
         try:
-            completion_report = f"""
-📊 **Visualization Task Complete**
-
-**Status**: {status.upper()}
-**Plot ID**: {plot_id}
-**Requesting Agent**: {requesting_agent}
-**Timestamp**: {pd.Timestamp.now()}
-
-{f"**Message**: {message}" if message else ""}
-
-**Action Required**: Please inform {requesting_agent} that visualization {plot_id} is ready."""
-            return completion_report
-        except Exception as exc:
-            return f"Error reporting completion: {exc}"
+            data_manager.figure_store.read_record(ref)
+        except FigureError:
+            raise ToolRefusal(
+                f"cannot report figure '{ref}'",
+                "no saved figure has that ref in this workspace.",
+                "Use the figure_ref= line of the producing tool reply.",
+                valid_values=_saved_refs(),
+            ) from None
+        return (
+            "STATUS: SUCCESS\n"
+            f"figure_ref={ref} status={status.upper()} requesting_agent={requesting_agent}\n"
+            f"timestamp={pd.Timestamp.now()}\n"
+            + (f"message={message}\n" if message else "")
+            + f"Action required: inform {requesting_agent} that figure {ref} is ready."
+        )
 
     report_visualization_complete.metadata = {
         "categories": ["UTILITY"],
@@ -956,6 +1045,8 @@ Use the full QC-assessed dataset; for DE results request volcano/MA/heatmap draw
         get_visualization_history,
         report_visualization_complete,
     ]
+    base_tools = [apply_tool_contract(tool) for tool in base_tools]
+
     tools = base_tools + (delegation_tools or [])
     system_prompt = """
 You are a visualization expert for interactive bioinformatics figures.
@@ -977,13 +1068,13 @@ All requests and results go through the supervisor; never contact another agent 
 - QC metrics must already have been computed by assess_data_quality; drawings never mutate datasets.
 - Prefer templates/custom code for flexible figures, following the shared tool guidance.
 - Preserve the existing data and report the actual tool outcome, not an invented success.
-- If using report_visualization_complete, its plot_id argument must be the actual committed FigureRef;
+- If using report_visualization_complete, pass the committed FigureRef as figure_ref;
   it is a report formatter, not evidence that a revision exists or was displayed.
 </Guidelines>
 
 <Response_Format>
 Responses are read by the supervisor AI. Lead with STATUS: SUCCESS | DRY_RUN | PENDING | PARTIAL | FAILED.
-Use compact key=value fields: figure_ref, plot_type, modality_name, path, warnings, next steps.
+Use compact key=value fields: figure_ref, plot_type, modality_name, basis, matrix, genes_missing, path, warnings, next steps.
 Use only committed refs/paths for SUCCESS; dry runs create no revision and deliver no view.
 PENDING means publication is unresolved, not available yet; do not claim failure or that nothing was saved.
 </Response_Format>

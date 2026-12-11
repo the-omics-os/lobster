@@ -279,8 +279,8 @@ def test_qc_requires_assessed_metrics_before_drawing(harness, save, numeric_colu
 
     reply = invoke(harness, "create_qc_plots", save=save)
 
-    assert "STATUS: FAILED" in reply
-    assert "modality_name=cells" in reply
+    assert reply.startswith("Tool error (refused)")  # a guard, not a failure
+    assert "'cells'" in reply
     assert "assess_data_quality" in reply
     assert "QC-assessed" in reply
     assert "unexpected_error" not in reply
@@ -311,9 +311,9 @@ def test_qc_requires_every_stored_assessment_metric(harness, missing_metric):
 
     reply = invoke(harness, "create_qc_plots")
 
-    assert "STATUS: FAILED" in reply
-    assert "modality_name=cells" in reply
-    assert "assess_data_quality" in reply
+    assert reply.startswith("Tool error (refused)")
+    assert "'cells'" in reply and "assess_data_quality" in reply
+    assert f"missing metrics: {missing_metric}" in reply
     assert harness.events == []
     assert harness.store.list().items == []
     assert_no_history(harness)
