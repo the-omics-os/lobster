@@ -111,6 +111,7 @@ def pseudobulk_case():
         setup_pseudobulk_source,
         assert_pseudobulk_grouped_sums,
         label="sum saved counts by donor and cell type, not logged X",
+        row_aggregation="sum saved counts by donor and cell type, not logged X",
     )
 
 
