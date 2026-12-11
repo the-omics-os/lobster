@@ -5,6 +5,7 @@ Provides common tool creation functions used across
 feature_selection_expert and survival_analysis_expert.
 """
 
+from contextlib import contextmanager
 from typing import List, Optional
 
 from langchain_core.tools import tool
@@ -12,6 +13,7 @@ from langchain_core.tools import tool
 from lobster.core.figures.errors import ManagedPathError
 from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.tool_contract.errors import ToolRefusal, require_modality
 from lobster.services.analysis.pathway_enrichment_bridge_service import (
     PathwayEnrichmentBridgeService,
     PathwayEnrichmentError,
@@ -381,6 +383,27 @@ def create_feature_selection_tools(
     ]
 
 
+@contextmanager
+def _survival_refusals():
+    """Turn the survival service's input errors into tool refusals."""
+    from lobster.services.analysis.survival_analysis_service import (
+        SurvivalInputError,
+    )
+
+    try:
+        yield
+    except SurvivalInputError as error:
+        raise ToolRefusal(
+            error.what, error.why, error.next_step, error.valid_values
+        ) from error
+    except ImportError as error:
+        raise ToolRefusal(
+            "cannot run survival analysis",
+            str(error),
+            "Install scikit-survival>=0.22, then call the tool again.",
+        ) from error
+
+
 def create_survival_analysis_tools(data_manager: DataManagerV2) -> List:
     """
     Create tools for the survival analysis expert agent.
@@ -420,16 +443,9 @@ def create_survival_analysis_tools(data_manager: DataManagerV2) -> List:
             Summary of Cox model training: the C-index with the data it was computed
             on, sample and event counts, number of features used, and any warnings
         """
-        try:
-            avail = survival_service.check_availability()
-            if not avail["ready"]:
-                return f"Survival analysis not available. Install with: {avail['install_command']}"
+        adata = require_modality(data_manager, modality_name)
 
-            if modality_name not in data_manager.list_modalities():
-                return f"Modality '{modality_name}' not found."
-
-            adata = data_manager.get_modality(modality_name)
-
+        with _survival_refusals():
             adata_result, stats, ir = survival_service.train_cox_model(
                 adata=adata,
                 time_column=time_column,
@@ -437,42 +453,42 @@ def create_survival_analysis_tools(data_manager: DataManagerV2) -> List:
                 l1_ratio=l1_ratio,
             )
 
-            # The service returns the C-index under the key for the data it was computed on
-            c_index_key, c_index_label = {
-                "test_set": ("c_index_test", "held-out test set"),
-                "cross_validation": ("c_index_cv", "cross-validation"),
-                "training_set": (
-                    "c_index_train",
-                    "training set, optimistically biased",
-                ),
-            }[stats["c_index_source"]]
-            c_index = f"{stats[c_index_key]:.3f} ({c_index_label})"
+        # The service returns the C-index under the key for the data it was computed on
+        c_index_key, c_index_label = {
+            "test_set": ("c_index_test", "held-out test set"),
+            "cross_validation": ("c_index_cv", "cross-validation"),
+            "training_set": (
+                "c_index_train",
+                "training set, optimistically biased",
+            ),
+        }[stats["c_index_source"]]
+        c_index = f"{stats[c_index_key]:.3f} ({c_index_label})"
 
-            result_name = f"{modality_name}_cox_model"
-            data_manager.store_modality(
-                name=result_name,
-                adata=adata_result,
-                parent_name=modality_name,
-                step_summary=f"Cox model: C-index={c_index}",
+        result_name = f"{modality_name}_cox_model"
+        data_manager.store_modality(
+            name=result_name,
+            adata=adata_result,
+            parent_name=modality_name,
+            step_summary=f"Cox model: C-index={c_index}",
+        )
+
+        data_manager.log_tool_usage(
+            tool_name="train_cox_model",
+            parameters={"modality_name": modality_name, "time_column": time_column},
+            description=stats,
+            ir=ir,
+        )
+
+        # Pair counts come back for the test and training sets, not for cross-validation
+        pairs = ""
+        if "concordant_pairs" in stats:
+            pairs = (
+                f"\n- Concordant pairs: {stats['concordant_pairs']}"
+                f"\n- Discordant pairs: {stats['discordant_pairs']}"
             )
+        warnings_text = "".join(f"\n\nWarning: {w}" for w in stats["warnings"])
 
-            data_manager.log_tool_usage(
-                tool_name="train_cox_model",
-                parameters={"modality_name": modality_name, "time_column": time_column},
-                description=stats,
-                ir=ir,
-            )
-
-            # Pair counts come back for the test and training sets, not for cross-validation
-            pairs = ""
-            if "concordant_pairs" in stats:
-                pairs = (
-                    f"\n- Concordant pairs: {stats['concordant_pairs']}"
-                    f"\n- Discordant pairs: {stats['discordant_pairs']}"
-                )
-            warnings_text = "".join(f"\n\nWarning: {w}" for w in stats["warnings"])
-
-            return f"""Cox proportional hazards model trained!
+        return f"""Cox proportional hazards model trained!
 
 **Model Performance**:
 - C-index: {c_index}{pairs}
@@ -483,9 +499,6 @@ def create_survival_analysis_tools(data_manager: DataManagerV2) -> List:
 - Features selected: {stats["n_features_selected"]}
 
 **Risk scores stored in**: '{result_name}' (obs['cox_risk_score']){warnings_text}"""
-
-        except Exception as e:
-            return f"Error: {str(e)}"
 
     train_cox_model.metadata = {"categories": ["ANALYZE"], "provenance": True}
     train_cox_model.tags = ["ANALYZE"]
@@ -511,16 +524,9 @@ def create_survival_analysis_tools(data_manager: DataManagerV2) -> List:
         Returns:
             Summary of threshold optimization
         """
-        try:
-            avail = survival_service.check_availability()
-            if not avail["ready"]:
-                return "Survival analysis not available."
+        adata = require_modality(data_manager, modality_name)
 
-            if modality_name not in data_manager.list_modalities():
-                return f"Modality '{modality_name}' not found."
-
-            adata = data_manager.get_modality(modality_name)
-
+        with _survival_refusals():
             adata_result, stats, ir = survival_service.optimize_threshold(
                 adata=adata,
                 time_column=time_column,
@@ -529,18 +535,18 @@ def create_survival_analysis_tools(data_manager: DataManagerV2) -> List:
                 n_iterations=n_bootstrap,
             )
 
-            data_manager.modalities[modality_name] = adata_result
+        data_manager.modalities[modality_name] = adata_result
 
-            data_manager.log_tool_usage(
-                tool_name="optimize_risk_threshold",
-                parameters={"modality_name": modality_name},
-                description=stats,
-                ir=ir,
-            )
+        data_manager.log_tool_usage(
+            tool_name="optimize_risk_threshold",
+            parameters={"modality_name": modality_name},
+            description=stats,
+            ir=ir,
+        )
 
-            cm = stats["confusion_matrix"]
+        cm = stats["confusion_matrix"]
 
-            return f"""Risk threshold optimization complete!
+        return f"""Risk threshold optimization complete!
 
 **Optimal Threshold**: {stats["best_threshold"]:.4f}
 **Time Horizon**: {stats["time_horizon"]:.1f}
@@ -558,15 +564,12 @@ def create_survival_analysis_tools(data_manager: DataManagerV2) -> List:
 - Low risk: {stats["n_low_risk"]}
 
 **Confusion Matrix**:
-                Predicted
-              Neg    Pos
+            Predicted
+          Neg    Pos
 Actual Neg   {cm["tn"]:4d}   {cm["fp"]:4d}
-       Pos   {cm["fn"]:4d}   {cm["tp"]:4d}
+   Pos   {cm["fn"]:4d}   {cm["tp"]:4d}
 
 Risk categories stored in obs['risk_category']"""
-
-        except Exception as e:
-            return f"Error: {str(e)}"
 
     optimize_risk_threshold.metadata = {"categories": ["ANALYZE"], "provenance": True}
     optimize_risk_threshold.tags = ["ANALYZE"]
@@ -590,16 +593,9 @@ Risk categories stored in obs['risk_category']"""
         Returns:
             Summary of Kaplan-Meier analysis
         """
-        try:
-            avail = survival_service.check_availability()
-            if not avail["ready"]:
-                return "Survival analysis not available."
+        adata = require_modality(data_manager, modality_name)
 
-            if modality_name not in data_manager.list_modalities():
-                return f"Modality '{modality_name}' not found."
-
-            adata = data_manager.get_modality(modality_name)
-
+        with _survival_refusals():
             adata_result, stats, ir = survival_service.kaplan_meier_analysis(
                 adata=adata,
                 time_column=time_column,
@@ -607,40 +603,40 @@ Risk categories stored in obs['risk_category']"""
                 group_column=group_column,
             )
 
-            data_manager.modalities[modality_name] = adata_result
+        data_manager.modalities[modality_name] = adata_result
 
-            data_manager.log_tool_usage(
-                tool_name="run_kaplan_meier",
-                parameters={
-                    "modality_name": modality_name,
-                    "group_column": group_column,
-                },
-                description=stats,
-                ir=ir,
-            )
+        data_manager.log_tool_usage(
+            tool_name="run_kaplan_meier",
+            parameters={
+                "modality_name": modality_name,
+                "group_column": group_column,
+            },
+            description=stats,
+            ir=ir,
+        )
 
-            if group_column:
-                response = f"""Kaplan-Meier analysis complete (stratified by {group_column})!
+        if group_column:
+            response = f"""Kaplan-Meier analysis complete (stratified by {group_column})!
 
 **Groups**: {stats["n_groups"]}
 """
-                for group, group_stats in stats["groups"].items():
-                    if isinstance(group_stats, dict):
-                        response += f"\n**{group}**:\n"
-                        response += f"  - Samples: {group_stats['n_samples']}\n"
-                        response += f"  - Events: {group_stats['n_events']}\n"
-                        if group_stats["median_survival"]:
-                            response += f"  - Median survival: {group_stats['median_survival']:.1f}\n"
+            for group, group_stats in stats["groups"].items():
+                if isinstance(group_stats, dict):
+                    response += f"\n**{group}**:\n"
+                    response += f"  - Samples: {group_stats['n_samples']}\n"
+                    response += f"  - Events: {group_stats['n_events']}\n"
+                    if group_stats["median_survival"]:
+                        response += f"  - Median survival: {group_stats['median_survival']:.1f}\n"
 
-                if "log_rank_p_value" in stats["groups"]:
-                    response += f"\n**Log-rank test**: chi2={stats['groups']['log_rank_chi2']:.2f}, p={stats['groups']['log_rank_p_value']:.4f}"
-            else:
-                median = (
-                    "Not reached"
-                    if stats["median_survival"] is None
-                    else f"{stats['median_survival']:.1f}"
-                )
-                response = f"""Kaplan-Meier analysis complete!
+            if "log_rank_p_value" in stats["groups"]:
+                response += f"\n**Log-rank test**: chi2={stats['groups']['log_rank_chi2']:.2f}, p={stats['groups']['log_rank_p_value']:.4f}"
+        else:
+            median = (
+                "Not reached"
+                if stats["median_survival"] is None
+                else f"{stats['median_survival']:.1f}"
+            )
+            response = f"""Kaplan-Meier analysis complete!
 
 **Summary**:
 - Samples: {stats["n_samples"]}
@@ -648,12 +644,9 @@ Risk categories stored in obs['risk_category']"""
 - Median survival: {median}
 - Max follow-up: {stats["max_time"]:.1f}"""
 
-            response += "\n\nSurvival curves stored in adata.uns['kaplan_meier']"
+        response += "\n\nSurvival curves stored in adata.uns['kaplan_meier']"
 
-            return response
-
-        except Exception as e:
-            return f"Error: {str(e)}"
+        return response
 
     run_kaplan_meier.metadata = {"categories": ["ANALYZE"], "provenance": True}
     run_kaplan_meier.tags = ["ANALYZE"]

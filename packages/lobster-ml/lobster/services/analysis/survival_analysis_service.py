@@ -4,7 +4,7 @@ Survival Analysis Service for time-to-event modeling.
 Provides Cox proportional hazards, Kaplan-Meier estimation,
 threshold optimization, and risk stratification for biomedical data.
 
-Requires: pip install lobster-ml[survival]
+Requires: scikit-survival (a dependency of lobster-ml).
 """
 
 import pickle  # nosec B403 - pickle of local model files
@@ -25,7 +25,95 @@ from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-__all__ = ["SurvivalAnalysisService"]
+__all__ = ["SurvivalAnalysisService", "SurvivalInputError"]
+
+SKSURV_MISSING = (
+    "scikit-survival is not installed. Install scikit-survival>=0.22 "
+    "(a dependency of lobster-ml), or reinstall lobster-ml."
+)
+
+#: Events the Cox, threshold and Kaplan-Meier tools need.
+MIN_EVENTS = 20
+
+#: Shown rows of a refusal that lists offending rows.
+_SHOWN_ROWS = 5
+
+
+class SurvivalInputError(ValueError):
+    """Survival inputs the analysis cannot use, with the next step.
+
+    Carries the fields of a tool refusal: what cannot be done, why, the next
+    step and the valid values.
+    """
+
+    def __init__(self, what: str, why: str, next_step: str, valid_values=()):
+        self.what = what
+        self.why = why
+        self.next_step = next_step
+        self.valid_values = tuple(str(v) for v in valid_values)
+        super().__init__(f"{what}: {why} {next_step}")
+
+
+def _row_names(adata: AnnData, mask: np.ndarray) -> str:
+    names = list(adata.obs_names[mask][:_SHOWN_ROWS])
+    more = int(mask.sum()) - len(names)
+    return ", ".join(names) + (f" and {more} more" if more > 0 else "")
+
+
+def survival_arrays(
+    adata: AnnData, time_column: str, event_column: str
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Times (float) and events (bool) from ``adata.obs``, or a SurvivalInputError.
+
+    The event column must hold only 0/1 or True/False: any other code (a
+    competing event, text) would be counted as an event. Times must be finite
+    and above zero, and no row may miss its time or event.
+    """
+    for column in (time_column, event_column):
+        if column not in adata.obs.columns:
+            raise SurvivalInputError(
+                f"cannot use column '{column}'",
+                f"adata.obs has no column '{column}'.",
+                "Call the tool again with one of the obs columns.",
+                list(adata.obs.columns),
+            )
+    raw_events = adata.obs[event_column]
+    raw_times = adata.obs[time_column]
+    missing = (raw_events.isna() | raw_times.isna()).to_numpy()
+    if missing.any():
+        raise SurvivalInputError(
+            f"cannot use columns '{time_column}' and '{event_column}'",
+            f"{int(missing.sum())} rows miss their time or event: "
+            f"{_row_names(adata, missing)}.",
+            "Drop or fix these rows, then call the tool again.",
+        )
+    values = set(raw_events.unique().tolist())
+    if not values <= {0, 1, True, False}:
+        raise SurvivalInputError(
+            f"cannot use event column '{event_column}'",
+            "it holds values other than 0/1 or True/False, which would all be "
+            "counted as events.",
+            "Recode the column to 0 = censored, 1 = event. Competing events "
+            "need a decision first.",
+            sorted(str(v) for v in values),
+        )
+    try:
+        times = raw_times.to_numpy(dtype=float)
+    except (TypeError, ValueError):
+        raise SurvivalInputError(
+            f"cannot use time column '{time_column}'",
+            "it does not hold numbers.",
+            "Pass the column that holds the time to event or censoring.",
+        ) from None
+    invalid = ~np.isfinite(times) | (times <= 0)
+    if invalid.any():
+        raise SurvivalInputError(
+            f"cannot use time column '{time_column}'",
+            f"{int(invalid.sum())} rows have a time that is not above zero or "
+            f"not finite: {_row_names(adata, invalid)}.",
+            "Drop or fix these rows, then call the tool again.",
+        )
+    return times, raw_events.to_numpy().astype(bool)
 
 
 class SurvivalAnalysisService:
@@ -950,7 +1038,7 @@ print(f"\\nHazard ratio extraction complete")
         self,
         events: np.ndarray,
         times: np.ndarray,
-        min_events: int = 20,
+        min_events: int = MIN_EVENTS,
     ) -> List[str]:
         """
         Validate survival data and return list of warnings.
@@ -967,25 +1055,30 @@ print(f"\\nHazard ratio extraction complete")
         # Fatal: No events (all censored)
         n_events = events.sum()
         if n_events == 0:
-            raise ValueError(
-                "No events observed (all samples censored). "
-                "Survival analysis requires at least some observed events."
+            raise SurvivalInputError(
+                "cannot analyse survival",
+                "No events observed (all samples censored).",
+                "Check the event column: 1 = event, 0 = censored.",
             )
 
         # Fatal: Invalid survival times
-        if np.any(times <= 0):
-            n_invalid = (times <= 0).sum()
-            raise ValueError(
-                f"{n_invalid} samples have invalid survival times (zero or negative). "
-                f"Ensure preprocessing removed invalid records."
+        times = np.asarray(times, dtype=float)
+        invalid = ~np.isfinite(times) | (times <= 0)
+        if invalid.any():
+            raise SurvivalInputError(
+                "cannot analyse survival",
+                f"{int(invalid.sum())} rows have invalid survival times (missing, "
+                "not finite, or not above zero).",
+                "Drop or fix these rows, then call the tool again.",
             )
 
         # Fatal: Too few events
         if n_events < min_events:
-            raise ValueError(
-                f"Only {n_events} events observed (minimum: {min_events}). "
-                f"Survival analysis with <{min_events} events produces unreliable estimates. "
-                f"Consider: (1) longer follow-up, (2) combining cohorts, or (3) simpler models."
+            raise SurvivalInputError(
+                "cannot analyse survival",
+                f"Only {int(n_events)} events observed (minimum: {min_events}); "
+                "below it the estimates are unreliable.",
+                "Use a longer follow-up or combine cohorts.",
             )
 
         # Warning: Very low event rate
@@ -996,6 +1089,30 @@ print(f"\\nHazard ratio extraction complete")
             )
 
         return warnings
+
+    def _check_events_per_feature(self, n_events: int, n_features: int) -> List[str]:
+        """Refuse an unpenalised fit with as many features as events; warn below 10 per feature.
+
+        With features >= events the partial likelihood can be maximised without
+        limit, so the coefficients diverge and the training C-index nears 1.
+        """
+        if n_features >= n_events:
+            raise SurvivalInputError(
+                "cannot fit an unpenalised Cox model",
+                f"{n_features} features for {n_events} events: with at least as "
+                "many features as events the fit has no unique optimum and the "
+                "training C-index nears 1.",
+                "Pass l1_ratio for a penalised Cox model, or reduce the features "
+                "first.",
+                [f"at most {n_events - 1} features"],
+            )
+        if n_events / n_features < 10:
+            return [
+                f"{n_events / n_features:.1f} events per feature (fewer than 10): the "
+                "unpenalised coefficients and the C-index are unstable. Pass "
+                "l1_ratio for a penalised model, or reduce the features."
+            ]
+        return []
 
     def train_cox_model(
         self,
@@ -1037,24 +1154,16 @@ print(f"\\nHazard ratio extraction complete")
             Tuple of (adata, stats, ir)
         """
         if not self._sksurv_available:
-            raise ImportError(
-                "scikit-survival not installed. Run: pip install lobster-ml[survival]"
-            )
+            raise ImportError(SKSURV_MISSING)
 
         from sksurv.metrics import concordance_index_censored
 
-        # Validate columns exist
-        if time_column not in adata.obs.columns:
-            raise ValueError(f"Time column '{time_column}' not found in adata.obs")
-        if event_column not in adata.obs.columns:
-            raise ValueError(f"Event column '{event_column}' not found in adata.obs")
+        times, events = survival_arrays(adata, time_column, event_column)
 
         # Validate and extract features
         X, feature_names = self._validate_and_extract_features(adata, feature_space_key)
 
         # Create structured array for survival
-        events = adata.obs[event_column].astype(bool).values
-        times = adata.obs[time_column].values
         y = np.array(
             [(e, t) for e, t in zip(events, times)],
             dtype=[("event", bool), ("time", float)],
@@ -1068,6 +1177,8 @@ print(f"\\nHazard ratio extraction complete")
 
         # Validate survival data (raises on fatal issues)
         warnings = self._validate_survival_data(events, times)
+        if not regularized:
+            warnings += self._check_events_per_feature(int(events.sum()), X.shape[1])
 
         # Train model (regularized or unregularized)
         if not regularized:
@@ -1397,9 +1508,8 @@ print(f"\\nHazard ratio extraction complete")
                 f"Risk score column '{risk_score_column}' not found. Train Cox model first."
             )
 
+        times, events = survival_arrays(adata, time_column, event_column)
         risk_scores = adata.obs[risk_score_column].values
-        times = adata.obs[time_column].values
-        events = adata.obs[event_column].astype(bool).values
 
         # Validate survival data (raises on fatal issues)
         warnings = self._validate_survival_data(events, times)
@@ -1585,14 +1695,11 @@ print(f"\\nHazard ratio extraction complete")
             Tuple of (adata, stats, ir)
         """
         if not self._sksurv_available:
-            raise ImportError(
-                "scikit-survival not installed. Run: pip install lobster-ml[survival]"
-            )
+            raise ImportError(SKSURV_MISSING)
 
         from sksurv.nonparametric import kaplan_meier_estimator
 
-        times = adata.obs[time_column].values
-        events = adata.obs[event_column].astype(bool).values
+        times, events = survival_arrays(adata, time_column, event_column)
 
         # Validate survival data (raises on fatal issues)
         warnings = self._validate_survival_data(events, times)
@@ -1759,7 +1866,7 @@ print(f"\\nHazard ratio extraction complete")
             "sksurv_available": self._sksurv_available,
             "ready": self._sksurv_available,
             "install_command": (
-                "pip install lobster-ml[survival]"
+                "pip install 'scikit-survival>=0.22'"
                 if not self._sksurv_available
                 else None
             ),

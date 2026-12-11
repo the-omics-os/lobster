@@ -14,14 +14,15 @@ AGENT_CONFIG = SURVIVAL_ANALYSIS_EXPERT_CONFIG
 from pathlib import Path
 from typing import List, Optional
 
+import pandas as pd
 from langchain_core.tools import tool
-
-from lobster.agents.expert_builder import build_expert
 from lobster.agents.machine_learning.prompts import (
     create_survival_analysis_expert_prompt,
 )
 from lobster.agents.machine_learning.shared_tools import create_survival_analysis_tools
 from lobster.agents.machine_learning.state import SurvivalAnalysisExpertState
+
+from lobster.agents.expert_builder import build_expert
 from lobster.config.inference_context import BoundModelFactory, InferenceContext
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.utils.logger import get_logger
@@ -98,7 +99,11 @@ def survival_analysis_expert(
         if time_cols:
             for col in time_cols:
                 values = adata.obs[col]
-                response += f"  - {col}: dtype={values.dtype}, range=[{values.min():.1f}, {values.max():.1f}]\n"
+                if pd.api.types.is_numeric_dtype(values):
+                    response += f"  - {col}: dtype={values.dtype}, range=[{values.min():.1f}, {values.max():.1f}]\n"
+                else:
+                    shown = ", ".join(map(str, values.unique()[:5]))
+                    response += f"  - {col}: dtype={values.dtype}, not numeric; values: {shown}\n"
         else:
             response += (
                 "  None found. Expected columns like 'time', 'days', 'survival_time'.\n"
