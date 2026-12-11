@@ -29,8 +29,8 @@ def validate_plugin_cmd(
     5. AQUADIF metadata (each tool has valid categories and provenance)
     6. Provenance calls (each provenance tool calls log_tool_usage with ir=)
     7. Import boundaries (no import of another package's agents)
-    8. No ImportError guard in a domain __init__.py
-    9. Figure contract (D8 declarations in the package's tests)
+    8. No ImportError discovery or optional-import guards that remove tools
+    9. Figure contract (D8 declarations, including executed kit recipes)
 
     Example:
         lobster validate-plugin ./lobster-epigenomics/
