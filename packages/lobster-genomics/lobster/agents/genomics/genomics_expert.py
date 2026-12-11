@@ -140,6 +140,7 @@ def genomics_expert(
         Example:
             load_vcf("/data/ukbb.vcf.gz", "ukbb_chr1", filter_pass=True, max_variants=50000)
         """
+        file_path = session_inputs.resolve(data_manager, file_path)
         logger.info(f"Loading VCF file: {file_path} as '{modality_name}'")
 
         # Parse samples if provided
@@ -302,6 +303,10 @@ adata = adapter.from_source(
         Example:
             load_plink("/data/gwas.bed", "gwas_diabetes", maf_min=0.01)
         """
+        # A prefix names the same .bed file the adapter reads.
+        file_path = session_inputs.resolve(
+            data_manager, str(Path(file_path).with_suffix(".bed"))
+        )
         logger.info(f"Loading PLINK file: {file_path} as '{modality_name}'")
 
         # Initialize PLINK adapter

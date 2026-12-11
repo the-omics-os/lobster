@@ -1428,6 +1428,8 @@ def transcriptomics_expert(
             )
         axis_used = axis_reason = None
 
+        file_path = session_inputs.resolve(data_manager, file_path)
+        tx2gene = session_inputs.resolve(data_manager, tx2gene)
         path = Path(file_path)
         if not path.exists():
             raise ToolRefusal(

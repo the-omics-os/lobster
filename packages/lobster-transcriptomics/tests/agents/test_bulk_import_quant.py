@@ -105,6 +105,34 @@ def test_tool_imports_gene_counts_and_replays(tmp_path, source, autodetect):
     assert replayed.uns["count_type"] == "estimated"
 
 
+def test_relative_folder_and_tx2gene_are_read_from_the_workspace(tmp_path, monkeypatch):
+    """Bare names the workspace tools list are read there, from any working directory."""
+    from lobster.core import session_inputs
+
+    dm, tool = _tool(tmp_path)
+    root, mapping = _quantification(dm.workspace_path, "salmon")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+    reply = tool.invoke(
+        {
+            "modality_name": "bulk",
+            "file_path": "salmon",
+            "source": "salmon",
+            "tx2gene": "tx2gene.tsv",
+        }
+    )
+
+    assert parse_tool_error(reply) is None, reply
+    assert dm.get_modality("bulk").var_names.tolist() == ["GENEA", "GENEB", "GENEC"]
+    activity = next(
+        a for a in dm.provenance.activities if a["type"] == "import_bulk_counts"
+    )
+    assert Path(activity["parameters"]["tx2gene"]) == mapping
+    assert session_inputs.is_input(dm.workspace_path, mapping)
+
+
 def test_existing_csv_admission_and_unapproved_template_rejection_stay():
     csv_hash = "086d0cdb37563ff892bd5233260e028f6ffb499387a7de216c5f0104b12716f8"
     assert csv_hash in WRITTEN_TEMPLATES["import_bulk_counts"][1]
