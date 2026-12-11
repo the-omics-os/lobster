@@ -180,3 +180,34 @@ def test_the_import_cell_reads_its_input_as_the_tool_did(tmp_path, monkeypatch):
     expected = np.array([[1, 3, 5], [2, 4, 6]], dtype=np.float32)
     np.testing.assert_array_equal(adata.X, expected)
     np.testing.assert_array_equal(adata.layers["counts"], expected)
+
+
+@pytest.mark.parametrize("data_type", ["bulk", "single_cell"])
+def test_adapter_writes_provenance(tmp_path, data_type):
+    import anndata as ad
+
+    from lobster.core.adapters.transcriptomics_adapter import TranscriptomicsAdapter
+
+    counts = pd.DataFrame(
+        np.arange(12).reshape(3, 4),
+        index=["S1", "S2", "S3"],
+        columns=["G1", "G2", "G3", "G4"],
+    )
+    obs = pd.DataFrame({"group": ["a", "b", "a"]}, index=counts.index)
+    adapter = TranscriptomicsAdapter(data_type=data_type)
+
+    adata = adapter.from_source(counts, obs_metadata=obs, transpose=False)
+
+    record = adata.uns["provenance"]["adapter"]
+    assert record["adapter"] == "TranscriptomicsAdapter"
+    assert record["modality"] == adapter.get_modality_name()
+    assert record["source"]["source"] == "DataFrame"
+    assert record["source"]["data_type"] == data_type
+    # Objects passed as options are named by type, never stored as their repr.
+    assert record["processing_params"]["obs_metadata"] == "DataFrame"
+    assert "group" not in str(record)
+    path = tmp_path / "provenance.h5ad"
+    adata.write_h5ad(path)
+    assert ad.read_h5ad(path).uns["provenance"]["adapter"]["adapter"] == (
+        "TranscriptomicsAdapter"
+    )

@@ -184,16 +184,24 @@ class TranscriptomicsAdapter(BaseAdapter):
             # Apply transcriptomics-specific preprocessing
             adata = self.preprocess_data(adata, **kwargs)
 
-            # # Add provenance information
-            # adata = self.add_provenance(
-            #     adata,
-            #     source_info={
-            #         # "source": str(source),
-            #         "data_type": self.data_type,
-            #         "source_type": type(source).__name__
-            #     },
-            #     processing_params=kwargs
-            # )
+            # A DataFrame or AnnData source or option is named by its type, never by its repr.
+            is_path = isinstance(source, (str, Path))
+            adata = self.add_provenance(
+                adata,
+                source_info={
+                    "source": str(source) if is_path else type(source).__name__,
+                    "data_type": self.data_type,
+                    "source_type": type(source).__name__,
+                },
+                processing_params=sanitize_value(
+                    {
+                        key: value
+                        if value is None or isinstance(value, (str, int, float, bool, Path))
+                        else type(value).__name__
+                        for key, value in kwargs.items()
+                    }
+                ),
+            )
 
             if text_policy is not None:
                 from scipy import sparse
