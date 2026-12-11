@@ -115,9 +115,6 @@ def test_existing_csv_admission_and_unapproved_template_rejection_stay():
         assert outdated_tool(unapproved) == operation
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="awaiting allowlist admission"
-)
 def test_directory_import_template_is_admitted_by_notebook_export(tmp_path):
     root, mapping = _quantification(tmp_path, "salmon")
     dm, tool = _tool(tmp_path)

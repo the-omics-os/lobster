@@ -107,9 +107,6 @@ def test_the_cell_writes_the_scope_and_field_as_literals(monkeypatch):
     assert "1337" not in hostile
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="awaiting allowlist admission"
-)
 @pytest.mark.parametrize(
     "arguments",
     [{}, {"source_type": "ensembl", "target_type": "entrez"}],
