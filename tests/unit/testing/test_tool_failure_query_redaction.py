@@ -42,7 +42,7 @@ class HTTPError(Exception):
         "x-amz_security-token",
         "x-amz-credential",
         "x_amz_credential",
-        "CLIENT-SECRET",
+        "ClIeNt-SeCrEt",
     ],
 )
 @pytest.mark.parametrize("separator", ["?", "&"])
