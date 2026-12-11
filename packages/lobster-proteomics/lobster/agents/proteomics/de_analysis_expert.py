@@ -446,6 +446,11 @@ def de_analysis_expert(
         response += f"- Statistical method: {method}\n"
         response += f"- FDR threshold: {fdr_threshold}\n"
         response += f"- Fold change threshold: {fold_change_threshold}x\n"
+        response += (
+            "- The FDR threshold applies to the p-value cut only; the fold-change "
+            "threshold is applied after it, so the FDR does not hold for the "
+            "final list.\n"
+        )
         response += f"- Comparisons: {de_stats.get('n_comparisons', 0)}\n\n"
 
         response += "**Results:**\n"
@@ -1210,8 +1215,9 @@ def de_analysis_expert(
         )
 
         # Call the kinase service
+        # The result goes to a new modality; the input stays as it is.
         adata_ksea, ksea_stats, ksea_ir = kinase_service.compute_ksea(
-            adata,
+            adata.copy(),
             custom_mapping_path=custom_mapping_path,
             min_substrates=min_substrates,
             fdr_threshold=fdr_threshold,
@@ -1327,8 +1333,19 @@ def de_analysis_expert(
         )
 
         # Call the STRING service
+        try:
+            import networkx  # noqa: F401
+        except ImportError as error:
+            raise ToolRefusal(
+                f"cannot analyse the network of '{modality_name}'",
+                f"networkx cannot be imported ({error}); without it the network "
+                "statistics and hub proteins are skipped without a word.",
+                "Install lobster-proteomics[network-analysis], then call the tool again.",
+            ) from error
+
+        # The result goes to a new modality; the input stays as it is.
         adata_net, net_stats, net_ir = string_service.query_network(
-            adata,
+            adata.copy(),
             species=species,
             score_threshold=score_threshold,
             network_type=network_type,

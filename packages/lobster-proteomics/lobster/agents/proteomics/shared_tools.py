@@ -2800,7 +2800,7 @@ adata.X = X.astype(np.float32)""",
         n_discordant = int((corr_df["correlation"] < 0.3).sum())
         n_total = len(corr_df)
 
-        # Store concordance results in first modality
+        # The result goes to a new modality; both inputs stay as they are.
         adata1_updated = adata1.copy()
         adata1_updated.uns["cross_platform_concordance"] = {
             "compared_with": modality_name_2,
@@ -2811,9 +2811,11 @@ adata.X = X.astype(np.float32)""",
             "n_discordant": n_discordant,
             "n_matching_samples": len(common_samples),
         }
+        concordance_name = data_manager.unloaded_name(f"{modality_name_1}_concordance")
         data_manager.store_modality(
-            name=modality_name_1,
+            name=concordance_name,
             adata=adata1_updated,
+            parent_name=modality_name_1,
             step_summary=f"Cross-platform concordance: median r={median_corr:.3f}",
         )
 
@@ -2902,10 +2904,10 @@ for protein in common_proteins:
 
 
     assess_cross_platform_concordance.metadata = {
-        "categories": ["ANALYZE"],
+        "categories": ["QUALITY"],
         "provenance": True,
     }
-    assess_cross_platform_concordance.tags = ["ANALYZE"]
+    assess_cross_platform_concordance.tags = ["QUALITY"]
 
     # -------------------------
     # SUMMARY TOOL
