@@ -13,4 +13,5 @@ def test_the_expert_offers_no_pathway_tool():
     names = [t.name for t in tools]
 
     assert "run_pathway_enrichment" not in names
-    assert len(names) == 9
+    assert names[0] == "import_metabolomics_data"
+    assert len(names) == 10

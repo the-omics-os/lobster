@@ -2,10 +2,8 @@
 Metabolomics Expert Agent for untargeted metabolomics analysis (LC-MS, GC-MS, NMR).
 
 This agent handles quality assessment, preprocessing, multivariate statistics,
-metabolite annotation, lipid classification, and pathway enrichment for
-untargeted metabolomics data.
-
-The agent auto-detects platform type and applies appropriate defaults.
+metabolite annotation and lipid classification for untargeted metabolomics
+data. The tools take their defaults from their own arguments.
 """
 
 # Agent configuration for entry point discovery (must be at top, before heavy imports)
@@ -14,10 +12,10 @@ from lobster.config.agent_registry import AgentRegistryConfig
 AGENT_CONFIG = AgentRegistryConfig(
     name="metabolomics_expert",
     display_name="Metabolomics Expert",
-    description="Metabolomics analysis: LC-MS/GC-MS/NMR QC, preprocessing, multivariate statistics, metabolite annotation",
+    description="Metabolomics analysis: LC-MS/GC-MS/NMR feature table import (import_metabolomics_data), QC, preprocessing, multivariate statistics, metabolite annotation",
     factory_function="lobster.agents.metabolomics.metabolomics_expert.metabolomics_expert",
     handoff_tool_name="handoff_to_metabolomics_expert",
-    handoff_tool_description="Assign metabolomics analysis tasks: LC-MS/GC-MS/NMR quality assessment, normalization (PQN/TIC), univariate/multivariate statistics (PCA/PLS-DA/OPLS-DA), metabolite annotation, lipid class analysis, pathway enrichment",
+    handoff_tool_description="Assign metabolomics analysis tasks: LC-MS/GC-MS/NMR quality assessment, normalization (PQN/TIC), univariate/multivariate statistics (PCA/PLS-DA/OPLS-DA), metabolite annotation, lipid class analysis. Assign feature table imports (import_metabolomics_data) too",
     child_agents=None,  # No children in v1 (structured for future extraction)
     supervisor_accessible=True,
     tier_requirement="free",
