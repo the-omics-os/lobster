@@ -40,9 +40,9 @@ MAX_EXCEPTION_CHARS = 300
 def mask_query_credentials(text: str) -> str:
     """Mask known credential query values without changing other text."""
     return re.sub(
-        r"([?&](?:api[-_]?key|token|key|password|access[-_]token|secret|"
-        r"client[-_]secret|auth|authorization|sig|signature|"
-        r"x[-_]amz[-_](?:signature|security[-_]token|credential))=)[^&\s]*",
+        r"((?:[?&]|%26)(?:[\w.-]*(?:api[-_]?key|token|secret|password|signature|sig)"
+        r"|key|auth|authorization|x[-_]amz[-_]credential)=)"
+        r"(?:(?!%26)[^&\s])*",
         r"\1***",
         text,
         flags=re.IGNORECASE,
