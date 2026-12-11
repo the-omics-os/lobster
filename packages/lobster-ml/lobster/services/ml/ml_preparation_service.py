@@ -665,9 +665,12 @@ class MLPreparationService:
                             result["files"][f"{split}_target"] = str(
                                 output_dir / f"{modality_name}_{split}_y.pt"
                             )
-            except ImportError:
-                logger.warning("PyTorch not available, falling back to NumPy")
-                framework = "sklearn"
+            except ImportError as error:
+                raise ImportError(
+                    f"framework='pytorch' needs torch, which is not installed "
+                    f"({error}). Install lobster-ml[ml], or export with "
+                    "framework='sklearn'."
+                ) from error
 
         # Export metadata
         metadata = {

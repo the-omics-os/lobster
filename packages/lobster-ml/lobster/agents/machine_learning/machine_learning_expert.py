@@ -15,15 +15,22 @@ AGENT_CONFIG = ML_EXPERT_CONFIG
 
 # === Heavy imports below ===
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Dict, List, Literal, Optional
 
 import numpy as np
 import pandas as pd
 from langchain_core.tools import tool
-
 from lobster.agents.machine_learning.prompts import create_ml_expert_prompt
 from lobster.agents.machine_learning.state import MachineLearningExpertState
+from lobster.services.ml.ml_preparation_service import (
+    FEATURE_SELECTIONS,
+    ML_NOTEBOOK_BINDINGS,
+    SCANPY_MISSING,
+    MLPreparationService,
+)
+
 from lobster.agents.expert_builder import build_expert
 from lobster.config.inference_context import BoundModelFactory, InferenceContext
 from lobster.core.export_scope import (
@@ -42,12 +49,6 @@ from lobster.core.figures.export_guard import (
 from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.core.tool_contract.errors import ToolRefusal, require_modality
-from lobster.services.ml.ml_preparation_service import (
-    FEATURE_SELECTIONS,
-    ML_NOTEBOOK_BINDINGS,
-    SCANPY_MISSING,
-    MLPreparationService,
-)
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -175,6 +176,19 @@ def _fit_rows_line(modality_name: str, adata) -> str:
         f"{' and '.join(parts)}; scores on those rows are not held out. Prepare "
         f"the train split ('{modality_name}_train') instead."
     )
+
+
+@contextmanager
+def _scvi_refusals():
+    """The scVI service's input refusals keep their message."""
+    try:
+        yield
+    except ValueError as error:
+        raise ToolRefusal(
+            "cannot train a scVI embedding",
+            str(error),
+            "Pass layer='counts' or the layer that holds raw counts.",
+        ) from error
 
 
 def _split_binding(modality_name: str, adata) -> Optional[Dict[str, str]]:
@@ -1091,9 +1105,13 @@ After installation, restart your session and run this tool again."""
         early_stopping_patience: int = 10,
         dropout_rate: float = 0.1,
         gene_likelihood: str = "zinb",
+        layer: Optional[str] = None,
     ) -> str:
         """
         Train scVI model for deep learning-based embedding and dimensionality reduction.
+
+        scVI models raw counts. The data it trains on must hold non-negative
+        integers; pass ``layer`` when the counts are in a layer.
 
         Args:
             modality_name: Name of the modality to process
@@ -1108,6 +1126,8 @@ After installation, restart your session and run this tool again."""
             early_stopping_patience: Epochs to wait before early stopping (default: 10)
             dropout_rate: Dropout rate for regularization (default: 0.1)
             gene_likelihood: Gene expression likelihood ("nb", "zinb", "poisson", default: "zinb")
+            layer: Layer holding the raw counts to train on (None: X). Refused when
+                the matrix holds negative or non-integer values
 
         Returns:
             str: Summary of scVI training results with embedding information
@@ -1120,24 +1140,29 @@ After installation, restart your session and run this tool again."""
 
             service = ScviEmbeddingService()
             if not service.check_availability()["ready_for_scvi"]:
-                return check_scvi_availability()
+                missing = [
+                    name
+                    for key, name in (
+                        ("torch_available", "torch"),
+                        ("scvi_available", "scvi-tools"),
+                    )
+                    if not service.check_availability().get(key, False)
+                ]
+                raise ToolRefusal(
+                    "cannot train a scVI embedding",
+                    f"{', '.join(missing) or 'the scVI dependencies'} are not installed.",
+                    "Install lobster-ml[ml], then call the tool again.",
+                )
 
-            if modality_name not in data_manager.list_modalities():
-                available = data_manager.list_modalities()
-                return f"Modality '{modality_name}' not found.\n\nAvailable modalities: {', '.join(available)}"
-
-            adata = data_manager.get_modality(modality_name)
+            adata = require_modality(data_manager, modality_name)
 
             if batch_key and batch_key not in adata.obs.columns:
-                available_cols = [
-                    col
-                    for col in adata.obs.columns
-                    if any(
-                        keyword in col.lower()
-                        for keyword in ["batch", "sample", "donor", "replicate"]
-                    )
-                ]
-                return f"Batch key '{batch_key}' not found.\n\nAvailable batch-related columns: {available_cols}"
+                raise ToolRefusal(
+                    f"cannot correct for batch '{batch_key}'",
+                    f"obs has no column '{batch_key}'.",
+                    "Call the tool again with one of the obs columns, or without batch_key.",
+                    list(adata.obs.columns),
+                )
 
             model_save_path = None
             if save_model:
@@ -1166,21 +1191,27 @@ After installation, restart your session and run this tool again."""
             model_kwargs = {
                 "n_layers": n_layers,
                 "n_hidden": n_hidden,
-                "max_epochs": max_epochs,
-                "early_stopping_patience": early_stopping_patience,
-                "batch_size": batch_size,
+                "n_latent": n_latent,
                 "dropout_rate": dropout_rate,
-                "gene_likelihood": gene_likelihood,
+            }
+            train_kwargs = {
+                "batch_size": batch_size,
+                "early_stopping_patience": early_stopping_patience,
             }
 
-            result = service.train_scvi_embedding(
-                adata=adata,
-                batch_key=batch_key,
-                force_cpu=not use_gpu,
-                save_path=model_save_path,
-                workspace_path=data_manager.workspace_path,
-                **model_kwargs,
-            )
+            with _scvi_refusals():
+                result = service.train_scvi_embedding(
+                    adata=adata,
+                    batch_key=batch_key,
+                    layer=layer,
+                    gene_likelihood=gene_likelihood,
+                    max_epochs=max_epochs,
+                    force_cpu=not use_gpu,
+                    save_path=model_save_path,
+                    train_kwargs=train_kwargs,
+                    workspace_path=data_manager.workspace_path,
+                    **model_kwargs,
+                )
 
             # Handle error case (returns 2-tuple with None, error_info)
             if len(result) == 2:
@@ -1244,11 +1275,13 @@ The scVI embeddings are now available in modality.obsm['X_scvi'] and can be used
         except ManagedPathError:
             # The model folder is inside the managed figure folder: nothing was saved.
             return MANAGED_EXPORT_MESSAGE
-        except ImportError as e:
-            return f"scVI dependencies not available: {str(e)}\n\nRun `check_scvi_availability()` for installation instructions."
-        except Exception as e:
-            logger.error(f"Error training scVI embedding: {e}")
-            return f"Error training scVI embedding: {str(e)}"
+        except ImportError as error:
+            # The service names what is missing
+            raise ToolRefusal(
+                "cannot train a scVI embedding",
+                str(error),
+                "Install the named library, then call the tool again.",
+            ) from error
 
     train_scvi_embedding.metadata = {"categories": ["ANALYZE"], "provenance": True}
     train_scvi_embedding.tags = ["ANALYZE"]

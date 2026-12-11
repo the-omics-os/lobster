@@ -7,6 +7,8 @@ embeddings for single-cell RNA-seq data.
 """
 
 import logging
+
+import numpy as np
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -72,18 +74,18 @@ class ScviEmbeddingService:
             message = self.get_installation_message()
             raise ImportError(
                 f"scVI dependencies not available.\n{message}\n"
-                f"Install ML extras with: pip install lobster-ai[ml]"
+                "Install the deep-learning extras with: pip install 'lobster-ml[ml]'"
             )
 
         try:
-            import scvi
             import torch
+            import scvi  # noqa: F401 - availability probe: the import is the test
 
             return torch
         except ImportError as e:
             raise ImportError(
                 f"Failed to import scVI dependencies: {e}\n"
-                f"Install ML extras with: pip install lobster-ai[ml]"
+                "Install the deep-learning extras with: pip install 'lobster-ml[ml]'"
             )
 
     def setup_device(self, force_cpu: bool = False) -> str:
@@ -395,6 +397,7 @@ print(f"  - Embedding shape: {embeddings.shape}")
         early_stopping_patience: int = 5,
         save_path: Optional[str] = None,
         force_cpu: bool = False,
+        train_kwargs: Optional[Dict[str, Any]] = None,
         *,
         workspace_path: Optional[Union[str, Path]] = None,
         **model_kwargs,
@@ -438,6 +441,19 @@ print(f"  - Embedding shape: {embeddings.shape}")
 
         torch = self._import_scvi_dependencies()
 
+        # scVI models raw counts: log-scaled or otherwise non-count data is refused
+        training_matrix = adata.layers[layer] if layer else adata.X
+        head = training_matrix[:50]
+        values = head.toarray() if hasattr(head, "toarray") else np.asarray(head)
+        if values.size and (
+            values.min() < 0 or not np.allclose(values, np.round(values))
+        ):
+            raise ValueError(
+                f"The {'layer' if layer else 'X'} scVI would train on holds negative or "
+                "non-integer values, so it is not raw counts. Pass layer='counts' "
+                "(the layer that holds raw counts), or keep raw counts in X."
+            )
+
         # Setup device
         device = self.setup_device(force_cpu=force_cpu)
 
@@ -468,7 +484,7 @@ print(f"  - Embedding shape: {embeddings.shape}")
             n_latent=n_latent,
             gene_likelihood=gene_likelihood,
             use_observed_lib_size=use_observed_lib_size,
-            # **model_kwargs #FIXME needs to be readjusted once ready
+            **model_kwargs,
         )
 
         # Train model with comprehensive error handling
@@ -482,11 +498,13 @@ print(f"  - Embedding shape: {embeddings.shape}")
             "accelerator": device,
             "devices": "auto",
             "early_stopping": early_stopping,
+            "early_stopping_patience": early_stopping_patience,
+            **(train_kwargs or {}),
         }
+        logger.info(f"Training scVI with {training_config}")
 
         # Execute training with comprehensive error handling
         try:
-            print(training_config)
             model.train(**training_config)
             check_save_path()  # again, before the model or embeddings are kept
 

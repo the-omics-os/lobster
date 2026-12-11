@@ -14,16 +14,17 @@ Tests cover:
 All tests run WITHOUT instantiating DataManagerV2 (isolated unit tests).
 """
 
+import importlib.util
 from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 import pytest
+from lobster.services.ml.ml_preparation_service import MLPreparationService
 from scipy import sparse
 
 from lobster.core.provenance.analysis_ir import AnalysisStep
-from lobster.services.ml.ml_preparation_service import MLPreparationService
 
 # =============================================================================
 # Fixtures
@@ -468,18 +469,19 @@ def test_export_for_ml_framework_pytorch(ml_service, sample_adata, output_dir):
     assert result["framework"] in ["pytorch", "sklearn"]
 
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("torch") is None,
+    reason="PyTorch not installed: the refusal without it is in test_export_pytorch.py",
+)
 def test_export_for_ml_framework_pytorch_unavailable(
     ml_service, sample_adata, output_dir
 ):
-    """Test behavior when PyTorch requested but may not be available."""
-    # Simplified: just verify the export completes successfully
-    # The actual framework used depends on whether torch is installed
+    """PyTorch requested and installed: the export is PyTorch's."""
     result, stats, ir = ml_service.export_for_ml_framework(
         sample_adata, "test_modality", output_dir, framework="pytorch"
     )
 
-    # Should return either pytorch or fallback to sklearn
-    assert result["framework"] in ["pytorch", "sklearn"]
+    assert result["framework"] == "pytorch"
     assert "files" in result
     assert stats["files_created"] > 0
 
