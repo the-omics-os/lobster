@@ -210,6 +210,9 @@ Cases: `ToolCase` (a `FigureToolCase` plus `writes`, `model_replies` and
 `RecordedResponseCase` with `RecordedResponse` bodies (at most 64 KB, kept under
 `tests/fixtures/recorded/`). `stores(name, adata)` is a ready setup.
 
+`ToolCase.removes=("name", ...)` declares exact Utility removals; every other modality must stay unchanged, and the coverage report lists the declaration and case label.
+`ToolCase.new_row_axis="why"` declares a Preprocess row union; inputs stay unchanged, X/counts are compared on unambiguously matched row/column labels, and the coverage report lists the reason.
+
 | Test | What fails it |
 |---|---|
 | `test_figure_tool_cases_hold` | a ToolCase errors, its `assert_success` fails, a figure check fails, the category rule fails, a logged step does not render to code that parses, or the case reaches the network or the model unexpectedly |

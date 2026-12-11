@@ -30,6 +30,7 @@ import os
 import re
 import shutil
 import warnings
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
@@ -131,6 +132,9 @@ class ToolCase(FigureToolCase):
     declares every key it writes; an Annotate tool declares the uns keys it adds.
     ``model_replies``: one reply (text or ``AIMessage``) per model call the tool
     makes; the count must be exact.
+    ``removes``: modalities a Utility call must remove, and no others.
+    ``new_row_axis``: why a Preprocess output combines rows from several inputs;
+    input immutability and values on unambiguously matched axes remain checked.
     ``new_feature_axis``: why a Preprocess output has other features than its
     input (aggregation, such as peptides to proteins). The kit then checks the
     input is unchanged and the rows are kept, does not compare counts by value,
@@ -140,6 +144,8 @@ class ToolCase(FigureToolCase):
     writes: Tuple[str, ...] = ()
     model_replies: Tuple[Any, ...] = ()
     new_feature_axis: str = ""
+    removes: Tuple[str, ...] = ()
+    new_row_axis: str = ""
 
 
 @dataclass(frozen=True)
@@ -328,9 +334,9 @@ def _kept_counts(adata):
     return None
 
 
-def _snapshot(dm, primary: str = "") -> _Snapshot:
-    """Key digests and names of every modality; before a Preprocess call also the
-    counts, before a Filter call also ``X``, for the by-value rules."""
+def _snapshot(dm, primary: str = "", *, keep_x: bool = False) -> _Snapshot:
+    """Key digests and axes; Preprocess counts, Filter X, and row-union X when
+    ``keep_x`` is set, for the by-value rules."""
     snap = _Snapshot({}, {}, {}, {}, {})
     for name in dm.list_modalities():
         adata = dm.get_modality(name)
@@ -339,9 +345,44 @@ def _snapshot(dm, primary: str = "") -> _Snapshot:
         snap.var[name] = list(map(str, adata.var_names))
         if primary == "PREPROCESS":
             snap.counts[name] = _counts_of(adata)
-        if primary == "FILTER":
+        if primary == "FILTER" or keep_x:
             snap.x[name] = _dense(adata.X)
     return snap
+
+
+def _equal_on_union(kept, source, *, row_counts) -> Optional[bool]:
+    """Compare only axes with an unambiguous match to one row-union input."""
+    import numpy as np
+
+    k_obs, k_var, k_matrix = kept
+    s_obs, s_var, s_matrix = source
+    k_rows, s_rows = Counter(k_obs), Counter(s_obs)
+    k_cols, s_cols = Counter(k_var), Counter(s_var)
+    rows = [o for o in k_obs if k_rows[o] == s_rows[o] == row_counts[o] == 1]
+    cols = [v for v in k_var if k_cols[v] == s_cols[v] == 1]
+    if not rows or not cols:
+        return None
+    k_row_at, s_row_at = {v: i for i, v in enumerate(k_obs)}, {
+        v: i for i, v in enumerate(s_obs)
+    }
+    k_col_at, s_col_at = {v: i for i, v in enumerate(k_var)}, {
+        v: i for i, v in enumerate(s_var)
+    }
+    kept_part = k_matrix[
+        np.ix_([k_row_at[v] for v in rows], [k_col_at[v] for v in cols])
+    ]
+    source_part = s_matrix[
+        np.ix_([s_row_at[v] for v in rows], [s_col_at[v] for v in cols])
+    ]
+    return kept_part.shape == source_part.shape and bool(
+        np.allclose(
+            kept_part.astype(float),
+            source_part.astype(float),
+            rtol=0,
+            atol=1e-9,
+            equal_nan=True,
+        )
+    )
 
 
 def _equal_on_shared(kept, source) -> Optional[bool]:
@@ -417,6 +458,8 @@ def _category_problems(
     dm,
     writes: Sequence[str] = (),
     new_feature_axis: str = "",
+    removes: Sequence[str] = (),
+    new_row_axis: str = "",
 ) -> List[str]:
     """The rule of the tool's primary AQUADIF category."""
     problems: List[str] = []
@@ -425,14 +468,31 @@ def _category_problems(
     existing = [m for m in before.keys if m in after.keys]
     union = set().union(*before.keys.values()) if before.keys else set()
 
+    if removes and primary != "UTILITY":
+        problems.append("removes is only valid for a Utility case")
+    if new_row_axis and primary != "PREPROCESS":
+        problems.append("new_row_axis is only valid for a Preprocess case")
+
     if primary == "UTILITY":
         problems += [f"added modality '{m}'" for m in new]
-        problems += [f"removed modality '{m}'" for m in removed]
+        problems += [f"removed modality '{m}'" for m in removed if m not in removes]
+        problems += [
+            f"declared removal '{m}' did not occur" for m in removes if m not in removed
+        ]
         for m in existing:
             changed = _changed_keys(before.keys[m], after.keys[m])
             added = sorted(set(after.keys[m]) - set(before.keys[m]))
-            if changed or added:
-                problems.append(f"changed modality '{m}': {', '.join(changed + added)}")
+            missing = sorted(set(before.keys[m]) - set(after.keys[m]))
+            if (
+                changed
+                or added
+                or missing
+                or before.obs[m] != after.obs[m]
+                or before.var[m] != after.var[m]
+            ):
+                problems.append(
+                    f"changed modality '{m}': {', '.join(changed + added + missing) or 'axes'}"
+                )
         return problems
 
     if primary == "IMPORT":
@@ -501,15 +561,30 @@ def _category_problems(
     if primary == "PREPROCESS":
         if not new:
             problems.append("wrote no new modality")
+        problems += [f"removed input '{m}'" for m in removed]
         for m in existing:
             changed = _changed_keys(before.keys[m], after.keys[m])
             added = sorted(set(after.keys[m]) - set(before.keys[m]))
-            if changed or added or after.obs[m] != before.obs[m]:
+            missing = sorted(set(before.keys[m]) - set(after.keys[m]))
+            if (
+                changed
+                or added
+                or missing
+                or after.obs[m] != before.obs[m]
+                or after.var[m] != before.var[m]
+            ):
                 problems.append(
-                    f"changed input '{m}': {', '.join(changed + added) or 'rows'}"
+                    f"changed input '{m}': {', '.join(changed + added + missing) or 'axes'}"
                 )
+        if new_row_axis and not new_row_axis.strip():
+            problems.append("new_row_axis needs a non-empty reason")
         for m in new:
-            problems += _counts_kept_problems(m, before, after, dm, new_feature_axis)
+            if new_row_axis.strip():
+                problems += _row_union_problems(m, before, after, dm)
+            else:
+                problems += _counts_kept_problems(
+                    m, before, after, dm, new_feature_axis
+                )
         return problems
 
     if primary in ("ANALYZE", "ANNOTATE"):
@@ -581,6 +656,31 @@ def _new_key_problems(primary, modality, added, writes) -> List[str]:
             f"added undeclared uns key(s) to '{modality}': {', '.join(uns)} "
             "(declare them in writes)"
         )
+    return problems
+
+
+def _row_union_problems(name, before: _Snapshot, after: _Snapshot, dm) -> List[str]:
+    """Check a declared row union against every unambiguously matched input."""
+    rows = Counter(row for names in before.obs.values() for row in names)
+    if not after.obs[name] or not after.var[name]:
+        return [f"new modality '{name}' keeps no rows or no columns"]
+    if not set(after.obs[name]) <= set(rows):
+        return [f"new modality '{name}' has rows no input had"]
+    output = dm.get_modality(name)
+    kept_x = (after.obs[name], after.var[name], _dense(output.X))
+    held = _kept_counts(output)
+    kept_counts = tuple(held[1:]) if held is not None else kept_x
+    problems = []
+    for parent in before.keys:
+        source_x = (before.obs[parent], before.var[parent], before.x[parent])
+        if _equal_on_union(kept_x, source_x, row_counts=rows) is False:
+            problems.append(f"'{name}' changed X values carried from '{parent}'")
+        counts = before.counts[parent]
+        if (
+            counts is not None
+            and _equal_on_union(kept_counts, counts, row_counts=rows) is False
+        ):
+            problems.append(f"counts of '{name}' do not equal the counts of '{parent}'")
     return problems
 
 
@@ -722,7 +822,9 @@ def _spy_log(mp, logged: list) -> None:
     mp.setattr(DataManagerV2, "log_tool_usage", log_tool_usage)
 
 
-def _call(ctx: _Context, tool_name: str, args, tool_call_id: str, replies=()):
+def _call(
+    ctx: _Context, tool_name: str, args, tool_call_id: str, replies=(), *, keep_x=False
+):
     """Invoke one tool; ``None`` when the tool is not bound."""
     import pytest
 
@@ -734,7 +836,7 @@ def _call(ctx: _Context, tool_name: str, args, tool_call_id: str, replies=()):
     producer = is_transitional_figure_producer(figure_tool_key(tool))
     outcome = _Outcome(tool)
     primary = outcome.primary
-    outcome.before = _snapshot(ctx.dm, primary)
+    outcome.before = _snapshot(ctx.dm, primary, keep_x=keep_x)
     outcome.figure_before = {
         "tree": _file_tree(ctx.workspace),
         "catalog": _catalog(ctx.dm),
@@ -824,6 +926,8 @@ def _success_problems(
             ctx.dm,
             getattr(spec, "writes", ()),
             getattr(spec, "new_feature_axis", ""),
+            getattr(spec, "removes", ()),
+            getattr(spec, "new_row_axis", ""),
         )
     ]
     metadata = getattr(outcome.tool, "metadata", None) or {}
@@ -1040,7 +1144,14 @@ class ToolContractTestMixin(FigureContractTestMixin):
     def _run(self, ctx, spec, call_id, label):
         """Run a case or chain step that must succeed; ``(tool, rule, seen)``."""
         replies = getattr(spec, "model_replies", ())
-        outcome = _call(ctx, spec.tool_name, spec.args, call_id, replies)
+        outcome = _call(
+            ctx,
+            spec.tool_name,
+            spec.args,
+            call_id,
+            replies,
+            keep_x=bool(getattr(spec, "new_row_axis", "")),
+        )
         if outcome is None:
             return [(label, "bound", f"tool '{spec.tool_name}' is not bound")]
         return [
@@ -1098,7 +1209,9 @@ class ToolContractTestMixin(FigureContractTestMixin):
             record_property,
             f"Tool contract coverage for {self.factory_name}: "
             f"{len(bound & (cased | recorded))} of {len(bound)} tools with cases; "
-            f"skips {by_reason}.",
+            f"skips {by_reason}. "
+            f"Declared removals: {[(c.label or c.tool_name, c.removes) for c in self.tool_cases() if getattr(c, 'removes', ())]}; "
+            f"new row axes: {[(c.label or c.tool_name, c.new_row_axis) for c in self.tool_cases() if getattr(c, 'new_row_axis', '')]}.",
         )
         self._fail(problems, "Tool contract coverage")
 
