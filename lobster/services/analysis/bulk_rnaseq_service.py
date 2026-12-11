@@ -130,6 +130,159 @@ class BulkRNASeqService:
             f"BulkRNASeqService initialized with results_dir: {self.results_dir}"
         )
 
+    def _convert_gene_identifiers(
+        self, adata, mapping, *, scopes, fields, species
+    ):
+        """Apply a frozen mapping, summing only count-valued feature groups."""
+        original_ids = adata.var_names.tolist()
+        if set(mapping) != set(original_ids) or any(
+            not isinstance(value, str) or not value for value in mapping.values()
+        ):
+            raise BulkRNASeqError("The frozen gene-ID mapping does not match the input features.")
+        names = pd.Index([mapping[gene] for gene in original_ids])
+        excess = int(names.duplicated(keep="first").sum())
+        if excess > len(names) * 0.01 or excess > 50:
+            raise BulkRNASeqError(
+                f"Too many duplicate targets: {excess} excess rows among {len(names)} features. "
+                "Check source_type before converting gene identifiers."
+            )
+        codes, unique_names = pd.factorize(names, sort=False)
+        sizes = np.bincount(codes)
+        stats = {
+            "n_groups_collapsed": int(np.count_nonzero(sizes > 1)),
+            "n_rows_before": len(names),
+            "n_rows_after": len(unique_names),
+            "dropped_var_columns": [],
+            "dropped_raw_var_columns": [],
+            "scope": scopes,
+            "field": fields,
+            "species": species,
+        }
+        if not excess:
+            result = adata.copy()
+            result.var["original_id"] = original_ids
+            result.var_names = names
+            return result, stats
+
+        normalization_keys = (
+            "log1p", "normalization", "normalisation", "normalization_method",
+            "bulk_normalization", "pearson_residuals_normalization",
+        )
+        if any(key in adata.uns for key in normalization_keys):
+            raise BulkRNASeqError(
+                "Cannot collapse logged or normalized X. Use the original counts modality."
+            )
+        if len(adata.varm) or len(adata.varp):
+            raise BulkRNASeqError(
+                "Cannot collapse features with varm or varp annotations; their aggregation is undefined."
+            )
+        if adata.raw is not None:
+            if not adata.raw.var_names.equals(adata.var_names):
+                raise BulkRNASeqError("Cannot collapse raw: its features are not aligned with X.")
+            if len(adata.raw.varm):
+                raise BulkRNASeqError("Cannot collapse raw.varm annotations; their aggregation is undefined.")
+        counts = adata.layers.get("counts")
+        estimated = adata.uns.get("count_type") == "estimated"
+
+        def same_values(left, right):
+            if sparse.issparse(left) or sparse.issparse(right):
+                return (sparse.csr_matrix(left) != sparse.csr_matrix(right)).nnz == 0
+            return np.array_equal(left, right)
+
+        if counts is not None and not same_values(adata.X, counts):
+            raise BulkRNASeqError(
+                "X differs from the saved counts layer. Use the original counts modality."
+            )
+
+        def require_counts(matrix, source):
+            values = matrix.data if sparse.issparse(matrix) else np.asarray(matrix)
+            if (
+                values.dtype.kind not in "biuf"
+                or not np.isfinite(values).all()
+                or np.any(values < 0)
+            ):
+                raise BulkRNASeqError(f"{source} must contain finite non-negative counts.")
+            whole = values.dtype.kind in "biu" or np.equal(values, np.floor(values)).all()
+            if not whole and not (
+                estimated and (counts is None or same_values(matrix, counts))
+            ):
+                raise BulkRNASeqError(
+                    f"{source} is not count-valued. Use the original counts modality, not logged or normalized values."
+                )
+
+        matrices = [("X", adata.X)] + [
+            (f"layers[{name!r}]", matrix)
+            for name, matrix in adata.layers.items() if name is not None
+        ]
+        if adata.raw is not None:
+            matrices.append(("raw.X", adata.raw.X))
+        for source, matrix in matrices:
+            require_counts(matrix, source)
+
+        membership = sparse.csr_matrix(
+            (np.ones(len(names), dtype=np.int64), (np.arange(len(names)), codes)),
+            shape=(len(names), len(unique_names)),
+        )
+
+        def aggregate(matrix):
+            values = matrix.data if sparse.issparse(matrix) else np.asarray(matrix)
+            dtype = np.result_type(matrix.dtype, np.int64)
+            if values.dtype.kind in "iu" and values.size:
+                limit = (
+                    np.iinfo(dtype).max if dtype.kind in "iu"
+                    else 2 ** (np.finfo(dtype).nmant + 1)
+                )
+                # shortcut: reject a conservative integer overflow bound; use exact per-group checks if near-limit counts are needed.
+                if int(values.max()) * int(sizes.max()) > limit:
+                    raise BulkRNASeqError("Counts exceed the numeric range for safe feature aggregation.")
+            with np.errstate(over="ignore", invalid="ignore"):
+                summed = (
+                    (matrix @ membership).tocsr() if sparse.issparse(matrix)
+                    else np.asarray((membership.T @ np.asarray(matrix).T).T)
+                )
+            totals = summed.data if sparse.issparse(summed) else summed
+            if not np.isfinite(totals).all() or np.any(totals < 0):
+                raise BulkRNASeqError("Aggregated counts must remain finite and non-negative.")
+            return summed
+
+        first = np.unique(codes, return_index=True)[1]
+        collapsed = [np.flatnonzero(codes == group) for group in np.flatnonzero(sizes > 1)]
+        joined_ids = [str(original_ids[index]) for index in first]
+        for group in collapsed:
+            joined_ids[codes[group[0]]] = ";".join(str(original_ids[index]) for index in group)
+
+        def converted_var(frame):
+            dropped = []
+            for column in frame.columns:
+                if column == "original_id":
+                    continue
+                series = frame[column]
+                if any(
+                    not series.iloc[[group[0]]].reset_index(drop=True).equals(
+                        series.iloc[[index]].reset_index(drop=True)
+                    )
+                    for group in collapsed for index in group[1:]
+                ):
+                    dropped.append(column)
+            result = frame.iloc[first].drop(columns=dropped).copy()
+            result.index = unique_names
+            result["original_id"] = joined_ids
+            return result, dropped
+
+        result = adata[:, first].copy()
+        result.X = aggregate(adata.X)
+        # AnnData exposes X as layers[None]; only reconstruct named layers.
+        for name, matrix in adata.layers.items():
+            if name is not None:
+                result.layers[name] = aggregate(matrix)
+        result.var, stats["dropped_var_columns"] = converted_var(adata.var)
+        if adata.raw is not None:
+            raw = adata.raw.to_adata()[:, first].copy()
+            raw.X = aggregate(adata.raw.X)
+            raw.var, stats["dropped_raw_var_columns"] = converted_var(adata.raw.var)
+            result.raw = raw
+        return result, stats
+
     def run_fastqc(self, fastq_files: List[str]) -> str:
         """
         Run FastQC quality control on FASTQ files.
@@ -1512,6 +1665,7 @@ Next suggested step: Import quantification data with tximport for differential e
         quantification_dir: Path,
         tool: str = "auto",
         sample_names: Optional[List[str]] = None,
+        tx2gene: Optional[Path] = None,
         **kwargs,
     ) -> Tuple[pd.DataFrame, Dict[str, Any]]:
         """
@@ -1521,6 +1675,9 @@ Next suggested step: Import quantification data with tximport for differential e
             quantification_dir: Directory containing per-sample quantification files
             tool: Quantification tool ("kallisto", "salmon", or "auto" for detection)
             sample_names: Optional list of sample names
+            tx2gene: Headered two-column transcript-to-gene TSV/CSV. When given,
+                aggregate transcripts to genes and default to NumReads/est_counts.
+                Without it, preserve the generic expression-loader defaults.
             **kwargs: Additional arguments passed to tool-specific loaders
 
         Returns:
@@ -1538,15 +1695,55 @@ Next suggested step: Import quantification data with tximport for differential e
             tool = self._detect_quantification_tool(quantification_dir)
             logger.info(f"Auto-detected quantification tool: {tool}")
 
-        # Route to appropriate loader
+        if tool not in ("kallisto", "salmon"):
+            raise ValueError(f"Unsupported quantification tool: {tool}")
+        count_column = "NumReads" if tool == "salmon" else "est_counts"
+        if tx2gene is not None:
+            kwargs.setdefault("value_column", count_column)
         if tool == "kallisto":
-            return self.merge_kallisto_results(
+            frame, metadata = self.merge_kallisto_results(
                 quantification_dir, sample_names, **kwargs
             )
-        elif tool == "salmon":
-            return self.merge_salmon_results(quantification_dir, sample_names, **kwargs)
         else:
-            raise ValueError(f"Unsupported quantification tool: {tool}")
+            frame, metadata = self.merge_salmon_results(
+                quantification_dir, sample_names, **kwargs
+            )
+        if tx2gene is None:
+            return frame, metadata
+
+        mapping = pd.read_csv(tx2gene, sep=None, engine="python", dtype=str)
+        if mapping.shape[1] != 2 or mapping.empty:
+            raise ValueError("tx2gene must be a headered two-column transcript-to-gene table.")
+        if mapping.isna().any().any() or mapping.apply(lambda col: col.str.strip().eq("")).any().any():
+            raise ValueError("tx2gene contains missing or blank transcript/gene IDs.")
+        mapping = mapping.drop_duplicates()
+        if mapping.iloc[:, 0].duplicated().any():
+            raise ValueError("tx2gene assigns a transcript to more than one gene.")
+        if not frame.index.is_unique:
+            raise ValueError("Quantification contains duplicate transcript IDs.")
+        gene_ids = pd.Index(frame.index.astype(str)).map(
+            mapping.set_index(mapping.columns[0]).iloc[:, 0]
+        )
+        if gene_ids.isna().any():
+            raise ValueError(
+                f"tx2gene is missing assignments for {int(gene_ids.isna().sum())} transcripts. "
+                "Use the exact transcript IDs from the index annotation."
+            )
+        values = frame.to_numpy()
+        if (
+            not np.issubdtype(values.dtype, np.number)
+            or np.iscomplexobj(values)
+            or not np.isfinite(values).all()
+            or (values < 0).any()
+        ):
+            raise ValueError("Quantification values must be finite non-negative numbers.")
+        gene_counts = frame.astype(np.float64).groupby(gene_ids, sort=False).sum()
+        if not np.isfinite(gene_counts.to_numpy()).all():
+            raise ValueError("Aggregated quantification values must be finite.")
+        metadata.update(n_genes=len(gene_counts), n_transcripts=len(frame), tx2gene=str(tx2gene))
+        if metadata["value_type"] == count_column:
+            metadata["count_type"] = "estimated"
+        return gene_counts, metadata
 
     def _detect_quantification_tool(self, directory: Path) -> str:
         """Auto-detect whether directory contains Kallisto or Salmon files."""
@@ -1900,6 +2097,7 @@ Next suggested step: Import quantification data with tximport for differential e
         reference_condition: Optional[str] = None,
         condition_column: Optional[str] = None,
         batch_column: Optional[str] = None,
+        formula: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Create design matrix for common experimental designs.
@@ -1911,6 +2109,7 @@ Next suggested step: Import quantification data with tximport for differential e
             reference_condition: Reference level for condition
             condition_column: Condition column (alternative name)
             batch_column: Batch column (alternative name)
+            formula: Complete formula, when provided, instead of a condition-only design
 
         Returns:
             Dict[str, Any]: Design matrix information
@@ -1928,6 +2127,27 @@ Next suggested step: Import quantification data with tximport for differential e
 
             if actual_condition_col is None:
                 raise FormulaError("condition column must be specified")
+
+            if formula is not None:
+                references = (
+                    {actual_condition_col: reference_condition}
+                    if reference_condition is not None
+                    else None
+                )
+                components = self.formula_service.parse_formula(
+                    formula, metadata, references
+                )
+                result = self.formula_service.construct_design_matrix(
+                    components, metadata
+                )
+                if result["rank"] < result["n_coefficients"]:
+                    raise FormulaError(
+                        "Design matrix is rank deficient. Drop the confounded term "
+                        "or collect samples that break the confounding."
+                    )
+                result["formula"] = formula
+                result["reference_condition"] = reference_condition
+                return result
 
             return self.formula_service.create_simple_design(
                 metadata, actual_condition_col, actual_batch_col, reference_condition

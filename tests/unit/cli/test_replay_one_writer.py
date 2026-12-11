@@ -6,26 +6,15 @@ and tolerance 0 are untouched. Skipped without scanpy and the transcriptomics pa
 (PYTHONPATH=<repo>/packages/lobster-transcriptomics, plus scanpy).
 """
 
-import ast
-import inspect
 import json
 import os
 import sys
-import textwrap
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from tests.unit.cli import test_replay_commands as _base
-
-globals().update(
-    {
-        k: v
-        for k, v in vars(_base).items()
-        if not k.startswith("test_") and not k.startswith("__")
-    }
-)
+from tests.unit.cli.test_replay_commands import _clean_env, _verify_real, needs_kernel
 
 pytest.importorskip("scanpy")
 tools_module = pytest.importorskip("lobster.agents.transcriptomics.shared_tools")
@@ -39,9 +28,13 @@ CHAINS = {
         "select_variable_features",
         "run_pca",
     ),
+    # Full clustering needs raw counts, so the normalized cells are clustered
+    # from their prepared PCA.
     "B4": (
         "assess_data_quality",
         "filter_and_normalize",
+        "select_variable_features",
+        "run_pca",
         "cluster_cells",
     ),
     "B3": (
@@ -94,7 +87,8 @@ def _tool_session(tmp_path, monkeypatch, chain):
         if tool == "cluster_cells":  # the agent's tool body, without the LLM
             clustered, stats, ir = ClusteringService().cluster_and_visualize(
                 adata=manager.get_modality(name),
-                resolution=1.0,
+                use_rep="X_pca",
+                resolution=2.0,  # ten or more clusters from the prepared PCA
                 n_neighbors=10,
                 n_pcs=10,
             )

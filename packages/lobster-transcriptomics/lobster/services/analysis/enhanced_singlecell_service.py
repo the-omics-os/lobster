@@ -189,6 +189,18 @@ def _filter_marker_rankings(
 ) -> None:
     ranking = adata.uns[key]
     params = ranking["params"]
+    # A group with no other group (one cluster in the data) has no out-group
+    # fraction. Scanpy writes NaN into that fraction column, which pandas 3
+    # refuses, and a NaN fraction fails every gene. Keep that result: nothing
+    # passes.
+    if adata.obs[params["groupby"]].nunique() <= 1:
+        empty = {
+            name: value[:0]
+            for name, value in ranking.items()
+            if name != "params" and isinstance(value, np.ndarray)
+        }
+        adata.uns[key_added] = {**empty, "params": params}
+        return
     expression = adata.raw if params["use_raw"] else adata
     matrix = expression.X
     filter_input = adata
@@ -254,6 +266,29 @@ def _looks_like_raw_counts(matrix: Any) -> bool:
     except Exception:  # pragma: no cover - never block ranking on the check
         logger.debug("Raw-count detection failed; assuming data is transformed")
         return False
+
+
+def log_normalize_counts_for_ranking(adata: anndata.AnnData) -> Optional[str]:
+    """Log-normalize the matrix marker ranking reads when it holds raw counts.
+
+    Ranking reads ``.raw.X`` when ``.raw`` exists, else ``.X``. When that matrix
+    holds raw counts it is normalized to 1e4 per cell and log1p-transformed in
+    place (``.raw`` keeps its full gene universe). Returns ``".raw.X"`` or ``".X"``
+    for the matrix normalized, or None when it already held transformed values.
+    The service and the exported marker cell both call this.
+    """
+    use_raw = adata.raw is not None
+    if not _looks_like_raw_counts(adata.raw.X if use_raw else adata.X):
+        return None
+    if use_raw:
+        raw_adata = adata.raw.to_adata()
+        sc.pp.normalize_total(raw_adata, target_sum=1e4)
+        sc.pp.log1p(raw_adata)
+        adata.raw = raw_adata
+        return ".raw.X"
+    sc.pp.normalize_total(adata, target_sum=1e4)
+    sc.pp.log1p(adata)
+    return ".X"
 
 
 class EnhancedSingleCellService:
@@ -367,11 +402,20 @@ class EnhancedSingleCellService:
                         )
                     )
             else:
-                logger.info("Scrublet not available, using fallback doublet detection")
-                doublet_scores, predicted_doublets, detection_method = (
-                    self._fallback_doublet_detection(
-                        counts_matrix, expected_doublet_rate
-                    )
+                # No substitute: an outlier score would report a doublet rate
+                # close to the expected one whatever the data holds.
+                raise SingleCellError(
+                    "Doublet detection needs the scrublet package, which is not "
+                    "installed. Install it with: pip install scrublet"
+                )
+
+            # Scrublet returns no calls when it cannot set a cut-off itself. Refuse
+            # before anything is written, so no default cut is invented here.
+            if predicted_doublets is None:
+                raise SingleCellError(
+                    "Scrublet made no doublet calls on these cells, so it chose no "
+                    "cut-off. Call the tool again with a threshold you choose for "
+                    "the doublet score."
                 )
 
             # Add doublet information to AnnData
@@ -411,6 +455,8 @@ class EnhancedSingleCellService:
 
             return adata_doublets, detection_stats, ir
 
+        except SingleCellError:
+            raise
         except Exception as e:
             logger.exception(f"Error in doublet detection: {e}")
             raise SingleCellError(f"Doublet detection failed: {str(e)}")
@@ -572,6 +618,17 @@ adata.obs['predicted_doublet'] = predicted_doublets
 
             adata = adata.copy()
 
+            # PCA takes at most min(cells, genes) - 1 components; a smaller
+            # matrix gets fewer PCs and the stats say so.
+            n_pcs_requested = n_pcs
+            n_pcs = min(n_pcs, min(adata.n_obs, adata.n_vars) - 1)
+            if n_pcs < 2:
+                raise SingleCellError(
+                    f"Batch integration needs at least 2 principal components, but "
+                    f"'{batch_key}' data is too small ({adata.n_obs} cells x "
+                    f"{adata.n_vars} genes)."
+                )
+
             # Ensure PCA is computed
             if "X_pca" not in adata.obsm:
                 logger.info(f"Computing PCA with n_comps={n_pcs}")
@@ -640,6 +697,8 @@ adata.obs['predicted_doublet'] = predicted_doublets
                 "batch_silhouette": batch_sil,
                 "median_lisi": median_lisi,
                 "integrated_key": integrated_key,
+                "n_pcs_requested": n_pcs_requested,
+                "n_pcs_used": n_pcs,
             }
 
             logger.info(
@@ -1095,13 +1154,14 @@ sc.tl.paga(adata, groups={{ cluster_key | string | repr }})
             cluster_to_celltype = {}
             for cluster_id in adata_annotated.obs[cluster_key].unique():
                 cluster_str = str(cluster_id)
-                if cluster_str in cluster_annotations:
-                    best_match = max(
-                        cluster_annotations[cluster_str].items(), key=lambda x: x[1]
-                    )
-                    cluster_to_celltype[cluster_id] = best_match[0]
-                else:
-                    cluster_to_celltype[cluster_id] = "Unknown"
+                best_match = max(
+                    cluster_annotations.get(cluster_str, {}).items(),
+                    key=lambda x: x[1],
+                    default=("Unassigned", 0.0),
+                )
+                cluster_to_celltype[cluster_id] = (
+                    best_match[0] if best_match[1] > 0 else "Unassigned"
+                )
 
             # Map cluster annotations to cells
             cell_types = adata_annotated.obs[cluster_key].map(cluster_to_celltype)
@@ -1427,93 +1487,6 @@ print(f"Annotated {adata.obs['cell_type'].nunique()} cell types "
             output_entities=["adata_annotated"],
         )
 
-    # =========================================================================
-    # TODO: CellTypist Integration (Scheduled Q2 2025)
-    # =========================================================================
-    #
-    # CellTypist is an industry-standard automated cell type annotation tool
-    # offering 45+ pretrained models across tissues, species, and disease states.
-    #
-    # INSTALLATION:
-    #   pip install celltypist
-    #
-    # MODEL MANAGEMENT:
-    #   import celltypist
-    #   celltypist.models.download_models()  # Download all models (~2GB)
-    #   celltypist.models.models_description()  # List available models
-    #
-    # CLASSIFICATION WORKFLOW:
-    #   1. Preprocess: Log-normalize counts (scanpy.pp.normalize_total + log1p)
-    #   2. Run: celltypist.annotate(adata, model='Immune_All_Low.pkl')
-    #   3. Post-process: Majority voting and over-clustering refinement
-    #
-    # INTEGRATION POINTS:
-    #   - Add automated annotation as alternative to marker-based approach
-    #   - Support custom model training from user-provided references
-    #   - Merge CellTypist predictions with manual annotations
-    #   - Compare confidence: manual marker scores vs CellTypist probabilities
-    #   - Enable ensemble strategies (marker + classifier consensus)
-    #
-    # PERFORMANCE CONSIDERATIONS:
-    #   - CellTypist requires log-normalized data (not raw counts)
-    #   - Models are tissue/dataset-specific (validate applicability)
-    #   - Majority voting requires over-clustering parameter tuning
-    #   - Large datasets (>100K cells) may need batch processing
-    #
-    # RECOMMENDED MODELS BY TISSUE:
-    #   - PBMC/Immune: Immune_All_Low.pkl, Immune_All_High.pkl
-    #   - Pancreas: Pancreas.pkl
-    #   - Lung: Healthy_COVID19_PBMC.pkl (if immune cells present)
-    #   - Custom: Train with celltypist.train(...)
-    #
-    # REFERENCES:
-    #   - Paper: Domínguez Conde et al., Science 2022
-    #   - Docs: https://www.celltypist.org/
-    #   - GitHub: https://github.com/Teichlab/celltypist
-    #
-    # SCHEDULED TIMELINE: Q2 2025
-    # =========================================================================
-
-    def annotate_with_celltypist(
-        self,
-        adata: anndata.AnnData,
-        model: str = "Immune_All_Low.pkl",
-        majority_voting: bool = False,
-        over_clustering: bool = False,
-        confidence_threshold: float = 0.5,
-    ) -> Tuple[anndata.AnnData, Dict[str, Any], Any]:
-        """
-        Annotate cell types using CellTypist automated classification.
-
-        Not implemented: the method raises instead of returning. CellTypist would
-        classify cells with pretrained logistic regression models, as an alternative
-        or complement to marker-based annotation.
-
-        Args:
-            adata: AnnData object with log-normalized expression data
-            model: Name of pretrained CellTypist model or path to custom model
-            majority_voting: Apply majority voting to refine predictions
-            over_clustering: Perform over-clustering before majority voting
-            confidence_threshold: Minimum confidence score for high-quality predictions
-
-        Returns:
-            Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]: the shape the method
-            will have. It raises today, so nothing is returned.
-
-        Raises:
-            NotImplementedError: always.
-        """
-        raise NotImplementedError(
-            "CellTypist integration is scheduled for Q2 2025. "
-            "This feature will enable automated cell type annotation using "
-            "pretrained classifier models. Use annotate_cell_types() for "
-            "marker-based annotation in the meantime.\n\n"
-            "Required dependencies (not yet installed):\n"
-            "  - celltypist>=1.6.0\n"
-            "  - Compatible pretrained models\n\n"
-            "For more information, see: https://www.celltypist.org/"
-        )
-
     def find_marker_genes(
         self,
         adata: anndata.AnnData,
@@ -1597,25 +1570,13 @@ print(f"Annotated {adata.obs['cell_type'].nunique()} cell types "
             # use_raw was also hardcoded True, which fails outright when .raw is
             # unset; it now follows whether .raw actually exists.
             use_raw = adata_markers.raw is not None
-            matrix_used = adata_markers.raw.X if use_raw else adata_markers.X
-
-            if _looks_like_raw_counts(matrix_used):
-                target = ".raw.X" if use_raw else ".X"
+            normalized_for_ranking = log_normalize_counts_for_ranking(adata_markers)
+            if normalized_for_ranking:
                 logger.warning(
-                    f"Marker gene ranking received raw counts in {target}; "
-                    f"normalizing and log1p-transforming before ranking. "
+                    f"Marker gene ranking received raw counts in {normalized_for_ranking}; "
+                    f"normalized and log1p-transformed them before ranking. "
                     f"Ranking raw counts produces depth-driven marker sets."
                 )
-                if use_raw:
-                    # Log-normalize .raw in place of itself so the full gene
-                    # universe is preserved — that is the point of .raw.
-                    raw_adata = adata_markers.raw.to_adata()
-                    sc.pp.normalize_total(raw_adata, target_sum=1e4)
-                    sc.pp.log1p(raw_adata)
-                    adata_markers.raw = raw_adata
-                else:
-                    sc.pp.normalize_total(adata_markers, target_sum=1e4)
-                    sc.pp.log1p(adata_markers)
 
             # Run differential expression analysis
             # Note: Only pass 'groups' parameter if explicitly set (not None)
@@ -1751,6 +1712,7 @@ print(f"Annotated {adata.obs['cell_type'].nunique()} cell types "
                 min_pct=min_pct,
                 max_out_pct=max_out_pct,
                 groups_analyzed=executed_groups,
+                normalized_for_ranking=normalized_for_ranking,
             )
 
             if defer_x_copy:
@@ -1775,11 +1737,14 @@ print(f"Annotated {adata.obs['cell_type'].nunique()} cell types "
         max_out_pct: float,
         groups: Optional[List[str]] = None,
         groups_analyzed: Optional[List[str]] = None,
+        normalized_for_ranking: Optional[str] = None,
     ) -> AnalysisStep:
         """Create AnalysisStep IR for marker gene detection with filtering.
 
         ``groups`` restricts which groups are compared (and their order); it is
         passed only when the session passed it, as the service does.
+        ``normalized_for_ranking`` records which matrix the session log-normalized
+        before ranking (".raw.X", ".X" or None); the cell checks it takes the same branch.
         """
 
         code_template = """
@@ -1787,6 +1752,17 @@ print(f"Annotated {adata.obs['cell_type'].nunique()} cell types "
 import anndata
 import scanpy as sc
 from scipy import sparse
+
+# Rankings need log-normalized values: raw counts in the ranked matrix are normalized
+# and log1p-transformed first, by the helper the session called.
+# The session normalized: {{ normalized_for_ranking | repr }}
+if log_normalize_counts_for_ranking(adata) != {{ normalized_for_ranking | repr }}:
+    raise ValueError(
+        "The ranked matrix was not normalized for ranking as in the session "
+        "({}): this is not the session's input.".format(
+            {{ normalized_for_ranking | repr }}
+        )
+    )
 
 # Rank on .raw when it exists (Scanpy's use_raw default).
 marker_use_raw = adata.raw is not None
@@ -1868,8 +1844,11 @@ repair_marker_names(adata)
                 "import scanpy as sc",
                 "from scipy import sparse",
                 "from lobster.core.utils.h5ad_utils import repair_marker_names",
+                "from lobster.services.analysis.enhanced_singlecell_service import "
+                "log_normalize_counts_for_ranking",
             ],
             parameters={
+                "normalized_for_ranking": normalized_for_ranking,
                 "groupby": groupby,
                 "groups": list(groups) if groups is not None else None,
                 "groups_analyzed": (
@@ -1934,7 +1913,7 @@ repair_marker_names(adata)
         cluster_key: Optional[str] = None,
     ) -> Dict[str, Dict[str, float]]:
         """
-        Calculate marker gene scores for each cluster from AnnData object.
+        Score marker expression as cluster mean minus the mean in all other cells.
 
         Args:
             adata: AnnData object with clustering results
@@ -1974,17 +1953,12 @@ repair_marker_names(adata)
 
                 if available_markers:
                     try:
-                        # Calculate mean expression of markers in this cluster
                         subset = adata[cluster_cells, available_markers]
+                        outside = adata[~cluster_cells, available_markers]
 
-                        if subset.shape[0] > 0:  # Check if any cells match
-                            if hasattr(subset.X, "toarray"):
-                                marker_expression = subset.X.toarray().mean(axis=0)
-                            else:
-                                marker_expression = subset.X.mean(axis=0)
-
-                            # Calculate score as mean of available markers
-                            score = float(np.mean(marker_expression))
+                        if subset.n_obs > 0 and outside.n_obs > 0:
+                            # Basal expression alone is not marker enrichment.
+                            score = float(subset.X.mean() - outside.X.mean())
                             cluster_scores[cluster][cell_type] = score
                         else:
                             cluster_scores[cluster][cell_type] = 0.0
@@ -2116,7 +2090,7 @@ repair_marker_names(adata)
                 "Pathway enrichment is a PREMIUM feature.\n\n"
                 "This feature requires the full Lobster package with pathway analysis support.\n"
                 "To use pathway enrichment:\n"
-                "  1. Upgrade to Lobster Premium: pip install lobster-ai[premium]\n"
+                "  1. Install pathway analysis support: pip install lobster-transcriptomics\n"
                 "  2. Or contact sales@omics-os.com for enterprise options\n\n"
                 "Alternative: Use external tools like gseapy directly on your marker genes."
             )

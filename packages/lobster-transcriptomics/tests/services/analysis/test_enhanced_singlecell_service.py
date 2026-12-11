@@ -22,7 +22,6 @@ warnings.filterwarnings("ignore", category=FutureWarning, module="scanpy")
 
 from lobster.services.analysis.enhanced_singlecell_service import (
     HARMONY_AVAILABLE,
-    SCRUBLET_AVAILABLE,
     EnhancedSingleCellService,
     SingleCellError,
 )
@@ -252,7 +251,7 @@ def test_marker_database_completeness(service):
 # ===============================================================================
 
 
-def test_detect_doublets_basic(service, simple_adata):
+def test_detect_doublets_basic(service, simple_adata, requires_scrublet):
     """Test basic doublet detection with default parameters."""
     result_adata, stats, _ = service.detect_doublets(simple_adata)
 
@@ -268,7 +267,7 @@ def test_detect_doublets_basic(service, simple_adata):
     assert stats["n_cells_analyzed"] == len(simple_adata.obs)
 
 
-def test_detect_doublets_with_custom_rate(service, simple_adata):
+def test_detect_doublets_with_custom_rate(service, simple_adata, requires_scrublet):
     """Test doublet detection with custom expected rate."""
     expected_rate = 0.05
     result_adata, stats, _ = service.detect_doublets(
@@ -279,7 +278,7 @@ def test_detect_doublets_with_custom_rate(service, simple_adata):
     assert "doublet_score" in result_adata.obs.columns
 
 
-def test_detect_doublets_with_custom_threshold(service, simple_adata):
+def test_detect_doublets_with_custom_threshold(service, simple_adata, requires_scrublet):
     """Test doublet detection with custom threshold."""
     threshold = 0.3
     result_adata, stats, _ = service.detect_doublets(simple_adata, threshold=threshold)
@@ -288,7 +287,7 @@ def test_detect_doublets_with_custom_threshold(service, simple_adata):
     assert "predicted_doublet" in result_adata.obs.columns
 
 
-def test_detect_doublets_score_distribution(service, simple_adata):
+def test_detect_doublets_score_distribution(service, simple_adata, requires_scrublet):
     """Test that doublet scores are properly distributed."""
     result_adata, stats, _ = service.detect_doublets(simple_adata)
 
@@ -298,7 +297,7 @@ def test_detect_doublets_score_distribution(service, simple_adata):
     assert not np.any(np.isnan(doublet_scores))
 
 
-def test_detect_doublets_returns_statistics(service, simple_adata):
+def test_detect_doublets_returns_statistics(service, simple_adata, requires_scrublet):
     """Test that doublet detection returns comprehensive statistics."""
     result_adata, stats, _ = service.detect_doublets(simple_adata)
 
@@ -340,7 +339,7 @@ def test_detect_doublets_no_genes(service):
         service.detect_doublets(adata)
 
 
-def test_detect_doublets_single_cell(service):
+def test_detect_doublets_single_cell(service, requires_scrublet):
     """Test doublet detection with single cell."""
     adata = ad.AnnData(
         X=np.array([[1, 2, 3, 4, 5]]),
@@ -353,7 +352,7 @@ def test_detect_doublets_single_cell(service):
     assert "doublet_score" in result_adata.obs.columns
 
 
-def test_detect_doublets_with_sparse_matrix(service):
+def test_detect_doublets_with_sparse_matrix(service, requires_scrublet):
     """Test doublet detection with sparse matrix."""
     from scipy.sparse import csr_matrix
 
@@ -374,7 +373,7 @@ def test_detect_doublets_with_sparse_matrix(service):
     assert stats["n_cells_analyzed"] == n_obs
 
 
-def test_detect_doublets_with_raw_data(service, simple_adata):
+def test_detect_doublets_with_raw_data(service, simple_adata, requires_scrublet):
     """Test doublet detection uses raw data when available."""
     simple_adata.raw = simple_adata.copy()
 
@@ -382,7 +381,7 @@ def test_detect_doublets_with_raw_data(service, simple_adata):
     assert "doublet_score" in result_adata.obs.columns
 
 
-def test_detect_doublets_extreme_expected_rate_low(service, simple_adata):
+def test_detect_doublets_extreme_expected_rate_low(service, simple_adata, requires_scrublet):
     """Test doublet detection with very low expected rate."""
     result_adata, stats, _ = service.detect_doublets(
         simple_adata, expected_doublet_rate=0.001
@@ -392,7 +391,7 @@ def test_detect_doublets_extreme_expected_rate_low(service, simple_adata):
     assert stats["n_doublets_detected"] >= 0
 
 
-def test_detect_doublets_extreme_expected_rate_high(service, simple_adata):
+def test_detect_doublets_extreme_expected_rate_high(service, simple_adata, requires_scrublet):
     """Test doublet detection with high expected rate."""
     result_adata, stats, _ = service.detect_doublets(
         simple_adata, expected_doublet_rate=0.5
@@ -470,8 +469,7 @@ def test_fallback_zero_variance(service):
 # ===============================================================================
 
 
-@pytest.mark.skipif(not SCRUBLET_AVAILABLE, reason="Scrublet not installed")
-def test_detect_doublets_with_scrublet(service):
+def test_detect_doublets_with_scrublet(service, requires_scrublet):
     """Test doublet detection uses Scrublet when available (with sufficient data)."""
     # Create larger dataset that won't trigger Scrublet's PCA failures
     np.random.seed(42)
@@ -493,8 +491,7 @@ def test_detect_doublets_with_scrublet(service):
     assert stats["detection_method"] in ["scrublet", "fallback_outlier_detection"]
 
 
-@pytest.mark.skipif(not SCRUBLET_AVAILABLE, reason="Scrublet not installed")
-def test_scrublet_failure_fallback(service, simple_adata):
+def test_scrublet_failure_fallback(service, simple_adata, requires_scrublet):
     """Test fallback when Scrublet fails."""
     with patch("scrublet.Scrublet") as mock_scrublet:
         mock_scrublet.side_effect = Exception("Scrublet failed")
@@ -944,7 +941,7 @@ def test_marker_detection_error_handling(service):
 # ===============================================================================
 
 
-def test_doublet_scores_are_continuous(service, simple_adata):
+def test_doublet_scores_are_continuous(service, simple_adata, requires_scrublet):
     """Test that doublet scores are continuous values."""
     result_adata, _, _ = service.detect_doublets(simple_adata)
 
@@ -952,7 +949,7 @@ def test_doublet_scores_are_continuous(service, simple_adata):
     assert doublet_scores.dtype in [np.float32, np.float64]
 
 
-def test_doublet_prediction_is_binary(service, simple_adata):
+def test_doublet_prediction_is_binary(service, simple_adata, requires_scrublet):
     """Test that doublet predictions are binary."""
     result_adata, _, _ = service.detect_doublets(simple_adata)
 
@@ -978,7 +975,7 @@ def test_marker_scores_are_numeric(service, clustered_adata):
 # ===============================================================================
 
 
-def test_full_workflow_detect_and_annotate(service, simple_adata):
+def test_full_workflow_detect_and_annotate(service, simple_adata, requires_scrublet):
     """Test full workflow: doublets -> cluster -> annotate."""
     # 1. Detect doublets
     adata_doublets, doublet_stats, _ = service.detect_doublets(simple_adata)
@@ -1024,7 +1021,7 @@ def test_full_workflow_marker_detection(service, clustered_adata):
 # ===============================================================================
 
 
-def test_doublet_detection_performance_small(service):
+def test_doublet_detection_performance_small(service, requires_scrublet):
     """Test doublet detection on small dataset."""
     np.random.seed(42)
     n_obs = 100
@@ -1075,7 +1072,7 @@ def test_annotation_performance(service, clustered_adata):
 # ===============================================================================
 
 
-def test_doublet_detection_preserves_original(service, simple_adata):
+def test_doublet_detection_preserves_original(service, simple_adata, requires_scrublet):
     """Test that doublet detection doesn't modify original data."""
     original_shape = simple_adata.shape
     original_obs_cols = set(simple_adata.obs.columns)
@@ -1115,7 +1112,7 @@ def test_marker_detection_preserves_data(service, clustered_adata):
 # ===============================================================================
 
 
-def test_doublet_detection_reproducibility(service, simple_adata):
+def test_doublet_detection_reproducibility(service, simple_adata, requires_scrublet):
     """Test that doublet detection is reproducible with same seed."""
     result1_adata, stats1, _ = service.detect_doublets(simple_adata)
     result2_adata, stats2, _ = service.detect_doublets(simple_adata)

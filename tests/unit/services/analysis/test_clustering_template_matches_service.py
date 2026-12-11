@@ -4,7 +4,6 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import pytest
-import scanpy as sc
 from scipy import sparse
 
 from lobster.services.analysis.clustering_service import ClusteringService
@@ -22,8 +21,6 @@ def normalized():
         var=pd.DataFrame(index=[f"G{i}" for i in range(600)]),
     )
     adata.raw = adata.copy()
-    sc.pp.normalize_total(adata, target_sum=1e4)
-    sc.pp.log1p(adata)
     return adata
 
 

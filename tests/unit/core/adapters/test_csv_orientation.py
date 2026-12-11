@@ -59,10 +59,10 @@ def test_explicit_rows_as_observations_still_loads_the_counts(mixed_csv, counts)
     np.testing.assert_array_equal(np.asarray(adata.X), counts.to_numpy())
 
 
-def test_all_numeric_csv_keeps_the_genes_as_rows_default(tmp_path, counts):
+def test_all_numeric_csv_with_explicit_transpose_keeps_genes_as_rows(tmp_path, counts):
     path = tmp_path / "pure.csv"
     counts.to_csv(path)
-    adata = _load(path)
+    adata = _load(path, transpose=True)
     assert adata.shape == (N_GENES, N_CELLS)
     assert list(adata.obs_names) == list(counts.columns)
 

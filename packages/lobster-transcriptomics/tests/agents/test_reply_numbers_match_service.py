@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import anndata as ad
 import numpy as np
+from lobster.core.tool_contract.protocol import parse_tool_error
 import pandas as pd
 import pytest
 from scipy import sparse
@@ -18,6 +19,7 @@ from lobster.core.runtime.data_manager import DataManagerV2
 parent_module = importlib.import_module(
     "lobster.agents.transcriptomics.transcriptomics_expert"
 )
+builder_module = importlib.import_module("lobster.agents.expert_builder")
 
 
 class Recorder:
@@ -44,9 +46,9 @@ class Recorder:
 def context(tmp_path, monkeypatch):
     dm = DataManagerV2(workspace_path=tmp_path / "workspace")
     settings = SimpleNamespace(get_agent_llm_params=lambda name: {})
-    monkeypatch.setattr(parent_module, "get_settings", lambda: settings)
-    monkeypatch.setattr(parent_module, "create_llm", lambda *a, **k: object())
-    monkeypatch.setattr(parent_module, "create_react_agent", lambda **kw: kw)
+    monkeypatch.setattr(builder_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(builder_module, "create_llm", lambda *a, **k: object())
+    monkeypatch.setattr(builder_module, "create_react_agent", lambda **kw: kw)
     switch = importlib.import_module("lobster.tools.code_tool_switch")
     monkeypatch.setattr(switch, "attach_code_tool", lambda tools, *a, **k: tools)
     graph = parent_module.transcriptomics_expert(dm)
@@ -80,7 +82,7 @@ def bulk(n_samples=12, n_genes=500, seed=1):
     return adata
 
 
-def test_detect_doublets_reply_matches_the_service(context, monkeypatch):
+def test_detect_doublets_reply_matches_the_service(context, monkeypatch, requires_scrublet):
     from lobster.services.analysis.enhanced_singlecell_service import (
         EnhancedSingleCellService,
     )
@@ -88,22 +90,19 @@ def test_detect_doublets_reply_matches_the_service(context, monkeypatch):
     dm, tools = context
     dm.store_modality("sc", single_cell())
     rec = Recorder(monkeypatch, EnhancedSingleCellService, "detect_doublets")
-    reply = tools["detect_doublets"].invoke({"modality_name": "sc"})
+    # An explicit cut-off: Scrublet chooses none for this fixture, so the tool
+    # needs the threshold argument to produce calls.
+    reply = tools["detect_doublets"].invoke({"modality_name": "sc", "threshold": 0.5})
     stats = rec.stats
-    # Without scrublet installed the service takes its percentile fallback, and that is the
-    # path this test runs; with scrublet installed the same assertions run on the scrublet
-    # path (it may find 0 on synthetic data, so only the fallback carries the "> 0" check).
-    if stats["detection_method"] != "scrublet":
-        # the fallback cuts at a percentile, so it always finds some; a zero here
-        # would make the test vacuous
-        assert stats["n_doublets_detected"] > 0
+    # The real Scrublet path ran (no fallback), so the numbers are Scrublet's.
+    assert stats["detection_method"] == "scrublet"
+    assert stats["threshold"] == 0.5
     assert (
         f"**Doublets detected**: {stats['n_doublets_detected']} / 300 cells "
         f"({stats['actual_doublet_rate'] * 100:.1f}%)" in reply
     )
     assert f"**Method**: {stats['detection_method']}" in reply
-    shown = "auto" if stats["threshold"] is None else stats["threshold"]
-    assert f"**Threshold**: {shown}" in reply
+    assert "**Threshold**: 0.5" in reply
     summary = dm.get_modality("sc_doublets_detected")
     assert int(summary.obs["predicted_doublet"].sum()) == stats["n_doublets_detected"]
 
@@ -157,8 +156,12 @@ def test_import_bulk_counts_records_the_detected_tool(context, tmp_path):
                 "NumReads": 100.0,
             }
         ).to_csv(root / sample / "quant.sf", sep="\t", index=False)
+    mapping = tmp_path / "tx2gene.tsv"
+    pd.DataFrame(
+        {"transcript_id": [f"T{i}" for i in range(30)], "gene_id": [f"G{i}" for i in range(30)]}
+    ).to_csv(mapping, sep="\t", index=False)
     reply = tools["import_bulk_counts"].invoke(
-        {"modality_name": "quant", "file_path": str(root), "source": "auto"}
+        {"modality_name": "quant", "file_path": str(root), "source": "auto", "tx2gene": str(mapping)}
     )
     assert "- Source format: salmon" in reply
     activity = [
@@ -249,7 +252,7 @@ def test_detect_batch_effects_reply_matches_the_service(context, monkeypatch):
     assert "Minimal batch effects" not in reply
 
 
-def test_a_missing_stats_key_raises_instead_of_reading_zero(context, monkeypatch):
+def test_a_missing_stats_key_raises_instead_of_reading_zero(context, monkeypatch, requires_scrublet):
     from lobster.services.analysis.enhanced_singlecell_service import (
         EnhancedSingleCellService,
     )
@@ -264,6 +267,7 @@ def test_a_missing_stats_key_raises_instead_of_reading_zero(context, monkeypatch
         return adata, stats, ir
 
     monkeypatch.setattr(EnhancedSingleCellService, "detect_doublets", without_rate)
-    reply = tools["detect_doublets"].invoke({"modality_name": "sc"})
-    assert reply.startswith("Unexpected error") and "actual_doublet_rate" in reply
+    reply = tools["detect_doublets"].invoke({"modality_name": "sc", "threshold": 0.5})
+    failure = parse_tool_error(reply)
+    assert not failure.refused and "actual_doublet_rate" in failure.why, reply
     assert "Doublets detected" not in reply

@@ -7,6 +7,7 @@ with appropriate schema enforcement.
 """
 
 import logging
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
@@ -19,6 +20,7 @@ from lobster.core.exceptions import HdfReadRefusal, InferenceRefused
 from lobster.core.figures.errors import ManagedPathError
 from lobster.core.interfaces.validator import ValidationResult
 from lobster.core.schemas.transcriptomics import TranscriptomicsSchema
+from lobster.core.tool_contract.errors import ToolRefusal
 from lobster.core.utils.dtype_guards import boolean_flag_mask
 from lobster.core.utils.gene_annotation import (
     _detect_mt,
@@ -29,6 +31,55 @@ from lobster.core.utils.gene_annotation import (
 from lobster.core.utils.h5ad_utils import repair_log1p_base, sanitize_value
 
 logger = logging.getLogger(__name__)
+
+# Same stable gene-ID pattern as lobster/services/data_access/geo/parser.py.
+_STABLE_GENE_ID = re.compile(r"(?:ENS[A-Z]*G\d+(?:\.\d+)?|[NX][MR]_\d+(?:\.\d+)?)$")
+
+
+class OrientationRefusal(ToolRefusal, ValueError):
+    """A text table whose gene axis cannot be told from its labels."""
+
+
+def _gene_id_share(labels) -> float:
+    return float(np.mean([bool(_STABLE_GENE_ID.match(str(label))) for label in labels]))
+
+
+def _orientation_from_gene_ids(df: pd.DataFrame) -> Dict[str, Any]:
+    """transpose_info for a table with no explicit transpose, or refuse.
+
+    One axis must be >= 90% Ensembl/RefSeq gene IDs and the other < 10%;
+    symbols, numbers and sample names alone do not settle the axis.
+    """
+    rows, columns = _gene_id_share(df.index), _gene_id_share(df.columns)
+    if rows >= 0.9 and columns < 0.1:
+        transpose = True
+    elif columns >= 0.9 and rows < 0.1:
+        transpose = False
+    else:
+
+        def first(labels):
+            return repr(str(labels[0])[:40]) if len(labels) else "(none)"
+
+        raise OrientationRefusal(
+            "cannot tell which axis holds genes",
+            f"{rows:.0%} of row labels (first {first(df.index)}) and "
+            f"{columns:.0%} of column labels (first {first(df.columns)}) are "
+            "Ensembl/RefSeq gene IDs.",
+            "Call load_modality again with transpose=True when genes are rows, "
+            "or transpose=False when genes are columns.",
+        )
+    return {
+        "transpose_applied": transpose,
+        "transpose_reason": (
+            f"Ensembl/RefSeq gene IDs on the {'rows' if transpose else 'columns'}"
+        ),
+        "orientation_basis": "gene_ids",
+        "row_gene_id_share": rows,
+        "column_gene_id_share": columns,
+        "original_shape": list(df.shape),
+        "final_shape": list(df.shape[::-1] if transpose else df.shape),
+        "format_specific": False,
+    }
 
 # Lazy scanpy import for optional 10X matrix loading
 _scanpy_module = None
@@ -184,16 +235,24 @@ class TranscriptomicsAdapter(BaseAdapter):
             # Apply transcriptomics-specific preprocessing
             adata = self.preprocess_data(adata, **kwargs)
 
-            # # Add provenance information
-            # adata = self.add_provenance(
-            #     adata,
-            #     source_info={
-            #         # "source": str(source),
-            #         "data_type": self.data_type,
-            #         "source_type": type(source).__name__
-            #     },
-            #     processing_params=kwargs
-            # )
+            # A DataFrame or AnnData source or option is named by its type, never by its repr.
+            is_path = isinstance(source, (str, Path))
+            adata = self.add_provenance(
+                adata,
+                source_info={
+                    "source": str(source) if is_path else type(source).__name__,
+                    "data_type": self.data_type,
+                    "source_type": type(source).__name__,
+                },
+                processing_params=sanitize_value(
+                    {
+                        key: value
+                        if value is None or isinstance(value, (str, int, float, bool, Path))
+                        else type(value).__name__
+                        for key, value in kwargs.items()
+                    }
+                ),
+            )
 
             if text_policy is not None:
                 from scipy import sparse
@@ -382,7 +441,7 @@ class TranscriptomicsAdapter(BaseAdapter):
                 )
                 return adata
         # Extract parameters
-        transpose = kwargs.get("transpose", True)  # Genes as rows by default
+        transpose = kwargs.get("transpose")
         first_column_names = kwargs.get("first_column_names", True)
         gene_symbols_col = kwargs.get("gene_symbols_col", None)
 
@@ -412,10 +471,30 @@ class TranscriptomicsAdapter(BaseAdapter):
             )
             df = df.drop(columns=[gene_symbols_col])
 
+        # Without an explicit transpose the gene IDs decide the axis, or the load
+        # refuses. Text columns beside counts keep their own, more specific refusal.
+        numeric = df.select_dtypes(include=[np.number]).shape[1]
+        if transpose is None and 0 < numeric < df.shape[1]:
+            transpose = True
+        if transpose is None:
+            orientation = _orientation_from_gene_ids(df)
+            transpose = orientation["transpose_applied"]
+        else:
+            orientation = {
+                "transpose_applied": bool(transpose),
+                "transpose_reason": "transpose passed by the caller",
+                "orientation_basis": "explicit",
+                "original_shape": list(df.shape),
+                "final_shape": list(df.shape[::-1] if transpose else df.shape),
+                "format_specific": False,
+            }
+
         # Create AnnData
         adata = self._create_anndata_from_dataframe(
             df, var_metadata=var_metadata, transpose=transpose
         )
+        # Native bool/float values, as the gz path stores them; both write to H5AD.
+        adata.uns["transpose_info"] = orientation
 
         return adata
 

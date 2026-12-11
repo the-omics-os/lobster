@@ -1,4 +1,4 @@
-"""D8 figure contract for lobster-transcriptomics."""
+"""Shared real-data recipes retained by the executed transcriptomics contracts."""
 
 import json
 import re
@@ -7,9 +7,7 @@ from pathlib import Path
 import anndata as ad
 import numpy as np
 import pandas as pd
-import pytest
-
-from lobster.testing.contract_mixins import FigureContractTestMixin, FigureToolCase
+from lobster.testing.contract_mixins import FigureToolCase
 
 SC = "scrna"
 BULK = "bulk"
@@ -163,14 +161,9 @@ def _check(marker):
     return check
 
 
-@pytest.mark.contract
-class TestTranscriptomicsExpertFigureContract(FigureContractTestMixin):
+class TranscriptomicsRecipes:
     agent_module = "lobster.agents.transcriptomics.transcriptomics_expert"
     factory_name = "transcriptomics_expert"
-
-    figure_contract_skips = {
-        "convert_gene_identifiers": "needs the mygene package and the MyGene.info network service",
-    }
 
     def figure_tool_cases(self):
         fx = Path(__file__).parent.parent / "fixtures"
@@ -298,14 +291,9 @@ class TestTranscriptomicsExpertFigureContract(FigureContractTestMixin):
         ]
 
 
-@pytest.mark.contract
-class TestAnnotationExpertFigureContract(FigureContractTestMixin):
+class AnnotationRecipes:
     agent_module = "lobster.agents.transcriptomics.annotation_expert"
     factory_name = "annotation_expert"
-
-    figure_contract_skips = {
-        "annotate_cell_types_semantic": "needs a model call",
-    }
 
     def figure_tool_cases(self):
         args = {"modality_name": SC, "cluster_key": "cluster"}
@@ -373,15 +361,9 @@ class TestAnnotationExpertFigureContract(FigureContractTestMixin):
         ]
 
 
-@pytest.mark.contract
-class TestDEAnalysisExpertFigureContract(FigureContractTestMixin):
+class DEAnalysisRecipes:
     agent_module = "lobster.agents.transcriptomics.de_analysis_expert"
     factory_name = "de_analysis_expert"
-
-    figure_contract_skips = {
-        "run_pathway_enrichment": "needs pathway database access (gseapy libraries or network)",
-        "run_gsea_analysis": "needs pathway database access (gseapy libraries or network)",
-    }
 
     def figure_tool_cases(self):
         return [

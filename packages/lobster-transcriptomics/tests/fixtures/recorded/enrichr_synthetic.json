@@ -1,0 +1,8 @@
+{
+  "description": "Synthetic transport replies for executed contracts; not experimental or downloaded biological results.",
+  "libraries": {"statistics": [{"libraryName": "KEGG_2021_Human"}]},
+  "add_list": {"userListId": 1, "shortId": "synthetic"},
+  "view": {"genes": ["G0", "G1", "G2"], "description": "Synthetic gene list"},
+  "enrichment_tsv": "Term\tOverlap\tP-value\tAdjusted P-value\tOld P-value\tOld Adjusted P-value\tOdds Ratio\tCombined Score\tGenes\nSynthetic term\t3/15\t0.0001\t0.002\t0.0001\t0.002\t9.1\t80.0\tG0;G1;G2\n",
+  "gene_sets_gmt": "Synthetic_up\tSynthetic positive-rank set\tG0\tG1\tG2\tG3\tG4\tG5\tG6\tG7\tG8\tG9\tG10\tG11\tG12\tG13\tG14\nSynthetic_down\tSynthetic negative-rank set\tG15\tG16\tG17\tG18\tG19\tG20\tG21\tG22\tG23\tG24\tG25\tG26\tG27\tG28\tG29\n"
+}

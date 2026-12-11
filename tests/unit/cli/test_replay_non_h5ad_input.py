@@ -24,7 +24,12 @@ def _csv_session(tmp_path, monkeypatch):
     source = tmp_path / "counts.csv"
     table.to_csv(source)
     manager = DataManagerV2(workspace_path=workspace, auto_scan=False)
-    manager.load_modality("s1", source, adapter="transcriptomics_single_cell")
+    manager.load_modality(
+        "s1", source, adapter="transcriptomics_single_cell", transpose=True
+    )
+    # The table has no gene IDs, so its axis is passed; the loading IR keeps it.
+    (load,) = [a for a in manager.provenance.activities if a["type"] == "load_dataset"]
+    assert load["ir"]["parameters"]["adapter_kwargs"] == {"transpose": True}
     adata = manager.get_modality("s1")
     adata.X = np.log1p(adata.X)
     manager.modalities["s1"] = adata
@@ -37,6 +42,7 @@ def _csv_session(tmp_path, monkeypatch):
     manager.log_tool_usage("normalize_log1p", {}, "d", ir=step)
     manager.save_modality("s1", workspace / "data" / "s1.h5ad")
     notebook = Path(manager.export_notebook("nb", "S", filter_strategy="replay"))
+    assert "**{'transpose': True}," in notebook.read_text()  # the replay loads it so
     return workspace, notebook, source
 
 

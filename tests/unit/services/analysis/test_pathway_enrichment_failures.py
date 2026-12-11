@@ -240,6 +240,49 @@ def _adata():
     )
 
 
+def test_tool_all_libraries_failing_is_a_failure_reply_not_a_result(
+    fake_gseapy, tmp_path, monkeypatch
+):
+    from lobster.agents.transcriptomics.de_analysis_expert import de_analysis_expert
+    from lobster.core.runtime.data_manager import DataManagerV2
+    from lobster.testing.provenance_replay import factory_tools
+
+    monkeypatch.chdir(tmp_path)
+    fake_gseapy.side_effect = FakeEnrichr(_failure)
+    dm = DataManagerV2(workspace_path=tmp_path / "ws")
+    tools = factory_tools(
+        de_analysis_expert, "lobster.agents.transcriptomics.de_analysis_expert", dm
+    )
+
+    reply = tools["run_pathway_enrichment"].invoke({"gene_list": GENES})
+
+    assert reply.startswith(
+        "Tool error (failed): run_pathway_enrichment did not finish"
+    ), reply
+    assert "Analysis Complete" not in reply
+    assert not [
+        a for a in dm.provenance.activities if a["type"] == "run_pathway_enrichment"
+    ]
+
+
+def test_tool_mixed_result_says_it_is_incomplete(fake_gseapy, tmp_path, monkeypatch):
+    from lobster.agents.transcriptomics.de_analysis_expert import de_analysis_expert
+    from lobster.core.runtime.data_manager import DataManagerV2
+    from lobster.testing.provenance_replay import factory_tools
+
+    monkeypatch.chdir(tmp_path)
+    fake_gseapy.side_effect = FakeEnrichr(_mixed)
+    dm = DataManagerV2(workspace_path=tmp_path / "ws")
+    tools = factory_tools(
+        de_analysis_expert, "lobster.agents.transcriptomics.de_analysis_expert", dm
+    )
+
+    reply = tools["run_pathway_enrichment"].invoke({"gene_list": GENES})
+
+    assert "results are incomplete" in reply
+    assert "GO_Cellular_Component_2023" in reply
+
+
 # --- malformed replies count as failed, not completed -----------------------
 
 
