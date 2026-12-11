@@ -1,4 +1,4 @@
-"""A bulk modality with a formula design is not labelled pseudobulk (T-39).
+"""A bulk modality with a formula design is not labelled pseudobulk.
 
 prepare_de_design stores uns['formula_design'] on bulk samples too, so that key
 does not mark a modality as pseudobulk. The marks of a pseudobulk modality are

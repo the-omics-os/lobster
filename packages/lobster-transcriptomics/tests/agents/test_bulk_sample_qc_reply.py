@@ -1,4 +1,4 @@
-"""assess_bulk_sample_quality replies with the batch R-squared when batch_key is set (T-35)."""
+"""Bulk sample QC reports batch R-squared when a batch key is supplied."""
 
 import anndata as ad
 import numpy as np

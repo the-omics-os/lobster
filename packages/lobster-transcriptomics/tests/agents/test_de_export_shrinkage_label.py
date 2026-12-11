@@ -1,4 +1,4 @@
-"""A formula DE result reports its LFC shrinkage the way the stored stats say (T-40)."""
+"""Formula DE and export report the LFC shrinkage recorded in the result statistics."""
 
 from lobster.agents.transcriptomics.de_analysis_expert import de_analysis_expert
 from lobster.testing.provenance_replay import factory_tools

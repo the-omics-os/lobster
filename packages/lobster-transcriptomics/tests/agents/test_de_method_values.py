@@ -1,4 +1,4 @@
-"""An unknown DE method is refused before any analysis runs (T-34)."""
+"""An unknown DE method is refused before any analysis runs."""
 
 import pytest
 

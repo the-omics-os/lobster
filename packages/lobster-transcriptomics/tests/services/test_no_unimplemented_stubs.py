@@ -1,4 +1,4 @@
-"""Stubs that raise NotImplementedError are not part of the service (T-30)."""
+"""Unimplemented annotation stubs are not part of the service."""
 
 from lobster.services.analysis.enhanced_singlecell_service import (
     EnhancedSingleCellService,

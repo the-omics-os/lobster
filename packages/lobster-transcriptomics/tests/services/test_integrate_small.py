@@ -1,4 +1,4 @@
-"""Batch integration on a small matrix clamps the PC count and says so (T-16)."""
+"""Batch integration on a small matrix clamps the PC count and says so."""
 
 import anndata as ad
 import numpy as np

@@ -1,4 +1,4 @@
-"""A second normalisation keeps the raw counts (T-02) and is refused (G-03)."""
+"""A second normalisation keeps the raw counts and is refused."""
 
 import anndata as ad
 import numpy as np
