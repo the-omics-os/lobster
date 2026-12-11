@@ -17,6 +17,8 @@ Usage:
 
 from typing import Any, Dict, List, Optional
 
+from lobster.config.agent_registry import canonical_agent_names
+
 # =============================================================================
 # AGENT PRESETS DICTIONARY
 # =============================================================================
@@ -86,7 +88,7 @@ def expand_preset(preset_name: str) -> Optional[List[str]]:
     preset = AGENT_PRESETS.get(preset_name)
     if preset is None:
         return None
-    return preset["agents"].copy()
+    return canonical_agent_names(preset["agents"])
 
 
 def list_presets() -> Dict[str, int]:
