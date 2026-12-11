@@ -20,6 +20,7 @@ from lobster.agents.graph import (
     HANDOFF_OK,
     HANDOFF_OUT_OF_STEPS,
     HANDOFF_STATUS_PREFIX,
+    HandoffResult,
     _build_supervisor_tools,
     _create_agents_single_pass,
     _invoke_and_store,
@@ -240,3 +241,26 @@ def test_graph_prompt_and_handoff_check_agree_on_who_is_reachable(data_manager):
 
     assert in_graph
     assert set(in_graph) == in_prompt == get_valid_handoffs()["supervisor"]
+
+
+def test_the_user_visible_handoff_lines_are_translated(monkeypatch):
+    from lobster.i18n import use_lang
+
+    model = ScriptedModel(messages=iter([call("break_down", {"modality_name": "x"})]))
+    expert = create_react_agent(model, [break_down], name="toy_expert")
+    _one_tool_at_a_time(expert)
+    with use_lang("zh"):
+        failed = handoff(expert).render()
+        endless = (call("count_cells", {"n": i}, i) for i in itertools.count())
+        limited = handoff(
+            create_react_agent(
+                ScriptedModel(messages=endless), [count_cells]
+            ).with_config({"recursion_limit": 6})
+        ).text
+        plain = HandoffResult(HANDOFF_FAILED, "x").render()
+
+    assert failed.startswith("交接状态：failed\n")
+    assert "专家 toy_expert 在它的工具 break_down 里停下了" in failed
+    assert limited == "专家 toy_expert 还没做完就达到了步数上限。"
+    assert plain == "交接状态：failed\nx"
+    assert handoff(RecordingAgent()).render() == "Clustered."
