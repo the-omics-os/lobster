@@ -1151,6 +1151,7 @@ class ContentAccessService:
                 self._cache_full_content(source, result)
                 return result
 
+            pmc_failure = None
             # 2. For PMID/DOI identifiers: Try PMC Full Text XML (priority)
             if self._is_identifier(source):
                 logger.debug(
@@ -1193,6 +1194,7 @@ class ContentAccessService:
                         f"PMC full text not available for {source}, falling back..."
                     )
                 except Exception as e:
+                    pmc_failure = e
                     logger.warning(f"PMC extraction failed: {e}, falling back...")
 
                 preprint_result = self._try_preprint_provider(
@@ -1222,6 +1224,9 @@ class ContentAccessService:
                     url_to_fetch = selected_url
                     logger.debug(f"Resolved to: {url_to_fetch}")
                 else:
+                    # A failed fetch does not establish the paper's access status.
+                    if pmc_failure is not None:
+                        raise pmc_failure
                     return {
                         "error": f"Paper is paywalled: {source}",
                         "suggestions": "Try institutional access or preprint servers",
