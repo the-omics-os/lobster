@@ -50,8 +50,8 @@
       "name": "check_scvi_availability"
     },
     {
-      "args_schema_sha256": "65d7b4f8885977abf230b6ec0c0334e523769e7c96e08c8f1d4cc13e084d94d3",
-      "description_sha256": "85c0feb8cac88d545207d2b27f38f5ee3f810fffac90a4a299dfdd393ff0aa0f",
+      "args_schema_sha256": "38ddb2fcb52054c7f80690631a8974a3d27467a376b21f31387f2b37cb723be0",
+      "description_sha256": "a5abf9a663d5bb5dd09a83c41d3ddd23e8aa87481ac1e5684423c9ff79324bef",
       "name": "train_scvi_embedding"
     }
   ]
