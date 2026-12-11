@@ -1545,10 +1545,12 @@ def research_agent(
             # Detect database
             database = service.detect_database(accession)
             if database is None:
-                return (
-                    f"Cannot detect database for accession '{accession}'. "
-                    f"Supported databases: {', '.join(service.list_supported_databases())}. "
-                    f"Check the accession format."
+                supported = list(service.list_supported_databases())
+                raise ToolRefusal(
+                    f"prepare_dataset_download cannot detect a database for '{accession}'",
+                    "the accession does not match a supported repository's format",
+                    "Check the accession format, then call again with an accession from a supported repository.",
+                    valid_values=supported,
                 )
 
             # Prepare queue entry (the queue is checked first: nothing is fetched or
@@ -1608,10 +1610,14 @@ def research_agent(
         except ManagedPathError:
             # Refused at the queue's write (its backup file): nothing was added.
             return MANAGED_EXPORT_MESSAGE
+        except ToolCallError:
+            raise
         except Exception as e:
             reraise_inference_refusal(e)
             logger.error(f"Failed to prepare download for {accession}: {e}")
-            return f"Error preparing download for '{accession}': {str(e)}"
+            raise ToolFailure.from_exception(
+                e, what="prepare_dataset_download did not finish"
+            ) from e
 
     prepare_dataset_download.metadata = {"categories": ["UTILITY"], "provenance": False}
     prepare_dataset_download.tags = ["UTILITY"]
@@ -2579,8 +2585,11 @@ Could not extract content for: {identifier}
         elif db_lower in providers_map:
             selected = [(db_lower, providers_map[db_lower])]
         else:
-            return (
-                f"Unknown database '{database}'. Use: dbaasp, iedb, peptipedia, or all"
+            raise ToolRefusal(
+                f"search_peptide_databases cannot search '{database}'",
+                "it is not a peptide database this tool knows",
+                "Pass one of the valid values as database.",
+                valid_values=["dbaasp", "iedb", "peptipedia", "all"],
             )
 
         all_results = []

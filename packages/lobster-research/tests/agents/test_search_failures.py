@@ -75,3 +75,28 @@ def test_a_failed_linked_dataset_lookup_is_a_failure(tmp_path, monkeypatch):
     assert parsed is not None and parsed.kind == "failed"
     assert "PubMed down" in parsed.why
     assert dm.provenance.activities == []
+
+
+def test_an_unknown_peptide_database_is_refused_with_the_valid_ones(tmp_path):
+    dm = DataManagerV2(workspace_path=tmp_path)
+    with agent_tools(dm) as bound:
+        text, status = call(
+            bound["search_peptide_databases"], query="BRCA1", database="pride"
+        )
+    assert status == "error", text
+    assert text.startswith(
+        "Tool error (refused): search_peptide_databases cannot search"
+    )
+    assert "dbaasp, iedb, peptipedia, all" in text
+
+
+def test_an_accession_no_repository_knows_is_refused_with_the_known_ones(tmp_path):
+    dm = DataManagerV2(workspace_path=tmp_path)
+    with agent_tools(dm) as bound:
+        text, status = call(bound["prepare_dataset_download"], accession="GSE1")
+    assert status == "error", text
+    assert text.startswith(
+        "Tool error (refused): prepare_dataset_download cannot detect"
+    )
+    assert "geo" in text and "pride" in text
+    assert dm.provenance.activities == []
