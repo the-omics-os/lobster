@@ -469,14 +469,16 @@ def test_export_for_ml_framework_pytorch(ml_service, sample_adata, output_dir):
     assert result["framework"] in ["pytorch", "sklearn"]
 
 
-@pytest.mark.skipif(
-    importlib.util.find_spec("torch") is None,
-    reason="PyTorch not installed: the refusal without it is in test_export_pytorch.py",
-)
 def test_export_for_ml_framework_pytorch_unavailable(
     ml_service, sample_adata, output_dir
 ):
-    """PyTorch requested and installed: the export is PyTorch's."""
+    """PyTorch requested: exported with PyTorch, or refused naming lobster-ml[ml]."""
+    if importlib.util.find_spec("torch") is None:
+        with pytest.raises(ImportError, match=r"lobster-ml\[ml\]"):
+            ml_service.export_for_ml_framework(
+                sample_adata, "test_modality", output_dir, framework="pytorch"
+            )
+        return
     result, stats, ir = ml_service.export_for_ml_framework(
         sample_adata, "test_modality", output_dir, framework="pytorch"
     )
