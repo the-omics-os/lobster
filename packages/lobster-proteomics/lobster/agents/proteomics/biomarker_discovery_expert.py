@@ -47,7 +47,9 @@ from lobster.config.llm_factory import create_llm
 from lobster.config.settings import get_settings
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.core.runtime.data_manager import DataManagerV2
-from lobster.core.tool_contract.errors import require_modality
+from lobster.agents.proteomics.guards import require_obs_column
+from lobster.core.tool_contract.apply import apply_tool_contract
+from lobster.core.tool_contract.errors import ToolRefusal, require_modality
 from lobster.services.analysis.proteomics_network_service import WGCNALiteService
 from lobster.services.analysis.proteomics_survival_service import (
     DEFAULT_MIN_SAMPLES,
@@ -603,11 +605,7 @@ def biomarker_discovery_expert(
         adata = require_modality(data_manager, modality_name)
 
         # Validate target column
-        if target_column not in adata.obs.columns:
-            return (
-                f"Target column '{target_column}' not found in obs. "
-                f"Available columns: {list(adata.obs.columns)}"
-            )
+        require_obs_column(adata, target_column, what=f"select_biomarker_panel cannot use '{target_column}'")
 
         adata_copy = adata.copy()
         method_list = [m.strip().lower() for m in methods.split(",")]
@@ -984,11 +982,7 @@ stability_selected = stability_freq > 0.6""",
         adata = require_modality(data_manager, modality_name)
 
         # Validate target column
-        if target_column not in adata.obs.columns:
-            return (
-                f"Target column '{target_column}' not found in obs. "
-                f"Available columns: {list(adata.obs.columns)}"
-            )
+        require_obs_column(adata, target_column, what=f"evaluate_biomarker_panel cannot use '{target_column}'")
 
         adata_copy = adata.copy()
 
@@ -998,15 +992,20 @@ stability_selected = stability_freq > 0.6""",
             if panel_info is not None:
                 proteins = panel_info.get("final_panel")
         if proteins is None:
-            return (
-                "No protein panel specified and no biomarker_panel found in uns. "
-                "Run select_biomarker_panel first or provide a protein list."
+            raise ToolRefusal(
+                f"cannot evaluate a panel on '{modality_name}'",
+                'No protein panel specified and no biomarker_panel found in uns. Run select_biomarker_panel first or provide a protein list.',
+                'Run select_biomarker_panel first, or pass proteins.',
             )
 
         # Validate proteins exist in var
         valid_proteins = [p for p in proteins if p in adata_copy.var_names]
         if not valid_proteins:
-            return "None of the specified proteins found in the modality var_names."
+            raise ToolRefusal(
+                f"cannot evaluate a panel on '{modality_name}'",
+                'None of the specified proteins found in the modality var_names.',
+                'Pass protein names that are in the modality.',
+            )
         if len(valid_proteins) < len(proteins):
             logger.warning(
                 f"{len(proteins) - len(valid_proteins)} proteins not found, "
@@ -1071,7 +1070,12 @@ stability_selected = stability_freq > 0.6""",
                 )
 
         else:
-            return f"Unknown classifier '{classifier}'. Use 'logistic' or 'random_forest'."
+            raise ToolRefusal(
+                f"cannot evaluate a panel on '{modality_name}'",
+                f"Unknown classifier '{classifier}'. Use 'logistic' or 'random_forest'.",
+                'Call the tool again with a valid classifier.',
+                valid_values=["logistic", "random_forest"],
+            )
 
         # Nested CV: outer loop for evaluation, inner loop for tuning
         outer_cv = StratifiedKFold(
@@ -1342,9 +1346,10 @@ print(f"AUC: {np.mean(aucs):.3f} +/- {np.std(aucs):.3f}")""",
 
         # Validate WGCNA module assignments exist
         if "module" not in adata.var.columns:
-            return (
-                "No WGCNA module assignments found (var['module'] missing). "
-                "Run identify_coexpression_modules first."
+            raise ToolRefusal(
+                f"cannot extract hub proteins from '{modality_name}'",
+                "No WGCNA module assignments found (var['module'] missing). Run identify_coexpression_modules first.",
+                'Run identify_coexpression_modules first.',
             )
 
         # Calculate module membership (kME) via the network service
@@ -1355,9 +1360,11 @@ print(f"AUC: {np.mean(aucs):.3f} +/- {np.std(aucs):.3f}")""",
         if module_colors is not None:
             target_modules = [m for m in module_colors if m in all_modules]
             if not target_modules:
-                return (
-                    f"None of the specified modules found. "
-                    f"Available modules: {all_modules}"
+                raise ToolRefusal(
+                    f"cannot extract hub proteins from '{modality_name}'",
+                    f'None of the specified modules found. Available modules: {all_modules}',
+                    'Call the tool again with modules that exist.',
+                    valid_values=all_modules,
                 )
         else:
             target_modules = all_modules
@@ -1539,6 +1546,7 @@ for module in target_modules:
         evaluate_biomarker_panel,
         extract_hub_proteins,
     ]
+    tools = [apply_tool_contract(t) for t in tools]
 
     # Add delegation tools if provided by parent agent
     if delegation_tools:

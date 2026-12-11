@@ -7,6 +7,7 @@ Tools auto-detect platform type and use appropriate defaults.
 Following the same factory pattern as transcriptomics shared_tools.py.
 """
 
+import inspect
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -21,7 +22,9 @@ from lobster.agents.proteomics.config import (
 from lobster.core import session_inputs
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.core.runtime.data_manager import DataManagerV2
-from lobster.core.tool_contract.errors import require_modality
+from lobster.agents.proteomics.guards import require_obs_column
+from lobster.core.tool_contract.apply import apply_tool_contract
+from lobster.core.tool_contract.errors import ToolRefusal, require_modality
 from lobster.core.utils.dtype_guards import boolean_flag_mask
 from lobster.services.analysis.proteomics_analysis_service import (
     ProteomicsAnalysisService,
@@ -152,6 +155,31 @@ def create_shared_tools(
             # Default to mass_spec if modality not found
             return get_platform_config("mass_spec")
 
+    def _refuse_loaded_name(modality_name: str, what: str) -> None:
+        """An import creates a modality; it never replaces a loaded one."""
+        loaded = set(data_manager.list_modalities())
+        if modality_name and modality_name in loaded:
+            n = 2
+            while f"{modality_name}_{n}" in loaded:
+                n += 1
+            raise ToolRefusal(
+                what,
+                f"a modality named '{modality_name}' is already loaded; importing "
+                "would replace it.",
+                "Call the tool again with a new modality_name, or leave it empty.",
+                valid_values=[f"{modality_name}_{n}"],
+            )
+
+    def _removed_lines(stats: Dict[str, Any]) -> str:
+        """Reply lines naming what the parser's default filters removed."""
+        removed = stats.get("removed_ids") or {}
+        lines = ""
+        for kind, ids in removed.items():
+            if ids:
+                shown = ", ".join(map(str, ids[:10])) + (" ..." if len(ids) > 10 else "")
+                lines += f"removed_{kind}={len(ids)} ({shown})\n"
+        return lines
+
     # -------------------------
     # GENERIC MATRIX IMPORT HELPER (used by import_proteomics_data and import_affinity_data)
     # -------------------------
@@ -168,52 +196,51 @@ def create_shared_tools(
 
         Uses the FileClassification's orientation info to auto-transpose if needed.
         """
-        try:
-            from lobster.core.adapters.proteomics_adapter import ProteomicsAdapter
+        from lobster.core.adapters.proteomics_adapter import ProteomicsAdapter
 
-            adapter = ProteomicsAdapter(data_type="mass_spectrometry")
-            adata = adapter._load_csv_proteomics_data(
-                path=file_path,
-                orientation=classification.orientation,
-                sample_metadata_path=sample_metadata_path,
-            )
-            # An export never overwrites the files this read.
-            read_files = session_inputs.note_import(
-                data_manager, file_path, sample_metadata_path
-            )
+        adapter = ProteomicsAdapter(data_type="mass_spectrometry")
+        adata = adapter._load_csv_proteomics_data(
+            path=file_path,
+            orientation=classification.orientation,
+            sample_metadata_path=sample_metadata_path,
+        )
+        # An export never overwrites the files this read.
+        read_files = session_inputs.note_import(
+            data_manager, file_path, sample_metadata_path
+        )
 
-            # Generate modality name
-            name = modality_name or data_manager.unloaded_name(
-                f"{modality_prefix}_generic_{Path(file_path).stem}"
-            )
+        # Generate modality name
+        name = modality_name or data_manager.unloaded_name(
+            f"{modality_prefix}_generic_{Path(file_path).stem}"
+        )
 
-            # Tag as generic import in uns
-            adata.uns["import_method"] = "generic_matrix"
-            adata.uns["file_classification"] = {
-                "format": classification.format,
-                "orientation": classification.orientation,
-                "n_rows": classification.n_rows,
-                "n_cols": classification.n_cols,
-                "confidence": classification.confidence,
-            }
+        # Tag as generic import in uns
+        adata.uns["import_method"] = "generic_matrix"
+        adata.uns["file_classification"] = {
+            "format": classification.format,
+            "orientation": classification.orientation,
+            "n_rows": classification.n_rows,
+            "n_cols": classification.n_cols,
+            "confidence": classification.confidence,
+        }
 
-            if save_result:  # refused before the modality in memory changes
-                data_manager.assert_save_target(name)
-            data_manager.store_modality(
-                name=name,
-                adata=adata,
-                step_summary=f"Imported generic expression matrix: {adata.n_obs} samples x {adata.n_vars} proteins",
-            )
+        if save_result:  # refused before the modality in memory changes
+            data_manager.assert_save_target(name)
+        data_manager.store_modality(
+            name=name,
+            adata=adata,
+            step_summary=f"Imported generic expression matrix: {adata.n_obs} samples x {adata.n_vars} proteins",
+        )
 
-            if save_result:
-                data_manager.save_modality(name, f"{name}.h5ad")
+        if save_result:
+            data_manager.save_modality(name, f"{name}.h5ad")
 
-            ir = AnalysisStep(
-                operation="proteomics.import.generic_matrix",
-                tool_name=tool_name,
-                description=f"Imported generic expression matrix from {Path(file_path).name}",
-                library="lobster.core.adapters.proteomics_adapter",
-                code_template="""# Import generic proteomics expression matrix
+        ir = AnalysisStep(
+            operation="proteomics.import.generic_matrix",
+            tool_name=tool_name,
+            description=f"Imported generic expression matrix from {Path(file_path).name}",
+            library="lobster.core.adapters.proteomics_adapter",
+            code_template="""# Import generic proteomics expression matrix
 import pandas as pd
 import anndata as ad
 
@@ -222,81 +249,86 @@ df = pd.read_csv({{ file_path | tojson }}, index_col=0)
 adata = ad.AnnData(df.select_dtypes(include='number').values.astype('float32'),
                     obs=pd.DataFrame(index=df.index),
                     var=pd.DataFrame(index=df.columns))""",
-                imports=["import pandas as pd", "import anndata as ad"],
-                parameters={
-                    "file_path": file_path,
-                    "orientation": classification.orientation,
-                    "transpose": classification.orientation == "features_as_rows",
-                },
-                parameter_schema={
-                    "file_path": ParameterSpec(
-                        param_type="str",
-                        papermill_injectable=True,
-                        default_value="",
-                        required=True,
-                        description="Path to proteomics expression matrix file",
-                    ),
-                    "orientation": ParameterSpec(
-                        param_type="str",
-                        papermill_injectable=False,
-                        default_value="features_as_rows",
-                        required=False,
-                        description="Matrix orientation: features_as_rows or samples_as_rows",
-                    ),
-                    "transpose": ParameterSpec(
-                        param_type="bool",
-                        papermill_injectable=False,
-                        default_value=True,
-                        required=False,
-                        description="Whether to transpose the matrix",
-                    ),
-                },
-            )
+            imports=["import pandas as pd", "import anndata as ad"],
+            parameters={
+                "file_path": file_path,
+                "orientation": classification.orientation,
+                "transpose": classification.orientation == "features_as_rows",
+            },
+            parameter_schema={
+                "file_path": ParameterSpec(
+                    param_type="str",
+                    papermill_injectable=True,
+                    default_value="",
+                    required=True,
+                    description="Path to proteomics expression matrix file",
+                ),
+                "orientation": ParameterSpec(
+                    param_type="str",
+                    papermill_injectable=False,
+                    default_value="features_as_rows",
+                    required=False,
+                    description="Matrix orientation: features_as_rows or samples_as_rows",
+                ),
+                "transpose": ParameterSpec(
+                    param_type="bool",
+                    papermill_injectable=False,
+                    default_value=True,
+                    required=False,
+                    description="Whether to transpose the matrix",
+                ),
+            },
+        )
 
-            data_manager.log_tool_usage(
-                tool_name=tool_name,
-                parameters={
-                    "file_path": file_path,
-                    "format": "generic_matrix",
-                    "orientation": classification.orientation,
-                    "read_files": read_files,
-                },
-                description=f"Imported generic expression matrix from {Path(file_path).name}",
-                ir=ir,
-                agent=agent_name,
-            )
+        data_manager.log_tool_usage(
+            tool_name=tool_name,
+            parameters={
+                "file_path": file_path,
+                "format": "generic_matrix",
+                "orientation": classification.orientation,
+                "read_files": read_files,
+            },
+            description=f"Imported generic expression matrix from {Path(file_path).name}",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            X = adata.X.toarray() if hasattr(adata.X, "toarray") else adata.X
-            missing_pct = np.isnan(X).sum() / X.size * 100 if X.size > 0 else 0
+        X = adata.X.toarray() if hasattr(adata.X, "toarray") else adata.X
+        missing_pct = np.isnan(X).sum() / X.size * 100 if X.size > 0 else 0
+        n_zero = int(np.sum(X == 0))
 
-            response = f"Successfully imported generic expression matrix from '{Path(file_path).name}'!\n\n"
-            response += "**Format:** Generic CSV/TSV matrix\n"
+        response = f"Successfully imported generic expression matrix from '{Path(file_path).name}'!\n\n"
+        response += "**Format:** Generic CSV/TSV matrix\n"
+        response += (
+            f"**Orientation:** {classification.orientation} (auto-detected)\n"
+        )
+        response += f"**Samples:** {adata.n_obs}\n"
+        response += f"**Proteins/Features:** {adata.n_vars}\n"
+        response += f"**Missing values:** {missing_pct:.1f}%\n"
+        if n_zero:
+            logger.warning(f"{n_zero} values are exactly 0 in {Path(file_path).name}")
             response += (
-                f"**Orientation:** {classification.orientation} (auto-detected)\n"
+                f"**Warning:** {n_zero} values are exactly 0 and are kept as measured "
+                "values. In mass spectrometry a 0 intensity usually means not "
+                "detected; it is not counted as missing above.\n"
             )
-            response += f"**Samples:** {adata.n_obs}\n"
-            response += f"**Proteins/Features:** {adata.n_vars}\n"
-            response += f"**Missing values:** {missing_pct:.1f}%\n"
 
-            if sample_metadata_path:
-                response += (
-                    f"**Metadata:** merged from {Path(sample_metadata_path).name}\n"
-                )
-
+        if sample_metadata_path:
             response += (
-                f"\n**Modality created:** '{name}'\n"
-                "**Note:** Imported as generic expression matrix. Platform-specific QC features "
-                "(contaminant filtering, peptide mapping) are not available for this format."
+                f"**Metadata:** merged from {Path(sample_metadata_path).name}\n"
             )
 
-            if save_result:
-                response += f"\n**Saved to:** {data_manager.shown_path(name + '.h5ad')}"
+        response += (
+            f"\n**Modality created:** '{name}'\n"
+            "**Note:** Imported as generic expression matrix. Platform-specific QC features "
+            "(contaminant filtering, peptide mapping) are not available for this format."
+        )
 
-            return response
+        if save_result:
+            response += f"\n**Saved to:** {data_manager.shown_path(name + '.h5ad')}"
 
-        except Exception as e:
-            logger.error(f"Error importing generic matrix: {e}")
-            return f"Error importing generic expression matrix: {str(e)}"
+        return response
+
 
     # -------------------------
     # STATUS TOOL
@@ -355,101 +387,98 @@ adata = ad.AnnData(df.select_dtypes(include='number').values.astype('float32'),
 
         else:
             # Check specific modality
-            try:
-                adata = data_manager.get_modality(modality_name)
-                platform_config = _get_platform_for_modality(modality_name)
-                metrics = data_manager.get_quality_metrics(modality_name)
+            adata = require_modality(data_manager, modality_name)
+            platform_config = _get_platform_for_modality(modality_name)
+            metrics = data_manager.get_quality_metrics(modality_name)
 
-                # Calculate missing rate
-                X = adata.X.toarray() if hasattr(adata.X, "toarray") else adata.X
-                missing_rate = np.isnan(X).sum() / X.size if X.size > 0 else 0
+            # Calculate missing rate
+            X = adata.X.toarray() if hasattr(adata.X, "toarray") else adata.X
+            missing_rate = np.isnan(X).sum() / X.size if X.size > 0 else 0
 
-                response = f"Proteomics modality '{modality_name}' status:\n\n"
-                response += "**Platform Detection:**\n"
-                response += f"- Detected platform: {platform_config.display_name}\n"
-                response += f"- Platform type: {platform_config.platform_type}\n\n"
+            response = f"Proteomics modality '{modality_name}' status:\n\n"
+            response += "**Platform Detection:**\n"
+            response += f"- Detected platform: {platform_config.display_name}\n"
+            response += f"- Platform type: {platform_config.platform_type}\n\n"
 
-                response += "**Data Characteristics:**\n"
-                response += (
-                    f"- Shape: {adata.n_obs} samples x {adata.n_vars} proteins\n"
-                )
-                response += f"- Missing values: {missing_rate * 100:.1f}%\n"
-                expected_range = platform_config.expected_missing_rate_range
-                response += f"- Expected range for platform: {expected_range[0] * 100:.0f}-{expected_range[1] * 100:.0f}%\n"
+            response += "**Data Characteristics:**\n"
+            response += (
+                f"- Shape: {adata.n_obs} samples x {adata.n_vars} proteins\n"
+            )
+            response += f"- Missing values: {missing_rate * 100:.1f}%\n"
+            expected_range = platform_config.expected_missing_rate_range
+            response += f"- Expected range for platform: {expected_range[0] * 100:.0f}-{expected_range[1] * 100:.0f}%\n"
 
-                # Platform-specific metadata check
-                if platform_config.platform_type == "mass_spec":
-                    ms_cols = [
-                        "n_peptides",
-                        "n_unique_peptides",
-                        "sequence_coverage",
-                    ]
-                    present_cols = [
-                        col for col in ms_cols if col in adata.var.columns
-                    ]
-                    if present_cols:
-                        response += f"- MS metadata available: {present_cols}\n"
-                else:
-                    affinity_cols = ["antibody_id", "panel_type", "plate_id"]
-                    present_cols = [
-                        col for col in affinity_cols if col in adata.var.columns
-                    ]
-                    if present_cols:
-                        response += (
-                            f"- Affinity metadata available: {present_cols}\n"
-                        )
-
-                    # AFP-06: LOD summary for affinity data
-                    lod_col = None
-                    for candidate in ["lod", "LOD", "Lod"]:
-                        if candidate in adata.var.columns:
-                            lod_col = candidate
-                            break
-                    if lod_col is not None:
-                        n_with_lod = adata.var[lod_col].notna().sum()
-                        response += f"- LOD info: available ({n_with_lod} proteins with LOD values)\n"
-                    elif "lod_values" in adata.uns:
-                        response += "- LOD info: available (stored in uns)\n"
-
-                    # AFP-06: Bridge sample detection
-                    bridge_indicators = ["bridge", "ref", "control_type"]
-                    bridge_col_found = None
-                    n_bridge = 0
-                    for obs_col in adata.obs.columns:
-                        if any(ind in obs_col.lower() for ind in bridge_indicators):
-                            bridge_col_found = obs_col
-                            try:
-                                n_bridge = int(
-                                    adata.obs[obs_col].astype(bool).sum()
-                                )
-                            except (ValueError, TypeError):
-                                n_bridge = 0
-                            break
-                    if bridge_col_found and n_bridge > 0:
-                        response += f"- Bridge samples detected: {n_bridge} samples (column: {bridge_col_found})\n"
-
-                    # AFP-06: Panel info
-                    panel_info = adata.uns.get("assay_version") or adata.uns.get(
-                        "panel_info"
+            # Platform-specific metadata check
+            if platform_config.platform_type == "mass_spec":
+                ms_cols = [
+                    "n_peptides",
+                    "n_unique_peptides",
+                    "sequence_coverage",
+                ]
+                present_cols = [
+                    col for col in ms_cols if col in adata.var.columns
+                ]
+                if present_cols:
+                    response += f"- MS metadata available: {present_cols}\n"
+            else:
+                affinity_cols = ["antibody_id", "panel_type", "plate_id"]
+                present_cols = [
+                    col for col in affinity_cols if col in adata.var.columns
+                ]
+                if present_cols:
+                    response += (
+                        f"- Affinity metadata available: {present_cols}\n"
                     )
-                    platform_name = adata.uns.get("platform", "")
-                    if panel_info:
-                        response += f"- Panel info: {panel_info}\n"
-                    elif platform_name:
-                        response += f"- Platform: {platform_name}\n"
 
-                # Show key columns
-                obs_cols = list(adata.obs.columns)[:5]
-                var_cols = list(adata.var.columns)[:5]
-                response += "\n**Metadata:**\n"
-                response += f"- Sample columns: {obs_cols}...\n"
-                response += f"- Protein columns: {var_cols}...\n"
+                # AFP-06: LOD summary for affinity data
+                lod_col = None
+                for candidate in ["lod", "LOD", "Lod"]:
+                    if candidate in adata.var.columns:
+                        lod_col = candidate
+                        break
+                if lod_col is not None:
+                    n_with_lod = adata.var[lod_col].notna().sum()
+                    response += f"- LOD info: available ({n_with_lod} proteins with LOD values)\n"
+                elif "lod_values" in adata.uns:
+                    response += "- LOD info: available (stored in uns)\n"
 
-                analysis_results["details"]["status"] = response
-                return response
+                # AFP-06: Bridge sample detection
+                bridge_indicators = ["bridge", "ref", "control_type"]
+                bridge_col_found = None
+                n_bridge = 0
+                for obs_col in adata.obs.columns:
+                    if any(ind in obs_col.lower() for ind in bridge_indicators):
+                        bridge_col_found = obs_col
+                        try:
+                            n_bridge = int(
+                                adata.obs[obs_col].astype(bool).sum()
+                            )
+                        except (ValueError, TypeError):
+                            n_bridge = 0
+                        break
+                if bridge_col_found and n_bridge > 0:
+                    response += f"- Bridge samples detected: {n_bridge} samples (column: {bridge_col_found})\n"
 
-            except ValueError:
-                return f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
+                # AFP-06: Panel info
+                panel_info = adata.uns.get("assay_version") or adata.uns.get(
+                    "panel_info"
+                )
+                platform_name = adata.uns.get("platform", "")
+                if panel_info:
+                    response += f"- Panel info: {panel_info}\n"
+                elif platform_name:
+                    response += f"- Platform: {platform_name}\n"
+
+            # Show key columns
+            obs_cols = list(adata.obs.columns)[:5]
+            var_cols = list(adata.var.columns)[:5]
+            response += "\n**Metadata:**\n"
+            response += f"- Sample columns: {obs_cols}...\n"
+            response += f"- Protein columns: {var_cols}...\n"
+
+            analysis_results["details"]["status"] = response
+            return response
+
 
 
     check_proteomics_status.metadata = {"categories": ["UTILITY"], "provenance": False}
@@ -674,11 +703,8 @@ adata = ad.AnnData(df.select_dtypes(include='number').values.astype('float32'),
         Returns:
             str: Filtering report with statistics
         """
-        try:
-            adata = data_manager.get_modality(modality_name)
-            original_shape = adata.shape
-        except ValueError:
-            return f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
+        adata = require_modality(data_manager, modality_name)
+        original_shape = adata.shape
 
         # Determine platform and defaults
         if platform_type == "auto":
@@ -1341,15 +1367,19 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
             str: Import summary with sample count, protein count, and data characteristics
         """
         from lobster.services.data_access.proteomics_parsers import (
-            DIANNParser,
-            MaxQuantParser,
-            SpectronautParser,
+            get_parser_class,
             get_parser_for_file,
         )
 
+        what = f"cannot import '{Path(file_path).name}'"
+        _refuse_loaded_name(modality_name, what)
         file_p = Path(file_path)
         if not file_p.exists():
-            return f"File not found: {file_path}"
+            raise ToolRefusal(
+                what,
+                f"the file {file_path} does not exist.",
+                "Check the path, then call the tool again.",
+            )
 
         parser = None
         classification = None
@@ -1371,82 +1401,67 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
 
             if parser is None:
                 diag = classification.diagnostics if classification else ""
-                return (
-                    f"Could not identify format for '{file_p.name}'. {diag}\n\n"
-                    "Supported vendor formats: MaxQuant proteinGroups.txt, DIA-NN report.tsv, "
-                    "Spectronaut report. Generic CSV/TSV expression matrices are also supported.\n"
-                    "Specify software='maxquant'/'diann'/'spectronaut' to force a specific parser."
+                raise ToolRefusal(
+                    what,
+                    f"the format could not be identified. {diag}".strip(),
+                    "Name the search engine with software, or import a generic "
+                    "CSV/TSV expression matrix.",
+                    valid_values=["maxquant", "diann", "spectronaut"],
                 )
         else:
             parser_map = {
-                "maxquant": MaxQuantParser,
-                "diann": DIANNParser,
-                "spectronaut": SpectronautParser,
+                "maxquant": get_parser_class("MaxQuantParser"),
+                "diann": get_parser_class("DIANNParser"),
+                "spectronaut": get_parser_class("SpectronautParser"),
             }
             parser_cls = parser_map.get(software)
             if parser_cls is None:
-                return (
-                    f"Parser for '{software}' not available. "
-                    f"Supported: {list(parser_map.keys())}. "
-                    "Ensure lobster-proteomics is installed."
+                raise ToolRefusal(
+                    what,
+                    f"no parser for software '{software}'.",
+                    "Call the tool again with a supported software.",
+                    valid_values=["auto", *parser_map],
                 )
             parser = parser_cls()
 
-        # Build parse kwargs based on what the parser accepts
-        parse_kwargs = {}
+        # Pass only the options the parser declares; name the ones it ignores.
+        requested = {
+            "filter_contaminants": filter_contaminants,
+            "filter_reverse": filter_reverse,
+        }
         if intensity_type != "auto":
-            parse_kwargs["intensity_type"] = intensity_type
-        if hasattr(parser, "parse"):
-            # Try passing filter flags
-            parse_kwargs["filter_contaminants"] = filter_contaminants
-            parse_kwargs["filter_reverse"] = filter_reverse
+            requested["intensity_type"] = intensity_type
+        declared = inspect.signature(parser.parse).parameters
+        parse_kwargs = {k: v for k, v in requested.items() if k in declared}
+        ignored_flags = [k for k in requested if k not in declared]
 
-        try:
-            result = parser.parse(file_path, **parse_kwargs)
-        except TypeError:
-            # Parser may not accept all kwargs; fall back to minimal call
-            result = parser.parse(file_path)
+        adata, stats = parser.parse(file_path, **parse_kwargs)[:2]
         # An export never overwrites the file (or files of the folder) this read.
         read_files = session_inputs.note_import(data_manager, file_path)
 
-        # Handle both 2-tuple and 3-tuple returns
-        if isinstance(result, tuple) and len(result) == 3:
-            adata, stats, ir = result
-        elif isinstance(result, tuple) and len(result) == 2:
-            adata, stats = result
-            ir = AnalysisStep(
-                operation="proteomics.import.parse_file",
-                tool_name="import_proteomics_data",
-                description=f"Imported proteomics data using {parser.__class__.__name__}",
-                library="lobster.services.data_access.proteomics_parsers",
-                code_template="""# Import proteomics data
-from lobster.services.data_access.proteomics_parsers import get_parser_for_file
-parser, classification = get_parser_for_file({{ file_path | tojson }})
-adata, stats = parser.parse({{ file_path | tojson }})""",
-                imports=[
-                    "from lobster.services.data_access.proteomics_parsers import get_parser_for_file"
-                ],
-                parameters={"file_path": file_path, "software": software},
-                parameter_schema={},
-            )
-        else:
-            # Single AnnData return
-            adata = result
-            ir = AnalysisStep(
-                operation="proteomics.import.parse_file",
-                tool_name="import_proteomics_data",
-                description=f"Imported proteomics data using {parser.__class__.__name__}",
-                library="lobster.services.data_access.proteomics_parsers",
-                code_template="""# Import proteomics data
-from lobster.services.data_access.proteomics_parsers import get_parser_for_file
-parser, classification = get_parser_for_file({{ file_path | tojson }})
-adata = parser.parse({{ file_path | tojson }})""",
-                imports=[
-                    "from lobster.services.data_access.proteomics_parsers import get_parser_for_file"
-                ],
-                parameters={"file_path": file_path, "software": software},
-                parameter_schema={},
-            )
+        parser_cls_name = parser.__class__.__name__
+        ir = AnalysisStep(
+            operation="proteomics.import.parse_file",
+            tool_name="import_proteomics_data",
+            description=f"Imported proteomics data using {parser_cls_name}",
+            library="lobster.services.data_access.proteomics_parsers",
+            code_template=(
+                "# Import proteomics data\n"
+                f"from lobster.services.data_access.proteomics_parsers import {parser_cls_name}\n"
+                f"adata, stats = {parser_cls_name}().parse(\n"
+                "    {{ file_path | tojson }}, **{{ parse_kwargs | repr }}\n"
+                ")[:2]"
+            ),
+            imports=[
+                f"from lobster.services.data_access.proteomics_parsers import {parser_cls_name}"
+            ],
+            parameters={
+                "file_path": file_path,
+                "software": software,
+                "parse_kwargs": parse_kwargs,
+            },
+            parameter_schema={},
+        )
 
         # Generate modality name if not provided
         parser_name = parser.__class__.__name__.replace("Parser", "").lower()
@@ -1490,6 +1505,12 @@ adata = parser.parse({{ file_path | tojson }})""",
         response += f"**Samples:** {adata.n_obs}\n"
         response += f"**Proteins:** {adata.n_vars}\n"
         response += f"**Missing values:** {missing_pct:.1f}%\n"
+        response += _removed_lines(stats)
+        if ignored_flags:
+            response += (
+                f"ignored_flags={', '.join(ignored_flags)} "
+                f"({parser_cls_name} does not take them)\n"
+            )
 
         # Peptide mapping info
         peptide_cols = ["n_peptides", "unique_peptides", "sequence_coverage"]
@@ -1538,6 +1559,7 @@ adata = parser.parse({{ file_path | tojson }})""",
         Returns:
             str: Import summary with site count, sample count, PTM type details
         """
+        _refuse_loaded_name(modality_name, f"cannot import '{Path(file_path).name}'")
         adata, stats, ir = preprocessing_service.import_ptm_site_data(
             file_path=file_path,
             ptm_type=ptm_type,
@@ -1583,11 +1605,16 @@ adata = parser.parse({{ file_path | tojson }})""",
         response += f"**Sites:** {adata.n_vars}\n"
         response += f"**Localization threshold:** {localization_threshold}\n"
 
-        if "n_class_i_sites" in stats:
-            response += f"**Class I sites (prob >= {localization_threshold}):** {stats['n_class_i_sites']}\n"
-        if "n_total_sites" in stats:
+        response += f"**Sites in the file:** {stats['n_sites_total']}\n"
+        response += (
+            f"**Removed:** {stats['n_contaminants_removed']} contaminant, "
+            f"{stats['n_reverse_removed']} reverse\n"
+        )
+        if stats.get("multiplicities"):
             response += (
-                f"**Total sites before filtering:** {stats['n_total_sites']}\n"
+                "**Multiplicity:** each site is split into its "
+                f"___{'/___'.join(map(str, stats['multiplicities']))} columns "
+                "(one, two, three or more phospho groups on the peptide)\n"
             )
 
         response += f"\n**Modality created:** '{name}'"
@@ -1631,11 +1658,7 @@ adata = parser.parse({{ file_path | tojson }})""",
         """
         adata = require_modality(data_manager, modality_name)
 
-        if batch_column not in adata.obs.columns:
-            return (
-                f"Batch column '{batch_column}' not found in obs. "
-                f"Available columns: {list(adata.obs.columns)}"
-            )
+        require_obs_column(adata, batch_column, what=f"correct_batch_effects cannot use '{batch_column}'")
 
         corrected_adata, batch_stats, batch_ir = (
             preprocessing_service.correct_batch_effects(
@@ -1911,9 +1934,15 @@ adata = parser.parse({{ file_path | tojson }})""",
             FileClassifier,
         )
 
+        what = f"cannot import '{Path(file_path).name}'"
+        _refuse_loaded_name(modality_name, what)
         file_p = Path(file_path)
         if not file_p.exists():
-            return f"File not found: {file_path}"
+            raise ToolRefusal(
+                what,
+                f"the file {file_path} does not exist.",
+                "Check the path, then call the tool again.",
+            )
 
         parser = None
         detected_platform = platform
@@ -1981,12 +2010,11 @@ adata = parser.parse({{ file_path | tojson }})""",
 
             if parser is None:
                 diag = classification.diagnostics if classification else ""
-                return (
-                    f"Could not auto-detect affinity platform for '{file_p.name}'. {diag}\n\n"
-                    "Supported: Olink (.npx, .csv with NPX columns), "
-                    "SomaScan (.adat), Luminex (.csv/.xlsx with MFI columns), "
-                    "or any generic CSV/TSV expression matrix.\n"
-                    "Specify platform='olink'/'somascan'/'luminex' to force."
+                raise ToolRefusal(
+                    what,
+                    f"the affinity platform could not be identified. {diag}".strip(),
+                    "Name the platform, or import a generic CSV/TSV expression matrix.",
+                    valid_values=["olink", "somascan", "luminex"],
                 )
         else:
             from lobster.services.data_access.luminex_parser import LuminexParser
@@ -2000,9 +2028,11 @@ adata = parser.parse({{ file_path | tojson }})""",
             }
             parser_cls = parser_map.get(platform.lower())
             if parser_cls is None:
-                return (
-                    f"Unknown platform '{platform}'. "
-                    f"Supported: {list(parser_map.keys())}"
+                raise ToolRefusal(
+                    what,
+                    f"no parser for platform '{platform}'.",
+                    "Call the tool again with a supported platform.",
+                    valid_values=["auto", *parser_map],
                 )
             parser = parser_cls()
             detected_platform = platform.lower()
@@ -2019,26 +2049,29 @@ adata = parser.parse({{ file_path | tojson }})""",
         # Merge external sample metadata if provided
         metadata_merged = False
         n_metadata_cols = 0
+        n_metadata_matched = 0
         if sample_metadata_path:
             meta_path = Path(sample_metadata_path)
-            if meta_path.exists():
-                try:
-                    meta_df = pd.read_csv(meta_path, index_col=0)
-                    # Match on index (sample IDs)
-                    common_samples = adata.obs.index.intersection(meta_df.index)
-                    if len(common_samples) > 0:
-                        for col in meta_df.columns:
-                            adata.obs[col] = meta_df.loc[
-                                adata.obs.index, col
-                            ].values
-                            n_metadata_cols += 1
-                        metadata_merged = True
-                    else:
-                        logger.warning(
-                            "No matching sample IDs between data and metadata file"
-                        )
-                except Exception as e:
-                    logger.warning(f"Failed to merge sample metadata: {e}")
+            if not meta_path.exists():
+                raise ToolRefusal(
+                    what,
+                    f"the sample metadata file {sample_metadata_path} does not exist.",
+                    "Check the path, or leave sample_metadata_path empty.",
+                )
+            meta_df = pd.read_csv(meta_path, index_col=0)
+            n_metadata_matched = len(adata.obs.index.intersection(meta_df.index))
+            if n_metadata_matched == 0:
+                raise ToolRefusal(
+                    what,
+                    "no sample ID of the metadata file matches a sample of the data.",
+                    "Use a metadata file whose first column holds the sample IDs.",
+                    valid_values=list(adata.obs.index[:20]),
+                )
+            # Samples without a metadata row get NaN.
+            for col in meta_df.columns:
+                adata.obs[col] = meta_df[col].reindex(adata.obs.index).values
+                n_metadata_cols += 1
+            metadata_merged = True
         # An export never overwrites the files this read.
         read_files = session_inputs.note_import(
             data_manager, file_path, sample_metadata_path
@@ -2111,7 +2144,11 @@ adata, stats = parser.parse({{{{ file_path | tojson }}}})""",
         response += f"**Missing values:** {missing_pct:.1f}%\n"
 
         if metadata_merged:
-            response += f"**Metadata merged:** {n_metadata_cols} columns from {Path(sample_metadata_path).name}\n"
+            response += (
+                f"**Metadata merged:** {n_metadata_cols} columns from "
+                f"{Path(sample_metadata_path).name} for {n_metadata_matched} of "
+                f"{adata.n_obs} samples\n"
+            )
 
         response += f"\n**Modality created:** '{name}'"
         if save_result:
@@ -2205,11 +2242,11 @@ adata, stats = parser.parse({{{{ file_path | tojson }}}})""",
                     lod_values = np.full(adata_result.n_vars, np.nan)
                 lod_source = "estimated (1st percentile of positive MFI)"
             else:
-                return (
-                    f"No LOD information found for modality '{modality_name}'. "
-                    f"Checked var columns and uns. "
-                    f"For Olink data, LOD should be in var['{lod_column}']. "
-                    "Import data with LOD information or specify the correct lod_column."
+                raise ToolRefusal(
+                    f"cannot assess LOD quality of '{modality_name}'",
+                    f"No LOD information found for modality '{modality_name}'. Checked var columns and uns. For Olink data, LOD should be in var['{lod_column}']. Import data with LOD information or specify the correct lod_column.",
+                    'Import the data with its LOD values, or name the LOD column with lod_column.',
+                    valid_values=list(adata.var.columns),
                 )
 
         # Compute per-protein below-LOD percentage
@@ -2371,16 +2408,8 @@ adata.var['lod_pass'] = below_lod_pct <= {{ max_below_lod_pct }}""",
 
 
         # Validate required columns
-        if bridge_column not in adata.obs.columns:
-            return (
-                f"Bridge column '{bridge_column}' not found in obs. "
-                f"Available columns: {list(adata.obs.columns)}"
-            )
-        if plate_column not in adata.obs.columns:
-            return (
-                f"Plate column '{plate_column}' not found in obs. "
-                f"Available columns: {list(adata.obs.columns)}"
-            )
+        require_obs_column(adata, bridge_column, what=f"normalize_bridge_samples cannot use '{bridge_column}'")
+        require_obs_column(adata, plate_column, what=f"normalize_bridge_samples cannot use '{plate_column}'")
 
         adata_result = adata.copy()
         X = (
@@ -2395,15 +2424,17 @@ adata.var['lod_pass'] = below_lod_pct <= {{ max_below_lod_pct }}""",
         n_bridges = int(bridge_mask.sum())
 
         if n_bridges == 0:
-            return (
-                f"No bridge samples found in column '{bridge_column}'. "
-                "Check that bridge samples are correctly labeled."
+            raise ToolRefusal(
+                f"cannot bridge-normalize '{modality_name}'",
+                f"No bridge samples found in column '{bridge_column}'. Check that bridge samples are correctly labeled.",
+                'Mark the bridge samples in that column, or name the column that marks them.',
             )
 
         if len(plates) < 2:
-            return (
-                f"Only {len(plates)} plate(s) found. "
-                "Bridge normalization requires at least 2 plates."
+            raise ToolRefusal(
+                f"cannot bridge-normalize '{modality_name}'",
+                f'Only {len(plates)} plate(s) found. Bridge normalization requires at least 2 plates.',
+                'Use correct_batch_effects for data from one plate.',
             )
 
         # An unknown space is taken as log, the space of Olink NPX
@@ -2608,7 +2639,12 @@ adata.X = X.astype(np.float32)""",
             str: Concordance report with per-protein correlations and summary statistics
         """
         if method not in ("spearman", "pearson"):
-            return f"Unknown method {method!r}: use 'spearman' or 'pearson'."
+            raise ToolRefusal(
+                "cannot assess cross-platform concordance",
+                f"Unknown method {method!r}: use 'spearman' or 'pearson'.",
+                'Call the tool again with a valid method.',
+                valid_values=["spearman", "pearson"],
+            )
         adata1 = require_modality(data_manager, modality_name_1)
 
         adata2 = require_modality(data_manager, modality_name_2)
@@ -2632,11 +2668,10 @@ adata.X = X.astype(np.float32)""",
             common_clean = sorted(set(name_map_1.keys()) & set(name_map_2.keys()))
 
             if len(common_clean) == 0:
-                return (
-                    f"No overlapping proteins found between '{modality_name_1}' "
-                    f"({len(proteins_1)} proteins) and '{modality_name_2}' "
-                    f"({len(proteins_2)} proteins). "
-                    "Check that protein/gene names are compatible across platforms."
+                raise ToolRefusal(
+                    "cannot assess cross-platform concordance",
+                    f"No overlapping proteins found between '{modality_name_1}' ({len(proteins_1)} proteins) and '{modality_name_2}' ({len(proteins_2)} proteins). Check that protein/gene names are compatible across platforms.",
+                    'Check that the protein or gene names match across the two modalities.',
                 )
 
             # Build matched pairs
@@ -2652,11 +2687,10 @@ adata.X = X.astype(np.float32)""",
         common_samples = sorted(samples_1 & samples_2)
 
         if len(common_samples) < 3:
-            return (
-                f"Insufficient matching samples between modalities. "
-                f"Found {len(common_samples)} matching samples (need >= 3). "
-                f"Modality 1 has {len(samples_1)} samples, modality 2 has {len(samples_2)} samples. "
-                "Ensure sample IDs match between modalities."
+            raise ToolRefusal(
+                "cannot assess cross-platform concordance",
+                f'Insufficient matching samples between modalities. Found {len(common_samples)} matching samples (need >= 3). Modality 1 has {len(samples_1)} samples, modality 2 has {len(samples_2)} samples. Ensure sample IDs match between modalities.',
+                'Use two modalities measured on at least 3 of the same samples.',
             )
 
         # Compute per-protein correlations
@@ -2694,10 +2728,10 @@ adata.X = X.astype(np.float32)""",
             )
 
         if not correlations:
-            return (
-                f"Could not compute correlations. "
-                f"Matching proteins: {len(overlapping_pairs)}, matching samples: {len(common_samples)}. "
-                "Insufficient valid (non-NaN) paired data."
+            raise ToolRefusal(
+                "cannot assess cross-platform concordance",
+                f'Could not compute correlations. Matching proteins: {len(overlapping_pairs)}, matching samples: {len(common_samples)}. Insufficient valid (non-NaN) paired data.',
+                'Use modalities with more shared samples or fewer missing values.',
             )
 
         corr_df = pd.DataFrame(correlations)
@@ -2825,7 +2859,11 @@ for protein in common_proteins:
             str: Complete analysis summary
         """
         if not analysis_results["details"]:
-            return "No proteomics analyses have been performed yet. Run some analysis tools first."
+            raise ToolRefusal(
+                "cannot summarize the analysis",
+                'No proteomics analyses have been performed yet. Run some analysis tools first.',
+                'Run an analysis tool first.',
+            )
 
         summary = "# Proteomics Analysis Summary\n\n"
 
@@ -2851,8 +2889,8 @@ for protein in common_proteins:
     }
     create_proteomics_summary.tags = ["UTILITY"]
 
-    # Return all shared tools
-    return [
+    # Return all shared tools, each with the one error reply
+    tools = [
         # Status & QC
         check_proteomics_status,
         assess_proteomics_quality,
@@ -2878,3 +2916,4 @@ for protein in common_proteins:
         # Summary
         create_proteomics_summary,
     ]
+    return [apply_tool_contract(t) for t in tools]

@@ -45,6 +45,9 @@ from lobster.config.llm_factory import create_llm
 from lobster.config.settings import get_settings
 from lobster.core import session_inputs
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.agents.proteomics.guards import require_obs_column
+from lobster.core.tool_contract.apply import apply_tool_contract
+from lobster.core.tool_contract.errors import ToolRefusal, require_modality
 from lobster.services.analysis.proteomics_differential_service import (
     MIN_CORRELATION_SAMPLES,
     ProteomicsDifferentialService,
@@ -341,14 +344,7 @@ def de_analysis_expert(
         Returns:
             str: Formatted results with platform info, parameters, significant proteins
         """
-        # Validate modality existence
-        if modality_name not in data_manager.list_modalities():
-            return (
-                f"Modality '{modality_name}' not found. "
-                f"Available: {data_manager.list_modalities()}"
-            )
-
-        adata = data_manager.get_modality(modality_name)
+        adata = require_modality(data_manager, modality_name)
         adata_copy = adata.copy()
 
         # Initialize min_group before the conditional block
@@ -359,10 +355,10 @@ def de_analysis_expert(
             group_counts = adata_copy.obs[group_column].value_counts()
             min_group = group_counts.min()
             if min_group < 3:
-                return (
-                    f"Insufficient samples for DE analysis: smallest group has {min_group} samples. "
-                    f"Minimum 3 per group required for meaningful statistical testing. "
-                    f"Group sizes: {group_counts.to_dict()}"
+                raise ToolRefusal(
+                    f"cannot test differential abundance in '{modality_name}'",
+                    f'Insufficient samples for DE analysis: smallest group has {min_group} samples. Minimum 3 per group required for meaningful statistical testing. Group sizes: {group_counts.to_dict()}',
+                    'Use a grouping with at least 3 samples in every group.',
                 )
 
         # Detect or use forced platform type
@@ -544,29 +540,15 @@ def de_analysis_expert(
         Returns:
             str: Formatted results with time points, significant time-dependent proteins
         """
-        # Validate modality existence
-        if modality_name not in data_manager.list_modalities():
-            return (
-                f"Modality '{modality_name}' not found. "
-                f"Available: {data_manager.list_modalities()}"
-            )
-
-        adata = data_manager.get_modality(modality_name)
+        adata = require_modality(data_manager, modality_name)
         adata_copy = adata.copy()
 
         # Validate time column exists
-        if time_column not in adata_copy.obs.columns:
-            return (
-                f"Time column '{time_column}' not found in obs. "
-                f"Available columns: {list(adata_copy.obs.columns)}"
-            )
+        require_obs_column(adata_copy, time_column, what=f"run_time_course_analysis cannot use '{time_column}'")
 
         # Validate group column if provided
-        if group_column is not None and group_column not in adata_copy.obs.columns:
-            return (
-                f"Group column '{group_column}' not found in obs. "
-                f"Available columns: {list(adata_copy.obs.columns)}"
-            )
+        if group_column is not None:
+            require_obs_column(adata_copy, group_column, what=f"run_time_course_analysis cannot use '{group_column}'")
 
         logger.info(
             f"Running time course analysis on '{modality_name}' "
@@ -712,22 +694,11 @@ def de_analysis_expert(
         Returns:
             str: Formatted results with correlation statistics and significant proteins
         """
-        # Validate modality existence
-        if modality_name not in data_manager.list_modalities():
-            return (
-                f"Modality '{modality_name}' not found. "
-                f"Available: {data_manager.list_modalities()}"
-            )
-
-        adata = data_manager.get_modality(modality_name)
+        adata = require_modality(data_manager, modality_name)
         adata_copy = adata.copy()
 
         # Validate target column exists
-        if target_column not in adata_copy.obs.columns:
-            return (
-                f"Target column '{target_column}' not found in obs. "
-                f"Available columns: {list(adata_copy.obs.columns)}"
-            )
+        require_obs_column(adata_copy, target_column, what=f"run_correlation_analysis cannot use '{target_column}'")
 
         logger.info(
             f"Running correlation analysis on '{modality_name}' "
@@ -896,20 +867,14 @@ def de_analysis_expert(
         Returns:
             str: Formatted results with enriched pathways, term counts, databases queried
         """
-        # Validate modality existence
-        if modality_name not in data_manager.list_modalities():
-            return (
-                f"Modality '{modality_name}' not found. "
-                f"Available: {data_manager.list_modalities()}"
-            )
-
-        adata = data_manager.get_modality(modality_name)
+        adata = require_modality(data_manager, modality_name)
 
         # Validate DE results exist
         if "differential_expression" not in adata.uns:
-            return (
-                f"No differential expression results found in '{modality_name}'. "
-                f"Run find_differential_proteins first."
+            raise ToolRefusal(
+                f"cannot use '{modality_name}'",
+                f"'{modality_name}' holds no differential expression results.",
+                "Run find_differential_proteins first, then call the tool on its result.",
             )
 
         logger.info(
@@ -1032,20 +997,8 @@ def de_analysis_expert(
             str: Formatted results with raw vs adjusted fold changes, discordant sites
         """
         # Validate both modalities exist
-        available = data_manager.list_modalities()
-        if modality_name not in available:
-            return (
-                f"PTM modality '{modality_name}' not found. "
-                f"Available: {available}"
-            )
-        if protein_modality_name not in available:
-            return (
-                f"Protein modality '{protein_modality_name}' not found. "
-                f"Available: {available}"
-            )
-
-        ptm_adata = data_manager.get_modality(modality_name)
-        protein_adata = data_manager.get_modality(protein_modality_name)
+        ptm_adata = require_modality(data_manager, modality_name)
+        protein_adata = require_modality(data_manager, protein_modality_name)
 
         logger.info(
             f"Running differential PTM analysis: PTM='{modality_name}', "
@@ -1233,14 +1186,7 @@ def de_analysis_expert(
         Returns:
             str: Formatted results with significant kinases, z-scores, activity direction
         """
-        # Validate modality existence
-        if modality_name not in data_manager.list_modalities():
-            return (
-                f"Modality '{modality_name}' not found. "
-                f"Available: {data_manager.list_modalities()}"
-            )
-
-        adata = data_manager.get_modality(modality_name)
+        adata = require_modality(data_manager, modality_name)
 
         # Validate DE or PTM DE results exist
         has_de = "differential_expression" in adata.uns
@@ -1252,9 +1198,10 @@ def de_analysis_expert(
         )
 
         if not (has_de or has_ptm or has_var_fc):
-            return (
-                f"No fold change data found in '{modality_name}'. "
-                f"Run find_differential_proteins or run_differential_ptm_analysis first."
+            raise ToolRefusal(
+                f"cannot use '{modality_name}'",
+                f"'{modality_name}' holds no fold change data.",
+                "Run find_differential_proteins or run_differential_ptm_analysis first, then call the tool on its result.",
             )
 
         logger.info(
@@ -1364,20 +1311,14 @@ def de_analysis_expert(
         Returns:
             str: Formatted results with network statistics, hub proteins, interaction count
         """
-        # Validate modality existence
-        if modality_name not in data_manager.list_modalities():
-            return (
-                f"Modality '{modality_name}' not found. "
-                f"Available: {data_manager.list_modalities()}"
-            )
-
-        adata = data_manager.get_modality(modality_name)
+        adata = require_modality(data_manager, modality_name)
 
         # Validate DE results exist
         if "differential_expression" not in adata.uns:
-            return (
-                f"No differential expression results found in '{modality_name}'. "
-                f"Run find_differential_proteins first."
+            raise ToolRefusal(
+                f"cannot use '{modality_name}'",
+                f"'{modality_name}' holds no differential expression results.",
+                "Run find_differential_proteins first, then call the tool on its result.",
             )
 
         logger.info(
@@ -1479,6 +1420,7 @@ def de_analysis_expert(
         run_kinase_enrichment,
         run_string_network_analysis,
     ]
+    tools = [apply_tool_contract(t) for t in tools]
 
     if delegation_tools:
         tools += delegation_tools

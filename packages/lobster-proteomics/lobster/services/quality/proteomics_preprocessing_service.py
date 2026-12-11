@@ -506,10 +506,22 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
                     unique_site_ids.append(sid)
             site_ids = unique_site_ids
 
-            # 8. Build intensity matrix (sites as rows in MaxQuant -> transpose to samples x sites)
-            intensity_matrix = df[intensity_cols].values.astype(np.float64)
-            # Transpose: MaxQuant has sites as rows, we want samples (columns) as obs
-            X = intensity_matrix.T  # shape: (n_samples, n_sites)
+            # 8. Build intensity matrix (sites as rows in MaxQuant -> transpose to samples x sites).
+            # MaxQuant splits each site by multiplicity into "<sample>___1/2/3"
+            # columns; those are features of the site, not extra samples.
+            sample_names, blocks = self._split_multiplicity(
+                intensity_cols, sample_names
+            )
+            site_rows = df.reset_index(drop=True)
+            if len(blocks) > 1:
+                X = np.hstack(
+                    [
+                        site_rows.reindex(columns=cols).values.astype(np.float64).T
+                        for cols in blocks.values()
+                    ]
+                )
+            else:
+                X = site_rows[next(iter(blocks.values()))].values.astype(np.float64).T
 
             # 9. Replace 0 values with NaN (MaxQuant convention: 0 = undetected)
             X[X == 0] = np.nan
@@ -528,6 +540,15 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
                 var_data["multiplicity"] = df[col_map["multiplicity"]].values
 
             var_df = pd.DataFrame(var_data, index=site_ids)
+            multiplicities = [m for m in blocks if m is not None]
+            if multiplicities:
+                var_df = pd.concat(
+                    [var_df.assign(multiplicity=m) for m in multiplicities]
+                )
+                var_df.index = [
+                    f"{sid}___{m}" for m in multiplicities for sid in site_ids
+                ]
+                var_df["site_id"] = var_df.index
 
             # 11. Build obs metadata
             obs_df = pd.DataFrame(index=sample_names)
@@ -559,6 +580,7 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
                 "missing_percentage": float(missing_percentage),
                 "ptm_type": ptm_type,
                 "intensity_type": "lfq" if "LFQ" in intensity_cols[0] else "intensity",
+                "multiplicities": multiplicities,
                 "analysis_type": "ptm_site_import",
             }
 
@@ -581,6 +603,32 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
         except Exception as e:
             logger.exception(f"Error in PTM site data import: {e}")
             raise ProteomicsPreprocessingError(f"PTM site data import failed: {str(e)}")
+
+    @staticmethod
+    def _split_multiplicity(
+        intensity_cols: List[str], sample_names: List[str]
+    ) -> Tuple[List[str], Dict[Optional[int], List[Optional[str]]]]:
+        """Samples and their intensity columns per site multiplicity.
+
+        MaxQuant site tables hold ``Intensity <s>`` (summed over multiplicity)
+        and ``Intensity <s>___1/2/3``. When the ``___n`` columns exist they are
+        used and the summed column is dropped; the result maps each
+        multiplicity to one column per sample (None where a column is absent).
+        Without them the only key is None.
+        """
+        split = {}
+        for col, name in zip(intensity_cols, sample_names):
+            m = re.match(r"^(.*)___(\d+)$", name)
+            if m:
+                split.setdefault(int(m.group(2)), {})[m.group(1)] = col
+        if not split:
+            return sample_names, {None: intensity_cols}
+        samples = [n for n in sample_names if not re.match(r"^.*___\d+$", n)]
+        for cols in split.values():
+            samples += [n for n in cols if n not in samples]
+        return samples, {
+            m: [split[m].get(n) for n in samples] for m in sorted(split)
+        }
 
     def _identify_ptm_columns(self, df: pd.DataFrame) -> Dict[str, Optional[str]]:
         """Identify key PTM columns in a MaxQuant-style site file."""

@@ -49,6 +49,8 @@ from lobster.config.llm_factory import create_llm
 from lobster.config.settings import get_settings
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.agents.proteomics.guards import require_obs_column
+from lobster.core.tool_contract.apply import apply_tool_contract
 from lobster.core.tool_contract.errors import require_modality
 from lobster.services.analysis.proteomics_analysis_service import (
     ProteomicsAnalysisService,
@@ -374,8 +376,7 @@ for i, j, _ in cross_reactive_pairs:
         """
         adata = require_modality(data_manager, modality_name)
 
-        if plate_column not in adata.obs.columns:
-            return f"Plate column '{plate_column}' not found. Available columns: {list(adata.obs.columns)}"
+        require_obs_column(adata, plate_column, what=f"correct_plate_effects cannot use '{plate_column}'")
 
         corrected_adata, batch_stats, batch_ir = (
             preprocessing_service.correct_batch_effects(
@@ -523,6 +524,7 @@ for i, j, _ in cross_reactive_pairs:
         validate_antibody_specificity,  # Affinity-specific
         correct_plate_effects,  # Affinity-specific
     ]
+    platform_tools = [apply_tool_contract(t) for t in platform_tools]
 
     # Combine: shared tools + platform tools
     direct_tools = shared_tools + platform_tools
