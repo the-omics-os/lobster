@@ -1779,9 +1779,10 @@ def transcriptomics_expert(
             )
 
         if batch_key and "batch_r_squared" in stats:
-            response += (
-                f"- Batch R-squared (PC1-3): {stats['batch_r_squared']:.3f}\n"
+            r_squared = ", ".join(
+                f"{pc} {value:.3f}" for pc, value in stats["batch_r_squared"].items()
             )
+            response += f"- Batch R-squared (PC1-3): {r_squared}\n"
 
         response += f"\n**New modality created**: '{new_name}'\n"
 
