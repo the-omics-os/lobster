@@ -39,8 +39,8 @@
       "name": "lookup_variant"
     },
     {
-      "args_schema_sha256": "e694d6af071f1e435f896a0f69b8b3059d526a31d7f64db09dd48d9a68f2806a",
-      "description_sha256": "8157647562db81f3303937532364011aa6b885b96cef7815452b1e84c2776bdd",
+      "args_schema_sha256": "1a10cb6c9cd6f452ec41908d962ef7d90aee1d6882caf5e2dd10dd32a51a938b",
+      "description_sha256": "9816448124d6eab44d7e6ce336c974dc7543ee85691a582a6962c8eec53c9c0b",
       "name": "get_ensembl_sequence"
     },
     {
