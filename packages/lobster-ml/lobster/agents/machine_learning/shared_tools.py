@@ -53,7 +53,11 @@ def create_feature_selection_tools(
     Returns:
         List of tools for feature selection
     """
-    from lobster.services.ml.feature_selection_service import FeatureSelectionService
+    from lobster.services.ml.feature_selection_service import (
+        FeatureSelectionService,
+        _fit_rows,
+        _fit_rows_line,
+    )
 
     fs_service = FeatureSelectionService()
     pathway_bridge_service = PathwayEnrichmentBridgeService()
@@ -142,6 +146,7 @@ def create_feature_selection_tools(
 
         response += f"\n**Result stored as**: '{result_name}'"
 
+        response += "\n\n" + _fit_rows_line(modality_name, _fit_rows(adata))
         return response
 
     run_stability_selection.metadata = {"categories": ["ANALYZE"], "provenance": True}
@@ -218,6 +223,7 @@ def create_feature_selection_tools(
 
         response += f"\n**Result stored as**: '{result_name}'"
 
+        response += "\n\n" + _fit_rows_line(modality_name, _fit_rows(adata))
         return response
 
     run_lasso_selection.metadata = {"categories": ["ANALYZE"], "provenance": True}
@@ -268,7 +274,8 @@ def create_feature_selection_tools(
             agent=agent_name,
         )
 
-        return f"""Variance filtering complete!
+        return (
+            f"""Variance filtering complete!
 
 **Threshold**: {stats["variance_threshold"]:.6f} (percentile {percentile})
 
@@ -278,6 +285,9 @@ def create_feature_selection_tools(
 - Removed features: {stats["n_removed_features"]} ({stats["removal_rate"]:.1%})
 
 **Result stored as**: '{result_name}'"""
+            + "\n\n"
+            + _fit_rows_line(modality_name, _fit_rows(adata))
+        )
 
     run_variance_filter.metadata = {"categories": ["FILTER"], "provenance": True}
     run_variance_filter.tags = ["FILTER"]

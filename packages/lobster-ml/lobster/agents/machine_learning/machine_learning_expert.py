@@ -28,6 +28,7 @@ from lobster.agents.machine_learning.shared_tools import (
     with_tool_contract,
 )
 from lobster.agents.machine_learning.state import MachineLearningExpertState
+from lobster.services.ml.feature_selection_service import _fit_rows_line
 from lobster.services.ml.ml_preparation_service import (
     FEATURE_SELECTIONS,
     ML_NOTEBOOK_BINDINGS,
@@ -158,27 +159,6 @@ def _ml_split_ir(
         parameter_schema={},
         input_entities=["adata"],
         output_entities=["adata", "adata_train", "adata_test", "adata_validation"],
-    )
-
-
-def _fit_rows_line(modality_name: str, adata) -> str:
-    """Which rows a fitted selection or scaling saw, and a warning when test rows were among them."""
-    n = adata.n_obs
-    if "ml_split" not in adata.obs:
-        return (
-            f"Warning: selection and scaling were fitted on all {n} rows: no split "
-            "exists. A model scored on any of these rows later is scored on rows the "
-            "fit saw. Run create_ml_splits first and prepare the train split."
-        )
-    counts = adata.obs["ml_split"].astype(str).value_counts()
-    held = {k: int(counts.get(k, 0)) for k in ("test", "validation")}
-    if not any(held.values()):
-        return f"Selection and scaling were fitted on {n} train rows."
-    parts = [f"{v} {k} rows" for k, v in held.items() if v]
-    return (
-        f"Warning: selection and scaling were fitted on all {n} rows, including "
-        f"{' and '.join(parts)}; scores on those rows are not held out. Prepare "
-        f"the train split ('{modality_name}_train') instead."
     )
 
 

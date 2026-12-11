@@ -28,6 +28,37 @@ XGBOOST_MISSING = (
 )
 
 
+def _fit_rows(adata: AnnData) -> AnnData:
+    """Exclude held-out rows from a learned selection without dropping output samples."""
+    if "ml_split" not in adata.obs:
+        return adata
+    train = adata.obs["ml_split"].eq("train").fillna(False).to_numpy(dtype=bool)
+    if not train.any():
+        raise ValueError("ml_split has no train rows. Run create_ml_splits first.")
+    return adata[train]
+
+
+def _fit_rows_line(modality_name: str, adata) -> str:
+    """Report the rows actually used to fit a selection or scaling transform."""
+    n = adata.n_obs
+    if "ml_split" not in adata.obs:
+        return (
+            f"Warning: features were fitted on all {n} rows: no split exists. "
+            "A model scored on these rows later is scored on rows the fit saw. "
+            "Run create_ml_splits first and prepare the train split."
+        )
+    counts = adata.obs["ml_split"].astype(str).value_counts()
+    held = {k: int(counts.get(k, 0)) for k in ("test", "validation")}
+    if not any(held.values()):
+        return f"Features were fitted on {n} train rows."
+    parts = [f"{v} {k} rows" for k, v in held.items() if v]
+    return (
+        f"Warning: features were fitted on all {n} rows, including "
+        f"{' and '.join(parts)}; scores on those rows are not held out. Prepare "
+        f"the train split ('{modality_name}_train') instead."
+    )
+
+
 def resolve_task(target: Any, task: str) -> Tuple[bool, int]:
     """``(is_classification, number of levels)`` for a target under a task choice.
 
@@ -253,20 +284,22 @@ print("=" * 60)
 if {{ target_column | string | repr }} not in adata.obs.columns:
     raise ValueError(f"Target column '{ {{ target_column | repr }} }' not found in adata.obs")
 
-# Prepare data
+# Fit only training rows when a split exists; keep all rows in the output.
+from lobster.services.ml.feature_selection_service import _fit_rows
+fit_adata = _fit_rows(adata)
 {% if feature_space_key %}
 # Using integrated feature space: {{ feature_space_key | string | repr }}
-X = adata.obsm[{{ feature_space_key | string | repr }}]
+X = fit_adata.obsm[{{ feature_space_key | string | repr }}]
 feature_names = [f"Factor_{i+1}" for i in range(X.shape[1])]
 print(f"Feature space: {X.shape[1]} factors from '{ {{ feature_space_key | repr }} }'")
 {% else %}
-X = adata.X
+X = fit_adata.X
 if hasattr(X, "toarray"):
     X = X.toarray()
 feature_names = adata.var_names.tolist()
 {% endif %}
 
-y = adata.obs[{{ target_column | string | repr }}].values
+y = fit_adata.obs[{{ target_column | string | repr }}].values
 n_samples = X.shape[0]
 n_total_features = X.shape[1]
 
@@ -569,20 +602,22 @@ from sklearn.preprocessing import StandardScaler, LabelEncoder
 if {{ target_column | string | repr }} not in adata.obs.columns:
     raise ValueError(f"Target column '{ {{ target_column | repr }} }' not found in adata.obs")
 
-# Prepare data
+# Fit only training rows when a split exists; keep all rows in the output.
+from lobster.services.ml.feature_selection_service import _fit_rows
+fit_adata = _fit_rows(adata)
 {% if feature_space_key %}
 # Using integrated feature space: {{ feature_space_key | string | repr }}
-X = adata.obsm[{{ feature_space_key | string | repr }}]
+X = fit_adata.obsm[{{ feature_space_key | string | repr }}]
 feature_names = [f"Factor_{i+1}" for i in range(X.shape[1])]
 print(f"Feature space: {X.shape[1]} factors from '{ {{ feature_space_key | repr }} }'")
 {% else %}
-X = adata.X
+X = fit_adata.X
 if hasattr(X, "toarray"):
     X = X.toarray()
 feature_names = adata.var_names.tolist()
 {% endif %}
 
-y = adata.obs[{{ target_column | string | repr }}].values
+y = fit_adata.obs[{{ target_column | string | repr }}].values
 
 # Scale features for L1 regularization
 scaler = StandardScaler()
@@ -733,13 +768,15 @@ print("=" * 60)
 print("VARIANCE-BASED FEATURE FILTERING")
 print("=" * 60)
 
-# Extract data matrix
+# Fit the threshold on training rows; apply it to all original samples.
+from lobster.services.ml.feature_selection_service import _fit_rows
+fit_adata = _fit_rows(adata)
 {% if feature_space_key %}
 # Using integrated feature space: {{ feature_space_key | string | repr }}
-X = adata.obsm[{{ feature_space_key | string | repr }}]
+X = fit_adata.obsm[{{ feature_space_key | string | repr }}]
 print(f"Feature space: {X.shape[1]} factors from '{ {{ feature_space_key | repr }} }'")
 {% else %}
-X = adata.X
+X = fit_adata.X
 {% endif %}
 
 print(f"Input shape: {adata.shape[0]} samples x {adata.shape[1]} features")
@@ -1133,14 +1170,16 @@ print(f"{'=' * 60}")
         if target_column not in adata.obs.columns:
             raise ValueError(f"Target column '{target_column}' not found in adata.obs")
 
-        # Validate and extract features
-        X, feature_names = self._validate_and_extract_features(adata, feature_space_key)
+        fit_adata = _fit_rows(adata)
+        X, feature_names = self._validate_and_extract_features(
+            fit_adata, feature_space_key
+        )
 
-        y = adata.obs[target_column].values
+        y = fit_adata.obs[target_column].values
         n_samples = X.shape[0]
         n_total_features = X.shape[1]
 
-        classification, n_levels = resolve_task(adata.obs[target_column], task)
+        classification, n_levels = resolve_task(fit_adata.obs[target_column], task)
         if method not in ("xgboost", "random_forest", "lasso"):
             raise ValueError(
                 f"Unknown method: {method}. Use 'xgboost', 'random_forest', or 'lasso'"
@@ -1383,17 +1422,19 @@ print(f"{'=' * 60}")
         if target_column not in adata.obs.columns:
             raise ValueError(f"Target column '{target_column}' not found")
 
-        # Validate and extract features
-        X, feature_names = self._validate_and_extract_features(adata, feature_space_key)
+        fit_adata = _fit_rows(adata)
+        X, feature_names = self._validate_and_extract_features(
+            fit_adata, feature_space_key
+        )
 
-        y = adata.obs[target_column].values
+        y = fit_adata.obs[target_column].values
 
         # Scale features
         scaler = StandardScaler()
         X_scaled = scaler.fit_transform(X)
 
         # Determine task type
-        is_classification, _ = resolve_task(adata.obs[target_column], task)
+        is_classification, _ = resolve_task(fit_adata.obs[target_column], task)
 
         if is_classification:
             # Encode target
@@ -1500,24 +1541,26 @@ print(f"{'=' * 60}")
         """
         from scipy.sparse import issparse
 
+        # Fit the threshold on training rows; apply it to all original samples.
+        fit_adata = _fit_rows(adata)
         # Validate and extract features - but handle sparse specially for chunked mode
         if feature_space_key is not None:
-            if feature_space_key not in adata.obsm:
-                available_keys = list(adata.obsm.keys())
+            if feature_space_key not in fit_adata.obsm:
+                available_keys = list(fit_adata.obsm.keys())
                 raise KeyError(
                     f"Feature space key '{feature_space_key}' not found in adata.obsm. "
                     f"Available keys: {available_keys}. "
                     f"If using integrated factors, ensure integration was run first."
                 )
-            X = adata.obsm[feature_space_key]
+            X = fit_adata.obsm[feature_space_key]
 
-            if X.shape[0] != len(adata.obs):
+            if X.shape[0] != len(fit_adata.obs):
                 raise ValueError(
                     f"Feature space '{feature_space_key}' has {X.shape[0]} samples "
-                    f"but adata has {len(adata.obs)}. Shape mismatch detected."
+                    f"but adata has {len(fit_adata.obs)}. Shape mismatch detected."
                 )
         else:
-            X = adata.X
+            X = fit_adata.X
 
         if X.shape[0] < 2:
             raise ValueError(
