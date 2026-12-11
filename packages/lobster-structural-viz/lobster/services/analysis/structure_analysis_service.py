@@ -6,8 +6,9 @@ comparing structures, and annotating structural features using BioPython,
 following the Lobster 3-tuple pattern (Dict, stats, IR).
 """
 
+import shutil
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 from Bio import PDB
@@ -17,6 +18,34 @@ from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+#: Crystallisation buffers and cryoprotectants left out of geometry and contacts,
+#: like water (hetero flag ``W``). Metals, cofactors and ligands are kept.
+BUFFER_RESIDUES = frozenset({"SO4", "GOL", "EDO", "PEG"})
+ANALYSIS_TYPES = ("secondary_structure", "geometry", "residue_contacts")
+
+
+def kept_residues(entity) -> Tuple[List[Any], int, int]:
+    """Residues of ``entity`` without water and buffers, and the two counts left out."""
+    kept, water, buffer = [], 0, 0
+    for residue in entity.get_residues():
+        if residue.id[0] == "W":
+            water += 1
+        elif residue.get_resname().strip() in BUFFER_RESIDUES:
+            buffer += 1
+        else:
+            kept.append(residue)
+    return kept, water, buffer
+
+
+def parse_structure(structure_file: Path):
+    """Parse a PDB or mmCIF file, chosen by its suffix."""
+    structure_file = Path(structure_file)
+    if structure_file.suffix.lower() in (".cif", ".mmcif"):
+        parser = PDB.MMCIFParser(QUIET=True)
+    else:
+        parser = PDB.PDBParser(QUIET=True)
+    return parser.get_structure("protein", structure_file)
 
 
 class StructureAnalysisError(Exception):
@@ -53,14 +82,23 @@ class StructureAnalysisService:
         structure_file: Path,
         analysis_type: str = "secondary_structure",
         chain_id: Optional[str] = None,
+        model_index: int = 0,
+        distance_cutoff: float = 8.0,
+        max_rows: int = 100,
     ) -> Tuple[Dict[str, Any], Dict[str, Any], AnalysisStep]:
         """
         Analyze protein structure and extract structural properties.
+
+        Geometry and contacts use the protein, metals, cofactors and ligands;
+        water and the buffers of ``BUFFER_RESIDUES`` are left out and counted.
 
         Args:
             structure_file: Path to PDB/CIF structure file
             analysis_type: Type of analysis ('secondary_structure', 'geometry', 'residue_contacts')
             chain_id: Specific chain to analyze (None for all chains)
+            model_index: Model of a multi-model file (0 = first)
+            distance_cutoff: Contact distance in Angstrom (minimum heavy-atom distance)
+            max_rows: Contacts kept in the result (the total is always counted)
 
         Returns:
             Tuple[Dict, Dict, AnalysisStep]: Analysis results, stats, and IR
@@ -73,47 +111,52 @@ class StructureAnalysisService:
                 f"Analyzing protein structure: {structure_file} (type: {analysis_type})"
             )
 
-            # Validate structure file
             structure_file = Path(structure_file)
             if not structure_file.exists():
                 raise StructureAnalysisError(
                     f"Structure file not found: {structure_file}"
                 )
-
-            # Parse structure
-            structure = self._parse_structure(structure_file)
-
-            # Perform requested analysis
-            if analysis_type == "secondary_structure":
-                analysis_results = self._analyze_secondary_structure(
-                    structure, structure_file, chain_id
-                )
-            elif analysis_type == "geometry":
-                analysis_results = self._analyze_geometry(structure, chain_id)
-            elif analysis_type == "residue_contacts":
-                analysis_results = self._analyze_residue_contacts(structure, chain_id)
-            else:
+            if analysis_type not in ANALYSIS_TYPES:
                 raise StructureAnalysisError(
                     f"Unknown analysis type: {analysis_type}. "
-                    f"Choose from: 'secondary_structure', 'geometry', 'residue_contacts'"
+                    f"Choose from: {', '.join(ANALYSIS_TYPES)}"
                 )
 
-            # Calculate statistics
+            structure = self._parse_structure(structure_file)
+            model = self._get_model(structure, model_index)
+            entity = self._get_chain(model, chain_id) if chain_id else model
+
+            if analysis_type == "secondary_structure":
+                analysis_results = self._analyze_secondary_structure(
+                    model, structure_file, chain_id
+                )
+            elif analysis_type == "geometry":
+                analysis_results = self._analyze_geometry(entity)
+            else:
+                analysis_results = self._analyze_residue_contacts(
+                    entity, distance_cutoff, max_rows
+                )
+            analysis_results["model_index"] = model_index
+            analysis_results["n_models"] = len(structure)
+
             stats = {
                 "structure_file": structure_file.name,
                 "pdb_id": structure_file.stem[:4].upper(),
                 "analysis_type": analysis_type,
                 "chain_analyzed": chain_id if chain_id else "all_chains",
+                "model_index": model_index,
+                "n_models": len(structure),
                 **analysis_results.get("summary_stats", {}),
             }
 
             logger.info(f"Structure analysis complete: {stats}")
 
-            # Create IR
             ir = self._create_analysis_ir(
                 structure_file=structure_file,
                 analysis_type=analysis_type,
                 chain_id=chain_id,
+                model_index=model_index,
+                distance_cutoff=distance_cutoff,
             )
 
             return analysis_results, stats, ir
@@ -133,6 +176,10 @@ class StructureAnalysisService:
         """
         Calculate RMSD between two protein structures.
 
+        CA atoms of the first model are paired by position along each chain.
+        The result counts the pairs whose two residues have the same name, so
+        a caller can tell a real correspondence from two unrelated chains.
+
         Args:
             structure_file1: Path to first structure file
             structure_file2: Path to second structure file
@@ -147,23 +194,20 @@ class StructureAnalysisService:
             StructureAnalysisError: If RMSD calculation fails
         """
         try:
+            structure_file1, structure_file2 = Path(structure_file1), Path(structure_file2)
             logger.info(
                 f"Calculating RMSD between {structure_file1.name} and {structure_file2.name}"
             )
 
-            # Parse structures
             structure1 = self._parse_structure(structure_file1)
             structure2 = self._parse_structure(structure_file2)
 
-            # Get chains
-            chain1 = self._get_chain(structure1, chain_id1)
-            chain2 = self._get_chain(structure2, chain_id2)
+            chain1 = self._get_chain(structure1[0], chain_id1)
+            chain2 = self._get_chain(structure2[0], chain_id2)
 
-            # Extract CA atoms for alignment
             atoms1 = [atom for atom in chain1.get_atoms() if atom.get_id() == "CA"]
             atoms2 = [atom for atom in chain2.get_atoms() if atom.get_id() == "CA"]
 
-            # Ensure same number of atoms
             min_atoms = min(len(atoms1), len(atoms2))
             atoms1 = atoms1[:min_atoms]
             atoms2 = atoms2[:min_atoms]
@@ -172,10 +216,12 @@ class StructureAnalysisService:
                 raise StructureAnalysisError(
                     "No CA atoms found for alignment. Cannot calculate RMSD."
                 )
+            same_name = sum(
+                a.get_parent().get_resname() == b.get_parent().get_resname()
+                for a, b in zip(atoms1, atoms2)
+            )
 
-            # Calculate RMSD
             if align:
-                # Align structures using Superimposer
                 super_imposer = Superimposer()
                 super_imposer.set_atoms(atoms1, atoms2)
                 rmsd = super_imposer.rms
@@ -188,7 +234,6 @@ class StructureAnalysisService:
                     "translation_vector": translation.tolist(),
                 }
             else:
-                # Calculate RMSD without alignment
                 coords1 = np.array([atom.get_coord() for atom in atoms1])
                 coords2 = np.array([atom.get_coord() for atom in atoms2])
                 diff = coords1 - coords2
@@ -196,18 +241,19 @@ class StructureAnalysisService:
 
                 alignment_info = {"aligned": False}
 
-            # Prepare results
             rmsd_results = {
                 "rmsd": float(rmsd),
                 "n_atoms_used": len(atoms1),
+                "n_same_residue_name": int(same_name),
+                "n_models1": len(structure1),
+                "n_models2": len(structure2),
                 "structure1": str(structure_file1),
                 "structure2": str(structure_file2),
-                "chain1": chain_id1 if chain_id1 else chain1.get_id(),
-                "chain2": chain_id2 if chain_id2 else chain2.get_id(),
+                "chain1": chain1.get_id(),
+                "chain2": chain2.get_id(),
                 **alignment_info,
             }
 
-            # Calculate statistics
             stats = {
                 "rmsd_angstroms": float(rmsd),
                 "n_aligned_atoms": len(atoms1),
@@ -219,11 +265,12 @@ class StructureAnalysisService:
 
             logger.info(f"RMSD calculated: {rmsd:.3f} Å ({len(atoms1)} atoms)")
 
-            # Create IR
             ir = self._create_rmsd_ir(
                 structure_file1=structure_file1,
                 structure_file2=structure_file2,
                 align=align,
+                chain_id1=chain1.get_id(),
+                chain_id2=chain2.get_id(),
             )
 
             return rmsd_results, stats, ir
@@ -235,24 +282,23 @@ class StructureAnalysisService:
     def _parse_structure(self, structure_file: Path):
         """Parse structure file using BioPython."""
         try:
-            # Determine parser based on file extension
-            if structure_file.suffix.lower() in [".cif", ".mmcif"]:
-                parser = PDB.MMCIFParser(QUIET=True)
-            else:
-                parser = PDB.PDBParser(QUIET=True)
-
-            structure = parser.get_structure("protein", structure_file)
-            return structure
-
+            return parse_structure(structure_file)
         except Exception as e:
             raise StructureAnalysisError(
                 f"Failed to parse structure file {structure_file}: {e}"
             )
 
-    def _get_chain(self, structure, chain_id: Optional[str]):
-        """Get specific chain from structure."""
-        model = structure[0]  # Use first model
+    def _get_model(self, structure, model_index: int):
+        """Model ``model_index`` (0-based position in the file)."""
+        models = list(structure)
+        if not 0 <= model_index < len(models):
+            raise StructureAnalysisError(
+                f"Model index {model_index} not found; the file holds {len(models)} model(s)"
+            )
+        return models[model_index]
 
+    def _get_chain(self, model, chain_id: Optional[str]):
+        """Get a chain of ``model``; the first chain when ``chain_id`` is None."""
         if chain_id:
             if chain_id not in model:
                 available_chains = [c.get_id() for c in model.get_chains()]
@@ -260,155 +306,90 @@ class StructureAnalysisService:
                     f"Chain '{chain_id}' not found. Available chains: {available_chains}"
                 )
             return model[chain_id]
-        else:
-            # Return first available chain
-            chains = list(model.get_chains())
-            if not chains:
-                raise StructureAnalysisError("No chains found in structure")
-            return chains[0]
+        chains = list(model.get_chains())
+        if not chains:
+            raise StructureAnalysisError("No chains found in structure")
+        return chains[0]
 
     def _analyze_secondary_structure(
-        self, structure, structure_file: Path, chain_id: Optional[str]
+        self, model, structure_file: Path, chain_id: Optional[str]
     ) -> Dict[str, Any]:
-        """Analyze secondary structure using DSSP."""
-        try:
-            model = structure[0]
+        """Secondary structure with DSSP (the ``mkdssp`` program must be on PATH)."""
+        if shutil.which("mkdssp") is None:
+            raise StructureAnalysisError(
+                "the DSSP program 'mkdssp' is not on PATH; install DSSP"
+            )
+        dssp = DSSP(model, str(structure_file), dssp="mkdssp")
+        ss_counts = {"H": 0, "B": 0, "E": 0, "G": 0, "I": 0, "T": 0, "S": 0, "-": 0}
+        residue_ss = {"chain": [], "residue": [], "secondary_structure": []}
+        for key in dssp.keys():
+            if chain_id and key[0] != chain_id:
+                continue
+            ss = dssp[key][2]
+            ss_counts[ss] = ss_counts.get(ss, 0) + 1
+            residue_ss["chain"].append(key[0])
+            residue_ss["residue"].append(int(key[1][1]))
+            residue_ss["secondary_structure"].append(ss)
 
-            # Run DSSP (requires DSSP binary installed)
-            try:
-                dssp = DSSP(model, str(structure_file), dssp="mkdssp")
-                has_dssp = True
-            except Exception as e:
-                logger.warning(f"DSSP not available ({e}). Using simplified analysis.")
-                has_dssp = False
-                dssp = None
+        total_residues = sum(ss_counts.values())
+        if total_residues == 0:
+            raise StructureAnalysisError("DSSP assigned no residue")
+        ss_percentages = {k: (v / total_residues) * 100 for k, v in ss_counts.items()}
 
-            if has_dssp and dssp:
-                # Extract DSSP results
-                ss_counts = {
-                    "H": 0,
-                    "B": 0,
-                    "E": 0,
-                    "G": 0,
-                    "I": 0,
-                    "T": 0,
-                    "S": 0,
-                    "-": 0,
-                }
-                residue_ss = []
+        return {
+            "method": "DSSP",
+            "secondary_structure_counts": ss_counts,
+            "secondary_structure_percentages": ss_percentages,
+            "residue_annotations": residue_ss,
+            "summary_stats": {
+                "total_residues": total_residues,
+                "helix_percent": ss_percentages.get("H", 0),
+                "sheet_percent": ss_percentages.get("E", 0),
+                "coil_percent": ss_percentages.get("-", 0),
+            },
+        }
 
-                for key in dssp:
-                    ss = dssp[key][2]
-                    ss_counts[ss] = ss_counts.get(ss, 0) + 1
-                    residue_ss.append(
-                        {
-                            "chain": key[0],
-                            "residue": key[1][1],
-                            "secondary_structure": ss,
-                            "accessibility": dssp[key][3],
-                        }
-                    )
-
-                total_residues = sum(ss_counts.values())
-                ss_percentages = {
-                    k: (v / total_residues) * 100 for k, v in ss_counts.items()
-                }
-
-                results = {
-                    "method": "DSSP",
-                    "secondary_structure_counts": ss_counts,
-                    "secondary_structure_percentages": ss_percentages,
-                    "residue_annotations": residue_ss,
-                    "summary_stats": {
-                        "total_residues": total_residues,
-                        "helix_percent": ss_percentages.get("H", 0),
-                        "sheet_percent": ss_percentages.get("E", 0),
-                        "coil_percent": ss_percentages.get("-", 0),
-                    },
-                }
-
-            else:
-                # Simplified analysis without DSSP
-                chains = (
-                    [self._get_chain(structure, chain_id)]
-                    if chain_id
-                    else list(model.get_chains())
-                )
-
-                total_residues = sum(
-                    len(list(chain.get_residues())) for chain in chains
-                )
-
-                results = {
-                    "method": "simplified",
-                    "message": "DSSP not available. Install with: conda install -c salilab dssp",
-                    "total_residues": total_residues,
-                    "summary_stats": {
-                        "total_residues": total_residues,
-                    },
-                }
-
-            return results
-
-        except Exception as e:
-            logger.warning(f"Secondary structure analysis failed: {e}")
-            return {
-                "method": "error",
-                "error": str(e),
-                "message": "Secondary structure analysis failed",
-            }
-
-    def _analyze_geometry(self, structure, chain_id: Optional[str]) -> Dict[str, Any]:
-        """Analyze geometric properties of structure."""
-        model = structure[0]
-        chain = self._get_chain(structure, chain_id) if chain_id else None
-
-        if chain:
-            chains_to_analyze = [chain]
-        else:
-            chains_to_analyze = list(model.get_chains())
-
-        # Calculate geometric properties
+    def _analyze_geometry(self, entity) -> Dict[str, Any]:
+        """Unweighted centre and radius of gyration of the kept atoms, overall and per chain."""
+        chains = [entity] if entity.level == "C" else list(entity.get_chains())
         all_coords = []
         chain_data = []
+        water = buffer = 0
+        for chain in chains:
+            residues, n_water, n_buffer = kept_residues(chain)
+            water += n_water
+            buffer += n_buffer
+            coords = np.array([atom.get_coord() for r in residues for atom in r])
+            if not len(coords):
+                continue
+            all_coords.extend(coords)
+            center = np.mean(coords, axis=0)
+            radius = np.sqrt(np.mean(np.linalg.norm(coords - center, axis=1) ** 2))
+            chain_data.append(
+                {
+                    "chain_id": chain.get_id(),
+                    "n_residues": len(residues),
+                    "n_atoms": len(coords),
+                    "center_of_mass": center.tolist(),
+                    "radius_of_gyration": float(radius),
+                }
+            )
+        if not all_coords:
+            raise StructureAnalysisError("no protein atoms left after removing water")
 
-        for chain in chains_to_analyze:
-            atoms = list(chain.get_atoms())
-            residues = list(chain.get_residues())
-
-            if atoms:
-                coords = np.array([atom.get_coord() for atom in atoms])
-                all_coords.extend(coords)
-
-                # Calculate center of mass
-                center = np.mean(coords, axis=0)
-
-                # Calculate radius of gyration
-                distances = np.linalg.norm(coords - center, axis=1)
-                radius_of_gyration = np.sqrt(np.mean(distances**2))
-
-                chain_data.append(
-                    {
-                        "chain_id": chain.get_id(),
-                        "n_residues": len(residues),
-                        "n_atoms": len(atoms),
-                        "center_of_mass": center.tolist(),
-                        "radius_of_gyration": float(radius_of_gyration),
-                    }
-                )
-
-        # Calculate overall geometric properties
         all_coords = np.array(all_coords)
         overall_center = np.mean(all_coords, axis=0)
         overall_radius = np.sqrt(
             np.mean(np.linalg.norm(all_coords - overall_center, axis=1) ** 2)
         )
 
-        results = {
+        return {
             "chain_properties": chain_data,
             "overall_center_of_mass": overall_center.tolist(),
             "overall_radius_of_gyration": float(overall_radius),
             "total_atoms": len(all_coords),
+            "water_excluded": water,
+            "buffer_excluded": buffer,
             "summary_stats": {
                 "n_chains": len(chain_data),
                 "total_atoms": len(all_coords),
@@ -416,32 +397,16 @@ class StructureAnalysisService:
             },
         }
 
-        return results
-
     def _analyze_residue_contacts(
-        self, structure, chain_id: Optional[str], distance_cutoff: float = 8.0
+        self, entity, distance_cutoff: float = 8.0, max_rows: int = 100
     ) -> Dict[str, Any]:
-        """Analyze residue-residue contacts."""
-        model = structure[0]
-        chain = self._get_chain(structure, chain_id) if chain_id else None
+        """Residue pairs whose closest atoms are within ``distance_cutoff``."""
+        residues, water, buffer = kept_residues(entity)
 
-        if chain:
-            residues = list(chain.get_residues())
-        else:
-            residues = list(model.get_residues())
-
-        # Find contacts
         contacts = []
         for i, res1 in enumerate(residues):
             for res2 in residues[i + 1 :]:
-                # Calculate minimum distance between residues
-                min_dist = float("inf")
-                for atom1 in res1:
-                    for atom2 in res2:
-                        dist = atom1 - atom2  # BioPython calculates distance
-                        if dist < min_dist:
-                            min_dist = dist
-
+                min_dist = min(atom1 - atom2 for atom1 in res1 for atom2 in res2)
                 if min_dist <= distance_cutoff:
                     contacts.append(
                         {
@@ -451,10 +416,12 @@ class StructureAnalysisService:
                         }
                     )
 
-        results = {
+        return {
             "distance_cutoff": distance_cutoff,
             "n_contacts": len(contacts),
-            "contacts": contacts[:100],  # Limit to first 100 for performance
+            "contacts": contacts[:max_rows],
+            "water_excluded": water,
+            "buffer_excluded": buffer,
             "summary_stats": {
                 "n_residues": len(residues),
                 "n_contacts": len(contacts),
@@ -464,10 +431,13 @@ class StructureAnalysisService:
             },
         }
 
-        return results
-
     def _create_analysis_ir(
-        self, structure_file: Path, analysis_type: str, chain_id: Optional[str]
+        self,
+        structure_file: Path,
+        analysis_type: str,
+        chain_id: Optional[str],
+        model_index: int = 0,
+        distance_cutoff: float = 8.0,
     ) -> AnalysisStep:
         """Create IR for structure analysis operation."""
         parameter_schema = {
@@ -486,6 +456,20 @@ class StructureAnalysisService:
                 validation_rule="analysis_type in ['secondary_structure', 'geometry', 'residue_contacts']",
                 description="Type of structural analysis",
             ),
+            "model_index": ParameterSpec(
+                param_type="int",
+                papermill_injectable=True,
+                default_value=model_index,
+                required=False,
+                description="Model of a multi-model file (0 = first)",
+            ),
+            "distance_cutoff": ParameterSpec(
+                param_type="float",
+                papermill_injectable=True,
+                default_value=distance_cutoff,
+                required=False,
+                description="Contact distance in Angstrom",
+            ),
         }
 
         code_template = """# Analyze protein structure properties
@@ -494,62 +478,56 @@ import numpy as np
 
 structure_file = {{ structure_file | string | repr }}
 analysis_type = {{ analysis_type | string | repr }}
+chain_id = {{ chain_id | repr }}
+model_index = {{ model_index }}
+distance_cutoff = {{ distance_cutoff }}
+buffers = {"SO4", "GOL", "EDO", "PEG"}
 
-# Parse structure
-parser = PDB.PDBParser(QUIET=True)
+# Parse structure (mmCIF or PDB, by suffix)
+if structure_file.lower().endswith((".cif", ".mmcif")):
+    parser = PDB.MMCIFParser(QUIET=True)
+else:
+    parser = PDB.PDBParser(QUIET=True)
 structure = parser.get_structure("protein", structure_file)
-model = structure[0]
+model = list(structure)[model_index]
+entity = model[chain_id] if chain_id else model
+
+# Water and buffers are left out; metals, cofactors and ligands are kept
+residues = [
+    r for r in entity.get_residues()
+    if r.id[0] != "W" and r.get_resname().strip() not in buffers
+]
 
 if analysis_type == "secondary_structure":
-    # Use DSSP for secondary structure analysis
-    try:
-        from Bio.PDB import DSSP
-        dssp = DSSP(model, structure_file, dssp="mkdssp")
-
-        ss_counts = {}
-        for key in dssp:
-            ss = dssp[key][2]
-            ss_counts[ss] = ss_counts.get(ss, 0) + 1
-
-        print("Secondary structure distribution:")
-        for ss, count in ss_counts.items():
-            print(f"  {ss}: {count} residues")
-    except Exception as e:
-        print(f"DSSP not available: {e}")
-        print("Install with: conda install -c salilab dssp")
+    from Bio.PDB import DSSP
+    dssp = DSSP(model, structure_file, dssp="mkdssp")
+    ss_counts = {}
+    for key in dssp.keys():
+        if chain_id and key[0] != chain_id:
+            continue
+        ss = dssp[key][2]
+        ss_counts[ss] = ss_counts.get(ss, 0) + 1
+    print("Secondary structure distribution:")
+    for ss, count in ss_counts.items():
+        print(f"  {ss}: {count} residues")
 
 elif analysis_type == "geometry":
-    # Calculate geometric properties
-    atoms = list(model.get_atoms())
-    coords = np.array([atom.get_coord() for atom in atoms])
-
-    center = np.mean(coords, axis=0)
+    coords = np.array([atom.get_coord() for r in residues for atom in r])
+    center = np.mean(coords, axis=0)  # unweighted
     distances = np.linalg.norm(coords - center, axis=1)
     radius_of_gyration = np.sqrt(np.mean(distances ** 2))
-
-    print(f"Center of mass: {center}")
+    print(f"Centre (unweighted): {center}")
     print(f"Radius of gyration: {radius_of_gyration:.2f} Å")
-    print(f"Total atoms: {len(atoms)}")
+    print(f"Atoms used: {len(coords)}")
 
 elif analysis_type == "residue_contacts":
-    # Find residue-residue contacts
-    residues = list(model.get_residues())
-    distance_cutoff = 8.0
     contacts = 0
-
     for i, res1 in enumerate(residues):
-        for res2 in residues[i+1:]:
-            min_dist = float('inf')
-            for atom1 in res1:
-                for atom2 in res2:
-                    dist = atom1 - atom2
-                    if dist < min_dist:
-                        min_dist = dist
-            if min_dist <= distance_cutoff:
+        for res2 in residues[i + 1:]:
+            if min(a1 - a2 for a1 in res1 for a2 in res2) <= distance_cutoff:
                 contacts += 1
-
-    print(f"Residue contacts (≤{distance_cutoff}Å): {contacts}")
-    print(f"Total residues: {len(residues)}")
+    print(f"Residue contacts (<={distance_cutoff} Å): {contacts}")
+    print(f"Residues: {len(residues)}")
 """
 
         return AnalysisStep(
@@ -563,6 +541,8 @@ elif analysis_type == "residue_contacts":
                 "structure_file": str(structure_file),
                 "analysis_type": analysis_type,
                 "chain_id": chain_id,
+                "model_index": model_index,
+                "distance_cutoff": distance_cutoff,
             },
             parameter_schema=parameter_schema,
             input_entities=[str(structure_file)],
@@ -577,7 +557,12 @@ elif analysis_type == "residue_contacts":
         )
 
     def _create_rmsd_ir(
-        self, structure_file1: Path, structure_file2: Path, align: bool
+        self,
+        structure_file1: Path,
+        structure_file2: Path,
+        align: bool,
+        chain_id1: Optional[str] = None,
+        chain_id2: Optional[str] = None,
     ) -> AnalysisStep:
         """Create IR for RMSD calculation."""
         parameter_schema = {
@@ -611,42 +596,38 @@ import numpy as np
 
 structure_file1 = {{ structure_file1 | string | repr }}
 structure_file2 = {{ structure_file2 | string | repr }}
+chain_id1 = {{ chain_id1 | repr }}
+chain_id2 = {{ chain_id2 | repr }}
 align = {{ align }}
 
-# Parse structures
-parser = PDB.PDBParser(QUIET=True)
-structure1 = parser.get_structure("structure1", structure_file1)
-structure2 = parser.get_structure("structure2", structure_file2)
 
-# Get CA atoms
-model1 = structure1[0]
-model2 = structure2[0]
-chain1 = list(model1.get_chains())[0]
-chain2 = list(model2.get_chains())[0]
+def parse(path):
+    if path.lower().endswith((".cif", ".mmcif")):
+        return PDB.MMCIFParser(QUIET=True).get_structure("s", path)
+    return PDB.PDBParser(QUIET=True).get_structure("s", path)
 
+
+# CA atoms of the chosen chains of the first model, paired by position
+chain1 = parse(structure_file1)[0][chain_id1]
+chain2 = parse(structure_file2)[0][chain_id2]
 atoms1 = [atom for atom in chain1.get_atoms() if atom.get_id() == "CA"]
 atoms2 = [atom for atom in chain2.get_atoms() if atom.get_id() == "CA"]
-
-# Match length
 min_atoms = min(len(atoms1), len(atoms2))
 atoms1 = atoms1[:min_atoms]
 atoms2 = atoms2[:min_atoms]
 
 if align:
-    # Calculate RMSD with alignment
     super_imposer = Superimposer()
     super_imposer.set_atoms(atoms1, atoms2)
     rmsd = super_imposer.rms
     print(f"RMSD (aligned): {rmsd:.3f} Å")
-    print(f"Atoms used: {min_atoms}")
 else:
-    # Calculate RMSD without alignment
     coords1 = np.array([atom.get_coord() for atom in atoms1])
     coords2 = np.array([atom.get_coord() for atom in atoms2])
     diff = coords1 - coords2
     rmsd = np.sqrt(np.sum(diff * diff) / len(atoms1))
     print(f"RMSD (unaligned): {rmsd:.3f} Å")
-    print(f"Atoms used: {min_atoms}")
+print(f"Atoms used: {min_atoms}")
 """
 
         return AnalysisStep(
@@ -664,6 +645,8 @@ else:
                 "structure_file1": str(structure_file1),
                 "structure_file2": str(structure_file2),
                 "align": align,
+                "chain_id1": chain_id1,
+                "chain_id2": chain_id2,
             },
             parameter_schema=parameter_schema,
             input_entities=[str(structure_file1), str(structure_file2)],

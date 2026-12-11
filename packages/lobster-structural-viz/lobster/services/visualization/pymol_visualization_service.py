@@ -65,6 +65,42 @@ def _pml_size(value: Any, label: str) -> None:
         raise PyMOLVisualizationError(f"Invalid {label}: use a whole number of pixels")
 
 
+MODES = ("interactive", "batch")
+STYLES = ("cartoon", "surface", "sticks", "spheres", "ribbon", "lines")
+COLOR_SCHEMES = ("chain", "secondary_structure", "bfactor", "element", "plddt")
+
+#: pLDDT bands of AlphaFold DB (very high >= 90, confident >= 70, low >= 50, very low).
+PLDDT_COMMANDS = [
+    "color 0xFF7D45, protein1 and b < 50",
+    "color 0xFFDB13, protein1 and not b < 50 and b < 70",
+    "color 0x65CBF3, protein1 and not b < 70 and b < 90",
+    "color 0x0053D6, protein1 and not b < 90",
+]
+_PREDICTED_METHODS = ("PREDICTED", "COMPUTED", "THEORETICAL MODEL")
+
+
+def is_predicted_model(structure_file: Path, experiment_method: str = "") -> bool:
+    """True when the B column holds pLDDT: a predicted or computed model."""
+    if any(m in str(experiment_method).upper() for m in _PREDICTED_METHODS):
+        return True
+    with open(structure_file, errors="replace") as handle:
+        head = "".join(line for _, line in zip(range(40), handle)).upper()
+    return "ALPHAFOLD" in head or any(m in head for m in _PREDICTED_METHODS)
+
+
+def check_choices(mode: str, style: str, color_by: str) -> None:
+    """Refuse a mode, style or colour scheme the script cannot draw."""
+    for value, allowed, label in (
+        (mode, MODES, "mode"),
+        (style, STYLES, "style"),
+        (color_by, COLOR_SCHEMES, "color_by"),
+    ):
+        if value not in allowed:
+            raise PyMOLVisualizationError(
+                f"Unknown {label} '{value}'. Use one of: {', '.join(allowed)}"
+            )
+
+
 class PyMOLVisualizationService:
     """
     Stateless service for creating protein structure visualizations with PyMOL.
@@ -138,6 +174,7 @@ class PyMOLVisualizationService:
                 raise PyMOLVisualizationError(
                     f"Structure file not found: {structure_file}"
                 )
+            check_choices(mode, style, color_by)
 
             def check(*targets: Path) -> None:
                 # Files inside the managed figure folder are refused (typed error).
@@ -571,7 +608,7 @@ class PyMOLVisualizationService:
             "lines": ["show lines, protein1"],
         }
 
-        commands.extend(style_commands.get(style, style_commands["cartoon"]))
+        commands.extend(style_commands[style])
         commands.append("")
 
         # Color commands
@@ -587,8 +624,8 @@ class PyMOLVisualizationService:
             commands.append("spectrum b, rainbow, protein1")
         elif color_by == "element":
             commands.append("util.cnc('protein1')")  # Color by element
-        else:
-            commands.append("util.cbc('protein1')")  # Default to chain
+        elif color_by == "plddt":
+            commands.extend(PLDDT_COMMANDS)
 
         commands.extend(
             [
@@ -756,7 +793,7 @@ class PyMOLVisualizationService:
                 papermill_injectable=True,
                 default_value=color_by,
                 required=False,
-                validation_rule="color_by in ['chain', 'secondary_structure', 'bfactor', 'element']",
+                validation_rule="color_by in ['chain', 'secondary_structure', 'bfactor', 'element', 'plddt']",
                 description="Coloring scheme",
             ),
             "width": ParameterSpec(
@@ -846,6 +883,13 @@ elif color_by == "bfactor":
     commands.append("spectrum b, rainbow, protein1")
 elif color_by == "element":
     commands.append("util.cnc('protein1')")
+elif color_by == "plddt":
+    commands.extend([
+        "color 0xFF7D45, protein1 and b < 50",
+        "color 0xFFDB13, protein1 and not b < 50 and b < 70",
+        "color 0x65CBF3, protein1 and not b < 70 and b < 90",
+        "color 0x0053D6, protein1 and not b < 90",
+    ])
 
 # Orientation
 commands.extend([
@@ -902,13 +946,13 @@ elif highlight_residues and highlight_residues != "None":
 # Finalize
 commands.extend([
     f"viewport {width}, {height}",
-    f"png {Path(structure_file).stem}_visualization.png, width={width}, height={height}, ray=0",
+    f"png {Path(structure_file).stem}_visualization.png, width={width}, height={height}, dpi=300, ray=0",
     "quit"
 ])
 
 # Save command script
 script_file = Path(f"{Path(structure_file).stem}_pymol_commands.pml")
-script_file.write_text("\\\\n".join(commands))
+script_file.write_text("\\n".join(commands))
 
 print(f"PyMOL command script created: {script_file}")
 print("Run with: pymol -c {script_file}")
