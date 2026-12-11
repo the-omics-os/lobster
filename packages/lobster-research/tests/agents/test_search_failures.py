@@ -1,0 +1,60 @@
+"""search_literature: a search that returns nothing is a failure, not a result."""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.tool_contract.protocol import parse_tool_error
+
+sys.path.insert(0, str(Path(__file__).parent))
+from research_agent_tools import agent_tools, call  # noqa: E402
+
+
+@pytest.fixture
+def tools(tmp_path, monkeypatch):
+    from lobster.services.data_access import content_access_service as module
+
+    def unreachable(self, query, max_results=5, sources=None, filters=None):
+        stats = {
+            "provider_used": "PubMed",
+            "failed_sources": ["PubMed"],
+            "results_count": 0,
+        }
+        return "PubMed search error: NCBI down", stats, None
+
+    monkeypatch.setattr(module.ContentAccessService, "search_literature", unreachable)
+    dm = DataManagerV2(workspace_path=tmp_path)
+    with agent_tools(dm) as bound:
+        yield bound | {"_dm": dm}
+
+
+def test_an_unreachable_source_is_a_failure_with_its_reason(tools):
+    text, status = call(tools["search_literature"], query="lung atlas")
+    assert status == "error", text
+    parsed = parse_tool_error(text)
+    assert parsed is not None and parsed.kind == "failed", text
+    assert "NCBI down" in parsed.why
+    assert tools["_dm"].provenance.activities == []
+
+
+def test_a_dataset_search_that_fails_is_a_failure(tmp_path, monkeypatch):
+    from lobster.services.data_access import content_access_service as module
+
+    def broken(self, query, dataset_type, max_results, filters=None):
+        return (
+            "Dataset search error: GEO down",
+            {"error": "GEO down"},
+            None,
+        )
+
+    monkeypatch.setattr(module.ContentAccessService, "discover_datasets", broken)
+    dm = DataManagerV2(workspace_path=tmp_path)
+    with agent_tools(dm) as bound:
+        text, status = call(bound["fast_dataset_search"], query="lung", data_type="geo")
+    assert status == "error", text
+    parsed = parse_tool_error(text)
+    assert parsed is not None and parsed.kind == "failed"
+    assert "GEO down" in parsed.why
+    assert dm.provenance.activities == []

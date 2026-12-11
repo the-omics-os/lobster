@@ -46,7 +46,7 @@ from lobster.core.figures.errors import ManagedPathError
 from lobster.core.figures.export_guard import MANAGED_EXPORT_MESSAGE
 from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.core.runtime.data_manager import DataManagerV2
-from lobster.core.tool_contract.errors import ToolFailure, ToolRefusal
+from lobster.core.tool_contract.errors import ToolCallError, ToolFailure, ToolRefusal
 from lobster.core.schemas.download_queue import (
     DownloadStatus,
     ValidationStatus,
@@ -397,6 +397,15 @@ def research_agent(
                 sources=source_list if source_list else None,
                 filters=filter_dict,
             )
+            # Nothing came back: a failed search is a failure, not a result.
+            # Partial results from some sources still go out with their error lines.
+            if stats.get("error") or (
+                stats.get("failed_sources") and not stats.get("results_count")
+            ):
+                raise ToolFailure(
+                    "search_literature did not finish",
+                    (str(results).strip().splitlines() or ["no source answered"])[0],
+                )
 
             # Log to provenance with IR
             log_step(
@@ -416,6 +425,8 @@ def research_agent(
             )
             return results
 
+        except ToolCallError:
+            raise
         except Exception as e:
             logger.error(f"Error searching literature: {e}")
             raise ToolFailure.from_exception(e, what='search_literature did not finish') from e
@@ -595,6 +606,11 @@ def research_agent(
                 max_results=max_results,
                 filters=filter_dict,
             )
+            if stats.get("error"):
+                raise ToolFailure(
+                    "fast_dataset_search did not finish",
+                    str(stats["error"]).strip().splitlines()[0],
+                )
 
             # Log to provenance with IR. Each hit becomes an entity, and the
             # activity's outputs are their ids: Cloud's run record reads the
@@ -633,6 +649,8 @@ def research_agent(
             )
             return results
 
+        except ToolCallError:
+            raise
         except Exception as e:
             logger.error(f"Error searching datasets directly: {e}")
             raise ToolFailure.from_exception(e, what='fast_dataset_search did not finish') from e
