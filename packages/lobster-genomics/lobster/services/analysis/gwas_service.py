@@ -110,6 +110,20 @@ except ImportError as exc:
         )
 
 
+PLINK_CODES = {0.0, 1.0, 2.0, -9.0}
+
+
+def looks_plink_coded(values: pd.Series) -> bool:
+    """True when a phenotype uses PLINK case/control codes: values in {0, 1, 2, -9} with 2 present."""
+    observed = set(pd.to_numeric(values, errors="coerce").dropna().unique())
+    return bool(observed) and observed <= PLINK_CODES and 2.0 in observed
+
+
+def recode_plink_phenotype(values: pd.Series) -> pd.Series:
+    """PLINK case/control codes to 0/1: 1 (control) -> 0, 2 (case) -> 1, 0 and -9 -> missing."""
+    return pd.to_numeric(values, errors="coerce").map({1.0: 0.0, 2.0: 1.0})
+
+
 class GWASError(Exception):
     """Base exception for GWAS operations."""
 
@@ -158,6 +172,7 @@ class GWASService:
         model: str = "linear",
         pvalue_threshold: float = 5e-8,
         genotype_layer: str = "GT",
+        phenotype_coding: Optional[str] = None,
     ) -> Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]:
         """
         Perform genome-wide association study.
@@ -169,6 +184,8 @@ class GWASService:
             model: "linear" (continuous phenotype) or "logistic" (binary phenotype)
             pvalue_threshold: P-value threshold for significance (default: 5e-8)
             genotype_layer: Layer containing genotype data (default: "GT")
+            phenotype_coding: "plink" recodes 1 -> 0, 2 -> 1, 0/-9 -> missing;
+                None or "numeric" uses the values as they are
 
         Returns:
             Tuple[AnnData, Dict, AnalysisStep]: AnnData with GWAS results, stats, and IR
@@ -217,6 +234,8 @@ class GWASService:
             values = adata.obs[[phenotype, *covariates]].apply(
                 pd.to_numeric, errors="coerce"
             )
+            if phenotype_coding == "plink":
+                values[phenotype] = recode_plink_phenotype(adata.obs[phenotype])
             keep = values.notna().all(axis=1).to_numpy()
             n_used = int(keep.sum())
             if n_used == 0:
@@ -300,6 +319,7 @@ class GWASService:
                 "n_variants_tested": int(n_tested),
                 "n_variants_mac_below_20": int((mac < 20).sum()),
                 "case_fraction": float(y.mean()) if model == "logistic" else None,
+                "phenotype_coding": phenotype_coding,
                 "n_variants_significant": n_significant,
                 "pvalue_threshold": pvalue_threshold,
                 "lambda_gc": float(lambda_gc),
@@ -319,6 +339,7 @@ class GWASService:
                 model=model,
                 pvalue_threshold=pvalue_threshold,
                 genotype_layer=genotype_layer,
+                phenotype_coding=phenotype_coding,
             )
 
             return adata_gwas, stats, ir
@@ -1166,6 +1187,7 @@ class GWASService:
         model: str,
         pvalue_threshold: float,
         genotype_layer: str,
+        phenotype_coding: Optional[str] = None,
     ) -> AnalysisStep:
         """
         Create AnalysisStep IR for GWAS.
@@ -1233,6 +1255,7 @@ adata, gwas_stats, _ = GWASService().run_gwas(
     model={{ model | repr }},
     pvalue_threshold={{ pvalue_threshold }},
     genotype_layer={{ genotype_layer | repr }},
+    phenotype_coding={{ phenotype_coding | repr }},
 )
 print(f"GWAS: {gwas_stats['n_variants_significant']} significant of "
       f"{gwas_stats['n_variants_tested']} tested, lambda GC {gwas_stats['lambda_gc']:.3f}")
@@ -1255,6 +1278,7 @@ print(f"GWAS: {gwas_stats['n_variants_significant']} significant of "
                 "model": model,
                 "pvalue_threshold": pvalue_threshold,
                 "genotype_layer": genotype_layer,
+                "phenotype_coding": phenotype_coding,
             },
             parameter_schema=parameter_schema,
             input_entities=["adata"],

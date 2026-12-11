@@ -104,8 +104,11 @@ def test_compute_kinship_reply_matches_the_service(context, monkeypatch):
     assert not reply.startswith("Unexpected error"), reply
     assert stats["n_related_pairs"] > 0
     assert f"- Samples: {stats['n_samples']:,}" in reply
-    assert f"- Related pairs (kinship > 0.125): {stats['n_related_pairs']:,}" in reply
-    assert f"- Mean kinship: {stats['mean_kinship']:.4f}" in reply
+    assert (
+        f"- Related pairs (GRM > 0.125, kinship phi > 0.0625): {stats['n_related_pairs']:,}"
+        in reply
+    )
+    assert f"- Mean kinship (phi = GRM / 2): {stats['mean_kinship']:.4f}" in reply
     # the pair list the service returns on the modality is shown, with its own values
     first = rec.returned[-1][0].uns["related_pairs"][0]
     assert f"{first['sample_i']} <-> {first['sample_j']}" in reply
