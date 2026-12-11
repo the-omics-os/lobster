@@ -734,10 +734,14 @@ adata = ad.AnnData(df.select_dtypes(include='number').values.astype('float32'),
 
         # Use platform defaults if not overridden
         max_sample = (
-            max_missing_per_sample or platform_config.max_missing_per_sample
+            platform_config.max_missing_per_sample
+            if max_missing_per_sample is None
+            else max_missing_per_sample
         )
         max_protein = (
-            max_missing_per_protein or platform_config.max_missing_per_protein
+            platform_config.max_missing_per_protein
+            if max_missing_per_protein is None
+            else max_missing_per_protein
         )
 
         # Create working copy
@@ -1257,7 +1261,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
             parameters={
                 "modality_name": modality_name,
                 "method": method,
-                "random_state": impute_stats["random_state"],
+                "random_state": impute_stats.get("random_state"),
                 "platform_type": platform_config.platform_type,
             },
             description=f"Imputed missing values using {method}",
@@ -1268,7 +1272,9 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
         response = f"Successfully imputed missing values in '{modality_name}'!\n\n"
         response += f"**Platform:** {platform_config.display_name}\n"
         response += f"**Method:** {method}\n"
-        response += f"- Seed (random_state): {impute_stats['random_state']}\n\n"
+        if "random_state" in impute_stats:
+            response += f"- Seed (random_state): {impute_stats['random_state']}\n"
+        response += "\n"
 
         if impute_stats.get("imputation_performed"):
             response += f"- Values imputed: {impute_stats['original_missing_count']}\n"
@@ -1340,6 +1346,9 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
             method=method,
             min_detection_rate=min_detection_rate,
         )
+
+        # A FILTER tool returns the selected proteins, not all of them flagged.
+        result_adata = result_adata[:, result_adata.var["highly_variable"].to_numpy()].copy()
 
         result_name = data_manager.unloaded_name(f"{modality_name}_hvp_selected")
         data_manager.store_modality(
@@ -2921,11 +2930,11 @@ for protein in common_proteins:
             str: Complete analysis summary
         """
         if not analysis_results["details"]:
-            raise ToolRefusal(
-                "cannot summarize the analysis",
-                'No proteomics analyses have been performed yet. Run some analysis tools first.',
-                'Run an analysis tool first.',
+            # Nothing analysed yet is a valid, empty summary, not a failure.
+            analysis_results["summary"] = (
+                "No proteomics analyses have been performed yet. Run some analysis tools first."
             )
+            return analysis_results["summary"]
 
         summary = "# Proteomics Analysis Summary\n\n"
 
