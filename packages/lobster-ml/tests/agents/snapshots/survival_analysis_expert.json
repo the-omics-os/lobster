@@ -19,8 +19,8 @@
   ],
   "tools": [
     {
-      "args_schema_sha256": "95d347c67f6e225acb5ffb425391e022439c71186cc7e363467d8e8bd1dc6b0c",
-      "description_sha256": "781a1caa04884cc4e18517b91ea742fa4f408ef91a38bb7ea984142a30166627",
+      "args_schema_sha256": "73c5e27bad1393bdaa3e5e64126e4f06f0880760880571254c727e101c748a07",
+      "description_sha256": "9375940d34bc95918a048b3fc5189fd0544cb3b5eacebeb0cbff69e255343ff9",
       "name": "train_cox_model"
     },
     {
