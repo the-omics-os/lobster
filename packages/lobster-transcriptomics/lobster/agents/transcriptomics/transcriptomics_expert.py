@@ -1391,6 +1391,7 @@ def transcriptomics_expert(
         source: str = "auto",
         gene_id_column: str = "auto",
         genes_axis: str = "auto",
+        tx2gene: Optional[str] = None,
     ) -> str:
         """
         Import bulk RNA-seq count data from Salmon, kallisto, featureCounts, or CSV/TSV files.
@@ -1407,6 +1408,8 @@ def transcriptomics_expert(
             gene_id_column: Column containing gene IDs ('auto' for auto-detection)
             genes_axis: CSV/TSV only: 'rows' or 'columns' if the genes are on that
                 axis of the file; 'auto' detects it and refuses when unsure
+            tx2gene: Required for Salmon/kallisto directories: headered two-column
+                TSV/CSV with transcript IDs, then gene IDs, from the index annotation.
 
         Returns:
             Summary of imported data (samples, genes, source detected)
@@ -1435,29 +1438,32 @@ def transcriptomics_expert(
 
         # Salmon/kallisto: directory-based import
         if path.is_dir() and source in ("salmon", "kallisto", "auto"):
+            if tx2gene is None:
+                raise ToolRefusal(
+                    "cannot import quantification as gene counts",
+                    "Salmon/kallisto transcript estimates require a tx2gene table.",
+                    "Pass tx2gene=<headered two-column transcript-to-gene TSV/CSV "
+                    "from the index annotation>.",
+                )
             try:
                 df, metadata = bulk_service.load_from_quantification_files(
-                    path, tool=source
+                    path, tool=source, tx2gene=Path(tx2gene)
                 )
                 detected_source = metadata["quantification_tool"].lower()
-                # df has genes as rows, samples as columns -> transpose for AnnData
                 adata = anndata.AnnData(
-                    X=df.T.values.astype(np.float32),
+                    X=df.T.to_numpy(dtype=np.float64),
                     obs=pd.DataFrame(index=df.columns),
                     var=pd.DataFrame(index=df.index),
                 )
-                # Store raw counts in layer
                 adata.layers["counts"] = adata.X.copy()
-            except Exception as e:  # noqa: BLE001 - auto falls through to the table readers
-                if source != "auto":
-                    raise ToolRefusal(
-                        f"cannot read {source} output in '{file_path}'",
-                        f"{type(e).__name__}: {e}",
-                        "Check that the directory holds one quantification folder per "
-                        "sample, or pass the source that wrote it.",
-                        valid_values=["salmon", "kallisto", "featurecounts", "csv", "auto"],
-                    ) from e
-                # Fall through to CSV/TSV handling for auto
+                adata.uns["count_type"] = "estimated"
+            except (ValueError, OSError) as e:
+                raise ToolRefusal(
+                    f"cannot read {source} gene counts in '{file_path}'",
+                    str(e),
+                    "Check the quantification files and pass a valid tx2gene table "
+                    "from the index annotation, then retry.",
+                ) from e
 
         # featureCounts, or a generic CSV/TSV table with either layout
         sep = None
@@ -1519,13 +1525,28 @@ def transcriptomics_expert(
                 description=f"Imported bulk RNA-seq counts from {detected_source}",
                 library="pandas",
                 code_template=(
-                    "adata = sc.read_csv({{ file_path | string | repr }})"
-                    "  # source={{ source | repr }}"
+                    "df, metadata = BulkRNASeqService(results_dir=Path.cwd()).load_from_quantification_files(\n"
+                    "    Path({{ file_path | string | repr }}), tool={{ source | repr }},\n"
+                    "    tx2gene=Path({{ tx2gene | string | repr }}),\n"
+                    ")\n"
+                    "adata = anndata.AnnData(\n"
+                    "    X=df.T.to_numpy(dtype=np.float64),\n"
+                    "    obs=pd.DataFrame(index=df.columns), var=pd.DataFrame(index=df.index),\n"
+                    ")\n"
+                    "adata.layers['counts'] = adata.X.copy()\n"
+                    "adata.uns['count_type'] = 'estimated'\n"
                 ),
-                imports=["import scanpy as sc"],
+                imports=[
+                    "from pathlib import Path",
+                    "import anndata",
+                    "import numpy as np",
+                    "import pandas as pd",
+                    "from lobster.services.analysis.bulk_rnaseq_service import BulkRNASeqService",
+                ],
                 parameters={
                     "file_path": file_path,
                     "source": detected_source,
+                    "tx2gene": tx2gene,
                     "gene_id_column": gene_id_column,
                     "genes_axis": genes_axis,
                     "genes_axis_used": axis_used,
@@ -1535,6 +1556,8 @@ def transcriptomics_expert(
 
         # An export never overwrites the file this read.
         read_files = session_inputs.note_import(data_manager, path)
+        if adata.uns.get("count_type") == "estimated":
+            read_files.update(session_inputs.note_import(data_manager, Path(tx2gene)))
         data_manager.log_tool_usage(
             tool_name="import_bulk_counts",
             parameters={
@@ -1542,6 +1565,7 @@ def transcriptomics_expert(
                 "file_path": file_path,
                 "source": source,
                 "detected_source": detected_source,
+                "tx2gene": tx2gene,
                 "genes_axis": genes_axis,
                 "genes_axis_used": axis_used,
                 "read_files": read_files,
@@ -1556,6 +1580,12 @@ def transcriptomics_expert(
         axis_line = (
             f"- Genes axis: {axis_used} ({axis_reason})\n" if axis_reason else ""
         )
+        counts_line = (
+            "- Estimated gene counts stored in: adata.layers['counts']; no rounding applied.\n"
+            "- The current DESeq2 path requires whole-number counts.\n\n"
+            if adata.uns.get("count_type") == "estimated"
+            else "- Raw counts stored in: adata.layers['counts']\n\n"
+        )
         return (
             f"Successfully imported bulk RNA-seq counts as '{modality_name}'!\n\n"
             f"**Import Details:**\n"
@@ -1563,7 +1593,7 @@ def transcriptomics_expert(
             f"- Samples (obs): {adata.shape[0]}\n"
             f"- Genes (var): {adata.shape[1]}\n"
             f"{axis_line}"
-            f"- Raw counts stored in: adata.layers['counts']\n\n"
+            f"{counts_line}"
             f"**Next steps**: merge_sample_metadata() if metadata available, "
             f"then assess_bulk_sample_quality()."
         )

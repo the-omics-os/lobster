@@ -1512,6 +1512,7 @@ Next suggested step: Import quantification data with tximport for differential e
         quantification_dir: Path,
         tool: str = "auto",
         sample_names: Optional[List[str]] = None,
+        tx2gene: Optional[Path] = None,
         **kwargs,
     ) -> Tuple[pd.DataFrame, Dict[str, Any]]:
         """
@@ -1521,6 +1522,9 @@ Next suggested step: Import quantification data with tximport for differential e
             quantification_dir: Directory containing per-sample quantification files
             tool: Quantification tool ("kallisto", "salmon", or "auto" for detection)
             sample_names: Optional list of sample names
+            tx2gene: Headered two-column transcript-to-gene TSV/CSV. When given,
+                aggregate transcripts to genes and default to NumReads/est_counts.
+                Without it, preserve the generic expression-loader defaults.
             **kwargs: Additional arguments passed to tool-specific loaders
 
         Returns:
@@ -1538,15 +1542,55 @@ Next suggested step: Import quantification data with tximport for differential e
             tool = self._detect_quantification_tool(quantification_dir)
             logger.info(f"Auto-detected quantification tool: {tool}")
 
-        # Route to appropriate loader
+        if tool not in ("kallisto", "salmon"):
+            raise ValueError(f"Unsupported quantification tool: {tool}")
+        count_column = "NumReads" if tool == "salmon" else "est_counts"
+        if tx2gene is not None:
+            kwargs.setdefault("value_column", count_column)
         if tool == "kallisto":
-            return self.merge_kallisto_results(
+            frame, metadata = self.merge_kallisto_results(
                 quantification_dir, sample_names, **kwargs
             )
-        elif tool == "salmon":
-            return self.merge_salmon_results(quantification_dir, sample_names, **kwargs)
         else:
-            raise ValueError(f"Unsupported quantification tool: {tool}")
+            frame, metadata = self.merge_salmon_results(
+                quantification_dir, sample_names, **kwargs
+            )
+        if tx2gene is None:
+            return frame, metadata
+
+        mapping = pd.read_csv(tx2gene, sep=None, engine="python", dtype=str)
+        if mapping.shape[1] != 2 or mapping.empty:
+            raise ValueError("tx2gene must be a headered two-column transcript-to-gene table.")
+        if mapping.isna().any().any() or mapping.apply(lambda col: col.str.strip().eq("")).any().any():
+            raise ValueError("tx2gene contains missing or blank transcript/gene IDs.")
+        mapping = mapping.drop_duplicates()
+        if mapping.iloc[:, 0].duplicated().any():
+            raise ValueError("tx2gene assigns a transcript to more than one gene.")
+        if not frame.index.is_unique:
+            raise ValueError("Quantification contains duplicate transcript IDs.")
+        gene_ids = pd.Index(frame.index.astype(str)).map(
+            mapping.set_index(mapping.columns[0]).iloc[:, 0]
+        )
+        if gene_ids.isna().any():
+            raise ValueError(
+                f"tx2gene is missing assignments for {int(gene_ids.isna().sum())} transcripts. "
+                "Use the exact transcript IDs from the index annotation."
+            )
+        values = frame.to_numpy()
+        if (
+            not np.issubdtype(values.dtype, np.number)
+            or np.iscomplexobj(values)
+            or not np.isfinite(values).all()
+            or (values < 0).any()
+        ):
+            raise ValueError("Quantification values must be finite non-negative numbers.")
+        gene_counts = frame.astype(np.float64).groupby(gene_ids, sort=False).sum()
+        if not np.isfinite(gene_counts.to_numpy()).all():
+            raise ValueError("Aggregated quantification values must be finite.")
+        metadata.update(n_genes=len(gene_counts), n_transcripts=len(frame), tx2gene=str(tx2gene))
+        if metadata["value_type"] == count_column:
+            metadata["count_type"] = "estimated"
+        return gene_counts, metadata
 
     def _detect_quantification_tool(self, directory: Path) -> str:
         """Auto-detect whether directory contains Kallisto or Salmon files."""

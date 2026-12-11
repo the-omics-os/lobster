@@ -156,8 +156,12 @@ def test_import_bulk_counts_records_the_detected_tool(context, tmp_path):
                 "NumReads": 100.0,
             }
         ).to_csv(root / sample / "quant.sf", sep="\t", index=False)
+    mapping = tmp_path / "tx2gene.tsv"
+    pd.DataFrame(
+        {"transcript_id": [f"T{i}" for i in range(30)], "gene_id": [f"G{i}" for i in range(30)]}
+    ).to_csv(mapping, sep="\t", index=False)
     reply = tools["import_bulk_counts"].invoke(
-        {"modality_name": "quant", "file_path": str(root), "source": "auto"}
+        {"modality_name": "quant", "file_path": str(root), "source": "auto", "tx2gene": str(mapping)}
     )
     assert "- Source format: salmon" in reply
     activity = [

@@ -1088,14 +1088,13 @@ def de_analysis_expert(
     # -------------------------
     # HELPER FUNCTIONS
     # -------------------------
-    def _deseq2_count_source(adata) -> Tuple[Optional[str], Optional[str]]:
+    def _deseq2_count_source(adata) -> Optional[str]:
         """Choose a finite non-negative whole-number matrix for pyDESeq2.
 
         This numeric check does not establish raw-count provenance.
         pyDESeq2 casts its input to int, so fractional normalized or
-        log-transformed values would be silently truncated. Returns
-        (count_layer, None), where count_layer None means adata.X, or
-        (None, refusal) when the available matrix fails validation.
+        log-transformed values would be silently truncated. Returns the
+        count layer (None means adata.X), or refuses invalid input.
         """
         from lobster.core.utils.count_matrix import is_whole_number_matrix as is_counts
 
@@ -1104,20 +1103,33 @@ def de_analysis_expert(
             "aggregated from normalized values? Rebuild it from raw counts, "
             "using layer 'counts' (or load the count matrix), and run again."
         )
+        if adata.uns.get("count_type") == "estimated":
+            hint = (
+                "Fractional estimated counts are not supported by this integer-only "
+                "DESeq2 path; no rounding is applied. Use an unnormalized "
+                "whole-number count matrix."
+            )
         if "counts" in adata.layers:
             if is_counts(adata.layers["counts"]):
-                return "counts", None
-            return None, (
+                return "counts"
+            reason = (
                 "**Raw counts required**: layer 'counts' contains non-finite, "
                 f"negative or non-integer values. {hint}"
             )
-        if is_counts(adata.X):
-            return None, None
-        return None, (
-            "**Raw counts required**: the expression matrix does not "
-            "hold raw integer counts (non-finite, negative, normalized or "
-            "log-transformed values), and there is no 'counts' layer. "
-            f"{hint}"
+        elif is_counts(adata.X):
+            return None
+        else:
+            reason = (
+                "**Raw counts required**: the expression matrix does not "
+                "hold raw integer counts (non-finite, negative, normalized or "
+                "log-transformed values), and there is no 'counts' layer. "
+                f"{hint}"
+            )
+        raise ToolRefusal(
+            "cannot run DESeq2",
+            reason,
+            "Use a finite, non-negative whole-number count matrix. "
+            "This path does not round estimated counts.",
         )
 
     def _extract_raw_counts(adata) -> Tuple[pd.DataFrame, bool]:
@@ -1636,9 +1648,7 @@ def de_analysis_expert(
                 contrast = [groupby, group2, group1]
 
                 # CRITICAL: DESeq2 must run on raw integer counts
-                count_layer, refusal = _deseq2_count_source(adata)
-                if refusal:
-                    return refusal
+                count_layer = _deseq2_count_source(adata)
                 count_source = "layers['counts']" if count_layer else "X"
 
                 results_df, analysis_stats = (
@@ -2446,9 +2456,7 @@ def de_analysis_expert(
                     f"{pseudobulk_modality}_with_formula_results.h5ad"
                 )
 
-            count_layer, refusal = _deseq2_count_source(adata)
-            if refusal:
-                return refusal
+            count_layer = _deseq2_count_source(adata)
             count_source = "layers['counts']" if count_layer else "X"
 
             # Use stored formula if none provided
