@@ -21,6 +21,7 @@ All test classes have clear boundaries (not tightly coupled). Split would improv
 
 import json
 from datetime import date
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pandas as pd
@@ -1614,7 +1615,8 @@ class TestUnexpectedErrors:
         map_tool = next(t for t in tools if t.name == "map_samples_by_id")
 
         # Call the tool
-        result = _error_reply(map_tool, 
+        result = _error_reply(
+            map_tool,
             source="dataset1",
             target="dataset2",
             source_type="modality",
@@ -1732,12 +1734,17 @@ class TestUnexpectedErrors:
         )
 
         # Call the tool
-        result = _error_reply(standardize_tool, 
-            source="dataset", source_type="modality", target_schema="transcriptomics"
+        result = _error_reply(
+            standardize_tool,
+            source="dataset",
+            source_type="modality",
+            target_schema="transcriptomics",
         )
 
         # Verify error message
-        assert "Tool error (failed): standardize_sample_metadata did not finish" in result
+        assert (
+            "Tool error (failed): standardize_sample_metadata did not finish" in result
+        )
         assert "Unexpected error" in result
 
     @patch("lobster.agents.expert_builder.create_react_agent")
@@ -2528,410 +2535,121 @@ class TestHandoffCoordination:
 
 
 class TestFilterSamplesBy:
-    """Test filter_samples_by tool (multi-criteria microbiome filtering)."""
+    """Execute filtering against real workspace files and metadata services."""
 
-    @pytest.mark.skip(
-        reason="Requires workspace infrastructure not yet compatible with unit test mocking - needs production code investigation"
-    )
-    @patch("lobster.agents.expert_builder.create_react_agent")
-    @patch("lobster.agents.expert_builder.create_llm")
-    @patch("lobster.agents.expert_builder.get_settings")
-    @patch(
-        "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
-    )
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.SampleMappingService")
-    @patch(
-        "lobster.agents.metadata_assistant.metadata_assistant.MicrobiomeFilteringService"
-    )
-    @patch(
-        "lobster.agents.metadata_assistant.metadata_assistant.DiseaseStandardizationService"
-    )
-    def test_filter_samples_by_basic(
-        self,
-        mock_disease_service_class,
-        mock_microbiome_service_class,
-        mock_mapping_class,
-        mock_standardization_class,
-        mock_settings,
-        mock_create_llm,
-        mock_create_agent,
-        mock_data_manager,
-        mock_llm,
-        mock_agent,
-    ):
-        """Test basic filtering with single criterion (16S amplicon)."""
-        from lobster.agents.metadata_assistant.metadata_assistant import (
-            metadata_assistant,
-        )
-        from lobster.core.provenance.analysis_ir import AnalysisStep
-
-        # Setup mocks
-        mock_settings_instance = Mock()
-        mock_settings_instance.get_agent_llm_params.return_value = {}
-        mock_settings.return_value = mock_settings_instance
-        mock_create_llm.return_value = mock_llm
-        mock_create_agent.return_value = mock_agent
-
-        # Mock microbiome filtering service
-        mock_microbiome_service = Mock()
-        mock_microbiome_service_class.return_value = mock_microbiome_service
-
-        # Mock 16S validation (2 out of 3 samples pass)
-        def validate_16s_side_effect(metadata, strict=True):
-            platform = metadata.get("platform", "").lower()
-            if "illumina" in platform or "miseq" in platform:
-                return (
-                    metadata,  # Non-empty dict = valid
-                    {
-                        "is_valid": True,
-                        "reason": "16S detected",
-                        "matched_field": "platform",
-                    },
-                    AnalysisStep(
-                        operation="validate_16s",
-                        tool_name="test",
-                        description="test",
-                        library="test",
-                        code_template="",
-                        imports=[],
-                        parameters={},
-                        parameter_schema={},
-                        input_entities=[],
-                        output_entities=[],
-                    ),
-                )
-            else:
-                return (
-                    {},  # Empty dict = invalid
-                    {"is_valid": False, "reason": "No 16S indicators"},
-                    AnalysisStep(
-                        operation="validate_16s",
-                        tool_name="test",
-                        description="test",
-                        library="test",
-                        code_template="",
-                        imports=[],
-                        parameters={},
-                        parameter_schema={},
-                        input_entities=[],
-                        output_entities=[],
-                    ),
-                )
-
-        mock_microbiome_service.validate_16s_amplicon.side_effect = (
-            validate_16s_side_effect
+    @pytest.fixture
+    def filter_workspace(self, tmp_path, monkeypatch):
+        from lobster.services.data_access.workspace_content_service import (
+            ContentType,
+            MetadataContent,
+            WorkspaceContentService,
         )
 
-        # Mock workspace data - MUST be set up BEFORE creating agent
-        workspace_data = {
-            "metadata": {
-                "samples": {
-                    "sample1": {
-                        "platform": "Illumina MiSeq",
-                        "organism": "Homo sapiens",
-                    },
-                    "sample2": {
-                        "platform": "Illumina HiSeq",
-                        "organism": "Homo sapiens",
-                    },
-                    "sample3": {
-                        "platform": "PacBio",
-                        "organism": "Homo sapiens",
-                    },  # Should be filtered out
-                }
+        monkeypatch.syspath_prepend(str(Path(__file__).parent))
+        from metadata_agent_tools import agent_tools
+
+        dm = DataManagerV2(workspace_path=tmp_path)
+        records = [
+            {
+                "run_accession": f"SRR123456{i}",
+                "assay_type": "16s sequencing" if i < 3 else "rna-seq",
+                "platform": "Illumina MiSeq" if i < 3 else "Oxford Nanopore",
+                "organism": "Homo sapiens",
+                "sample_type": "fecal" if i < 3 else "biopsy",
             }
-        }
-        # Fix: Add workspace mock attribute BEFORE agent creation
-        mock_workspace = Mock()
-
-        # Mock read_content to accept workspace_key parameter and return workspace_data
-        def mock_read_content(workspace_key=None):
-            return workspace_data
-
-        mock_workspace.read_content = Mock(side_effect=mock_read_content)
-        mock_data_manager.workspace = mock_workspace
-
-        # Create agent
-        metadata_assistant(data_manager=mock_data_manager)
-
-        # Extract tool
-        tools = mock_create_agent.call_args[1]["tools"]
-        filter_tool = next(t for t in tools if t.name == "filter_samples_by")
-
-        # Run filtering
-        result = filter_tool.func(
-            workspace_key="test_workspace", filter_criteria="16S", strict=False
+            for i in (1, 2, 3)
+        ]
+        WorkspaceContentService(dm).write_content(
+            MetadataContent(
+                identifier="test_workspace",
+                content_type="samples",
+                data={"samples": records},
+                source="contract_fixture",
+                cached_at="2026-12-01T00:00:00",
+            ),
+            ContentType.METADATA,
         )
+        with agent_tools(dm) as tools:
+            yield dm, tools["filter_samples_by"]
 
-        # Verify results
-        assert "✅" in result or "⚠️" in result  # Success/warning icon
-        assert "Original Samples: 3" in result
-        assert "Filtered Samples: 2" in result
+    def test_filter_samples_by_basic(self, filter_workspace):
+        from metadata_agent_tools import call
+
+        dm, tool = filter_workspace
+        result, status = call(
+            tool, workspace_key="test_workspace", filter_criteria="16S", strict=False
+        )
+        assert status == "success", result
+        assert "✅" in result or "⚠️" in result
+        assert "**Original Samples**: 3" in result
+        assert "**Filtered Samples**: 2" in result
         assert "Retention Rate" in result
         assert "16S amplicon detection" in result
         assert "Recommendation" in result
+        assert len(dm.provenance.activities) == 1
+        assert dm.provenance.activities[0]["type"] == "filter_samples_by"
+        assert dm.provenance.activities[0]["ir"] is not None
 
-        # Verify provenance logged
-        mock_data_manager.log_tool_usage.assert_called()
-        call_args = mock_data_manager.log_tool_usage.call_args
-        assert call_args[1]["tool_name"] == "filter_samples_by"
+    def test_filter_samples_by_multi_criteria(self, filter_workspace):
+        from metadata_agent_tools import call
 
-    @pytest.mark.skip(
-        reason="Requires workspace infrastructure not yet compatible with unit test mocking - needs production code investigation"
-    )
-    @patch("lobster.agents.expert_builder.create_react_agent")
-    @patch("lobster.agents.expert_builder.create_llm")
-    @patch("lobster.agents.expert_builder.get_settings")
-    @patch(
-        "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
-    )
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.SampleMappingService")
-    @patch(
-        "lobster.agents.metadata_assistant.metadata_assistant.MicrobiomeFilteringService"
-    )
-    @patch(
-        "lobster.agents.metadata_assistant.metadata_assistant.DiseaseStandardizationService"
-    )
-    def test_filter_samples_by_multi_criteria(
-        self,
-        mock_disease_service_class,
-        mock_microbiome_service_class,
-        mock_mapping_class,
-        mock_standardization_class,
-        mock_settings,
-        mock_create_llm,
-        mock_create_agent,
-        mock_data_manager,
-        mock_llm,
-        mock_agent,
-    ):
-        """Test multi-criteria filtering (16S + human + fecal)."""
-        from lobster.agents.metadata_assistant.metadata_assistant import (
-            metadata_assistant,
-        )
-        from lobster.core.provenance.analysis_ir import AnalysisStep
-
-        # Setup mocks
-        mock_settings_instance = Mock()
-        mock_settings_instance.get_agent_llm_params.return_value = {}
-        mock_settings.return_value = mock_settings_instance
-        mock_create_llm.return_value = mock_llm
-        mock_create_agent.return_value = mock_agent
-
-        # Mock services
-        mock_microbiome_service = Mock()
-        mock_microbiome_service_class.return_value = mock_microbiome_service
-        mock_disease_service = Mock()
-        mock_disease_service_class.return_value = mock_disease_service
-
-        # Mock 16S validation (all pass)
-        mock_microbiome_service.validate_16s_amplicon.return_value = (
-            {"platform": "test"},
-            {"is_valid": True, "reason": "16S detected"},
-            AnalysisStep(
-                operation="validate_16s",
-                tool_name="test",
-                description="test",
-                library="test",
-                code_template="",
-                imports=[],
-                parameters={},
-                parameter_schema={},
-                input_entities=[],
-                output_entities=[],
-            ),
-        )
-
-        # Mock host organism validation (all pass)
-        mock_microbiome_service.validate_host_organism.return_value = (
-            {"organism": "Homo sapiens"},
-            {"is_valid": True, "reason": "Host matched", "matched_host": "Human"},
-            AnalysisStep(
-                operation="validate_host",
-                tool_name="test",
-                description="test",
-                library="test",
-                code_template="",
-                imports=[],
-                parameters={},
-                parameter_schema={},
-                input_entities=[],
-                output_entities=[],
-            ),
-        )
-
-        # Mock sample type filtering (2 out of 3 pass)
-        def filter_by_sample_type_side_effect(metadata_df, sample_types):
-            # Keep samples with fecal in sample_type
-            filtered = metadata_df[
-                metadata_df["sample_type"].str.lower().str.contains("fecal")
-            ]
-            return (
-                filtered,
-                {
-                    "original_samples": len(metadata_df),
-                    "filtered_samples": len(filtered),
-                    "retention_rate": len(filtered) / len(metadata_df) * 100,
-                },
-                AnalysisStep(
-                    operation="filter_sample_type",
-                    tool_name="test",
-                    description="test",
-                    library="test",
-                    code_template="",
-                    imports=[],
-                    parameters={},
-                    parameter_schema={},
-                    input_entities=[],
-                    output_entities=[],
-                ),
-            )
-
-        mock_disease_service.filter_by_sample_type.side_effect = (
-            filter_by_sample_type_side_effect
-        )
-
-        # Mock workspace data - MUST be set up BEFORE creating agent
-        workspace_data = {
-            "metadata": {
-                "samples": {
-                    "sample1": {
-                        "platform": "Illumina MiSeq",
-                        "organism": "Homo sapiens",
-                        "sample_type": "fecal",
-                    },
-                    "sample2": {
-                        "platform": "Illumina HiSeq",
-                        "organism": "Homo sapiens",
-                        "sample_type": "fecal",
-                    },
-                    "sample3": {
-                        "platform": "Illumina NextSeq",
-                        "organism": "Homo sapiens",
-                        "sample_type": "biopsy",
-                    },
-                }
-            }
-        }
-        # Fix: Add workspace mock attribute BEFORE agent creation
-        mock_workspace = Mock()
-
-        # Mock read_content to accept workspace_key parameter and return workspace_data
-        def mock_read_content(workspace_key=None):
-            return workspace_data
-
-        mock_workspace.read_content = Mock(side_effect=mock_read_content)
-        mock_data_manager.workspace = mock_workspace
-
-        # Create agent
-        metadata_assistant(data_manager=mock_data_manager)
-
-        # Extract tool
-        tools = mock_create_agent.call_args[1]["tools"]
-        filter_tool = next(t for t in tools if t.name == "filter_samples_by")
-
-        # Run filtering
-        result = filter_tool.func(
+        _, tool = filter_workspace
+        result, status = call(
+            tool,
             workspace_key="test_workspace",
             filter_criteria="16S human fecal",
             strict=False,
         )
-
-        # Verify results
+        assert status == "success", result
         assert "✅" in result or "⚠️" in result
-        assert "Original Samples: 3" in result
-        assert "Filtered Samples: 2" in result
+        assert "**Original Samples**: 3" in result
+        assert "**Filtered Samples**: 2" in result
         assert "16S amplicon detection" in result
         assert "Host organism: Human" in result
         assert "Sample type: fecal" in result
 
-    @pytest.mark.skip(
-        reason="Requires workspace infrastructure not yet compatible with unit test mocking - needs production code investigation"
-    )
-    @patch("lobster.agents.expert_builder.create_react_agent")
-    @patch("lobster.agents.expert_builder.create_llm")
-    @patch("lobster.agents.expert_builder.get_settings")
-    @patch(
-        "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
-    )
-    @patch("lobster.agents.metadata_assistant.metadata_assistant.SampleMappingService")
-    @patch(
-        "lobster.agents.metadata_assistant.metadata_assistant.MicrobiomeFilteringService"
-    )
-    @patch(
-        "lobster.agents.metadata_assistant.metadata_assistant.DiseaseStandardizationService"
-    )
-    def test_filter_samples_by_natural_language(
-        self,
-        mock_disease_service_class,
-        mock_microbiome_service_class,
-        mock_mapping_class,
-        mock_standardization_class,
-        mock_settings,
-        mock_create_llm,
-        mock_create_agent,
-        mock_data_manager,
-        mock_llm,
-        mock_agent,
-    ):
-        """Test natural language criteria parsing."""
-        from lobster.agents.metadata_assistant.metadata_assistant import (
-            metadata_assistant,
-        )
+    def test_filter_samples_by_natural_language(self, filter_workspace):
+        from metadata_agent_tools import call
 
-        # Setup mocks
-        mock_settings_instance = Mock()
-        mock_settings_instance.get_agent_llm_params.return_value = {}
-        mock_settings.return_value = mock_settings_instance
-        mock_create_llm.return_value = mock_llm
-        mock_create_agent.return_value = mock_agent
-
-        # Mock empty workspace to test parsing only - MUST be set up BEFORE creating agent
-        workspace_data = {"metadata": {"samples": {}}}
-        # Fix: Add workspace mock attribute BEFORE agent creation
-        mock_workspace = Mock()
-
-        # Mock read_content to accept workspace_key parameter and return workspace_data
-        def mock_read_content(workspace_key=None):
-            return workspace_data
-
-        mock_workspace.read_content = Mock(side_effect=mock_read_content)
-        mock_data_manager.workspace = mock_workspace
-
-        # Create agent
-        metadata_assistant(data_manager=mock_data_manager)
-
-        # Extract tool
-        tools = mock_create_agent.call_args[1]["tools"]
-        filter_tool = next(t for t in tools if t.name == "filter_samples_by")
-
-        # Test various natural language criteria
+        _, tool = filter_workspace
         test_cases = [
-            ("16S human fecal", True, ["Human"], ["fecal"], False),
-            ("mouse gut CRC", False, ["Mouse"], ["gut"], True),
-            ("amplicon human stool healthy", True, ["Human"], ["fecal"], True),
-            ("16S Homo sapiens tissue", True, ["Human"], ["gut"], False),
+            ("16S human fecal", True, ["Human"], ["fecal"], 2),
+            (
+                "mouse gut_mucosal_biopsy CRC",
+                False,
+                ["Mouse"],
+                ["gut_mucosal_biopsy"],
+                0,
+            ),
+            ("amplicon human stool healthy", True, ["Human"], ["fecal"], 2),
+            (
+                "16S Homo sapiens gut_mucosal_biopsy",
+                True,
+                ["Human"],
+                ["gut_mucosal_biopsy"],
+                0,
+            ),
         ]
-
         for (
             criteria,
             expect_16s,
             expect_hosts,
             expect_types,
-            expect_disease,
+            expected_count,
         ) in test_cases:
-            result = filter_tool.func(
-                workspace_key="test_workspace", filter_criteria=criteria, strict=False
+            result, status = call(
+                tool,
+                workspace_key="test_workspace",
+                filter_criteria=criteria,
+                strict=False,
             )
-
-            # Verify criteria was parsed (even if no samples, should show filters applied)
+            assert status == "success", result
+            assert "**Original Samples**: 3" in result
+            assert f"**Filtered Samples**: {expected_count}" in result
             if expect_16s:
                 assert "16S amplicon detection" in result
-            if expect_hosts:
-                for host in expect_hosts:
-                    assert host in result
-            if expect_types:
-                for sample_type in expect_types:
-                    assert sample_type in result
-            if expect_disease:
-                assert "Disease standardization" in result
+            for host in expect_hosts:
+                assert host in result
+            for sample_type in expect_types:
+                assert sample_type in result
+            assert "Disease standardization" in result
