@@ -137,6 +137,13 @@ def _paper_file(dm, mp):
     )
 
 
+def _llm_records(dm, mp):
+    _records(dm, mp)
+    (dm.workspace_path / "metadata" / f"{ENTRY}_metadata.json").write_text(
+        json.dumps({"content": "Both synthetic participants have colorectal cancer."})
+    )
+
+
 def _vectors(dm, mp):
     use_fake_vector_service(
         mp,
@@ -188,6 +195,20 @@ def _enriched(reply, dm):
     stored = json.loads(saved.read_text())["data"]["samples"]
     assert all(sample["disease"] == "crc" for sample in stored)
     assert "100.0%" in reply
+
+
+def _llm_enriched(reply, dm):
+    samples = dm.metadata_store[KEY]["samples"]
+    assert len(samples) == 2 and all(sample["disease"] == "crc" for sample in samples)
+    assert all(sample["disease_source"] == "abstract_llm" for sample in samples)
+    assert all(sample["disease_confidence"] == 0.95 for sample in samples)
+    assert all(
+        sample["disease_evidence"] == "Both participants have colorectal cancer."
+        for sample in samples
+    )
+    saved = dm.workspace_path / "metadata" / f"{KEY}.json"
+    assert json.loads(saved.read_text())["data"]["samples"] == samples
+    assert "Final Coverage**: 100.0%" in reply
 
 
 def _status_updated(reply, dm):
@@ -292,6 +313,22 @@ class TestMetadataAssistantContract(ToolContractTestMixin):
                 },
                 _records,
                 _enriched,
+            ),
+            ToolCase(
+                "enrich_samples_with_disease",
+                {"workspace_key": KEY, "enrichment_mode": "llm_auto"},
+                _llm_records,
+                _llm_enriched,
+                label="one-call abstract enrichment",
+                model_replies=(
+                    json.dumps(
+                        {
+                            "disease": "crc",
+                            "confidence": 0.95,
+                            "evidence": "Both participants have colorectal cancer.",
+                        }
+                    ),
+                ),
             ),
             ToolCase(
                 "get_content_from_workspace",
