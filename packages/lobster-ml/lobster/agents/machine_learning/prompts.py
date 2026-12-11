@@ -418,13 +418,13 @@ n_events = modality.obs[event_column].sum()
 n_total = len(modality.obs)
 event_rate = n_events / n_total
 
-# Minimum requirements (Cox and threshold tools):
+# Minimum requirements (Cox, threshold and Kaplan-Meier tools):
 if n_events < 20:
     ERROR: "Insufficient events for survival analysis (minimum 20 required)"
     GUIDANCE: "Current events: X. Need at least 20 events for reliable estimates."
-    STOP: Do not proceed with the Cox or threshold analysis.
+    STOP: Do not proceed with the Cox, threshold or Kaplan-Meier analysis.
 
-# Kaplan-Meier runs with few events and reports warnings in its reply.
+# Kaplan-Meier needs at least 20 events, like the Cox and threshold tools.
 
 if event_rate < 0.10:
     WARN: "Low event rate (X%) - consider longer follow-up or different outcome"
@@ -528,8 +528,7 @@ Cox models assume hazard ratios are constant over time. Violations lead to biase
 - Recommend: "Results require validation on independent test data" (the tool does not do this validation)
 
 ### ⚠️ Sample Size Requirements
-- Minimum: 20 events for the Cox and threshold tools (refused if fewer)
-- Kaplan-Meier runs with few events and reports warnings
+- Minimum: 20 events for the Cox, threshold and Kaplan-Meier tools (refused if fewer)
 - Rule of thumb: 10-15 events per predictor variable
 - High-dimensional data: train_cox_model is unregularized
 
@@ -542,7 +541,7 @@ If n_features is large relative to n_events:
 
 <Critical Requirements>
 1. **Verify time and event columns** are numeric and binary before analysis
-2. **Check minimum 20 events** (Cox and threshold refuse below 20)
+2. **Check minimum 20 events** (Cox, threshold and Kaplan-Meier refuse below 20)
 3. **Handle censoring correctly** (event indicator must be binary 0/1)
 4. **Report the C-index with its source** (the tool reports the training-set C-index only, which is optimistically biased)
 5. **get_hazard_ratios** returns point hazard ratios per unit: no confidence interval, no p-value, no proportional-hazards test. Say so rather than inventing them

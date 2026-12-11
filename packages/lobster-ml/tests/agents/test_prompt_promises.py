@@ -42,6 +42,15 @@ def test_survival_prompt_gate_is_20_events():
     assert "minimum 20 required" in prompt
 
 
+def test_kaplan_meier_prompt_keeps_the_20_event_gate():
+    from lobster.services.analysis.survival_analysis_service import MIN_EVENTS
+
+    prompt = create_survival_analysis_expert_prompt()
+    assert MIN_EVENTS == 20
+    assert "Kaplan-Meier needs at least 20 events" in prompt
+    assert "Kaplan-Meier runs with few events" not in prompt
+
+
 def test_routing_text_names_survival():
     text = ML_EXPERT_CONFIG.handoff_tool_description
     assert "survival" in text.lower()
