@@ -9,15 +9,12 @@ This module tests:
 Test coverage target: 85%+ with meaningful tests for structure operations.
 """
 
-import tempfile
 from pathlib import Path
-from unittest.mock import MagicMock, Mock, mock_open, patch
+from unittest.mock import Mock, patch
 
 import anndata as ad
 import numpy as np
-import pandas as pd
 import pytest
-from Bio import PDB
 
 from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.services.analysis.structure_analysis_service import (
@@ -33,7 +30,6 @@ from lobster.services.visualization.chimerax_visualization_service_ALPHA import 
     ChimeraXVisualizationService,
 )
 from lobster.services.visualization.pymol_visualization_service import (
-    PyMOLVisualizationError,
     PyMOLVisualizationService,
 )
 from lobster.tools.providers.pdb_provider import PDBStructureMetadata
