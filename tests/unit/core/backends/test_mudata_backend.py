@@ -10,7 +10,7 @@ import shutil
 import tempfile
 import time
 from pathlib import Path
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import patch
 
 import anndata
 import numpy as np
@@ -846,7 +846,8 @@ class TestMuDataGlobalObservations:
         # Should have more columns than initially
         assert len(mdata.obs.columns) >= initial_columns
 
-    def test_global_obs_with_different_observation_names(self):
+    @pytest.mark.parametrize("with_annotations", [False, True])
+    def test_global_obs_with_different_observation_names(self, with_annotations):
         """Test global obs handling with different observation names."""
         # Create modalities with different obs names (should trigger warning)
         rna_data = TestMuDataCreation.create_rna_data(n_obs=20)
@@ -856,12 +857,25 @@ class TestMuDataGlobalObservations:
         protein_data.obs_names = [f"protein_cell_{i}" for i in range(20)]
 
         mdata = mudata.MuData({"rna": rna_data, "protein": protein_data})
+        if with_annotations:
+            mdata.obs["existing_annotation"] = np.arange(mdata.n_obs)
+        before = mdata.obs.copy(deep=True)
 
         # This should handle the mismatch gracefully
         self.backend._update_global_obs(mdata)
 
         # Should still have some global observations
-        assert len(mdata.obs.columns) > 0
+        assert mdata.n_obs == 40
+        pd.testing.assert_frame_equal(mdata.obs, before)
+
+    def test_zero_observation_rows_keep_the_first_modality_annotation_fallback(self):
+        rna_data = TestMuDataCreation.create_rna_data(n_obs=0)
+        mdata = mudata.MuData({"rna": rna_data})
+
+        self.backend._update_global_obs(mdata)
+
+        assert mdata.n_obs == 0
+        pd.testing.assert_frame_equal(mdata.obs[rna_data.obs.columns], rna_data.obs)
 
 
 if __name__ == "__main__":
