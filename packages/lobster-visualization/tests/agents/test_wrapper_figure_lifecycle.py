@@ -128,13 +128,14 @@ def harness(tmp_path, monkeypatch):
 
         setattr(service, name, draw)
     monkeypatch.setattr(module, "SingleCellVisualizationService", lambda: service)
-    monkeypatch.setattr(
-        module,
-        "get_settings",
-        lambda: SimpleNamespace(get_agent_llm_params=lambda name: {}),
-    )
-    monkeypatch.setattr(module, "create_llm", lambda *args, **kwargs: object())
-    monkeypatch.setattr(module, "create_react_agent", lambda **kwargs: kwargs)
+    builder = importlib.import_module("lobster.agents.expert_builder")
+    for name, double in (
+        ("get_settings", lambda: SimpleNamespace(get_agent_llm_params=lambda name: {})),
+        ("create_llm", lambda *args, **kwargs: object()),
+        ("create_react_agent", lambda **kwargs: kwargs),
+    ):
+        if hasattr(builder, name):  # the names moved to the expert builder
+            monkeypatch.setattr(builder, name, double)
     execution = importlib.import_module(
         "lobster.services.execution.custom_code_execution_service"
     )
