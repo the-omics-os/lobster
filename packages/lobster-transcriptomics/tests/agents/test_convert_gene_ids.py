@@ -1,7 +1,6 @@
 """Gene identifier mapping preserves count totals and aligned feature metadata."""
 
 import ast
-from importlib.util import find_spec
 import json
 import re
 import sys
@@ -403,14 +402,22 @@ def test_exported_notebook_binds_the_converted_result(tmp_path, monkeypatch):
 
 
 def test_missing_mygene_is_a_refusal(tmp_path, monkeypatch):
-    assert (
-        find_spec("mygene") is None
-    ), "OPTIONAL_DEPENDENCY: update this case when mygene is installed."
-    dm, tool, _ = _session(tmp_path, monkeypatch)
-    monkeypatch.delitem(sys.modules, "mygene")
+    dm, tool, seen = _session(tmp_path, monkeypatch)
+    before = dm.get_modality("bulk").copy()
+    monkeypatch.setitem(sys.modules, "mygene", None)
     answer = tool.invoke({"modality_name": "bulk"})
     failure = parse_tool_error(answer)
     assert failure is not None and failure.refused, answer
     assert "mygene" in failure.why.lower()
-    assert "gene-id" in failure.next_step
+    assert "required dependency" in failure.why
+    assert "Reinstall lobster-transcriptomics" in failure.next_step
+    assert "pip install mygene" in failure.next_step
+    assert "[gene-id]" not in failure.next_step
+    assert not seen
+    assert dm.list_modalities() == ["bulk"]
+    np.testing.assert_array_equal(dm.get_modality("bulk").X, before.X)
+    np.testing.assert_array_equal(
+        dm.get_modality("bulk").layers["counts"], before.layers["counts"]
+    )
+    pd.testing.assert_frame_equal(dm.get_modality("bulk").var, before.var)
     assert not dm.provenance.activities

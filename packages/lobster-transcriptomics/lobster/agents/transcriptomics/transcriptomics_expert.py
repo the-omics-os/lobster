@@ -2227,8 +2227,8 @@ def transcriptomics_expert(
         except ImportError as e:
             raise ToolRefusal(
                 "cannot convert gene identifiers",
-                "the optional dependency mygene is not installed.",
-                "Install the gene-ID extra (pip install 'lobster-transcriptomics[gene-id]'), then call the tool again.",
+                "mygene, a required dependency of lobster-transcriptomics, is missing from this environment.",
+                "Reinstall lobster-transcriptomics, or run pip install mygene, then call the tool again.",
             ) from e
 
         # Strip Ensembl version suffixes
