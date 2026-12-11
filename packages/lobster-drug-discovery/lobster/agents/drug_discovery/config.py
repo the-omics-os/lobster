@@ -96,10 +96,10 @@ CENSORED_RELATIONS = frozenset({">", "<", ">=", "<=", ">>", "<<"})
 # =============================================================================
 
 SYNERGY_THRESHOLDS = {
-    "synergistic": 0.1,     # Bliss excess > 0.1
+    "synergistic": 0.1,  # Bliss excess > 0.1
     "additive_upper": 0.1,  # -0.1 < Bliss excess < 0.1
     "additive_lower": -0.1,
-    "antagonistic": -0.1,   # Bliss excess < -0.1
+    "antagonistic": -0.1,  # Bliss excess < -0.1
 }
 
 # =============================================================================
@@ -118,8 +118,8 @@ LIPINSKI_RULES = {
 # =============================================================================
 
 ADMET_THRESHOLDS = {
-    "tpsa_max_oral": 140.0,      # Topological polar surface area for oral absorption
+    "tpsa_max_oral": 140.0,  # Topological polar surface area for oral absorption
     "rotatable_bonds_max": 10,
-    "logp_range": (-0.4, 5.6),   # Ghose filter range
-    "mw_range": (160, 480),      # Ghose filter range
+    "logp_range": (-0.4, 5.6),  # Ghose filter range
+    "mw_range": (160, 480),  # Ghose filter range
 }
