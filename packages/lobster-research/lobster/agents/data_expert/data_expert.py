@@ -814,6 +814,7 @@ You can now analyze this dataset using the appropriate analysis tools.
         file_path: str,
         adapter: str,
         dataset_type: str = "custom",
+        transpose: Optional[bool] = None,
     ) -> str:
         """Load a local data file as a modality. Use list_files/glob_files FIRST to verify the file.
 
@@ -822,17 +823,21 @@ You can now analyze this dataset using the appropriate analysis tools.
             file_path: Path to data file (relative to workspace or absolute)
             adapter: Adapter name (call get_adapter_info() to see options)
             dataset_type: Source type ("custom", "geo", "local")
+            transpose: True or False to set which axis holds genes in a text matrix; None lets the adapter decide
         """
         try:
             resolved_file_path = _resolve_relative_file_argument(
                 fs_workspace, file_path
             )
+            # None is not forwarded, so the adapter keeps its own choice.
+            adapter_kwargs = {} if transpose is None else {"transpose": transpose}
             adata, stats, ir = modality_service.load_modality(
                 modality_name=modality_name,
                 file_path=resolved_file_path,
                 adapter=adapter,
                 dataset_type=dataset_type,
                 validate=True,
+                **adapter_kwargs,
             )
 
             # Log to provenance
