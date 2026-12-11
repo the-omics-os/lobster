@@ -404,15 +404,17 @@ def metadata_assistant(
                         raise ValueError(f"No sample metadata in '{identifier}'")
                     return pd.DataFrame.from_dict(samples_dict, orient="index")
 
-            # Get samples from both sources
-            get_samples(source, source_type)
-            get_samples(target, target_type)
+            # Resolve both sources to sample tables (a DataFrame for either
+            # type), so the mapping also works on metadata_store keys
+            source_samples = get_samples(source, source_type)
+            target_samples = get_samples(target, target_type)
 
-            # Call mapping service (updated to work with DataFrames directly)
             result = sample_mapping_service.map_samples_by_id(
                 source_identifier=source,
                 target_identifier=target,
                 strategies=strategy_list,
+                source_samples=source_samples,
+                target_samples=target_samples,
             )
 
             # Log provenance
