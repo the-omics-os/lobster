@@ -24,8 +24,8 @@
       "name": "train_cox_model"
     },
     {
-      "args_schema_sha256": "7cb98763ae00cf3652d6ddf1bf5f6c7c0ed8ee7e4224d3a5a184342388fe1f5f",
-      "description_sha256": "0cfc3f6935fdb5f58797a2cf6f2003827d295b60818650eaa7b701d2bfdcd190",
+      "args_schema_sha256": "80672f2c229248c8efe089cc0bb73b570707c0d0b135d0134dfe4a21a1288619",
+      "description_sha256": "3b2a9efd01d63516f226cc2ecd7aec02bed58b17b48c558ee22c677d860bb209",
       "name": "optimize_risk_threshold"
     },
     {
