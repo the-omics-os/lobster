@@ -1361,7 +1361,7 @@ X, names = X[:, ok], np.asarray(adata.var_names)[ok]
 panel_idx = np.flatnonzero(np.isin(names, {{ proteins | tojson }}))
 y = (labels == {{ positive_class | tojson }}).astype(int)
 methods = {{ methods | tojson }}
-n_features = {{ n_features }}
+n_features = {{ n_features | tojson }}
 make_clf = lambda: LogisticRegression(max_iter=1000)
 result = nested_panel_evaluation(
     X, y, panel_idx, methods, n_features, make_clf,

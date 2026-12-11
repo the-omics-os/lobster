@@ -302,7 +302,7 @@ gene_list = ranked['gene'].head({{ max_genes }}).tolist()
 enr = gp.enrichr(
     gene_list=gene_list,
     gene_sets={{ enrichr_dbs | tojson }},
-    organism='{{ organism }}',
+    organism={{ organism | tojson }},
     cutoff={{ fdr_threshold }}
 )
 
