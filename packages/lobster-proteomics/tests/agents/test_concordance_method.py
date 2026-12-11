@@ -50,7 +50,9 @@ def test_another_method_is_refused_before_anything_is_stored(method):
         {"modality_name_1": "olink", "modality_name_2": "soma", "method": method}
     )
 
-    assert reply == f"Unknown method {method!r}: use 'spearman' or 'pearson'.", reply
+    # The refusal carries the one error shape; it still names the method and the valid values.
+    assert reply.startswith("Tool error (refused): cannot assess cross-platform concordance"), reply
+    assert repr(method) in reply and "Valid values: spearman, pearson" in reply
     assert dm.calls == []
     assert dm.modalities["olink"] is before
 

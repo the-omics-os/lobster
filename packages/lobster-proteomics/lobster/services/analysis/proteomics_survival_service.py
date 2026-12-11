@@ -38,6 +38,9 @@ DEFAULT_MIN_SAMPLES = 20  # Minimum samples for reliable Cox fitting
 # Stratification
 DEFAULT_STRATIFY_METHOD = "median"
 MIN_GROUP_SIZE = 5  # Minimum samples per group for KM analysis
+#: Percentile at which the Kaplan-Meier screen splits high from the rest.
+STRATIFY_PERCENTILE = {"median": 50, "tertile": 100 - 100 / 3, "quartile": 75}
+
 MIN_CUTPOINT_GROUP_SIZE = 10  # Minimum per group for optimal cutpoint search
 
 # Numerical stability
@@ -977,9 +980,11 @@ print(f"Median survival by group: {stats['median_survival_by_group']}")""",
                     if prot_valid.sum() < DEFAULT_MIN_SAMPLES:
                         continue
 
-                    # Stratify by median
+                    # Stratify at the percentile of the method (median = 50)
                     prot_vals = protein_values[prot_valid]
-                    cutpoint = np.median(prot_vals)
+                    cutpoint = np.percentile(
+                        prot_vals, STRATIFY_PERCENTILE[stratify_method]
+                    )
                     high_mask = prot_vals > cutpoint
 
                     # Log-rank test
@@ -1034,12 +1039,34 @@ print(f"Median survival by group: {stats['median_survival_by_group']}")""",
             # Simple IR
             ir = AnalysisStep(
                 operation="proteomics.survival.batch_kaplan_meier",
-                tool_name="batch_kaplan_meier",
-                description="Batch Kaplan-Meier analysis across multiple proteins",
+                tool_name="find_survival_biomarkers",
+                description="Batch Kaplan-Meier analysis across proteins",
                 library="lobster.services.analysis.proteomics_survival_service",
-                code_template="# See perform_cox_regression for full analysis",
-                imports=[],
-                parameters={},
+                code_template=(
+                    "# Batch Kaplan-Meier log-rank tests\n"
+                    "from lobster.services.analysis.proteomics_survival_service import (\n"
+                    "    ProteomicsSurvivalService,\n"
+                    ")\n\n"
+                    "adata_batch, stats, _ = ProteomicsSurvivalService().batch_kaplan_meier(\n"
+                    "    adata,\n"
+                    "    duration_col={{ duration_col | tojson }},\n"
+                    "    event_col={{ event_col | tojson }},\n"
+                    "    proteins={{ proteins | repr }},\n"
+                    "    stratify_method={{ stratify_method | tojson }},\n"
+                    "    fdr_threshold={{ fdr_threshold }},\n"
+                    ")\n"
+                    "print(stats['significant_proteins'])"
+                ),
+                imports=[
+                    "from lobster.services.analysis.proteomics_survival_service import ProteomicsSurvivalService"
+                ],
+                parameters={
+                    "duration_col": duration_col,
+                    "event_col": event_col,
+                    "proteins": list(proteins) if proteins is not None else None,
+                    "stratify_method": stratify_method,
+                    "fdr_threshold": fdr_threshold,
+                },
                 parameter_schema={},
                 input_entities=["adata"],
                 output_entities=["adata_batch"],
