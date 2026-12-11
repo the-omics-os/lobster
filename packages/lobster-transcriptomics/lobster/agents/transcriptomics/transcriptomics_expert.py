@@ -333,6 +333,14 @@ def transcriptomics_expert(
                 features separately and name the representation to reuse them.
         """
         try:
+            algorithm_lower = algorithm.lower()
+            if algorithm_lower != "leiden":
+                raise ToolRefusal(
+                    f"cannot cluster with algorithm '{algorithm}'",
+                    "the algorithm is not supported.",
+                    "Call the tool again with algorithm='leiden'.",
+                    valid_values=["leiden"],
+                )
             ClusteringService._validate_feature_request(
                 use_rep, feature_selection_method, n_features, flavor, resolutions
             )
@@ -350,16 +358,6 @@ def transcriptomics_expert(
             logger.info(
                 f"Clustering single-cell modality '{modality_name}': {adata.shape[0]} cells x {adata.shape[1]} genes"
             )
-
-            # Validate algorithm parameter
-            algorithm_lower = algorithm.lower()
-            if algorithm_lower not in ("leiden", "louvain"):
-                raise ToolRefusal(
-                    f"cannot cluster with algorithm '{algorithm}'",
-                    "the algorithm is not supported.",
-                    "Call the tool again with a supported algorithm.",
-                    valid_values=["leiden", "louvain"],
-                )
 
             # Use clustering service
             adata_clustered, clustering_stats, ir = (
@@ -570,17 +568,20 @@ def transcriptomics_expert(
             algorithm: 'leiden' (default) or 'louvain'
         """
         try:
-            # Validate modality exists
-            require_modality(data_manager, modality_name)
-
-            # Get the modality
-            adata = data_manager.get_modality(modality_name)
+            algorithm_lower = algorithm.lower()
+            if algorithm_lower != "leiden":
+                raise ToolRefusal(
+                    f"cannot subcluster with algorithm '{algorithm}'",
+                    "the algorithm is not supported.",
+                    "Call the tool again with algorithm='leiden'.",
+                    valid_values=["leiden"],
+                )
+            adata = require_modality(data_manager, modality_name)
             logger.info(
                 f"Sub-clustering modality '{modality_name}': {adata.shape[0]} cells x {adata.shape[1]} genes"
             )
 
             # Perform sub-clustering using service
-            algorithm_lower = algorithm.lower()
             result, stats, ir = clustering_service.subcluster_cells(
                 adata,
                 cluster_key=cluster_key,
