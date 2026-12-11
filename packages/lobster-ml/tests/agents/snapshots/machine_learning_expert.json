@@ -7,7 +7,7 @@
     "agent",
     "tools"
   ],
-  "prompt_sha256_normalized": "250a1186276ecde53138cd92831d9f44aa468d6700912533029d3ee2d0b638e4",
+  "prompt_sha256_normalized": "61aab4001f083b1440ccf944e310ff40a043db928622b059244db2630e4e682f",
   "state_class": "lobster.agents.machine_learning.state.MachineLearningExpertState",
   "tool_names": [
     "check_ml_ready_modalities",
