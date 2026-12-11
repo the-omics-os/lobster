@@ -599,14 +599,20 @@ COMMON_ADDUCTS: Dict[str, float] = {
 }
 
 
-# Lipid m/z range classification (rough estimates for MSI level 3)
-LIPID_MZ_RANGES: Dict[str, Tuple[float, float]] = {
-    "fatty_acid": (200.0, 400.0),
-    "lysophospholipid": (400.0, 600.0),
-    "phospholipid": (600.0, 900.0),
-    "sphingolipid": (500.0, 850.0),
-    "glycerolipid_TG": (800.0, 1000.0),
-}
+# Compound classes of METABOLITE_REFERENCE_DB that are lipid classes
+LIPID_CLASSES = frozenset(
+    {
+        "fatty_acid",
+        "glycerolipid",
+        "lysophospholipid",
+        "phospholipid",
+        "sphingolipid",
+        "sterol",
+    }
+)
+
+# Column names that hold observed m/z, in order of preference
+MZ_COLUMNS = ("mz", "mass_to_charge", "m/z", "precursor_mz")
 
 
 class MetabolomicsAnnotationError(Exception):
@@ -697,7 +703,7 @@ print(f"Annotated: {stats['n_annotated']}/{stats['n_annotated'] + stats['n_unann
         return AnalysisStep(
             operation="metabolomics.annotation.classify_lipids",
             tool_name="analyze_lipid_classes",
-            description="Classify features by lipid class from annotations or m/z ranges",
+            description="Classify annotated features by lipid class",
             library="numpy",
             code_template="""# Lipid class classification
 from lobster.services.annotation.metabolomics_annotation_service import MetabolomicsAnnotationService
@@ -757,10 +763,15 @@ print(f"Classified into {stats['n_classes']} lipid classes")""",
             adata_ann = adata.copy()
 
             if mz_column not in adata_ann.var.columns:
-                raise MetabolomicsAnnotationError(
-                    f"m/z column '{mz_column}' not found in var. "
-                    f"Available: {list(adata_ann.var.columns)}"
-                )
+                # The default name also finds the other common spellings
+                # (MetaboLights MAF files use mass_to_charge).
+                found = [c for c in MZ_COLUMNS if c in adata_ann.var.columns]
+                if mz_column != "mz" or not found:
+                    raise MetabolomicsAnnotationError(
+                        f"m/z column '{mz_column}' not found in var. "
+                        f"Available: {list(adata_ann.var.columns)}"
+                    )
+                mz_column = found[0]
 
             mz_values = adata_ann.var[mz_column].values.astype(float)
 
@@ -787,31 +798,25 @@ print(f"Classified into {stats['n_classes']} lipid classes")""",
             ann_ppm_error = [np.nan] * n_features
             ann_adduct = [""] * n_features
 
+            ann_evidence = [""] * n_features
+            ann_candidates = [""] * n_features
             n_annotated = 0
+            n_ambiguous = 0
 
             for i, obs_mz in enumerate(mz_values):
                 if np.isnan(obs_mz) or obs_mz <= 0:
                     continue
 
-                best_match = None
-                best_ppm = float("inf")
-                best_adduct_name = ""
-
+                # Every (ppm, name, adduct) within tolerance
+                matches = []
                 for adduct_name in adducts:
                     if adduct_name not in COMMON_ADDUCTS:
                         continue
-                    adduct_mass = COMMON_ADDUCTS[adduct_name]
-
-                    # Calculate neutral mass from observed m/z
-                    if ion_mode == "positive":
-                        neutral_mass = obs_mz - adduct_mass
-                    else:
-                        neutral_mass = obs_mz + abs(adduct_mass)
-
+                    # m/z = M + shift for every adduct, in both ion modes
+                    neutral_mass = obs_mz - COMMON_ADDUCTS[adduct_name]
                     if neutral_mass <= 0:
                         continue
 
-                    # Match against reference database
                     for name, ref in METABOLITE_REFERENCE_DB.items():
                         theoretical_mass = ref["monoisotopic_mass"]
                         ppm_error = (
@@ -819,13 +824,13 @@ print(f"Classified into {stats['n_classes']} lipid classes")""",
                             / theoretical_mass
                             * 1e6
                         )
-                        if ppm_error <= ppm_tolerance and ppm_error < best_ppm:
-                            best_ppm = ppm_error
-                            best_match = (name, ref)
-                            best_adduct_name = adduct_name
+                        if ppm_error <= ppm_tolerance:
+                            matches.append((ppm_error, name, adduct_name))
 
-                if best_match is not None:
-                    name, ref = best_match
+                if matches:
+                    matches.sort(key=lambda m: m[0])
+                    best_ppm, name, best_adduct_name = matches[0]
+                    ref = METABOLITE_REFERENCE_DB[name]
                     ann_names[i] = name
                     ann_hmdb[i] = ref.get("hmdb_id", "")
                     ann_kegg[i] = ref.get("kegg_id", "")
@@ -833,7 +838,13 @@ print(f"Classified into {stats['n_classes']} lipid classes")""",
                     ann_msi_level[i] = 2  # MSI level 2: putative annotation
                     ann_ppm_error[i] = best_ppm
                     ann_adduct[i] = best_adduct_name
+                    ann_evidence[i] = "accurate_mass"
+                    ann_candidates[i] = "; ".join(
+                        f"{n} {a} {p:.2f} ppm" for p, n, a in matches
+                    )
                     n_annotated += 1
+                    if len({n for _, n, _ in matches}) > 1:
+                        n_ambiguous += 1
 
             # Store annotations in var
             adata_ann.var["annotation_name"] = ann_names
@@ -843,6 +854,8 @@ print(f"Classified into {stats['n_classes']} lipid classes")""",
             adata_ann.var["annotation_msi_level"] = ann_msi_level
             adata_ann.var["annotation_ppm_error"] = ann_ppm_error
             adata_ann.var["annotation_adduct"] = ann_adduct
+            adata_ann.var["annotation_evidence"] = ann_evidence
+            adata_ann.var["annotation_candidates"] = ann_candidates
 
             n_unannotated = n_features - n_annotated
             rate = (n_annotated / n_features * 100) if n_features > 0 else 0.0
@@ -855,6 +868,8 @@ print(f"Classified into {stats['n_classes']} lipid classes")""",
             stats = {
                 "n_annotated": n_annotated,
                 "n_unannotated": n_unannotated,
+                "n_ambiguous": n_ambiguous,
+                "mz_column": mz_column,
                 "annotation_rate_pct": float(rate),
                 "msi_level_distribution": msi_dist,
                 "ppm_tolerance": ppm_tolerance,
@@ -883,10 +898,12 @@ print(f"Classified into {stats['n_classes']} lipid classes")""",
         annotation_column: str = "annotation_class",
     ) -> Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]:
         """
-        Classify features by lipid class based on annotations or m/z ranges.
+        Classify features by lipid class from their annotation class.
 
-        For annotated features: groups by annotation_class column.
-        For unannotated features: uses m/z ranges for rough classification (MSI level 3).
+        A feature whose annotation class is a lipid class (``LIPID_CLASSES``)
+        gets that class; an annotated feature of any other compound class is
+        ``not_a_lipid``; an unannotated feature stays ``unclassified``. No class
+        is guessed from m/z alone.
 
         Args:
             adata: AnnData object (ideally after annotate_by_mz)
@@ -906,41 +923,13 @@ print(f"Classified into {stats['n_classes']} lipid classes")""",
 
             n_features = adata_lipid.n_vars
             lipid_classes = ["unclassified"] * n_features
-            msi_from_range = False
-
-            # Try annotation-based classification first
-            has_annotations = (
-                annotation_column in adata_lipid.var.columns
-                and adata_lipid.var[annotation_column]
-                .astype(str)
-                .str.strip()
-                .ne("")
-                .any()
-            )
-
-            if has_annotations:
+            if annotation_column in adata_lipid.var.columns:
                 for i in range(n_features):
                     cls = str(adata_lipid.var[annotation_column].iloc[i]).strip()
-                    if cls and cls != "" and cls != "nan":
-                        lipid_classes[i] = cls
-            else:
-                logger.info(
-                    "No annotations found; using m/z range classification (MSI level 3)"
-                )
-                msi_from_range = True
-
-            # For unclassified features, attempt m/z range classification
-            if "mz" in adata_lipid.var.columns:
-                mz_values = adata_lipid.var["mz"].values.astype(float)
-                for i in range(n_features):
-                    if lipid_classes[i] == "unclassified" and not np.isnan(
-                        mz_values[i]
-                    ):
-                        mz = mz_values[i]
-                        for class_name, (low, high) in LIPID_MZ_RANGES.items():
-                            if low <= mz <= high:
-                                lipid_classes[i] = class_name
-                                break
+                    if cls and cls != "nan":
+                        lipid_classes[i] = (
+                            cls if cls in LIPID_CLASSES else "not_a_lipid"
+                        )
 
             adata_lipid.var["lipid_class"] = lipid_classes
 
@@ -965,13 +954,19 @@ print(f"Classified into {stats['n_classes']} lipid classes")""",
                 if cnt > 0:
                     class_intensity[cls]["mean"] /= cnt
 
-            n_classes = len([c for c in class_counts if c != "unclassified"])
+            n_unclassified = class_counts.pop("unclassified", 0)
+            n_not_lipid = class_counts.pop("not_a_lipid", 0)
+            class_intensity.pop("unclassified", None)
+            class_intensity.pop("not_a_lipid", None)
+            n_classes = len(class_counts)
 
             stats = {
                 "n_classes": n_classes,
                 "class_counts": class_counts,
+                "n_unclassified": n_unclassified,
+                "n_not_lipid": n_not_lipid,
                 "class_intensity_summary": class_intensity,
-                "msi_level": 3 if msi_from_range else 2,
+                "msi_level": 2,
                 "analysis_type": "metabolomics_lipid_classification",
             }
 
