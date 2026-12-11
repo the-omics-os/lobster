@@ -39,6 +39,21 @@ def _file_sha256(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+def provenance_uns(adata) -> Dict[str, Any]:
+    """``adata.uns["provenance"]`` as a dict, created when absent.
+
+    The adapter writes its record under ``"adapter"``, the tracker its
+    activities, entities and agents. Data written by an earlier version may hold
+    a list of adapter records; it is kept under ``"adapter_records"``.
+    """
+    current = adata.uns.get("provenance")
+    if isinstance(current, dict):
+        return current
+    record = {} if current is None else {"adapter_records": current}
+    adata.uns["provenance"] = record
+    return record
+
+
 if TYPE_CHECKING:
     from lobster.core.provenance.analysis_ir import AnalysisStep
 
@@ -810,13 +825,11 @@ class ProvenanceTracker:
         Returns:
             anndata.AnnData: AnnData with provenance information
         """
-        if "provenance" not in adata.uns:
-            adata.uns["provenance"] = {}
-
-        adata.uns["provenance"]["activities"] = self.activities.copy()
-        adata.uns["provenance"]["entities"] = self.entities.copy()
-        adata.uns["provenance"]["agents"] = self.agents.copy()
-        adata.uns["provenance"]["tracker_namespace"] = self.namespace
+        record = provenance_uns(adata)
+        record["activities"] = self.activities.copy()
+        record["entities"] = self.entities.copy()
+        record["agents"] = self.agents.copy()
+        record["tracker_namespace"] = self.namespace
 
         return adata
 
@@ -834,6 +847,8 @@ class ProvenanceTracker:
             return False
 
         prov_data = adata.uns["provenance"]
+        if not isinstance(prov_data, dict):
+            return False  # an earlier version's adapter records, no tracker data
 
         if "activities" in prov_data:
             self.activities.extend(prov_data["activities"])
