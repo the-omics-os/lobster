@@ -159,6 +159,22 @@ def tools(manager, services, monkeypatch):
     return {t.name: t for t in create_cheminformatics_tools(manager, *services)}
 
 
+def test_all_failed_cas_requests_fail_before_provenance(tools, services, manager):
+    services[3].cas_to_smiles.return_value = (
+        None,
+        {
+            "n_resolved": 0,
+            "n_requested": 1,
+            "cas_to_smiles": {},
+            "errors": {"64-17-5": "HTTP 429"},
+        },
+        _ir("cas_to_smiles"),
+    )
+    reply = tools["cas_to_smiles"].invoke({"cas_numbers": "64-17-5"})
+    assert reply.startswith("Tool error (failed):")
+    manager.log_tool_usage.assert_not_called()
+
+
 def _call(bound, args):
     return bound.invoke(
         {"type": "tool_call", "id": "chem-call", "name": bound.name, "args": args}

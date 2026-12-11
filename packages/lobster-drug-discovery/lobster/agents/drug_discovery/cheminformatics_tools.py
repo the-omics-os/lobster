@@ -434,6 +434,14 @@ def create_cheminformatics_tools(
             )
         _, stats, ir = compound_prep_service.cas_to_smiles(parsed)
         require_result(stats)
+        if not stats.get("n_resolved"):
+            raise ToolFailure(
+                "no CAS lookup completed",
+                "; ".join(
+                    f"{cas}: {error}" for cas, error in stats.get("errors", {}).items()
+                )
+                or "PubChem returned no resolved compounds.",
+            )
         data_manager.log_tool_usage(
             "cas_to_smiles",
             {"cas_numbers": parsed},
