@@ -111,7 +111,10 @@ class ProteomicsAdapter(_FeatureTableAdapter):
             ValueError: If source data is invalid
             FileNotFoundError: If source file doesn't exist
         """
-        self._log_operation("loading", source=str(source), data_type=self.data_type)
+        # A DataFrame or AnnData source is named by its type, never by its repr.
+        is_path = isinstance(source, (str, Path))
+        source_label = str(source) if is_path else type(source).__name__
+        self._log_operation("loading", source=source_label, data_type=self.data_type)
 
         try:
             # Handle different source types
@@ -127,8 +130,8 @@ class ProteomicsAdapter(_FeatureTableAdapter):
             # Handle missing values according to strategy
             adata = self._handle_missing_values(adata)
 
-            # Add basic metadata
-            adata = self._add_basic_metadata(adata, source)
+            # Add basic metadata (a source path only; base.py does the same)
+            adata = self._add_basic_metadata(adata, source if is_path else None)
 
             # Apply proteomics-specific preprocessing
             adata = self.preprocess_data(adata, **kwargs)
@@ -137,7 +140,7 @@ class ProteomicsAdapter(_FeatureTableAdapter):
             adata = self.add_provenance(
                 adata,
                 source_info={
-                    "source": str(source),
+                    "source": source_label,
                     "data_type": self.data_type,
                     "source_type": type(source).__name__,
                 },
@@ -150,7 +153,9 @@ class ProteomicsAdapter(_FeatureTableAdapter):
             return adata
 
         except Exception as e:
-            self.logger.error(f"Failed to load proteomics data from {source}: {e}")
+            self.logger.error(
+                f"Failed to load proteomics data from {source_label}: {e}"
+            )
             raise
 
     def _load_from_file(self, path: Union[str, Path], **kwargs) -> anndata.AnnData:
