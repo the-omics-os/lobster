@@ -11,6 +11,7 @@ All methods handle HTTP errors gracefully and return error information
 in the stats dict rather than raising exceptions to the caller.
 """
 
+import math
 from typing import Any, Dict, List, Optional, Tuple
 
 from lobster.agents.drug_discovery.config import (
@@ -50,8 +51,8 @@ def activity_in_nanomolar(record: Dict[str, Any]) -> Dict[str, Any]:
     censored = relation in CENSORED_RELATIONS
     factor = CONCENTRATION_UNITS_TO_NM.get(units)
 
-    if value is None:
-        why = "no numeric standard_value"
+    if value is None or not math.isfinite(value) or value < 0:
+        why = "no finite nonnegative standard_value"
     elif factor is None:
         why = (
             f"'{units}' is not a molar concentration"
@@ -60,11 +61,16 @@ def activity_in_nanomolar(record: Dict[str, Any]) -> Dict[str, Any]:
         )
     elif censored:
         why = f"'{relation}' makes the value a bound, not a measurement"
+    elif relation != "=":
+        why = "no exact standard_relation"
+    elif not math.isfinite(value * factor):
+        why = "the concentration exceeds the numeric range"
     else:
         why = ""
 
     return {
-        "value_nM": value * factor if (value is not None and factor) else None,
+        "value_nM": value * factor if not why else None,
+        "value": raw,
         "units": units,
         "relation": relation,
         "censored": censored,
@@ -96,7 +102,7 @@ def summarize_potency(records: List[Dict[str, Any]]) -> Dict[str, Any]:
             {r["units"] for r in not_comparable if r["units"]}
         ),
         "bounds": [
-            f"{r['relation']} {r['units']}".strip() for r in censored
+            f"{r['relation']} {r['value']} {r['units']}".strip() for r in censored
         ],
     }
 
@@ -466,8 +472,7 @@ print(f"Found {len(activities)} { {{ activity_type | repr }} } records for targe
         truncated = error is not None or has_next or n_read < total_count
         if error is not None:
             coverage = (
-                f"{n_read} of {total_count} activities "
-                f"(a later page failed: {error})"
+                f"{n_read} of {total_count} activities (a later page failed: {error})"
             )
         elif truncated and n_read >= max_records:
             coverage = (
@@ -638,12 +643,18 @@ print(f"Found {len(activities)} { {{ activity_type | repr }} } records for targe
                     or reading["value_nM"] < entry["best_value_nM"]
                 ):
                     entry["best_value_nM"] = reading["value_nM"]
-                    entry["best_units"] = reading["units"]
+                    entry["best_units"] = "nM"
 
             # Keep the highest pChEMBL (more potent). pChEMBL is -log10 of a
             # molar value, so it is comparable across the molar units.
-            if pchembl_float is not None and (
-                entry["best_pchembl"] is None or pchembl_float > entry["best_pchembl"]
+            if (
+                reading["comparable"]
+                and pchembl_float is not None
+                and math.isfinite(pchembl_float)
+                and (
+                    entry["best_pchembl"] is None
+                    or pchembl_float > entry["best_pchembl"]
+                )
             ):
                 entry["best_pchembl"] = pchembl_float
 

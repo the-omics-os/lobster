@@ -24,7 +24,10 @@ from pathlib import Path
 
 import pytest
 
-from lobster.services.drug_discovery.chembl_service import ChEMBLService
+from lobster.services.drug_discovery.chembl_service import (
+    ChEMBLService,
+    activity_in_nanomolar,
+)
 
 RECORDED = Path(__file__).resolve().parents[1] / "fixtures" / "recorded"
 
@@ -57,7 +60,11 @@ def test_nanomolar_outranks_mass_concentration(service):
     assert ranked[:3] == ["CHEMBL1202758", "CHEMBL1202763", "CHEMBL1202755"], (
         f"ranked on the raw number across units: {ranked}"
     )
-    assert [c["best_value_nM"] for c in stats["compounds"][:3]] == [800.0, 1000.0, 8000.0]
+    assert [c["best_value_nM"] for c in stats["compounds"][:3]] == [
+        800.0,
+        1000.0,
+        8000.0,
+    ]
 
 
 def test_a_dose_is_not_a_potency(service):
@@ -109,6 +116,24 @@ def test_the_best_ic50_of_a_drug_is_in_the_unit_it_claims(service):
     )
     assert summary["n_censored"] == 1
     assert "ug.mL-1" in summary["units_not_comparable"]
+
+
+@pytest.mark.parametrize(
+    "value,relation", [("nan", "="), ("inf", "="), ("-1", "="), ("5", ""), ("5", "~")]
+)
+def test_invalid_or_uncertain_measurement_is_not_ranked(value, relation):
+    reading = activity_in_nanomolar(
+        {"standard_value": value, "standard_units": "nM", "standard_relation": relation}
+    )
+    assert not reading["comparable"]
+
+
+def test_a_micromolar_measurement_is_converted():
+    reading = activity_in_nanomolar(
+        {"standard_value": "2", "standard_units": "uM", "standard_relation": "="}
+    )
+    assert reading["comparable"]
+    assert reading["value_nM"] == 2000
 
 
 def test_a_nanomolar_only_compound_still_summarises(service):
