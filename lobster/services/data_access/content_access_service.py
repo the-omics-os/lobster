@@ -877,7 +877,7 @@ class ContentAccessService:
             )
 
             if not providers:
-                return "No providers available for linked dataset discovery."
+                raise LookupError("No providers available for linked dataset discovery.")
 
             # Use first provider (highest priority, typically PubMed)
             provider = providers[0]
@@ -892,8 +892,9 @@ class ContentAccessService:
             return results
 
         except Exception as e:
+            # The caller's tool turns a failure into its error reply
             logger.error(f"Linked dataset search error: {e}", exc_info=True)
-            return f"Linked dataset search error: {str(e)}"
+            raise
 
     def find_related_publications(
         self,

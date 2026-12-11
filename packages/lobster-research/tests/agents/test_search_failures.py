@@ -58,3 +58,20 @@ def test_a_dataset_search_that_fails_is_a_failure(tmp_path, monkeypatch):
     assert parsed is not None and parsed.kind == "failed"
     assert "GEO down" in parsed.why
     assert dm.provenance.activities == []
+
+
+def test_a_failed_linked_dataset_lookup_is_a_failure(tmp_path, monkeypatch):
+    from lobster.services.data_access import content_access_service as module
+
+    def broken(self, identifier, dataset_types=None, include_related=True):
+        raise ConnectionError("PubMed down")
+
+    monkeypatch.setattr(module.ContentAccessService, "find_linked_datasets", broken)
+    dm = DataManagerV2(workspace_path=tmp_path)
+    with agent_tools(dm) as bound:
+        text, status = call(bound["find_related_entries"], identifier="PMID:35042229")
+    assert status == "error", text
+    parsed = parse_tool_error(text)
+    assert parsed is not None and parsed.kind == "failed"
+    assert "PubMed down" in parsed.why
+    assert dm.provenance.activities == []

@@ -451,7 +451,7 @@ class PubMedProvider(BasePublicationProvider):
         except Exception as e:
             logger.error(f"Error finding datasets: {e}")
             logger.exception("[DEFENSIVE] Full traceback for slice bug investigation:")
-            return f"Error finding datasets from publication: {str(e)}"
+            raise
 
     def extract_publication_metadata(
         self, identifier: str, **kwargs
