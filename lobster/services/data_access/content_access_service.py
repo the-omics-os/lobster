@@ -589,18 +589,6 @@ class ContentAccessService:
                 stats=stats,
             )
 
-            # Log to provenance (will be updated by agent to include IR)
-            self.data_manager.log_tool_usage(
-                tool_name="search_literature",
-                parameters={
-                    "query": query[:100],
-                    "max_results": max_results,
-                    "provider": stats["provider_used"],
-                    "filters": filters,
-                },
-                description="Literature search via ContentAccessService",
-            )
-
             return results, stats, ir
 
         except Exception as e:
@@ -901,19 +889,6 @@ class ContentAccessService:
                 dataset_types=dataset_types,
             )
 
-            # Log to provenance
-            self.data_manager.log_tool_usage(
-                tool_name="find_linked_datasets",
-                parameters={
-                    "identifier": identifier,
-                    "dataset_types": (
-                        [dt.value for dt in dataset_types] if dataset_types else None
-                    ),
-                    "provider": type(provider).__name__,
-                },
-                description="Linked dataset discovery via ContentAccessService",
-            )
-
             return results
 
         except Exception as e:
@@ -968,17 +943,6 @@ class ContentAccessService:
             results = pubmed_provider.find_related_publications(
                 identifier=identifier,
                 max_results=max_results,
-            )
-
-            # Log to provenance
-            self.data_manager.log_tool_usage(
-                tool_name="find_related_publications",
-                parameters={
-                    "identifier": identifier,
-                    "max_results": max_results,
-                    "provider": "PubMedProvider",
-                },
-                description="Related publication discovery via ContentAccessService",
             )
 
             return results
@@ -1046,16 +1010,6 @@ class ContentAccessService:
             # Call provider's metadata extraction
             metadata = provider.extract_publication_metadata(identifier)
 
-            # Log to provenance
-            self.data_manager.log_tool_usage(
-                tool_name="extract_metadata",
-                parameters={
-                    "identifier": identifier,
-                    "provider": type(provider).__name__,
-                },
-                description="Metadata extraction via ContentAccessService",
-            )
-
             return metadata
 
         except Exception as e:
@@ -1111,17 +1065,6 @@ class ContentAccessService:
 
             # Call provider's get_abstract method
             abstract = provider.get_abstract(identifier)
-
-            # Log to provenance
-            self.data_manager.log_tool_usage(
-                tool_name="get_abstract",
-                parameters={
-                    "identifier": identifier,
-                    "force_refresh": force_refresh,
-                    "provider": type(provider).__name__,
-                },
-                description="Abstract retrieval (Tier 1) via ContentAccessService",
-            )
 
             return abstract
 
@@ -1238,17 +1181,6 @@ class ContentAccessService:
 
                         # Cache result
                         self._cache_full_content(source, content_result)
-
-                        # Log to provenance
-                        self.data_manager.log_tool_usage(
-                            tool_name="get_full_content",
-                            parameters={
-                                "source": source,
-                                "tier_used": "full_pmc_xml",
-                                "extraction_time": content_result["extraction_time"],
-                            },
-                            description="PMC XML extraction (Tier 2) via ContentAccessService",
-                        )
 
                         logger.debug(
                             f"PMC XML extraction successful in {content_result['extraction_time']:.2f}s"
@@ -1374,18 +1306,6 @@ class ContentAccessService:
                 # Cache result
                 self._cache_full_content(source, content_result)
 
-                # Log to provenance
-                self.data_manager.log_tool_usage(
-                    tool_name="get_full_content",
-                    parameters={
-                        "source": source,
-                        "url": url_to_fetch,
-                        "tier_used": content_result["tier_used"],
-                        "extraction_time": content_result["extraction_time"],
-                    },
-                    description="Webpage/PDF extraction (Tier 2) via ContentAccessService",
-                )
-
                 logger.debug(
                     f"Content extraction successful in {content_result['extraction_time']:.2f}s"
                 )
@@ -1467,17 +1387,6 @@ class ContentAccessService:
             # Include tables if requested
             if include_tables:
                 methods_result["tables"] = metadata.get("tables", [])
-
-            # Log to provenance
-            self.data_manager.log_tool_usage(
-                tool_name="extract_methods",
-                parameters={
-                    "software_count": len(software_used),
-                    "github_repos_count": len(github_repos),
-                    "include_tables": include_tables,
-                },
-                description="Methods extraction via ContentAccessService",
-            )
 
             return methods_result
 
@@ -1585,19 +1494,6 @@ class ContentAccessService:
                 validation_config, dataset_id
             )
 
-            # Log to provenance
-            self.data_manager.log_tool_usage(
-                tool_name="validate_metadata",
-                parameters={
-                    "dataset_id": dataset_id,
-                    "required_fields": required_fields or common_fields,
-                    "threshold": threshold,
-                    "recommendation": validation_config.recommendation,
-                    "confidence_score": validation_config.confidence_score,
-                },
-                description="Metadata validation via ContentAccessService",
-            )
-
             return report
 
         except InferenceRefused:
@@ -1633,9 +1529,6 @@ class ContentAccessService:
         logger.debug("Querying system capabilities")
 
         try:
-            # Get capability matrix from registry
-            capability_dict = self.registry.get_capabilities_by_provider()
-
             # Get all providers
             all_providers = self.registry.get_all_providers()
 
@@ -1750,19 +1643,6 @@ class ContentAccessService:
             lines.append("=" * 70)
 
             result = "\n".join(lines)
-
-            # Log to provenance
-            self.data_manager.log_tool_usage(
-                tool_name="query_capabilities",
-                parameters={
-                    "provider_count": len(all_providers),
-                    "capability_count": len(capability_dict),
-                    "dataset_types": (
-                        [dt.value for dt in dataset_types] if dataset_types else []
-                    ),
-                },
-                description="Capability query via ContentAccessService",
-            )
 
             return result
 
