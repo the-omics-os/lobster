@@ -7,7 +7,7 @@
   "agent",
   "tools"
  ],
- "prompt_sha256_normalized": "da8dd70324938b1b375fb5887991d3c056515773c7394bd64377a32fd35ea901",
+ "prompt_sha256_normalized": "00670acca142a35ebb254d9ec5d396d100987921df44f769441ac6d766998913",
  "state_class": "lobster.agents.proteomics.state.ProteomicsExpertState",
  "tool_names": [
   "check_proteomics_status",
