@@ -479,7 +479,30 @@ def create_peptide_tools(
         from lobster.tools.providers.dbaasp_provider import DBAASPProvider
         from lobster.tools.providers.peptipedia_provider import PeptipediaProvider
 
-        providers_map = {"dbaasp": DBAASPProvider, "peptipedia": PeptipediaProvider}
+        class _StrictProvider:
+            """Provider whose failed lookups raise, so the call cannot report
+            'annotated=0' for a database that could not be read."""
+
+            def __init__(self, cls):
+                self.cls = cls
+
+            def __call__(self):
+                provider = self.cls()
+                inner = provider._make_request
+
+                def strict(url, params=None):
+                    data = inner(url, params)
+                    if data is None:
+                        raise ConnectionError(f"{provider.source.value} returned no data")
+                    return data
+
+                provider._make_request = strict
+                return provider
+
+        providers_map = {
+            "dbaasp": _StrictProvider(DBAASPProvider),
+            "peptipedia": _StrictProvider(PeptipediaProvider),
+        }
         selected = (
             list(providers_map.values())
             if database == "all"
