@@ -2239,7 +2239,7 @@ def transcriptomics_expert(
             description=f"Converted gene IDs from {source_type} to {target_type}",
             library="scipy",
             code_template=(
-                "if adata.n_vars != {{ n_rows_before }}:\n"
+                "if adata.n_vars != {{ n_rows_before | repr }}:\n"
                 "    raise ValueError('Gene-ID conversion needs the recorded input feature count.')\n"
                 "adata, conversion_stats = BulkRNASeqService(results_dir=Path.cwd())._convert_gene_identifiers(\n"
                 "    adata, {{ mapping | repr }}, scopes={{ scope | repr }}, "

@@ -1,5 +1,6 @@
 """Gene identifier mapping preserves count totals and aligned feature metadata."""
 
+import ast
 from importlib.util import find_spec
 import sys
 from types import SimpleNamespace
@@ -192,6 +193,24 @@ def test_duplicate_excess_limits_keep_first(tmp_path, monkeypatch, n_vars, exces
         assert not dm.provenance.activities
     else:
         assert dm.modalities["bulk"].n_vars == n_vars - excess
+
+
+def test_cell_renders_recorded_values_as_literals(tmp_path, monkeypatch):
+    dm, tool, _ = _session(tmp_path, monkeypatch)
+    tool.invoke({"modality_name": "bulk"})
+    activity = next(
+        a for a in dm.provenance.activities if a["type"] == "convert_gene_identifiers"
+    )
+    ir = AnalysisStep.from_dict(activity["ir"])
+    hostile = 'x")\n__import__("os").getcwd()  # {{ 7 * 191 }}'
+    code = ir.render(n_rows_before=hostile, mapping={hostile: hostile}, species=hostile)
+    tree = ast.parse(code)
+    assert "1337" not in code
+    assert [type(node).__name__ for node in tree.body] == ["If", "Assign"]
+    assert ast.literal_eval(tree.body[0].test.comparators[0]) == hostile
+    call = tree.body[1].value
+    assert ast.literal_eval(call.args[1]) == {hostile: hostile}
+    assert {k.arg: ast.literal_eval(k.value) for k in call.keywords}["species"] == hostile
 
 
 def test_species_argument_preserves_the_human_default(tmp_path, monkeypatch):
