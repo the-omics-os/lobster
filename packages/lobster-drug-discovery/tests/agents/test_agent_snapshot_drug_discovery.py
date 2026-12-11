@@ -6,6 +6,8 @@ in snapshot-only commits; builder adoption must leave that fixture unchanged.
 Optional scientific libraries are imported only when their tools execute.
 """
 
+import importlib
+import inspect
 import json
 import tempfile
 from pathlib import Path
@@ -71,3 +73,61 @@ def test_agent_matches_the_recorded_snapshot(agent_name, tmp_path):
         for key, value in expected.items()
         if key not in {"factory", "fixed_request_tokens"}
     }
+
+
+@pytest.mark.parametrize(
+    "retired_name,state_name,tools_module,tools_factory,prompt_factory",
+    [
+        (
+            "clinical_dev_expert",
+            "ClinicalDevExpertState",
+            "clinical_tools",
+            "create_clinical_tools",
+            "create_clinical_dev_expert_prompt",
+        ),
+        (
+            "pharmacogenomics_expert",
+            "PharmacogenomicsExpertState",
+            "pharmacogenomics_tools",
+            "create_pharmacogenomics_tools",
+            "create_pharmacogenomics_expert_prompt",
+        ),
+    ],
+)
+def test_retired_factories_keep_explicit_parent_aliases(
+    retired_name, state_name, tools_module, tools_factory, prompt_factory, tmp_path
+):
+    from lobster.core.runtime.data_manager import DataManagerV2
+    from lobster.testing.agent_snapshot import snapshot_agent
+
+    package = "lobster.agents.drug_discovery"
+    parent = importlib.import_module(f"{package}.drug_discovery_expert")
+    retired = importlib.import_module(f"{package}.{retired_name}")
+    factory = getattr(retired, retired_name)
+
+    assert factory is parent.drug_discovery_expert
+    assert retired.AGENT_CONFIG is parent.AGENT_CONFIG
+    assert retired.config is parent.AGENT_CONFIG
+    assert parent.AGENT_CONFIG.child_agents == ["cheminformatics_expert"]
+    assert (
+        inspect.signature(factory).parameters["agent_name"].default
+        == parent.AGENT_CONFIG.name
+    )
+    assert getattr(retired, state_name) is getattr(
+        importlib.import_module(f"{package}.state"), state_name
+    )
+    assert getattr(retired, tools_factory) is getattr(
+        importlib.import_module(f"{package}.{tools_module}"), tools_factory
+    )
+    assert getattr(retired, prompt_factory) is getattr(
+        importlib.import_module(f"{package}.prompts"), prompt_factory
+    )
+
+    snapshot = snapshot_agent(
+        factory,
+        data_manager=DataManagerV2(workspace_path=tmp_path),
+        workspace_path=tmp_path,
+    )
+    assert snapshot["graph_name"] == "drug_discovery_expert"
+    assert snapshot["create_llm_names"] == ["drug_discovery_expert"]
+    assert snapshot["state_class"] == f"{package}.state.DrugDiscoveryExpertState"
