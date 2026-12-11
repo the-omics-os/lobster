@@ -34,6 +34,7 @@ from langchain_core.tools import tool
 from lobster.agents.genomics.prompts import create_genomics_expert_prompt
 from lobster.agents.expert_builder import build_expert
 from lobster.agents.genomics.state import GenomicsExpertState
+from lobster.agents.genomics.shared_tools import guarded_modality_summary
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,
@@ -1273,7 +1274,9 @@ variant_analysis_expert."""
     # =========================================================================
 
     # Shared helper tool (merges list_modalities + get_modality_info)
-    summarize_modality = create_summarize_modality_tool(data_manager)
+    summarize_modality = guarded_modality_summary(
+        create_summarize_modality_tool(data_manager), data_manager
+    )
     summarize_modality.metadata = {"categories": ["UTILITY"], "provenance": False}
     summarize_modality.tags = ["UTILITY"]
 

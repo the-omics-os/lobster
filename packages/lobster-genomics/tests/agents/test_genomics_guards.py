@@ -136,8 +136,7 @@ from unittest.mock import patch  # noqa: E402
 from lobster.services.analysis import variant_annotation_service as vas  # noqa: E402
 
 RECORDED = Path(__file__).resolve().parents[1] / "fixtures" / "recorded"
-_record = json.loads((RECORDED / "vep_region_rs1042522_mane.json").read_text())
-VEP_STATUS, VEP_BODY = _record["status"], _record["body"]
+VEP_STATUS, VEP_BODY = 200, (RECORDED / "vep_region_rs1042522_mane.json").read_text()
 
 
 def vep_reply(status=VEP_STATUS, body=VEP_BODY):

@@ -29,6 +29,7 @@ AGENT_CONFIG = AgentRegistryConfig(
 )
 
 # === Heavy imports below ===
+import asyncio
 from pathlib import Path
 from typing import Optional
 
@@ -36,6 +37,7 @@ from langchain_core.tools import tool
 
 from lobster.agents.expert_builder import build_expert
 from lobster.agents.genomics.state import VariantAnalysisExpertState
+from lobster.agents.genomics.shared_tools import guarded_modality_summary
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,
@@ -50,10 +52,8 @@ from lobster.services.analysis.variant_annotation_service import (
     VariantAnnotationService,
     resolve_genome_build,
 )
-from lobster.tools.knowledgebase_tools import (
-    create_sequence_retrieval_tool,
-    create_summarize_modality_tool,
-)
+from lobster.tools._async_compat import enable_sync_fallback
+from lobster.tools.knowledgebase_tools import create_summarize_modality_tool
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -648,14 +648,69 @@ def variant_analysis_expert(
     lookup_variant.tags = ["UTILITY"]
 
     # =========================================================================
-    # RELOCATED TOOLS (from parent via factories)
+    # SEQUENCE LOOKUP TOOL (relocated from the parent)
     # =========================================================================
 
-    retrieve_sequence = create_sequence_retrieval_tool(data_manager)
+    @tool
+    async def get_ensembl_sequence(ensembl_id: str, seq_type: str = "cdna") -> str:
+        """
+        Retrieve a nucleotide or protein sequence from Ensembl by stable ID.
+
+        Reads one public sequence and stores nothing.
+
+        Args:
+            ensembl_id: Ensembl stable ID for a gene, transcript, or protein
+                       (e.g. "ENSG00000141510", "ENST00000269305", "ENSP00000269305")
+            seq_type: Type of sequence to retrieve:
+                - "genomic": Full genomic sequence (can be very long for genes)
+                - "cdna": Complementary DNA (spliced transcript, default)
+                - "cds": Coding sequence only (start to stop codon)
+                - "protein": Amino acid sequence
+
+        Returns:
+            Formatted sequence with metadata (ID, type, length, first 500 chars)
+
+        Examples:
+            get_ensembl_sequence("ENST00000269305", seq_type="cdna")
+            get_ensembl_sequence("ENSP00000269305", seq_type="protein")
+        """
+        service = _get_ensembl()
+        result = await asyncio.to_thread(
+            service.get_sequence, ensembl_id=ensembl_id, seq_type=seq_type
+        )
+
+        seq = result.get("seq", "")
+        seq_id = result.get("id", ensembl_id)
+        desc = result.get("desc", "")
+        molecule = result.get("molecule", seq_type)
+        unit = "residues" if seq_type == "protein" else "bases"
+
+        lines = [
+            f"## Sequence: {seq_id}\n",
+            f"**Type**: {seq_type} ({molecule})",
+            f"**Length**: {len(seq):,} {unit}",
+        ]
+        if desc:
+            lines.append(f"**Description**: {desc}")
+
+        # Show a preview (cap at 500 chars to avoid context overflow)
+        if len(seq) <= 500:
+            lines.append(f"\n**Full sequence**:\n```\n{seq}\n```")
+        else:
+            lines.append(
+                f"\n**Sequence preview** (first 500 of {len(seq):,}):\n"
+                f"```\n{seq[:500]}...\n```"
+            )
+
+        return "\n".join(lines)
+
+    retrieve_sequence = enable_sync_fallback(get_ensembl_sequence)
     retrieve_sequence.metadata = {"categories": ["UTILITY"], "provenance": False}
     retrieve_sequence.tags = ["UTILITY"]
 
-    summarize_modality = create_summarize_modality_tool(data_manager)
+    summarize_modality = guarded_modality_summary(
+        create_summarize_modality_tool(data_manager), data_manager
+    )
     summarize_modality.metadata = {"categories": ["UTILITY"], "provenance": False}
     summarize_modality.tags = ["UTILITY"]
 

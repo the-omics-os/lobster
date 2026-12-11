@@ -1066,7 +1066,7 @@ class VariantAnnotationService:
             f"    population={population!r}, use_cache=False,\n"
             ")\n"
             "print(f\"Annotated {annotation_stats['n_variants_annotated']} of "
-            "{annotation_stats['n_variants']} variants\")\""
+            '{annotation_stats["n_variants"]} variants")'
         )
 
         parameter_schema = {

@@ -21,8 +21,8 @@ RECORDED = Path(__file__).resolve().parents[2] / "fixtures" / "recorded"
 
 
 def _recorded(name):
-    record = json.loads((RECORDED / name).read_text())
-    return record["status"], record["body"]
+    """The status and body of one recorded Ensembl reply (all were 200)."""
+    return 200, (RECORDED / name).read_text()
 
 
 def _reply(status, body):
