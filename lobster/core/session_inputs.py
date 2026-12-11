@@ -18,7 +18,7 @@ import os
 import threading
 import weakref
 from pathlib import Path
-from typing import Any, Dict, Iterator, Set, Tuple, Union
+from typing import Any, Dict, Iterator, Optional, Set, Tuple, Union
 
 _lock = threading.Lock()
 #: data manager -> (device, inode) of the files and folders it read (this process only).
@@ -40,6 +40,23 @@ def track(data_manager: Any) -> None:
     """Start answering for ``data_manager`` (its recorded loads included)."""
     with _lock:
         _noted.setdefault(data_manager, set())
+
+
+def resolve(data_manager: Any, path: Optional[str]) -> Optional[str]:
+    """The file an import tool reads for ``path``; for reading only, never a save target.
+
+    A relative path names the workspace file first, then the file in the working
+    directory (where tools read it before). When neither exists it names the
+    workspace path, so the refusal shows where the tool looked. An absolute or
+    empty path is returned unchanged.
+    """
+    workspace = getattr(data_manager, "workspace_path", None)
+    if not path or workspace is None or Path(path).is_absolute():
+        return path
+    in_workspace = Path(workspace) / path
+    if in_workspace.exists() or not Path(path).exists():
+        return str(in_workspace)
+    return str(path)
 
 
 def note_input(data_manager: Any, source: Any) -> None:

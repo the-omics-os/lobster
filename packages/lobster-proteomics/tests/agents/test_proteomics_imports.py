@@ -180,6 +180,10 @@ def test_relative_name_finds_the_workspace_file(
     monkeypatch.chdir(elsewhere)
     text, status = call(tool, file_path=file_name, modality_name="x", save_result=False)
     assert status == "success", text
+    # The file read is the file the export guard knows.
+    from lobster.core import session_inputs
+
+    assert session_inputs.is_input(dm.workspace_path, dm.workspace_path / file_name)
 
 
 @pytest.mark.parametrize("tool", ["import_proteomics_data", "import_affinity_data"])
