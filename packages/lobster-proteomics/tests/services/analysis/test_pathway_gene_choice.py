@@ -120,9 +120,13 @@ def test_the_reply_says_which_proteins_went_in(tmp_path):
     manager = MagicMock()
     manager.list_modalities.return_value = ["proteins"]
     manager.get_modality.return_value = adata
+    from lobster.agents import expert_builder
+
+    assert hasattr(expert_builder, "create_llm")
+    assert hasattr(expert_builder, "create_react_agent")
     with (
-        patch.object(module, "create_llm", return_value=MagicMock()),
-        patch.object(module, "create_react_agent", side_effect=lambda **kw: kw),
+        patch.object(expert_builder, "create_llm", return_value=MagicMock()),
+        patch.object(expert_builder, "create_react_agent", side_effect=lambda **kw: kw),
         patch(
             "lobster.services.analysis.proteomics_pathway_service."
             "ProteomicsPathwayService",

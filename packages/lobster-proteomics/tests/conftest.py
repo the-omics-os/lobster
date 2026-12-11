@@ -67,8 +67,11 @@ def agent_tools(tmp_path, monkeypatch):
         module = importlib.import_module(module_path)
         # Where every path to a model ends, as the kit patches it.
         monkeypatch.setattr(LLMFactory, "create_llm", MagicMock(return_value=MagicMock()))
-        if hasattr(module, "create_llm"):
-            monkeypatch.setattr(module, "create_llm", lambda *a, **k: MagicMock())
+        # The factories build through build_expert, which makes the model.
+        from lobster.agents import expert_builder
+
+        assert hasattr(expert_builder, "create_llm")
+        monkeypatch.setattr(expert_builder, "create_llm", lambda *a, **k: MagicMock())
         dm = DataManagerV2(workspace_path=tmp_path / f"{agent}_workspace")
         if setup is not None:
             setup(dm)
