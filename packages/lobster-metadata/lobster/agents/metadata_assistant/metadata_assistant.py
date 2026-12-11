@@ -293,6 +293,33 @@ def metadata_assistant(
     # Import pandas at factory function level for type hints in helper functions
     import pandas as pd
 
+    def log_metadata_lookup(tool_name, parameters, description):
+        """Record the lookup read by run records, without exporting notebook code."""
+        ir = AnalysisStep(
+            operation=f"metadata.{tool_name}",
+            tool_name=tool_name,
+            description=description,
+            library="lobster",
+            code_template="# Metadata lookup; not included in notebook export",
+            imports=[],
+            parameters=parameters,
+            parameter_schema={},
+            input_entities=[],
+            output_entities=[],
+            execution_context={},
+            validates_on_export=False,
+            requires_validation=False,
+            exportable=False,
+        )
+        data_manager.log_tool_usage(
+            tool_name=tool_name,
+            parameters=parameters,
+            description=description,
+            ir=ir,
+            agent=agent_name,
+            outputs=[],
+        )
+
     # =========================================================================
     # Tool 1: Sample ID Mapping
     # =========================================================================
@@ -419,7 +446,7 @@ def metadata_assistant(
             )
 
             # Log provenance
-            data_manager.log_tool_usage(
+            log_metadata_lookup(
                 tool_name="map_samples_by_id",
                 parameters={
                     "source": source,
@@ -430,8 +457,6 @@ def metadata_assistant(
                     "strategies": strategies,
                 },
                 description=f"Mapped {result.summary['exact_matches']} exact, {result.summary['fuzzy_matches']} fuzzy, {result.summary['unmapped']} unmapped ({result.summary['mapping_rate']:.1%} rate)",
-                ir=None,
-                agent=agent_name,
             )
 
             # Format report
@@ -582,7 +607,7 @@ def metadata_assistant(
                 sample_df = sample_df[field_list]
 
             # Log provenance
-            data_manager.log_tool_usage(
+            log_metadata_lookup(
                 tool_name="read_sample_metadata",
                 parameters={
                     "source": source,
@@ -591,7 +616,6 @@ def metadata_assistant(
                     "return_format": return_format,
                 },
                 description=f"Read {len(sample_df)} samples in {return_format} format",
-                agent=agent_name,
             )
 
             # Format output based on return_format
