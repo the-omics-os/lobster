@@ -20,6 +20,7 @@ from lobster.core.exceptions import HdfReadRefusal, InferenceRefused
 from lobster.core.figures.errors import ManagedPathError
 from lobster.core.interfaces.validator import ValidationResult
 from lobster.core.schemas.transcriptomics import TranscriptomicsSchema
+from lobster.core.tool_contract.errors import ToolRefusal
 from lobster.core.utils.dtype_guards import boolean_flag_mask
 from lobster.core.utils.gene_annotation import (
     _detect_mt,
@@ -35,7 +36,7 @@ logger = logging.getLogger(__name__)
 _STABLE_GENE_ID = re.compile(r"(?:ENS[A-Z]*G\d+(?:\.\d+)?|[NX][MR]_\d+(?:\.\d+)?)$")
 
 
-class OrientationRefusal(ValueError):
+class OrientationRefusal(ToolRefusal, ValueError):
     """A text table whose gene axis cannot be told from its labels."""
 
 
@@ -60,11 +61,12 @@ def _orientation_from_gene_ids(df: pd.DataFrame) -> Dict[str, Any]:
             return repr(str(labels[0])[:40]) if len(labels) else "(none)"
 
         raise OrientationRefusal(
-            "cannot tell which axis holds genes: "
+            "cannot tell which axis holds genes",
             f"{rows:.0%} of row labels (first {first(df.index)}) and "
             f"{columns:.0%} of column labels (first {first(df.columns)}) are "
-            "Ensembl/RefSeq gene IDs. Pass transpose explicitly (the load_modality "
-            "transpose argument): True when genes are rows, False when samples are rows."
+            "Ensembl/RefSeq gene IDs.",
+            "Call load_modality again with transpose=True when genes are rows, "
+            "or transpose=False when genes are columns.",
         )
     return {
         "transpose_applied": transpose,

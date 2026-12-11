@@ -8,6 +8,8 @@ from lobster.agents.transcriptomics.transcriptomics_expert import (
     transcriptomics_expert,
 )
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.tool_contract.apply import apply_tool_contract
+from lobster.core.tool_contract.errors import ToolCallError, ToolRefusal
 from lobster.core.tool_contract.protocol import parse_tool_error
 from lobster.testing.provenance_replay import factory_tools
 
@@ -76,7 +78,9 @@ def _assert_refused(dm, reply, rows, columns):
     # The agent sees the labels, so it can choose (or ask) instead of guessing.
     assert f"Rows start: {', '.join(rows[:3])};" in refusal.why
     assert f"Columns start: {', '.join(columns[:3])}." in refusal.why
-    assert refusal.next_step.startswith("Pick the axis whose labels are genes, or ask the user")
+    assert refusal.next_step.startswith(
+        "Pick the axis whose labels are genes, or ask the user"
+    )
     assert refusal.valid_values == ("rows", "columns")
     assert "genes_axis='rows' or 'columns'" in reply
 
@@ -222,9 +226,7 @@ def _write(tmp_path, table, name="table.csv"):
 def _ensembl_table(genes_as_rows):
     genes = [f"ENSG{i:011d}" for i in range(30)]
     samples = [f"S{i}" for i in range(4)]
-    table = pd.DataFrame(
-        np.arange(120).reshape(30, 4), index=genes, columns=samples
-    )
+    table = pd.DataFrame(np.arange(120).reshape(30, 4), index=genes, columns=samples)
     return (table if genes_as_rows else table.T), samples, genes
 
 
@@ -270,6 +272,14 @@ def test_an_axis_that_cannot_be_told_is_refused(tmp_path, data_type, rows, colum
     with pytest.raises(OrientationRefusal) as refused:
         TranscriptomicsAdapter(data_type=data_type).from_source(path)
 
+    assert isinstance(refused.value, ValueError)
+    assert isinstance(refused.value, ToolRefusal)
+    assert isinstance(refused.value, ToolCallError)
+    refusal = refused.value.reply
+    assert refusal.refused
+    percentage = 100 if rows[0].startswith("ENSG") else 0
+    assert f"{percentage}% of row labels" in refusal.why
+    assert f"{percentage}% of column labels" in refusal.why
     message = str(refused.value)
     assert "cannot tell which axis holds genes" in message
     assert "transpose" in message and "load_modality" in message
@@ -313,17 +323,33 @@ def test_load_modality_refuses_an_axis_it_cannot_tell(tmp_path):
     path = _write(dm.workspace_path, table)
     tools = factory_tools(data_expert, "lobster.agents.data_expert.data_expert", dm)
 
-    reply = tools["load_modality"].invoke(
-        {
-            "modality_name": "bulk",
-            "file_path": str(path),
-            "adapter": "transcriptomics_bulk",
-        }
-    )
+    tool = apply_tool_contract(tools["load_modality"])
+    args = {
+        "modality_name": "bulk",
+        "file_path": str(path),
+        "adapter": "transcriptomics_bulk",
+    }
+    before = path.read_bytes()
+    reply = tool.invoke(args)
 
+    refusal = parse_tool_error(reply)
+    assert refusal is not None and refusal.refused, reply
     assert "cannot tell which axis holds genes" in reply, reply
-    assert "transpose" in reply
+    assert "transpose=True" in refusal.next_step
+    assert "transpose=False" in refusal.next_step
+    assert "genes are rows" in refusal.next_step
+    assert "genes are columns" in refusal.next_step
+    assert "0% of row labels (first 'GENE0')" in refusal.why
+    assert "0% of column labels (first 'S0')" in refusal.why
     assert "bulk" not in dm.list_modalities()
+    assert path.read_bytes() == before
+
+    retry = tool.invoke({**args, "transpose": True})
+    assert parse_tool_error(retry) is None, retry
+    loaded = dm.get_modality("bulk")
+    assert loaded.obs_names.tolist() == table.columns.tolist()
+    assert loaded.var_names.tolist() == table.index.tolist()
+    np.testing.assert_array_equal(loaded.X, table.T.to_numpy())
 
 
 def test_load_modality_service_orients_samples_in_rows(tmp_path):
