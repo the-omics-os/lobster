@@ -15,7 +15,6 @@ import anndata
 import numpy as np
 import plotly.express as px
 import plotly.graph_objects as go
-import scanpy as sc
 from fast_array_utils.stats import mean_var as _mean_var  # used by sc.pp.scale
 from scipy import sparse
 from sklearn.metrics import (
@@ -24,6 +23,13 @@ from sklearn.metrics import (
     silhouette_samples,
     silhouette_score,
 )
+
+try:
+    import scanpy as sc
+except ImportError as e:
+    raise ImportError(
+        "Clustering requires scanpy. Install it with: pip install lobster-transcriptomics"
+    ) from e
 
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.core.runtime.buffer_sharing import (

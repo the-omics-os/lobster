@@ -2065,7 +2065,7 @@ repair_marker_names(adata)
                 "Pathway enrichment is a PREMIUM feature.\n\n"
                 "This feature requires the full Lobster package with pathway analysis support.\n"
                 "To use pathway enrichment:\n"
-                "  1. Upgrade to Lobster Premium: pip install lobster-ai[premium]\n"
+                "  1. Install pathway analysis support: pip install lobster-transcriptomics\n"
                 "  2. Or contact sales@omics-os.com for enterprise options\n\n"
                 "Alternative: Use external tools like gseapy directly on your marker genes."
             )
