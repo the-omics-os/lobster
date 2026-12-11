@@ -18,6 +18,13 @@ on:
 permissions:
   contents: read
 
+# One group per pull request, tag or branch. A newer push to a pull request
+# cancels its older run; other runs are never cancelled in progress (GitHub
+# keeps at most one waiting run per group).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   PYTHONPATH: ${{ github.workspace }}
   # The runner's cp1252 console cannot encode the TUI's symbols.
@@ -40,6 +47,8 @@ jobs:
     steps:
     - name: Checkout code
       uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      with:
+        persist-credentials: false
 
     - name: Set up Go
       uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0

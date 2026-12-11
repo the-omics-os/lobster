@@ -32,6 +32,24 @@ def test_it_runs_on_the_free_standard_runner_of_the_public_repository_only():
     )
 
 
+def test_a_newer_push_cancels_only_an_older_pull_request_run():
+    assert WORKFLOW["concurrency"] == {
+        "group": "${{ github.workflow }}-${{ github.ref }}",
+        "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+    }
+
+
+def test_no_checkout_keeps_the_token():
+    checkouts = [
+        step
+        for step in JOB["steps"]
+        if step.get("uses", "").startswith("actions/checkout@")
+    ]
+    assert checkouts
+    for step in checkouts:
+        assert step.get("with", {}).get("persist-credentials") is False
+
+
 def test_every_test_it_names_exists():
     named = [
         arg
