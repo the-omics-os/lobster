@@ -10,6 +10,7 @@ it into a :class:`ToolFailure`. Both render to the text protocol of
 
 from __future__ import annotations
 
+import re
 from typing import Any, Iterable, Optional
 
 from langchain_core.tools import ToolException
@@ -90,6 +91,12 @@ class ToolFailure(ToolCallError):
         """Failure for an unexpected exception: its type and first message line."""
         lines = str(error).strip().splitlines()
         message = lines[0].strip() if lines else ""
+        message = re.sub(
+            r"([?&](?:api_key|apikey|token|key|password)=)[^&\s]*",
+            r"\1***",
+            message,
+            flags=re.IGNORECASE,
+        )
         if len(message) > MAX_EXCEPTION_CHARS:
             message = message[: MAX_EXCEPTION_CHARS - 3].rstrip() + "..."
         why = type(error).__name__ + (f": {message}" if message else "")
