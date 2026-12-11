@@ -120,9 +120,13 @@ def test_the_reply_says_which_proteins_went_in(tmp_path):
     manager = MagicMock()
     manager.list_modalities.return_value = ["proteins"]
     manager.get_modality.return_value = adata
+    from lobster.agents import expert_builder
+
+    assert hasattr(expert_builder, "create_llm")
+    assert hasattr(expert_builder, "create_react_agent")
     with (
-        patch.object(module, "create_llm", return_value=MagicMock()),
-        patch.object(module, "create_react_agent", side_effect=lambda **kw: kw),
+        patch.object(expert_builder, "create_llm", return_value=MagicMock()),
+        patch.object(expert_builder, "create_react_agent", side_effect=lambda **kw: kw),
         patch(
             "lobster.services.analysis.proteomics_pathway_service."
             "ProteomicsPathwayService",
@@ -137,3 +141,34 @@ def test_the_reply_says_which_proteins_went_in(tmp_path):
         "- Proteins analyzed: 500 (the 500 with the smallest adjusted p-value, "
         "out of 650 significant)\n" in reply
     ), reply
+
+
+def test_the_notebook_replay_queries_the_organism_the_service_passes(monkeypatch):
+    """The replayed Enrichr call names the organism in lowercase, as gseapy expects."""
+    adata, *_ = _fixture()
+    received = []
+
+    def ora(self, adata, gene_list, organism="human", **_):
+        received.append(organism)
+        return adata, {}, None
+
+    with patch(
+        "lobster.services.analysis.pathway_enrichment_service."
+        "PathwayEnrichmentService.over_representation_analysis",
+        ora,
+    ):
+        _, _, ir = ProteomicsPathwayService().run_enrichment(
+            adata, max_genes=MAX_GENES, organism="Mouse"
+        )
+
+    replayed = []
+
+    def enrichr(organism, **_):
+        replayed.append(organism)
+        return types.SimpleNamespace(results=pd.DataFrame({"Adjusted P-value": []}))
+
+    monkeypatch.setitem(sys.modules, "gseapy", types.SimpleNamespace(enrichr=enrichr))
+    replay_ir(ir, adata=adata)
+
+    assert received == ["mouse"]
+    assert replayed == ["mouse"]

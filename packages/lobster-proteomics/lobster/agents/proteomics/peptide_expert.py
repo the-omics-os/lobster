@@ -11,11 +11,11 @@ from lobster.config.agent_registry import AgentRegistryConfig
 AGENT_CONFIG = AgentRegistryConfig(
     name="peptide_expert",
     display_name="Peptide Expert",
-    description="Peptide sequence analysis: property calculation, activity prediction, enzymatic digestion, variant generation",
+    description="Peptide sequence analysis: property calculation, heuristic activity ranking, enzymatic digestion, variant generation",
     factory_function="lobster.agents.proteomics.peptide_expert.peptide_expert",
     handoff_tool_name="handoff_to_peptide_expert",
-    handoff_tool_description="Assign peptide analysis: property calculation (MW, pI, charge, GRAVY), activity prediction (antimicrobial/CPP/toxicity), enzymatic digestion, variant generation, and bioactive peptide annotation",
-    supervisor_accessible=False,
+    handoff_tool_description="Assign peptide sequence tasks: import peptide sequences, calculate properties (MW, pI, charge, GRAVY), rank activity with a heuristic score, simulate enzymatic digestion, filter, generate variants, annotate bioactive peptides (DBAASP), and export a report. Use when the user asks about peptide sequences, not protein abundance.",
+    supervisor_accessible=True,
     tier_requirement="free",
 )
 
@@ -23,17 +23,14 @@ AGENT_CONFIG = AgentRegistryConfig(
 from pathlib import Path
 from typing import Optional
 
-from langgraph.prebuilt import create_react_agent
+from lobster.agents.expert_builder import build_expert
 
 from lobster.agents.proteomics.peptide_prompts import create_peptide_expert_prompt
 from lobster.agents.proteomics.peptide_tools import create_peptide_tools
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,
-    validate_inference_binding,
 )
-from lobster.config.llm_factory import create_llm
-from lobster.config.settings import get_settings
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.utils.logger import get_logger
 
@@ -66,32 +63,6 @@ def peptide_expert(
     Returns:
         Configured ReAct agent with peptide analysis capabilities
     """
-    strict_binding = validate_inference_binding(inference_context, model_factory)
-    model_params = {}
-    if not strict_binding:
-        settings = get_settings()
-        model_params = settings.get_agent_llm_params("peptide_expert")
-    llm = create_llm(
-        "peptide_expert",
-        model_params,
-        provider_override=provider_override,
-        model_override=model_override,
-        workspace_path=workspace_path,
-        **(
-            {"inference_context": inference_context, "model_factory": model_factory}
-            if strict_binding
-            else {}
-        ),
-    )
-
-    # Normalize callbacks
-    if callback_handler and hasattr(llm, "with_config"):
-        callbacks = (
-            callback_handler
-            if isinstance(callback_handler, list)
-            else [callback_handler]
-        )
-        llm = llm.with_config(callbacks=callbacks)
 
     # Create domain tools (8 tools)
     domain_tools = create_peptide_tools(
@@ -102,28 +73,25 @@ def peptide_expert(
 
     # Add delegation tools from parent if provided
     tools = domain_tools
-    if delegation_tools:
-        tools = tools + delegation_tools
 
     # System prompt
     system_prompt = create_peptide_expert_prompt()
 
     # Import state
     from lobster.agents.proteomics.state import PeptideExpertState
-    from lobster.tools.code_tool_switch import attach_code_tool
-
-    tools = attach_code_tool(
-        tools,
-        data_manager,
+    return build_expert(
         AGENT_CONFIG.name,
-        default=AGENT_CONFIG.code_tool_default,
-        tool_agent_name=agent_name,
-    )
-
-    return create_react_agent(
-        model=llm,
-        tools=tools,
-        prompt=system_prompt,
-        name=agent_name,
+        data_manager,
+        tools,
+        system_prompt,
+        agent_name=agent_name,
         state_schema=PeptideExpertState,
+        callback_handler=callback_handler,
+        delegation_tools=delegation_tools,
+        workspace_path=workspace_path,
+        provider_override=provider_override,
+        model_override=model_override,
+        inference_context=inference_context,
+        model_factory=model_factory,
+        code_tool_default=AGENT_CONFIG.code_tool_default,
     )

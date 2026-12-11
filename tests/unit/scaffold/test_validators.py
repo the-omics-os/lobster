@@ -1953,7 +1953,7 @@ class TestNamesAreResolvedAsPythonDoes:
 
 
 class TestEveryCheckFinishes:
-    """A check that raises is a named warning, and the other checks still run."""
+    """A check that raises is a named failure, and the other checks still run."""
 
     def test_a_check_that_raises_is_named_and_the_others_still_run(
         self, tmp_path, monkeypatch
@@ -1975,7 +1975,7 @@ class TestEveryCheckFinishes:
         check = "Provenance calls"
         named = [r for r in after if r.check == check]
         assert len(named) == 1, [r.message for r in named]
-        assert named[0].passed and named[0].severity == "warning"
+        assert not named[0].passed and named[0].severity == "error"
         assert re.fullmatch(
             r"check 6 could not finish: RuntimeError at [\w.]+:\d+", named[0].message
         ), named[0].message
@@ -2396,7 +2396,7 @@ class TestTheSkillScriptIsTheCommand:
         tests = pkg / "tests" / "test_contract.py"
         tests.write_text(
             tests.read_text().replace(
-                "class TestEpigenomicsExpertFigureContract(FigureContractTestMixin):",
+                "class TestEpigenomicsExpertFigureContract(ToolContractTestMixin):",
                 "class TestEpigenomicsExpertFigureContract:",
             )
         )

@@ -36,13 +36,13 @@ def _counts(n_obs=4, n_vars=3):
     )
 
 
-def _rule(primary, dm, change, text="", writes=(), new_feature_axis=""):
+def _rule(primary, dm, change, text="", writes=(), new_feature_axis="", **declarations):
     """Snapshot, apply ``change(dm)``, snapshot, return the rule's problems."""
-    before = _snapshot(dm, primary)
+    before = _snapshot(dm, primary, keep_x=bool(declarations.get("new_row_axis")))
     change(dm)
     after = _snapshot(dm)
     return _category_problems(
-        primary, before, after, text, dm, writes, new_feature_axis
+        primary, before, after, text, dm, writes, new_feature_axis, **declarations
     )
 
 

@@ -7,6 +7,7 @@ import threading
 
 import pytest
 
+from lobster.agents import expert_builder
 from lobster.config.agent_registry import (
     get_agent_registry_config,
     import_agent_factory,
@@ -57,7 +58,10 @@ def test_official_compiled_agent_native_request_and_outward_refusal(
             "Supplied construction consulted ambient generation settings"
         )
 
-    monkeypatch.setattr(module, "get_settings", no_settings)
+    # A factory built by build_expert reads settings in expert_builder.
+    settings_owner = module if hasattr(module, "get_settings") else expert_builder
+    assert hasattr(settings_owner, "get_settings")
+    monkeypatch.setattr(settings_owner, "get_settings", no_settings)
     context = InferenceContext(
         provider,
         BEDROCK_MODEL if provider == "bedrock" else ANTHROPIC_MODEL,

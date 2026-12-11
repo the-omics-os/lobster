@@ -46,6 +46,8 @@ from typing import List, Optional, Tuple
 import tomli_w
 from pydantic import BaseModel, Field, field_validator
 
+from lobster.config.agent_registry import canonical_agent_names, config_error
+
 logger = logging.getLogger(__name__)
 
 # Configuration file name
@@ -232,14 +234,14 @@ class WorkspaceAgentConfig(BaseModel):
             return config
 
         except tomllib.TOMLDecodeError as e:
-            logger.warning(
+            config_error(
                 f"Corrupted TOML config at {config_path}: {e}. Using defaults."
             )
             return cls()
 
         except Exception as e:
             # Catch Pydantic validation errors and other exceptions
-            logger.warning(
+            config_error(
                 f"Invalid config schema at {config_path}: {e}. Using defaults."
             )
             return cls()
@@ -282,7 +284,7 @@ class WorkspaceAgentConfig(BaseModel):
         Empty: no preference (every installed agent).
         """
         if self.enabled_agents or not self.preset:
-            return list(self.enabled_agents)
+            return canonical_agent_names(self.enabled_agents)
         from lobster.config.agent_presets import expand_preset
 
         return expand_preset(self.preset) or []
@@ -306,19 +308,23 @@ class WorkspaceAgentConfig(BaseModel):
             Valid: ['research_agent'], Missing: ['fake_agent']
         """
         # Lazy import to avoid circular dependencies
-        from lobster.core.component_registry import component_registry
+        from lobster.core.component_registry import AGENT_TO_PACKAGE, component_registry
 
         # Get all installed agents from ComponentRegistry (single source of truth)
         installed_agents = set(component_registry.list_agents().keys())
+        known_agents = installed_agents | set(AGENT_TO_PACKAGE)
 
         valid_agents = []
         missing_agents = []
+        unknown_agents = []
 
-        for agent_name in self.enabled_agents:
+        for agent_name in canonical_agent_names(self.enabled_agents):
             if agent_name in installed_agents:
                 valid_agents.append(agent_name)
             else:
                 missing_agents.append(agent_name)
+                if agent_name not in known_agents:
+                    unknown_agents.append(agent_name)
 
         # Log helpful warnings for missing agents
         if missing_agents:
@@ -326,6 +332,12 @@ class WorkspaceAgentConfig(BaseModel):
                 # Provide helpful install suggestion
                 package_hint = self._suggest_package_for_agent(agent_name)
                 logger.warning(f"Agent '{agent_name}' not found. {package_hint}")
+
+        if unknown_agents:
+            config_error(
+                f"Unknown agent name(s) in config.toml: {', '.join(unknown_agents)}. "
+                "See available agents with: lobster agents list"
+            )
 
         return valid_agents, missing_agents
 

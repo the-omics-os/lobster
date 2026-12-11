@@ -562,11 +562,11 @@ class ProvenanceTracker:
         # `[]` on every record. Explicit arguments still win, so a caller that knows better
         # than the IR is never overridden.
         if ir is not None:
-            if not inputs:
+            if inputs is None:
                 inputs = self._resolve_entities(
                     getattr(ir, "input_entities", None), parameters
                 )
-            if not outputs:
+            if outputs is None:
                 outputs = self._resolve_entities(
                     getattr(ir, "output_entities", None),
                     parameters,

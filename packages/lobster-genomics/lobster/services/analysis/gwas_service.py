@@ -14,8 +14,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import anndata
 import numpy as np
+import pandas as pd
 import xarray as xr
 from scipy.stats import chi2
+from scipy.stats import t as student_t
 from statsmodels.stats.multitest import multipletests
 
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
@@ -108,10 +110,35 @@ except ImportError as exc:
         )
 
 
+PLINK_CODES = {0.0, 1.0, 2.0, -9.0}
+
+
+def looks_plink_coded(values: pd.Series) -> bool:
+    """True when a phenotype uses PLINK case/control codes: values in {0, 1, 2, -9} with 2 present."""
+    observed = set(pd.to_numeric(values, errors="coerce").dropna().unique())
+    return bool(observed) and observed <= PLINK_CODES and 2.0 in observed
+
+
+def recode_plink_phenotype(values: pd.Series) -> pd.Series:
+    """PLINK case/control codes to 0/1: 1 (control) -> 0, 2 (case) -> 1, 0 and -9 -> missing."""
+    return pd.to_numeric(values, errors="coerce").map({1.0: 0.0, 2.0: 1.0})
+
+
 class GWASError(Exception):
     """Base exception for GWAS operations."""
 
     pass
+
+
+class UncalledGenotypesError(GWASError):
+    """PCA input holds uncalled genotypes (-1 or NaN). PCA does not fill them in."""
+
+    def __init__(self, n_uncalled: int, n_variants: int):
+        self.n_uncalled = n_uncalled
+        self.n_variants = n_variants
+        super().__init__(
+            f"{n_uncalled:,} uncalled genotypes in {n_variants:,} variants"
+        )
 
 
 class GWASService:
@@ -156,6 +183,7 @@ class GWASService:
         model: str = "linear",
         pvalue_threshold: float = 5e-8,
         genotype_layer: str = "GT",
+        phenotype_coding: Optional[str] = None,
     ) -> Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]:
         """
         Perform genome-wide association study.
@@ -167,6 +195,8 @@ class GWASService:
             model: "linear" (continuous phenotype) or "logistic" (binary phenotype)
             pvalue_threshold: P-value threshold for significance (default: 5e-8)
             genotype_layer: Layer containing genotype data (default: "GT")
+            phenotype_coding: "plink" recodes 1 -> 0, 2 -> 1, 0/-9 -> missing;
+                None or "numeric" uses the values as they are
 
         Returns:
             Tuple[AnnData, Dict, AnalysisStep]: AnnData with GWAS results, stats, and IR
@@ -210,72 +240,57 @@ class GWASService:
                     f"Available layers: {list(adata.layers.keys())}"
                 )
 
-            # Create working copy
-            adata_gwas = adata.copy()
-
-            # Convert AnnData to sgkit Dataset
-            logger.info("Converting AnnData to xarray Dataset for sgkit")
-            ds = self._adata_to_sgkit(adata_gwas, phenotype, covariates, genotype_layer)
-
-            # Compute dosage from diploid genotypes (sum of alleles: 0/1/2)
-            logger.info("Computing genotype dosage for GWAS")
-            call_dosage = ds["call_genotype"].sum(dim="ploidy")
-
-            # sgkit expects call_dosage with dims ('variants', 'samples')
-            # Transpose from ('samples', 'variants') to ('variants', 'samples')
-            ds["call_dosage"] = call_dosage.transpose("variants", "samples")
-            logger.debug(
-                f"Created call_dosage with dims: {ds['call_dosage'].dims}, shape: {ds['call_dosage'].shape}"
+            # Samples with a missing phenotype or covariate are left out of every test
+            covariates = list(covariates or [])
+            values = adata.obs[[phenotype, *covariates]].apply(
+                pd.to_numeric, errors="coerce"
             )
-
-            # Load into memory to avoid Dask chunking issues (for small datasets)
-            # This is acceptable for <100K variants
-            if adata_gwas.n_vars < 100000:
-                ds = ds.compute()
-                logger.debug("Loaded dataset into memory for GWAS")
-
-            # Run GWAS
-            logger.info(f"Running {model} regression GWAS")
-            if model == "linear":
-                ds = sg.gwas_linear_regression(
-                    ds,
-                    dosage="call_dosage",
-                    covariates=covariates if covariates else [],
-                    traits=[phenotype],
+            if phenotype_coding == "plink":
+                values[phenotype] = recode_plink_phenotype(adata.obs[phenotype])
+            keep = values.notna().all(axis=1).to_numpy()
+            n_used = int(keep.sum())
+            if n_used == 0:
+                raise ValueError(
+                    f"No sample has a value for '{phenotype}' and every covariate "
+                    f"{covariates}"
                 )
-                beta_key = "variant_linreg_beta"
-                se_key = "variant_linreg_t_value"  # Use t-value as proxy for SE
-                pvalue_key = "variant_linreg_p_value"
-            else:  # logistic
-                # Check phenotype is binary
-                unique_vals = adata_gwas.obs[phenotype].dropna().unique()
-                if len(unique_vals) > 2:
+            y = values[phenotype].to_numpy(dtype=float)[keep]
+            cov = values[covariates].to_numpy(dtype=float)[keep]
+
+            gt = adata.layers[genotype_layer]
+            gt = np.asarray(gt.toarray() if hasattr(gt, "toarray") else gt, dtype=float)
+            gt = gt[keep]
+            # -1 (VCF) and NaN (PLINK) are missing calls: left out per variant
+            missing = np.isnan(gt) | (gt < 0)
+
+            if model == "logistic":
+                observed = set(np.unique(y))
+                if not observed <= {0.0, 1.0}:
                     raise ValueError(
-                        f"Logistic regression requires binary phenotype. "
-                        f"Found {len(unique_vals)} unique values: {unique_vals}"
+                        f"Logistic regression needs a 0/1 phenotype; "
+                        f"'{phenotype}' has values {sorted(observed)[:10]}"
                     )
-
-                # sgkit doesn't have built-in logistic regression yet
-                # Use linear regression as approximation for now
-                logger.warning(
-                    "Using linear regression as approximation for logistic model. "
-                    "For true logistic regression, consider using PLINK or other tools."
+                logger.info(
+                    "Running per-variant logistic regression (statsmodels Logit)"
                 )
-                ds = sg.gwas_linear_regression(
-                    ds,
-                    dosage="call_dosage",
-                    covariates=covariates if covariates else [],
-                    traits=[phenotype],
-                )
-                beta_key = "variant_linreg_beta"
-                se_key = "variant_linreg_t_value"
-                pvalue_key = "variant_linreg_p_value"
+                result = self._logistic_assoc(gt, missing, y, cov)
+            else:
+                logger.info("Running linear regression GWAS")
+                result = self._linear_assoc(gt, missing, y, cov)
 
-            # Transfer results back to AnnData
-            logger.info("Transferring GWAS results to AnnData")
-            adata_gwas = self._sgkit_to_adata(
-                ds, adata_gwas, beta_key, se_key, pvalue_key, phenotype
-            )
+            adata_gwas = adata.copy()
+            adata_gwas.var["gwas_beta"] = result["beta"]
+            adata_gwas.var["gwas_se"] = result["se"]
+            adata_gwas.var["gwas_t"] = result["stat"]
+            adata_gwas.var["gwas_pvalue"] = result["pvalue"]
+            adata_gwas.var["gwas_n"] = result["n"]
+            if model == "logistic":
+                adata_gwas.var["gwas_or"] = np.exp(result["beta"])
+
+            # Minor allele count per variant over the samples tested
+            called = np.where(missing, 0.0, gt)
+            alt_count = called.sum(axis=0)
+            mac = np.minimum(alt_count, 2 * (~missing).sum(axis=0) - alt_count)
 
             # Multiple testing correction
             logger.info("Performing multiple testing correction (FDR)")
@@ -309,8 +324,13 @@ class GWASService:
                 "analysis_type": "gwas",
                 "phenotype": phenotype,
                 "model": model,
-                "covariates": covariates if covariates else [],
+                "covariates": covariates,
+                "n_samples_used": n_used,
+                "n_samples_dropped": int(adata.n_obs - n_used),
                 "n_variants_tested": int(n_tested),
+                "n_variants_mac_below_20": int((mac < 20).sum()),
+                "case_fraction": float(y.mean()) if model == "logistic" else None,
+                "phenotype_coding": phenotype_coding,
                 "n_variants_significant": n_significant,
                 "pvalue_threshold": pvalue_threshold,
                 "lambda_gc": float(lambda_gc),
@@ -330,6 +350,7 @@ class GWASService:
                 model=model,
                 pvalue_threshold=pvalue_threshold,
                 genotype_layer=genotype_layer,
+                phenotype_coding=phenotype_coding,
             )
 
             return adata_gwas, stats, ir
@@ -383,21 +404,27 @@ class GWASService:
             # Create working copy
             adata_pca = adata.copy()
 
+            # LD pruning picks the variants PCA uses; the PCs go on every sample
+            n_variants_original = adata.n_vars
+            adata_used = adata
+            if ld_prune:
+                adata_used, _, _ = self.ld_prune_variants(
+                    adata, threshold=ld_threshold, genotype_layer=genotype_layer
+                )
+            n_variants_pruned = adata_used.n_vars
+
+            # PCA needs every genotype of the matrix it uses: an uncalled
+            # genotype (-1 or NaN, how load_vcf writes ./.) is refused, not filled
+            gt = np.asarray(adata_used.layers[genotype_layer], dtype=np.float64)
+            uncalled = (gt == -1) | np.isnan(gt)
+            if uncalled.any():
+                raise UncalledGenotypesError(
+                    int(uncalled.sum()), int(uncalled.any(axis=0).sum())
+                )
+
             # Convert to sgkit Dataset
             logger.info("Converting AnnData to xarray Dataset for sgkit")
-            ds = self._adata_to_sgkit(adata_pca, None, None, genotype_layer)
-
-            # Optional LD pruning
-            n_variants_original = ds.sizes["variants"]
-            if ld_prune:
-                logger.warning(
-                    "LD pruning requested but requires additional sgkit configuration (alleles dimension). "
-                    "Running PCA without LD pruning. Results still useful for broad population structure."
-                )
-                # TODO: Implement full LD pruning workflow:
-                # Requires proper sgkit data model with 'alleles' dimension
-                # For now, skip LD pruning
-            n_variants_pruned = n_variants_original
+            ds = self._adata_to_sgkit(adata_used, None, None, genotype_layer)
 
             # Run PCA
             logger.info(f"Computing PCA with {n_components} components")
@@ -405,7 +432,11 @@ class GWASService:
 
             # Transfer results to AnnData
             logger.info("Transferring PCA results to AnnData")
-            adata_pca.obsm["X_pca"] = ds["sample_pca_projection"].values
+            projection = np.asarray(ds["sample_pca_projection"].values)
+            adata_pca.obsm["X_pca"] = projection
+            # PC1..PCk as obs columns, so run_gwas can take them as covariates
+            for i in range(projection.shape[1]):
+                adata_pca.obs[f"PC{i + 1}"] = projection[:, i]
             adata_pca.uns["pca_variance_ratio"] = ds[
                 "sample_pca_explained_variance_ratio"
             ].values
@@ -425,6 +456,7 @@ class GWASService:
                 "ld_threshold": ld_threshold if ld_prune else None,
                 "variance_explained_per_pc": variance_ratio.tolist(),
                 "cumulative_variance_explained": cumsum_variance.tolist(),
+                "pc_columns": [f"PC{i + 1}" for i in range(projection.shape[1])],
                 "variance_explained_pc1": float(variance_ratio[0]),
                 "variance_explained_top5": float(
                     cumsum_variance[min(4, len(cumsum_variance) - 1)]
@@ -446,6 +478,8 @@ class GWASService:
 
             return adata_pca, stats, ir
 
+        except UncalledGenotypesError:
+            raise
         except Exception as e:
             logger.exception(f"Error during PCA: {e}")
             raise GWASError(f"PCA failed: {str(e)}")
@@ -575,7 +609,8 @@ class GWASService:
 
         Args:
             adata: AnnData object with genotype data
-            kinship_threshold: Threshold for flagging related pairs (default: 0.125 = 3rd degree)
+            kinship_threshold: Cut on the GRM value for flagging related pairs
+                (default 0.125, i.e. kinship phi = GRM / 2 > 0.0625)
             genotype_layer: Layer containing genotype data (default: "GT")
             estimator: GRM estimator method (default: "VanRaden")
 
@@ -628,7 +663,7 @@ class GWASService:
             # Extract GRM
             grm = ds["stat_genomic_relationship"].values  # (n_samples, n_samples)
 
-            # Find related pairs above threshold
+            # Related pairs: the cut is on the GRM value; kinship phi = GRM / 2
             related_pairs = []
             n_samples = grm.shape[0]
             for i in range(n_samples):
@@ -638,7 +673,8 @@ class GWASService:
                             {
                                 "sample_i": str(adata_kinship.obs.index[i]),
                                 "sample_j": str(adata_kinship.obs.index[j]),
-                                "kinship_coeff": float(grm[i, j]),
+                                "grm": float(grm[i, j]),
+                                "kinship_coeff": float(grm[i, j]) / 2,
                             }
                         )
 
@@ -654,11 +690,15 @@ class GWASService:
                 "n_samples": n_samples,
                 "n_variants": adata_kinship.n_vars,
                 "n_related_pairs": len(related_pairs),
+                "matrix": "GRM",
                 "kinship_threshold": kinship_threshold,
                 "estimator": estimator,
-                "mean_kinship": float(np.mean(upper_triangle)),
+                # phi = GRM / 2 (a duplicate is 0.5, a first-degree pair 0.25)
+                "mean_kinship": float(np.mean(upper_triangle)) / 2,
                 "max_kinship": (
-                    float(np.max(upper_triangle)) if len(upper_triangle) > 0 else 0.0
+                    float(np.max(upper_triangle)) / 2
+                    if len(upper_triangle) > 0
+                    else 0.0
                 ),
             }
 
@@ -990,42 +1030,102 @@ class GWASService:
 
         return ds
 
-    def _sgkit_to_adata(
-        self,
-        ds: xr.Dataset,
-        adata: anndata.AnnData,
-        beta_key: str,
-        se_key: str,
-        pvalue_key: str,
-        phenotype: str,
-    ) -> anndata.AnnData:
+    @staticmethod
+    def _empty_result(n_variants: int) -> Dict[str, np.ndarray]:
+        result = {
+            k: np.full(n_variants, np.nan) for k in ("beta", "se", "stat", "pvalue")
+        }
+        result["n"] = np.zeros(n_variants, dtype=int)
+        return result
+
+    def _linear_assoc(
+        self, gt: np.ndarray, missing: np.ndarray, y: np.ndarray, cov: np.ndarray
+    ) -> Dict[str, np.ndarray]:
+        """OLS of y on intercept + covariates + dosage, per variant.
+
+        Variants called in every sample run in one sgkit batch; a variant with
+        missing calls is fitted on the samples that have a call.
         """
-        Transfer sgkit GWAS results back to AnnData.
+        n_samples, n_variants = gt.shape
+        result = self._empty_result(n_variants)
+        complete = ~missing.any(axis=0)
 
-        Args:
-            ds: sgkit Dataset with GWAS results
-            adata: AnnData to store results in
-            beta_key: Dataset key for beta coefficients
-            se_key: Dataset key for standard errors
-            pvalue_key: Dataset key for p-values
-            phenotype: Phenotype name
+        if complete.any():
+            ds = xr.Dataset(
+                {
+                    "call_dosage": (("variants", "samples"), gt[:, complete].T),
+                    "trait": (("samples",), y),
+                    **{
+                        f"covariate_{i}": (("samples",), cov[:, i])
+                        for i in range(cov.shape[1])
+                    },
+                }
+            )
+            ds = sg.gwas_linear_regression(
+                ds,
+                dosage="call_dosage",
+                covariates=[f"covariate_{i}" for i in range(cov.shape[1])],
+                traits=["trait"],
+            ).compute()
+            beta = ds["variant_linreg_beta"].values[:, 0]
+            stat = ds["variant_linreg_t_value"].values[:, 0]
+            result["beta"][complete] = beta
+            result["stat"][complete] = stat
+            with np.errstate(divide="ignore", invalid="ignore"):
+                result["se"][complete] = beta / stat
+            result["pvalue"][complete] = ds["variant_linreg_p_value"].values[:, 0]
+            result["n"][complete] = n_samples
 
-        Returns:
-            AnnData with GWAS results in .var
+        for j in np.flatnonzero(~complete):
+            rows = ~missing[:, j]
+            x = gt[rows, j]
+            result["n"][j] = int(rows.sum())
+            design = np.column_stack([np.ones(rows.sum()), cov[rows], x])
+            df = len(x) - design.shape[1]
+            if df <= 0 or np.ptp(x) == 0:
+                continue
+            coef, _, rank, _ = np.linalg.lstsq(design, y[rows], rcond=None)
+            if rank < design.shape[1]:
+                continue
+            resid = y[rows] - design @ coef
+            sigma2 = resid @ resid / df
+            se = np.sqrt(sigma2 * np.linalg.inv(design.T @ design)[-1, -1])
+            result["beta"][j] = coef[-1]
+            result["se"][j] = se
+            result["stat"][j] = coef[-1] / se
+            result["pvalue"][j] = 2 * student_t.sf(abs(coef[-1] / se), df)
+        return result
+
+    def _logistic_assoc(
+        self, gt: np.ndarray, missing: np.ndarray, y: np.ndarray, cov: np.ndarray
+    ) -> Dict[str, np.ndarray]:
+        """Logit of a 0/1 y on intercept + covariates + dosage, per variant (Wald z).
+
+        A variant that does not converge or separates the classes gets NaN.
         """
-        # Extract results - handle potential multi-trait output
-        if len(ds[beta_key].dims) > 1:  # Multi-trait format
-            # Find the trait index
-            trait_idx = 0  # Default to first trait
-            adata.var["gwas_beta"] = ds[beta_key].values[:, trait_idx]
-            adata.var["gwas_se"] = ds[se_key].values[:, trait_idx]
-            adata.var["gwas_pvalue"] = ds[pvalue_key].values[:, trait_idx]
-        else:  # Single-trait format
-            adata.var["gwas_beta"] = ds[beta_key].values
-            adata.var["gwas_se"] = ds[se_key].values
-            adata.var["gwas_pvalue"] = ds[pvalue_key].values
+        import statsmodels.api as sm
 
-        return adata
+        result = self._empty_result(gt.shape[1])
+        for j in range(gt.shape[1]):
+            rows = ~missing[:, j]
+            x = gt[rows, j]
+            result["n"][j] = int(rows.sum())
+            if np.ptp(x) == 0:
+                continue
+            design = np.column_stack([np.ones(rows.sum()), cov[rows], x])
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    fit = sm.Logit(y[rows], design).fit(disp=0)
+            except Exception:  # separation or a singular design: no estimate
+                continue
+            if not fit.mle_retvals.get("converged", False):
+                continue
+            result["beta"][j] = fit.params[-1]
+            result["se"][j] = fit.bse[-1]
+            result["stat"][j] = fit.tvalues[-1]
+            result["pvalue"][j] = fit.pvalues[-1]
+        return result
 
     def _calculate_lambda_gc(self, pvalues: np.ndarray) -> float:
         """
@@ -1109,6 +1209,7 @@ class GWASService:
         model: str,
         pvalue_threshold: float,
         genotype_layer: str,
+        phenotype_coding: Optional[str] = None,
     ) -> AnalysisStep:
         """
         Create AnalysisStep IR for GWAS.
@@ -1165,115 +1266,41 @@ class GWASService:
         }
 
         # Code template
-        code_template = """# Genome-wide association study (GWAS)
-import sgkit as sg
-import xarray as xr
-import numpy as np
-from scipy.stats import chi2
-from statsmodels.stats.multitest import multipletests
+        code_template = """# Genome-wide association study (GWAS): per-variant regression on the
+# samples with a phenotype, every covariate and a genotype call
+from lobster.services.analysis.gwas_service import GWASService
 
-# Convert AnnData to sgkit Dataset with diploid genotypes
-gt = adata.layers[{{ genotype_layer | repr }}]
-
-# Convert 0/1/2 encoding to diploid format (samples, variants, ploidy=2)
-# 0 -> (0,0), 1 -> (0,1), 2 -> (1,1), -1 -> (-1,-1)
-gt_diploid = np.zeros((gt.shape[0], gt.shape[1], 2), dtype=np.int8)
-
-# Create masks for each genotype
-mask_0 = gt == 0
-mask_1 = gt == 1
-mask_2 = gt == 2
-mask_missing = (gt == -1) | np.isnan(gt)
-
-# Set allele pairs
-gt_diploid[:, :, 0][mask_0] = 0; gt_diploid[:, :, 1][mask_0] = 0
-gt_diploid[:, :, 0][mask_1] = 0; gt_diploid[:, :, 1][mask_1] = 1
-gt_diploid[:, :, 0][mask_2] = 1; gt_diploid[:, :, 1][mask_2] = 1
-gt_diploid[:, :, 0][mask_missing] = -1; gt_diploid[:, :, 1][mask_missing] = -1
-
-ds = xr.Dataset({
-    'call_genotype': (['samples', 'variants', 'ploidy'], gt_diploid),
-    'sample_id': (['samples'], adata.obs.index.to_numpy()),
-    'variant_id': (['variants'], adata.var.index.to_numpy()),
-})
-
-# Compute dosage (sum of alleles)
-ds['call_dosage'] = ds['call_genotype'].sum(dim='ploidy')
-
-# Add phenotype and covariates
-ds[{{ phenotype | repr }}] = (['samples'], adata.obs[{{ phenotype | repr }}].to_numpy())
-{% if covariates %}
-{% for cov in covariates %}
-ds[{{ cov | repr }}] = (['samples'], adata.obs[{{ cov | repr }}].to_numpy())
-{% endfor %}
-{% endif %}
-
-# Run GWAS
-{% if model == "linear" %}
-ds = sg.gwas_linear_regression(
-    ds,
-    dosage='call_dosage',
+adata, gwas_stats, _ = GWASService().run_gwas(
+    adata,
+    phenotype={{ phenotype | repr }},
     covariates={{ covariates | repr }},
-    traits=[{{ phenotype | repr }}]
+    model={{ model | repr }},
+    pvalue_threshold={{ pvalue_threshold }},
+    genotype_layer={{ genotype_layer | repr }},
+    phenotype_coding={{ phenotype_coding | repr }},
 )
-
-# Extract results
-adata.var['gwas_beta'] = ds['variant_linreg_beta'].values[:, 0]
-adata.var['gwas_se'] = ds['variant_linreg_t_value'].values[:, 0]
-adata.var['gwas_pvalue'] = ds['variant_linreg_p_value'].values[:, 0]
-{% else %}
-# Note: sgkit doesn't have built-in logistic regression yet
-# Using linear regression as approximation
-ds = sg.gwas_linear_regression(
-    ds,
-    dosage='call_dosage',
-    covariates={{ covariates | repr }},
-    traits=[{{ phenotype | repr }}]
-)
-
-adata.var['gwas_beta'] = ds['variant_linreg_beta'].values[:, 0]
-adata.var['gwas_se'] = ds['variant_linreg_t_value'].values[:, 0]
-adata.var['gwas_pvalue'] = ds['variant_linreg_p_value'].values[:, 0]
-{% endif %}
-
-# Multiple testing correction (FDR)
-pvalues = adata.var['gwas_pvalue'].values
-valid_mask = ~np.isnan(pvalues)
-qvalues = np.full_like(pvalues, np.nan)
-if valid_mask.sum() > 0:
-    _, qvalues[valid_mask], _, _ = multipletests(pvalues[valid_mask], method='fdr_bh')
-adata.var['gwas_qvalue'] = qvalues
-
-# Mark significant variants
-adata.var['gwas_significant'] = adata.var['gwas_pvalue'] < {{ pvalue_threshold }}
-
-# Calculate lambda GC (genomic inflation factor)
-chi2_obs = chi2.ppf(1 - pvalues[valid_mask], 1)
-lambda_gc = np.median(chi2_obs) / chi2.ppf(0.5, 1)
-
-print(f"GWAS complete: {adata.var['gwas_significant'].sum()} significant variants")
-print(f"Lambda GC: {lambda_gc:.3f}")
+print(f"GWAS: {gwas_stats['n_variants_significant']} significant of "
+      f"{gwas_stats['n_variants_tested']} tested, lambda GC {gwas_stats['lambda_gc']:.3f}")
 """
 
         return AnalysisStep(
-            operation="sgkit.gwas_linear_regression",
+            operation=(
+                "statsmodels.Logit"
+                if model == "logistic"
+                else "sgkit.gwas_linear_regression"
+            ),
             tool_name="run_gwas",
             description=f"GWAS ({model} regression) for {phenotype}",
-            library="sgkit",
+            library="statsmodels" if model == "logistic" else "sgkit",
             code_template=code_template,
-            imports=[
-                "import sgkit as sg",
-                "import xarray as xr",
-                "import numpy as np",
-                "from scipy.stats import chi2",
-                "from statsmodels.stats.multitest import multipletests",
-            ],
+            imports=["from lobster.services.analysis.gwas_service import GWASService"],
             parameters={
                 "phenotype": phenotype,
                 "covariates": covariates if covariates else [],
                 "model": model,
                 "pvalue_threshold": pvalue_threshold,
                 "genotype_layer": genotype_layer,
+                "phenotype_coding": phenotype_coding,
             },
             parameter_schema=parameter_schema,
             input_entities=["adata"],
@@ -1341,54 +1368,18 @@ print(f"Lambda GC: {lambda_gc:.3f}")
         }
 
         # Code template
-        code_template = """# PCA for population structure analysis
-import sgkit as sg
-import xarray as xr
-import numpy as np
+        code_template = """# PCA for population structure; PC1..PCk are also written to adata.obs
+from lobster.services.analysis.gwas_service import GWASService
 
-# Convert AnnData to sgkit Dataset with diploid genotypes
-gt = adata.layers[{{ genotype_layer | repr }}]
-
-# Convert 0/1/2 encoding to diploid format (samples, variants, ploidy=2)
-# 0 -> (0,0), 1 -> (0,1), 2 -> (1,1), -1 -> (-1,-1)
-gt_diploid = np.zeros((gt.shape[0], gt.shape[1], 2), dtype=np.int8)
-
-# Create masks for each genotype
-mask_0 = gt == 0
-mask_1 = gt == 1
-mask_2 = gt == 2
-mask_missing = (gt == -1) | np.isnan(gt)
-
-# Set allele pairs
-gt_diploid[:, :, 0][mask_0] = 0; gt_diploid[:, :, 1][mask_0] = 0
-gt_diploid[:, :, 0][mask_1] = 0; gt_diploid[:, :, 1][mask_1] = 1
-gt_diploid[:, :, 0][mask_2] = 1; gt_diploid[:, :, 1][mask_2] = 1
-gt_diploid[:, :, 0][mask_missing] = -1; gt_diploid[:, :, 1][mask_missing] = -1
-
-ds = xr.Dataset({
-    'call_genotype': (['samples', 'variants', 'ploidy'], gt_diploid),
-    'sample_id': (['samples'], adata.obs.index.to_numpy()),
-    'variant_id': (['variants'], adata.var.index.to_numpy()),
-})
-
-{% if ld_prune %}
-# LD pruning
-print(f"Original variants: {ds.dims['variants']}")
-ds = sg.ld_prune(ds, threshold={{ ld_threshold }})
-print(f"After LD pruning: {ds.dims['variants']}")
-{% endif %}
-
-# Run PCA
-ds = sg.pca(ds, n_components={{ n_components }})
-
-# Transfer results to AnnData
-adata.obsm['X_pca'] = ds['sample_pca_projection'].values
-adata.uns['pca_variance_ratio'] = ds['sample_pca_explained_variance_ratio'].values
-
-# Print variance explained
-variance_ratio = adata.uns['pca_variance_ratio']
-print(f"PC1 explains {variance_ratio[0]:.1%} of variance")
-print(f"Cumulative variance (top 5 PCs): {np.sum(variance_ratio[:5]):.1%}")
+adata, pca_stats, _ = GWASService().calculate_pca(
+    adata,
+    n_components={{ n_components }},
+    ld_prune={{ ld_prune }},
+    ld_threshold={{ ld_threshold }},
+    genotype_layer={{ genotype_layer | repr }},
+)
+print(f"PCA on {pca_stats['n_variants_used']} variants: "
+      f"PC1 explains {pca_stats['variance_explained_pc1']:.1%}")
 """
 
         return AnalysisStep(
@@ -1397,11 +1388,7 @@ print(f"Cumulative variance (top 5 PCs): {np.sum(variance_ratio[:5]):.1%}")
             description=f"PCA for population structure (n_components={n_components})",
             library="sgkit",
             code_template=code_template,
-            imports=[
-                "import sgkit as sg",
-                "import xarray as xr",
-                "import numpy as np",
-            ],
+            imports=["from lobster.services.analysis.gwas_service import GWASService"],
             parameters={
                 "n_components": n_components,
                 "ld_prune": ld_prune,
@@ -1452,30 +1439,16 @@ print(f"Cumulative variance (top 5 PCs): {np.sum(variance_ratio[:5]):.1%}")
             ),
         }
 
-        code_template = """# LD pruning to remove correlated variants
-import sgkit as sg
-import xarray as xr
-import numpy as np
+        code_template = """# LD pruning to remove correlated variants, windowed by chromosome
+from lobster.services.analysis.gwas_service import GWASService
 
-# Convert AnnData to sgkit Dataset and compute dosage
-# ... (genotype conversion as in GWAS code template)
-
-# Add variant_contig for windowing
-chroms = adata.var['CHROM'].astype(str).to_numpy()
-unique_chroms = np.unique(chroms)
-chrom_to_idx = {c: i for i, c in enumerate(unique_chroms)}
-ds['variant_contig'] = ('variants', np.array([chrom_to_idx[c] for c in chroms], dtype=int))
-
-# Window then prune
-ds = sg.window_by_variant(ds, size={{ window_size }})
-ds_pruned = sg.ld_prune(ds, threshold={{ threshold }})
-
-# Subset AnnData to pruned variants
-pruned_ids = set(ds_pruned['variant_id'].values)
-keep_mask = np.isin(adata.var.index.values, list(pruned_ids))
-adata = adata[:, keep_mask].copy()
-
-print(f"LD pruning: {keep_mask.sum()}/{len(keep_mask)} variants retained")
+adata, ld_stats, _ = GWASService().ld_prune_variants(
+    adata,
+    threshold={{ threshold }},
+    window_size={{ window_size }},
+    genotype_layer={{ genotype_layer | repr }},
+)
+print(f"LD pruning: {ld_stats['n_variants_after']}/{ld_stats['n_variants_before']} variants retained")
 """
 
         return AnalysisStep(
@@ -1536,28 +1509,16 @@ print(f"LD pruning: {keep_mask.sum()}/{len(keep_mask)} variants retained")
             ),
         }
 
-        code_template = """# Compute kinship matrix (GRM)
-import sgkit as sg
-import numpy as np
+        code_template = """# Kinship matrix (GRM) and related pairs above the threshold
+from lobster.services.analysis.gwas_service import GWASService
 
-# Compute dosage and GRM
-ds['call_dosage'] = ds['call_genotype'].sum(dim='ploidy').transpose('variants', 'samples')
-ds = sg.genomic_relationship(ds, estimator={{ estimator | repr }})
-grm = ds['stat_genomic_relationship'].values
-
-# Store in AnnData
-adata.obsm['kinship_matrix'] = grm
-
-# Find related pairs
-related_pairs = []
-for i in range(grm.shape[0]):
-    for j in range(i + 1, grm.shape[1]):
-        if grm[i, j] > {{ kinship_threshold }}:
-            related_pairs.append((adata.obs.index[i], adata.obs.index[j], float(grm[i, j])))
-
-adata.uns['related_pairs'] = related_pairs
-adata.uns['kinship_threshold'] = {{ kinship_threshold }}
-print(f"Kinship: {len(related_pairs)} related pairs (threshold={ {{ kinship_threshold | repr }} })")
+adata, kinship_stats, _ = GWASService().compute_kinship(
+    adata,
+    kinship_threshold={{ kinship_threshold }},
+    genotype_layer={{ genotype_layer | repr }},
+    estimator={{ estimator | repr }},
+)
+print(f"Kinship: {kinship_stats['n_related_pairs']} related pairs (threshold={{ kinship_threshold }})")
 """
 
         return AnalysisStep(

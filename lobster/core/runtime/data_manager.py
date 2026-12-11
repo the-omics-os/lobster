@@ -2453,7 +2453,7 @@ class DataManagerV2:
         return RecordedInputError(
             f"{self._workspace_shown(target)} is a file this session loaded (as modality "
             f"'{loaded_as}'); saving '{name}' there would overwrite it. "
-            "Save under a new modality name."
+            f"{self._save_elsewhere(name, target)}"
         )
 
     def _detach_readers(
@@ -2494,6 +2494,16 @@ class DataManagerV2:
                 moved = sorted(set(spilled) | set(sourced))
         return moved
 
+    def _save_elsewhere(self, name: str, target: Path) -> str:
+        """The way out of a refused save of ``name`` to ``target``: a save to the
+        modality's own file, ``data/<name>.h5ad``, takes a new modality name; one
+        to any other file, another file name."""
+        if not target.is_absolute():
+            target = self.data_dir / target
+        if _same_file(target, self.data_dir / f"{name}.h5ad"):
+            return "Save under a new modality name."
+        return "Save under another file name."
+
     def _assert_no_backed_reader(self, name: str, path: Path) -> None:
         """Refuse to write over a file a backed modality still reads from disk."""
         for other, adata in list(self.modalities.items()):
@@ -2503,7 +2513,7 @@ class DataManagerV2:
                 raise RecordedInputError(
                     f"{self._workspace_shown(path)} is still read from disk by modality "
                     f"'{other}' (backed); saving '{name}' there would replace it. "
-                    "Save under a new modality name."
+                    f"{self._save_elsewhere(name, path)}"
                 )
 
     def save_modality(
