@@ -67,7 +67,9 @@ def _dense(x):
 def _same_source(source, snapshot):
     np.testing.assert_array_equal(_dense(source.X), _dense(snapshot.X))
     pd.testing.assert_frame_equal(source.obs, snapshot.obs)
-    pd.testing.assert_frame_equal(source.var, snapshot.var)
+    # With pandas string inference off (tests/conftest.py), AnnData.copy() turns an
+    # empty object column Index into str: compare the column labels, not that dtype.
+    pd.testing.assert_frame_equal(source.var, snapshot.var, check_column_type=False)
     np.testing.assert_array_equal(source.obsm["X_pca"], snapshot.obsm["X_pca"])
     np.testing.assert_array_equal(_dense(source.raw.X), _dense(snapshot.raw.X))
 
@@ -726,7 +728,8 @@ def test_final_parent_default_batch_json_top_ir_identity_and_real_helper_failure
     )
     np.testing.assert_array_equal(_dense(source.X), _dense(snapshot.X))
     pd.testing.assert_frame_equal(source.obs, snapshot.obs)
-    pd.testing.assert_frame_equal(source.var, snapshot.var)
+    # Column labels, not the Index dtype: see _same_source.
+    pd.testing.assert_frame_equal(source.var, snapshot.var, check_column_type=False)
 
 
 def test_final_hvg_only_shared_pca_then_parent_named_first40_no_repeat(

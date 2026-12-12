@@ -38,6 +38,7 @@ from lobster.agents.artifact_manifest import (
     manifests_enabled,
     take_snapshot,
 )
+from lobster.agents.expert_builder import tidy_tool_descriptions
 from lobster.agents.state import OverallState
 from lobster.agents.supervisor import create_supervisor_prompt
 from lobster.config.agent_registry import (
@@ -1638,7 +1639,7 @@ def create_bioinformatics_graph(
     # Create the supervisor as a ReAct agent
     supervisor_agent = create_react_agent(
         model=supervisor_model,
-        tools=all_supervisor_tools,
+        tools=tidy_tool_descriptions(all_supervisor_tools),
         prompt=system_prompt,
         state_schema=OverallState,
         pre_model_hook=pre_model_hook,

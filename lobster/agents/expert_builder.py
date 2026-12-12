@@ -7,6 +7,7 @@ ReAct graph. The registry name is the one name used for model settings, the
 code tool switch and the provenance the code tool records.
 """
 
+import inspect
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Sequence, Union
 
@@ -26,6 +27,20 @@ class _CodeToolSlot:
 CODE_TOOL = _CodeToolSlot()
 """Place this in a tool list where the code tool goes; without it the code tool
 comes last, after the delegation tools."""
+
+
+def tidy_tool_descriptions(tools: Sequence[Any]) -> List[Any]:
+    """Dedent each tool's description in place, the way Python 3.13 compiles a
+    docstring, and return the tools as a list.
+
+    Python 3.12 keeps docstring indentation, and LangChain's dedent leaves it in
+    when the docstring starts on its opening line, so without this the model
+    would read a different description on 3.12 than on 3.13.
+    """
+    for tool in tools:
+        if isinstance(getattr(tool, "description", None), str):
+            tool.description = inspect.cleandoc(tool.description)
+    return list(tools)
 
 
 def build_expert(
@@ -128,7 +143,7 @@ def build_expert(
 
     return create_react_agent(
         model=model,
-        tools=tool_list,
+        tools=tidy_tool_descriptions(tool_list),
         prompt=prompt,
         name=agent_name or registry_name,
         state_schema=state_schema,
