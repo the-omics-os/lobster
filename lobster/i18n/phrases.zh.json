@@ -315,7 +315,7 @@
   "Ask Lobster anything...": "向 Lobster 提问…",
   "Export reproducible Jupyter notebooks with /pipeline export": "用 /pipeline export 导出 Jupyter 笔记本",
   "Initializing...": "正在初始化…",
-  "Lobster AI has 22 specialist agents across 10 domains": "Lobster AI 有 22 个专家智能体，覆盖 10 个领域",
+  "Lobster AI has 19 specialist agents across 10 domains": "Lobster AI 有 19 个专家智能体，覆盖 10 个领域",
   "Press Ctrl+C to exit cleanly at any time": "随时按 Ctrl+C 安全退出",
   "Sessions auto-save — use --session-id latest to resume": "会话会自动保存，用 --session-id latest 继续",
   "Supports scRNA-seq, bulk RNA, proteomics, genomics, metabolomics": "支持 scRNA-seq、bulk RNA、蛋白质组、基因组、代谢组",
