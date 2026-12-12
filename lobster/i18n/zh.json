@@ -97,5 +97,8 @@
   "agents.reason.import_failed": "导入失败",
   "agents.reason.factory_raised": "创建失败",
   "agents.reason.tier": "被订阅等级过滤",
-  "agents.reason.not_in_config": "不在配置中"
+  "agents.reason.not_in_config": "不在配置中",
+  "config.bedrock_credentials_unknown": "{var} 的值 Lobster 不认识。唯一可用的值是 {value}。如果要改用 AWS_BEDROCK_ACCESS_KEY 和 AWS_BEDROCK_SECRET_ACCESS_KEY，请删除 {var}。",
+  "config.bedrock_credentials_keys_set": "{var}={value} 使用 AWS 默认凭证链，但同时还设置了这些静态密钥：{names}。请删除这些密钥，或者删除 {var}。",
+  "config.bedrock_credentials_none": "已设置 {var}={value}，但 AWS 默认凭证链里没有凭证。请给这个进程一个 AWS 角色或凭证，或者删除 {var}，再设置 AWS_BEDROCK_ACCESS_KEY 和 AWS_BEDROCK_SECRET_ACCESS_KEY。"
 }

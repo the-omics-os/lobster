@@ -97,5 +97,8 @@
   "agents.reason.import_failed": "import failed",
   "agents.reason.factory_raised": "factory raised",
   "agents.reason.tier": "filtered by tier",
-  "agents.reason.not_in_config": "not in config"
+  "agents.reason.not_in_config": "not in config",
+  "config.bedrock_credentials_unknown": "{var} has a value Lobster does not know. The one accepted value is {value}. To use AWS_BEDROCK_ACCESS_KEY and AWS_BEDROCK_SECRET_ACCESS_KEY instead, unset {var}.",
+  "config.bedrock_credentials_keys_set": "{var}={value} uses the AWS default credential chain, but these static keys are also set: {names}. Unset those keys, or unset {var}.",
+  "config.bedrock_credentials_none": "{var}={value} is set, but the AWS default credential chain has no credentials. Give this process an AWS role or credentials, or unset {var} and set AWS_BEDROCK_ACCESS_KEY and AWS_BEDROCK_SECRET_ACCESS_KEY."
 }
