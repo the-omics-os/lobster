@@ -35,7 +35,7 @@ git checkout -b feature/your-feature-name
 
 ## Architecture Overview
 
-Lobster AI uses a **modular package architecture**: a core package plus agent packages (22 agents, coordinated by the supervisor):
+Lobster AI uses a **modular package architecture**: a core package plus agent packages (19 agents, coordinated by the supervisor):
 
 ```
 lobster/                     # Core SDK (supervisor, services, tools, CLI, MCP server)
