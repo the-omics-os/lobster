@@ -1077,6 +1077,7 @@ print(f"Median survival by group: {stats['median_survival_by_group']}")""",
 
         best_p = 1.0
         best_cutpoint = np.median(protein_values)
+        n_evaluated = 0
 
         for cutpoint in cutpoints:
             high_mask = protein_values > cutpoint
@@ -1096,15 +1097,17 @@ print(f"Median survival by group: {stats['median_survival_by_group']}")""",
                     event[high_mask],
                 )
 
+                n_evaluated += 1
                 if lr_result.p_value < best_p:
                     best_p = lr_result.p_value
                     best_cutpoint = cutpoint
 
-            except Exception:
+            except (ValueError, ZeroDivisionError) as exc:
+                logger.debug("logrank_test failed for cutpoint %s: %s", cutpoint, exc)
                 continue
 
-        # Adjust for multiple testing (conservative Bonferroni)
-        n_tests = len(cutpoints)
-        adjusted_p = min(best_p * n_tests, 1.0)
+        # Adjust for multiple testing (conservative Bonferroni) over the
+        # cutpoints actually evaluated, not skipped/failed ones.
+        adjusted_p = min(best_p * max(n_evaluated, 1), 1.0)
 
         return best_cutpoint, adjusted_p
