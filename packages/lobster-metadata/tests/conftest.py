@@ -46,7 +46,7 @@ def auto_mock_provider_config(request, monkeypatch) -> Dict[str, Any]:
         patcher_resolver.start()
         request.addfinalizer(patcher_resolver.stop)
     except Exception:
-        pass
+        raise AssertionError("mock patcher setup failed (silent mocking hides breakage)") from None
 
     # Mock LLM creation
     mock_llm = Mock()
@@ -70,7 +70,7 @@ def auto_mock_provider_config(request, monkeypatch) -> Dict[str, Any]:
         patcher_factory.start()
         request.addfinalizer(patcher_factory.stop)
     except Exception:
-        pass
+        raise AssertionError("mock patcher setup failed (silent mocking hides breakage)") from None
 
     # Mock agent configurator
     mock_agent_config_instance = Mock()
@@ -88,7 +88,7 @@ def auto_mock_provider_config(request, monkeypatch) -> Dict[str, Any]:
         patcher_agent_config.start()
         request.addfinalizer(patcher_agent_config.stop)
     except Exception:
-        pass
+        raise AssertionError("mock patcher setup failed (silent mocking hides breakage)") from None
 
     return {
         "provider": "anthropic",
