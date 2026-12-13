@@ -552,7 +552,8 @@ print(f"CV complete: accuracy={aggregated_metrics['accuracy']['mean']:.3f}+/-{ag
             import sklearn
 
             return sklearn.__version__
-        except (ImportError, AttributeError):
+        except (ImportError, AttributeError) as exc:
+            logger.debug("Could not read sklearn version: %s", exc)
             return "unknown"
 
     def stratified_kfold_cv(
