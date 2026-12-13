@@ -47,6 +47,26 @@ _MAX_POLL_ATTEMPTS = 15
 _POLL_INTERVAL = 2.0
 
 
+def _compound_lookup_param_specs() -> Dict[str, ParameterSpec]:
+    """Shared identifier/id_type specs for PubChem lookup IRs."""
+    return {
+        "identifier": ParameterSpec(
+            param_type="str",
+            papermill_injectable=True,
+            default_value="",
+            required=True,
+            description="Compound identifier (name, CID, SMILES, or InChIKey)",
+        ),
+        "id_type": ParameterSpec(
+            param_type="str",
+            papermill_injectable=True,
+            default_value="name",
+            required=False,
+            validation_rule="id_type in ['name', 'cid', 'smiles', 'inchikey']",
+            description="Identifier type: name, cid, smiles, or inchikey",
+        ),
+    }
+
 class PubChemService(BaseAPIService):
     """
     Stateless service for querying the PubChem PUG REST API.
@@ -110,21 +130,7 @@ print(f"MW={props['MolecularWeight']}, XLogP={props.get('XLogP', 'N/A')}, TPSA={
                 "timeout": DEFAULT_HTTP_TIMEOUT,
             },
             parameter_schema={
-                "identifier": ParameterSpec(
-                    param_type="str",
-                    papermill_injectable=True,
-                    default_value="",
-                    required=True,
-                    description="Compound identifier (name, CID, SMILES, or InChIKey)",
-                ),
-                "id_type": ParameterSpec(
-                    param_type="str",
-                    papermill_injectable=True,
-                    default_value="name",
-                    required=False,
-                    validation_rule="id_type in ['name', 'cid', 'smiles', 'inchikey']",
-                    description="Identifier type: name, cid, smiles, or inchikey",
-                ),
+                **_compound_lookup_param_specs(),
             },
             input_entities=[],
             output_entities=["compound_properties"],
@@ -234,21 +240,7 @@ print(f"Found {len(synonyms)} synonyms for '{ {{ identifier | repr }} }'")""",
                 "timeout": DEFAULT_HTTP_TIMEOUT,
             },
             parameter_schema={
-                "identifier": ParameterSpec(
-                    param_type="str",
-                    papermill_injectable=True,
-                    default_value="",
-                    required=True,
-                    description="Compound identifier (name, CID, SMILES, or InChIKey)",
-                ),
-                "id_type": ParameterSpec(
-                    param_type="str",
-                    papermill_injectable=True,
-                    default_value="name",
-                    required=False,
-                    validation_rule="id_type in ['name', 'cid', 'smiles', 'inchikey']",
-                    description="Identifier type: name, cid, smiles, or inchikey",
-                ),
+                **_compound_lookup_param_specs(),
             },
             input_entities=[],
             output_entities=["compound_synonyms"],
