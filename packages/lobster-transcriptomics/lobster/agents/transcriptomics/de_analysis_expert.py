@@ -3521,7 +3521,17 @@ def de_analysis_expert(
                 try:
                     results_df.to_excel(output_path, index=True)
                 except ImportError:
-                    return "Excel export requires openpyxl. Falling back to CSV."
+                    # Actually fall back to CSV (mirrors
+                    # extract_and_export_de_results): swap the suffix and
+                    # re-validate the destination before writing there.
+                    output_format = "csv"
+                    output_path = output_path.replace(".xlsx", ".csv")
+                    if outside_workspace(data_manager.workspace_path, output_path):
+                        return WORKSPACE_EXPORT_MESSAGE
+                    if export_refused(data_manager.workspace_path, output_path):
+                        return MANAGED_EXPORT_MESSAGE
+                    results_df.to_csv(output_path, index=True)
+                    logger.warning("openpyxl not available, falling back to CSV.")
             else:
                 results_df.to_csv(output_path, index=True)
 
