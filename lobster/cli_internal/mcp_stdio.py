@@ -2438,7 +2438,7 @@ def _prepare_session(
     return _write_expert_list(workspace, project_ws, experts)
 
 
-def _refusal(code: str, title: str) -> Exception:
+def _diagnostic_error(code: str, title: str) -> Exception:
     from lobster.cli_internal.startup_diagnostics import (
         StartupDiagnostic,
         StartupDiagnosticError,
@@ -2470,7 +2470,7 @@ def _write_expert_list(
         try:
             config = mcp_overview.load_agent_config(source)
         except Exception as exc:  # tomllib, pydantic or OSError
-            raise _refusal(
+            raise _diagnostic_error(
                 "project_settings_unreadable",
                 f"{source} cannot be read ({_one_line(exc, limit=200)}); the run "
                 "did not start. Ask the user to repair the file.",
@@ -2487,7 +2487,7 @@ def _write_expert_list(
     if names:
         loaded, removed = _expert_team(names)
         if removed:
-            raise _refusal(
+            raise _diagnostic_error(
                 "expert_not_in_tier",
                 f"The license tier of this install does not include "
                 f"{', '.join(removed)}; the run did not start. Leave "
@@ -2500,7 +2500,7 @@ def _write_expert_list(
         written = None
     # only what the server set: an ignored table may not survive the round trip
     if written is None or (written.enabled_agents, written.preset) != (names, None):
-        raise _refusal(
+        raise _diagnostic_error(
             "expert_list_not_applied",
             f"The expert list could not be written to {target} as meant; the "
             "run did not start rather than run with every expert.",
@@ -2555,7 +2555,7 @@ def _copy_project_provider(project_ws: Path, workspace: Path) -> None:
     try:  # not WorkspaceProviderConfig.load: it turns an error into "no provider"
         config = mcp_overview.load_provider_config(source)
     except Exception as exc:  # OSError, JSON or pydantic
-        raise _refusal(
+        raise _diagnostic_error(
             "project_settings_not_copied",
             f"{source} cannot be read ({_one_line(exc, limit=200)}); the run "
             "did not start rather than use another provider. Ask the user to "
@@ -2567,7 +2567,7 @@ def _copy_project_provider(project_ws: Path, workspace: Path) -> None:
         config.save(workspace)
     except Exception as exc:  # OSError, or the file's own serialisation
         said = getattr(exc, "strerror", None) or _one_line(exc, limit=200)
-        raise _refusal(
+        raise _diagnostic_error(
             "project_settings_not_copied",
             "The project's provider settings could not be copied into "
             f"{workspace}: {said}",
