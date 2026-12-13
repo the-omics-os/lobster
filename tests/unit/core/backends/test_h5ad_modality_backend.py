@@ -16,7 +16,6 @@ from lobster.core.backends.h5ad_modality_backend import (
 from lobster.core.backends.modality_backend import (
     ModalityMetadata,
     ModalityRecord,
-    ModalitySpec,
     WorkspaceModalityBackend,
 )
 
