@@ -433,3 +433,10 @@ class FlexibleValidator(SchemaValidator):
             warning_type: String pattern to match in warning messages
         """
         self.ignore_warnings.add(warning_type)
+
+
+def validate_cross_database_accessions(
+    adata, modality: str
+) -> "ValidationResult":
+    """Validate cross-database accessions; see database_mappings."""
+    return validate_cross_database_accessions(adata, modality)
