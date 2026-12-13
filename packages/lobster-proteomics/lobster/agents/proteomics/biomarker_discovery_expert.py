@@ -1069,8 +1069,11 @@ stability_selected = stability_freq > 0.6""",
                     f"using {len(valid_proteins)} valid proteins"
                 )
 
-            # Extract X (panel proteins only)
+            # Extract X (panel proteins only). Columns follow var_names
+            # order (deduplicated), so realign valid_proteins to match X
+            # before any keep_cols zip() below.
             protein_mask = adata_copy.var_names.isin(valid_proteins)
+            valid_proteins = adata_copy.var_names[protein_mask].tolist()
             X = adata_copy[:, protein_mask].X
             if hasattr(X, "toarray"):
                 X = X.toarray()
