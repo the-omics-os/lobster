@@ -299,6 +299,22 @@ class GatewayBedrockClient:
             operation_name="Converse",
         )
 
+    @staticmethod
+    def _raise_rate_limit(last_exc) -> None:
+        if not (last_exc and "429" in str(last_exc)):
+            return
+        from lobster.config.providers.omics_os_provider import RateLimitError
+
+        raise RateLimitError(
+            "Rate limit exceeded. Too many API requests in a short window.\n"
+            "This can happen when multiple browser tabs are open on app.omics-os.com.\n\n"
+            "What to do:\n"
+            "  \u2022 Wait 10-15 seconds and retry\n"
+            "  \u2022 Close extra browser tabs on app.omics-os.com\n"
+            "  \u2022 Run: lobster cloud status",
+            retry_after_seconds=10.0,
+        )
+
     def converse(self, **kwargs) -> dict:
         """Send a Bedrock Converse request through the gateway.
 
@@ -338,18 +354,7 @@ class GatewayBedrockClient:
             except httpx.TransportError as e:
                 self._retry_transport_error(e, attempt, "Converse")
 
-        if last_exc and "429" in str(last_exc):
-            from lobster.config.providers.omics_os_provider import RateLimitError
-
-            raise RateLimitError(
-                "Rate limit exceeded. Too many API requests in a short window.\n"
-                "This can happen when multiple browser tabs are open on app.omics-os.com.\n\n"
-                "What to do:\n"
-                "  \u2022 Wait 10-15 seconds and retry\n"
-                "  \u2022 Close extra browser tabs on app.omics-os.com\n"
-                "  \u2022 Run: lobster cloud status",
-                retry_after_seconds=10.0,
-            )
+        self._raise_rate_limit(last_exc)
         raise last_exc or RuntimeError("Max retries exceeded")
 
     def converse_stream(self, **kwargs) -> dict:
@@ -416,16 +421,5 @@ class GatewayBedrockClient:
                 http.close()
                 raise
 
-        if last_exc and "429" in str(last_exc):
-            from lobster.config.providers.omics_os_provider import RateLimitError
-
-            raise RateLimitError(
-                "Rate limit exceeded. Too many API requests in a short window.\n"
-                "This can happen when multiple browser tabs are open on app.omics-os.com.\n\n"
-                "What to do:\n"
-                "  \u2022 Wait 10-15 seconds and retry\n"
-                "  \u2022 Close extra browser tabs on app.omics-os.com\n"
-                "  \u2022 Run: lobster cloud status",
-                retry_after_seconds=10.0,
-            )
+        self._raise_rate_limit(last_exc)
         raise last_exc or RuntimeError("Max retries exceeded")
