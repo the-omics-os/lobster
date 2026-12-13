@@ -77,6 +77,22 @@ from lobster.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
+def _parse_filters(filters):
+    """Parse filters (dict passthrough or JSON string). Returns (value, error)."""
+    if not filters:
+        return None, None
+    if isinstance(filters, dict):
+        return filters, None
+    if isinstance(filters, str):
+        try:
+            return json.loads(filters), None
+        except json.JSONDecodeError as e:
+            logger.warning(f"Invalid filters JSON: {filters}, error: {e}")
+            return None, f"Error: Invalid filters JSON format: {e}"
+    logger.warning(f"Invalid filters type: {type(filters)}")
+    return None, f"Error: filters must be dict or JSON string, got {type(filters)}"
+
+
 def research_agent(
     data_manager: DataManagerV2,
     callback_handler=None,
@@ -332,24 +348,9 @@ def research_agent(
                 s.strip().lower() for s in (sources or "").split(",") if s.strip()
             ]
 
-            # Parse filters with type coercion
-            filter_dict = None
-            if filters:
-                if isinstance(filters, dict):
-                    # Already a dict, use directly
-                    filter_dict = filters
-                elif isinstance(filters, str):
-                    # JSON string, parse it
-                    import json
-
-                    try:
-                        filter_dict = json.loads(filters)
-                    except json.JSONDecodeError as e:
-                        logger.warning(f"Invalid filters JSON: {filters}, error: {e}")
-                        return f"Error: Invalid filters JSON format: {str(e)}"
-                else:
-                    logger.warning(f"Invalid filters type: {type(filters)}")
-                    return f"Error: filters must be dict or JSON string, got {type(filters)}"
+            filter_dict, _filter_error = _parse_filters(filters)
+            if _filter_error:
+                return _filter_error
 
             results, stats, ir = get_content_service().search_literature(
                 query=query,
@@ -529,24 +530,9 @@ def research_agent(
 
             dataset_type = type_mapping.get(data_type.lower(), DatasetType.GEO)
 
-            # Parse filters with type coercion
-            filter_dict = None
-            if filters:
-                if isinstance(filters, dict):
-                    # Already a dict, use directly
-                    filter_dict = filters
-                elif isinstance(filters, str):
-                    # JSON string, parse it
-                    import json
-
-                    try:
-                        filter_dict = json.loads(filters)
-                    except json.JSONDecodeError as e:
-                        logger.warning(f"Invalid filters JSON: {filters}, error: {e}")
-                        return f"Error: Invalid filters JSON format: {str(e)}"
-                else:
-                    logger.warning(f"Invalid filters type: {type(filters)}")
-                    return f"Error: filters must be dict or JSON string, got {type(filters)}"
+            filter_dict, _filter_error = _parse_filters(filters)
+            if _filter_error:
+                return _filter_error
 
             results, stats, ir = get_content_service().discover_datasets(
                 query=query,
