@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import logging
 import os
 import shutil
 from dataclasses import dataclass
@@ -79,8 +80,8 @@ def find_go_tui_binary(explicit_path: Optional[str] = None) -> Optional[str]:
             p = Path(get_path())
             if p.exists() and os.access(p, os.X_OK):
                 return str(p)
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("packaged TUI binary unavailable: %s", exc)
 
     return None
 
