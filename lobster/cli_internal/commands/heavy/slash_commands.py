@@ -917,6 +917,7 @@ def execute_shell_command(command: str) -> bool:
             if len(parts) == 1:
                 # cd with no arguments goes to home
                 new_dir = Path.home()
+                target = str(new_dir)
             else:
                 target = " ".join(parts[1:])  # Handle paths with spaces
                 if target == "~":
