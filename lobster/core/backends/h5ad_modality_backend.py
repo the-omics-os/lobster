@@ -61,29 +61,8 @@ def _peek_h5ad_metadata(path: Path) -> Dict[str, Any]:
             if "n_vars" not in meta:
                 meta["n_vars"] = int(f["var"].attrs.get("_index_length", 0))
 
-            obs_cols = {}
-            if "obs" in f:
-                for key in f["obs"].keys():
-                    if key.startswith("__"):
-                        continue
-                    ds = f["obs"][key]
-                    dtype_str = str(ds.dtype) if hasattr(ds, "dtype") else "object"
-                    if hasattr(ds, "attrs") and "categories" in ds.attrs:
-                        dtype_str = "category"
-                    obs_cols[key] = dtype_str
-            meta["obs_columns"] = obs_cols
-
-            var_cols = {}
-            if "var" in f:
-                for key in f["var"].keys():
-                    if key.startswith("__"):
-                        continue
-                    ds = f["var"][key]
-                    dtype_str = str(ds.dtype) if hasattr(ds, "dtype") else "object"
-                    if hasattr(ds, "attrs") and "categories" in ds.attrs:
-                        dtype_str = "category"
-                    var_cols[key] = dtype_str
-            meta["var_columns"] = var_cols
+            meta["obs_columns"] = _h5ad_columns(f.get("obs"))
+            meta["var_columns"] = _h5ad_columns(f.get("var"))
 
             meta["layers"] = list(f["layers"].keys()) if "layers" in f else []
             meta["obsm_keys"] = list(f["obsm"].keys()) if "obsm" in f else []
@@ -95,6 +74,30 @@ def _peek_h5ad_metadata(path: Path) -> Dict[str, Any]:
         meta.setdefault("n_vars", 0)
 
     return meta
+
+
+def _h5ad_columns(frame: h5py.Group | None) -> Dict[str, str]:
+    """Read dataframe columns in stored order without loading their values."""
+    if not isinstance(frame, h5py.Group):
+        return {}
+
+    # An empty column-order denotes an index-only dataframe.
+    keys = frame.attrs.get("column-order")
+    if keys is None:
+        index = frame.attrs.get("_index", "_index")
+        keys = [k for k in frame if k != index and not k.startswith("__")]
+
+    columns = {}
+    for key in keys:
+        column = frame[key]
+        if (
+            column.attrs.get("encoding-type") == "categorical"
+            or "categories" in column.attrs
+        ):
+            columns[key] = "category"
+        else:
+            columns[key] = str(getattr(column, "dtype", "object"))
+    return columns
 
 
 class H5ADModalityBackend(WorkspaceModalityBackend):
