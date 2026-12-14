@@ -1348,6 +1348,8 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
                 obs=adata.obs.copy(),  # Preserve obs metadata exactly
                 var=var_df,
             )
+            if "platform_type" in adata.uns:
+                adata_protein.uns["platform_type"] = adata.uns["platform_type"]
 
             # 6. Compute stats
             stats = {
@@ -1546,7 +1548,12 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
             adata_norm.uns["ptm_normalization_method"] = method
 
             # Copy over PTM-specific uns from input
-            for key in ["ptm_type", "localization_threshold", "source_file"]:
+            for key in [
+                "ptm_type",
+                "localization_threshold",
+                "source_file",
+                "platform_type",
+            ]:
                 if key in ptm_adata.uns:
                     adata_norm.uns[key] = ptm_adata.uns[key]
 

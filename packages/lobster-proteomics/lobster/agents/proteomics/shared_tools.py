@@ -212,6 +212,12 @@ def create_shared_tools(
 
         # Tag as generic import in uns
         adata.uns["import_method"] = "generic_matrix"
+        # Detected once, on the data as read; later steps read this record.
+        adata.uns["platform_type"] = (
+            "affinity"
+            if tool_name == "import_affinity_data"
+            else detect_platform_type(adata)
+        )
         adata.uns["file_classification"] = {
             "format": classification.format,
             "orientation": classification.orientation,
@@ -1506,6 +1512,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
         ignored_flags = [k for k in requested if k not in declared]
 
         adata, stats = parser.parse(file_path, **parse_kwargs)[:2]
+        adata.uns["platform_type"] = "mass_spec"
         # An export never overwrites the file (or files of the folder) this read.
         read_files = session_inputs.note_import(data_manager, file_path)
 
@@ -1637,6 +1644,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
             localization_threshold=localization_threshold,
             filter_contaminants=filter_contaminants,
         )
+        adata.uns["platform_type"] = "mass_spec"
         # An export never overwrites the file this read.
         read_files = session_inputs.note_import(data_manager, file_path)
 
@@ -2120,6 +2128,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
             adata, stats, _ = result
         else:
             adata = result
+        adata.uns["platform_type"] = "affinity"
 
         # Merge external sample metadata if provided
         metadata_merged = False
