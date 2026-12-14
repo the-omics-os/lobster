@@ -121,18 +121,6 @@ _TODO = re.compile(r"#\s*TODO")
 _NO_REPLY = frozenset({"", "null", "None"})
 #: ``_file_tree`` digest of an empty file.
 _EMPTY_FILE = hashlib.sha256(b"").hexdigest()
-#: shortcut: Utility tools that still write without a step of their own. Each one
-#: leaves this set in the change that records its write; delete the set when empty.
-_PENDING_WRITE_RECORDS = frozenset(
-    {
-        "extract_methods",
-        "process_metadata_entry",
-        "process_metadata_queue",
-        "read_full_publication",
-        "update_metadata_status",
-        "write_file",
-    }
-)
 
 
 class ToolContractReport(UserWarning):
@@ -1094,12 +1082,6 @@ def _utility_write_problems(outcome) -> List[str]:
         wrote.append("metadata_store")
     name = outcome.tool.name
     recorded = any(step[0] == name and step[1] is not None for step in outcome.logged)
-    if name in _PENDING_WRITE_RECORDS:
-        return (
-            [f"records its write now: remove '{name}' from _PENDING_WRITE_RECORDS"]
-            if recorded
-            else []
-        )
     if not wrote or recorded:
         return []
     shown = ", ".join(wrote[:5]) + (" ..." if len(wrote) > 5 else "")

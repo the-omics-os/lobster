@@ -96,6 +96,23 @@ def _publication_service_missing(action: str) -> ToolRefusal:
     )
 
 
+def _publication_read_ir(tool_name: str, parameters: Dict[str, Any]) -> AnalysisStep:
+    """IR of a publication read: kept in provenance, never replayed or exported
+    (the text is cached in the workspace, not computed by a step a notebook can run)."""
+    return AnalysisStep(
+        operation=f"research.{tool_name}",
+        tool_name=tool_name,
+        description="Publication read and cached (not replayed)",
+        library="lobster",
+        code_template=f"# {tool_name}: publication read and cached, not replayed",
+        imports=[],
+        parameters=dict(parameters),
+        parameter_schema={},
+        exportable=False,
+        replayable=False,
+    )
+
+
 def research_agent(
     data_manager: DataManagerV2,
     callback_handler=None,
@@ -1788,6 +1805,7 @@ def research_agent(
             # Batch with software focus for competitive analysis
             extract_methods("PMID:123,PMID:456", focus="software")
         """
+        read = []  # the papers whose text was read; recorded in the finally
         try:
             # Check if batch processing (comma-separated identifiers)
             identifiers = [id.strip() for id in identifier.split(",")]
@@ -1813,6 +1831,7 @@ def research_agent(
 
                         # Extract methods
                         methods = get_content_service().extract_methods(content)
+                        read.append(identifier)
 
                         batch_results.append(
                             {
@@ -1892,6 +1911,7 @@ def research_agent(
                     )
                 # Extract methods section
                 methods = get_content_service().extract_methods(content)
+                read.append(identifier)
 
                 # Apply focus filter if specified
                 if focus and focus.lower() in ["software", "parameters", "statistics"]:
@@ -1939,8 +1959,21 @@ def research_agent(
             raise ToolFailure.from_exception(
                 e, what="extract_methods did not finish"
             ) from e
+        finally:
+            if read:
+                parameters = {"identifiers": read, "focus": focus}
+                try:
+                    data_manager.log_tool_usage(
+                        tool_name="extract_methods",
+                        parameters=parameters,
+                        description="Publication read and cached (not replayed)",
+                        ir=_publication_read_ir("extract_methods", parameters),
+                        agent=agent_name,
+                    )
+                except Exception as e:  # a lost record must not hide the read
+                    logger.warning(f"extract_methods: step not recorded: {e}")
 
-    extract_methods.metadata = {"categories": ["UTILITY"], "provenance": False}
+    extract_methods.metadata = {"categories": ["UTILITY"], "provenance": True}
     extract_methods.tags = ["UTILITY"]
 
     # ============================================================
@@ -2082,6 +2115,7 @@ def research_agent(
         - Webpage: 2-5 seconds
         - PDF: 3-8 seconds
         """
+        read_from = None  # where the text came from; recorded in the finally
         try:
             logger.info(f"Getting publication overview for: {identifier}")
 
@@ -2118,6 +2152,7 @@ def research_agent(
                     logger.info(
                         f"Successfully extracted webpage: {len(markdown_content)} chars"
                     )
+                    read_from = "webpage"
                     return response
 
                 except Exception as webpage_error:
@@ -2175,6 +2210,7 @@ def research_agent(
             logger.info(
                 f"Successfully extracted content via UnifiedContentService: {len(content)} chars"
             )
+            read_from = tier_used
             return response
 
         except ToolCallError:
@@ -2184,8 +2220,21 @@ def research_agent(
             raise ToolFailure.from_exception(
                 e, what="read_full_publication did not finish"
             ) from e
+        finally:
+            if read_from is not None:
+                parameters = {"identifier": identifier, "source": read_from}
+                try:
+                    data_manager.log_tool_usage(
+                        tool_name="read_full_publication",
+                        parameters=parameters,
+                        description="Publication read and cached (not replayed)",
+                        ir=_publication_read_ir("read_full_publication", parameters),
+                        agent=agent_name,
+                    )
+                except Exception as e:  # a lost record must not hide the read
+                    logger.warning(f"read_full_publication: step not recorded: {e}")
 
-    read_full_publication.metadata = {"categories": ["UTILITY"], "provenance": False}
+    read_full_publication.metadata = {"categories": ["UTILITY"], "provenance": True}
     read_full_publication.tags = ["UTILITY"]
 
     # ============================================================

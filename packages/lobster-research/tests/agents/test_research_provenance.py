@@ -2,8 +2,10 @@
 
 A tool that changes state (a queue entry, a workspace file) or whose activity
 Cloud's run record reads logs one real step: an AnalysisStep, and outputs that
-are a list of entity ids (or empty). A read-only lookup logs nothing. No tool
-passes ir=None.
+are a list of entity ids (or empty). A read-only lookup logs nothing. A
+publication read caches the text, so a read that worked logs one step that is
+not replayed (the kit cases in test_tool_contract.py) and a failed read logs
+nothing. No tool passes ir=None.
 """
 
 import ast
@@ -35,10 +37,9 @@ SOURCES = [
 # lookup tools: no step at all
 LOOKUPS = [
     "find_related_entries",
-    "extract_methods",
     "fast_abstract_search",
-    "read_full_publication",
 ]
+PUBLICATION_READS = ["extract_methods", "read_full_publication"]
 # state-changing tools: one real step, outputs are entity ids
 STEP_TOOLS = [
     "get_dataset_metadata",
@@ -150,6 +151,18 @@ def _run(tmp_path, name, **args):
 @pytest.mark.parametrize("name", LOOKUPS)
 def test_lookups_log_nothing(tmp_path, name):
     dm, _ = _run(tmp_path, name, identifier="PMID:12345678")
+    assert [a["type"] for a in dm.provenance.activities if a["type"] == name] == []
+
+
+@pytest.mark.parametrize("name", PUBLICATION_READS)
+def test_a_failed_publication_read_logs_nothing(tmp_path, name):
+    with patch.object(
+        ContentAccessService,
+        "get_full_content",
+        lambda self, **kwargs: {"error": "no text came back"},
+    ):
+        dm, status = _run(tmp_path, name, identifier="PMID:12345678")
+    assert status == "error"
     assert [a["type"] for a in dm.provenance.activities if a["type"] == name] == []
 
 

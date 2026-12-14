@@ -154,27 +154,6 @@ def test_a_new_empty_file_is_not_a_write(tmp_path):
     _run(_kit(_case("touch_toy_queue", {})), "test_figure_tool_cases_hold", tmp_path)
 
 
-def test_a_pending_tool_may_write_until_it_records(monkeypatch, tmp_path):
-    from lobster.testing import contract_kit
-
-    monkeypatch.setattr(
-        contract_kit,
-        "_PENDING_WRITE_RECORDS",
-        frozenset({"write_toy_note", "write_toy_note_recorded"}),
-    )
-    _run(
-        _kit(_case("write_toy_note", {"text": "hi"})),
-        "test_figure_tool_cases_hold",
-        tmp_path / "pending",
-    )
-    message = _failure(
-        _kit(_case("write_toy_note_recorded", {"text": "hi"})),
-        "test_figure_tool_cases_hold",
-        tmp_path,
-    )
-    assert "remove 'write_toy_note_recorded' from _PENDING_WRITE_RECORDS" in message
-
-
 def test_an_empty_reply_on_a_success_path_fails(tmp_path):
     message = _failure(
         _kit(_case("answer_toy_nothing", {"modality_name": "cells"})),

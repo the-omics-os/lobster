@@ -205,6 +205,23 @@ def _disease_enrichment_ir(
     )
 
 
+def _queue_write_ir(tool_name: str, parameters: Dict[str, Any]) -> AnalysisStep:
+    """IR of a publication queue write: kept in provenance, never replayed or
+    exported (the queue holds the result, not a step a notebook can run)."""
+    return AnalysisStep(
+        operation=f"lobster.metadata.{tool_name}",
+        tool_name=tool_name,
+        description="Publication queue updated (not replayed)",
+        library="lobster",
+        code_template=f"# {tool_name}: publication queue updated, not replayed",
+        imports=[],
+        parameters=dict(parameters),
+        parameter_schema={},
+        exportable=False,
+        replayable=False,
+    )
+
+
 # =========================================================================
 # Helper: Log Suppression for Progress UI
 # =========================================================================
@@ -1559,6 +1576,7 @@ Which approach would you prefer?"""
         Example:
             process_metadata_entry(entry_id="pub_123", filter_criteria="16S V4 human fecal CRC")
         """
+        handoff = None  # the queue status this call wrote; recorded in the finally
         try:
             queue = data_manager.publication_queue
             entry = queue.get_entry(entry_id)
@@ -1584,6 +1602,7 @@ Which approach would you prefer?"""
                 entry.status,
                 handoff_status=HandoffStatus.METADATA_IN_PROGRESS,
             )
+            handoff = HandoffStatus.METADATA_IN_PROGRESS
 
             # Read and aggregate samples from all workspace keys
             all_samples = []
@@ -1646,6 +1665,7 @@ Which approach would you prefer?"""
                     handoff_status=HandoffStatus.METADATA_FAILED,
                     error=error_msg,
                 )
+                handoff = HandoffStatus.METADATA_FAILED
 
                 return f"❌ {error_msg}"
 
@@ -1681,6 +1701,7 @@ Which approach would you prefer?"""
                             handoff_status=HandoffStatus.METADATA_FAILED,
                             error=error_msg,
                         )
+                        handoff = HandoffStatus.METADATA_FAILED
                         return f"❌ {error_msg}"
                     else:
                         raise
@@ -1728,6 +1749,7 @@ Which approach would you prefer?"""
                 handoff_status=HandoffStatus.METADATA_COMPLETE,
                 harmonization_metadata=harmonization_data,
             )
+            handoff = HandoffStatus.METADATA_COMPLETE
 
             retention = (
                 (samples_after / samples_before * 100) if samples_before > 0 else 0
@@ -1767,8 +1789,25 @@ Which approach would you prefer?"""
         except Exception as e:
             logger.error(f"Error processing entry {entry_id}: {e}")
             raise ToolFailure.from_exception(e, what='process_metadata_entry did not finish') from e
+        finally:
+            if handoff is not None:  # the queue entry changed, whatever the reply
+                parameters = {
+                    "entry_id": entry_id,
+                    "filter_criteria": filter_criteria,
+                    "standardize_schema": standardize_schema,
+                    "handoff_status": handoff.value,
+                }
+                try:
+                    data_manager.log_tool_usage(
+                        tool_name="process_metadata_entry",
+                        parameters=parameters,
+                        description="Publication queue updated (not replayed)",
+                        ir=_queue_write_ir("process_metadata_entry", parameters),
+                    )
+                except Exception as e:  # a lost record must not hide the write
+                    logger.warning(f"process_metadata_entry: step not recorded: {e}")
 
-    process_metadata_entry.metadata = {"categories": ["UTILITY"], "provenance": False}
+    process_metadata_entry.metadata = {"categories": ["UTILITY"], "provenance": True}
     process_metadata_entry.tags = ["UTILITY"]
 
     def _sum_flag_counts(quality_stats_list):
@@ -2707,8 +2746,26 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
         except Exception as e:
             logger.error(f"Error processing queue: {e}")
             raise ToolFailure.from_exception(e, what='process_metadata_queue did not finish') from e
+        finally:
+            if dispatched:  # queue entries changed, whatever the reply
+                parameters = {
+                    "status_filter": status_filter,
+                    "filter_criteria": filter_criteria,
+                    "max_entries": max_entries,
+                    "output_key": output_key,
+                    "reprocess_completed": reprocess_completed,
+                }
+                try:
+                    data_manager.log_tool_usage(
+                        tool_name="process_metadata_queue",
+                        parameters=parameters,
+                        description="Publication queue updated (not replayed)",
+                        ir=_queue_write_ir("process_metadata_queue", parameters),
+                    )
+                except Exception as e:  # a lost record must not hide the write
+                    logger.warning(f"process_metadata_queue: step not recorded: {e}")
 
-    process_metadata_queue.metadata = {"categories": ["UTILITY"], "provenance": False}
+    process_metadata_queue.metadata = {"categories": ["UTILITY"], "provenance": True}
     process_metadata_queue.tags = ["UTILITY"]
 
     @tool
@@ -2742,6 +2799,20 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
                 update_kwargs["error"] = error_message
 
             queue.update_status(**update_kwargs)
+            parameters = {
+                "entry_id": entry_id,
+                "handoff_status": handoff_status,
+                "error_message": error_message,
+            }
+            try:
+                data_manager.log_tool_usage(
+                    tool_name="update_metadata_status",
+                    parameters=parameters,
+                    description="Publication queue updated (not replayed)",
+                    ir=_queue_write_ir("update_metadata_status", parameters),
+                )
+            except Exception as e:  # a lost record must not hide the write
+                logger.warning(f"update_metadata_status: step not recorded: {e}")
 
             return (
                 f"✓ Updated {entry_id}: handoff_status={handoff_status or 'unchanged'}"
@@ -2752,7 +2823,7 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
             logger.error(f"Error updating status: {e}")
             raise ToolFailure.from_exception(e, what='update_metadata_status did not finish') from e
 
-    update_metadata_status.metadata = {"categories": ["UTILITY"], "provenance": False}
+    update_metadata_status.metadata = {"categories": ["UTILITY"], "provenance": True}
     update_metadata_status.tags = ["UTILITY"]
 
     @tool
