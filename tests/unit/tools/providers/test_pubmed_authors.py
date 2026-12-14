@@ -38,6 +38,19 @@ def test_a_single_author_is_kept():
     assert _authors(authors) == ["Smith J"]
 
 
+def test_a_book_with_editors_lists_its_authors():
+    lists = [
+        {"@Type": "editors", "Author": {"LastName": "Editor", "Initials": "E"}},
+        {"@Type": "authors", "Author": {"LastName": "Smith", "Initials": "J"}},
+    ]
+    assert _authors(lists) == ["Smith J"]
+
+
+def test_an_empty_author_element_is_skipped():
+    authors = {"Author": [None, {"LastName": "Smith", "Initials": "J"}]}
+    assert _authors(authors) == ["Smith J"]
+
+
 @pytest.mark.parametrize("author_list", [None, {}, {"Author": []}])
 def test_a_record_without_authors_has_none(author_list):
     assert _authors(author_list) == []
