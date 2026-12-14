@@ -24,3 +24,34 @@ def test_hazard_ratio_rows_follow_absolute_coefficient_order(
     assert "| 2 | g3 | 0.600 | 1.82 | risk |" == rows[1]
     assert "| 3 | g0 | 0.200 | 1.22 | risk |" == rows[2]
     assert "hazard_ratio" not in dm.get_modality("cox").var
+
+
+def test_hazard_ratios_read_the_trained_model(dm, run_tool, make_survival):
+    """Called on the input modality, the tool reads the modality holding the model."""
+    dm.store_modality("surv", make_survival(n=120, p=4))
+    reply, status = run_tool(
+        "survival_analysis_expert",
+        dm,
+        "train_cox_model",
+        modality_name="surv",
+        time_column="time",
+        event_column="event",
+    )
+    assert status == "success", reply
+    reply, status = run_tool(
+        "survival_analysis_expert", dm, "get_hazard_ratios", modality_name="surv"
+    )
+    assert status == "success", reply
+    assert "'surv_cox_model'" in reply, reply
+    assert "| 1 | g0 |" in reply, reply
+
+
+def test_hazard_ratios_without_a_model_refuse(dm, run_tool, make_survival):
+    from lobster.core.tool_contract.protocol import REFUSED_PREFIX
+
+    dm.store_modality("surv", make_survival(n=40, p=3))
+    reply, status = run_tool(
+        "survival_analysis_expert", dm, "get_hazard_ratios", modality_name="surv"
+    )
+    assert status == "error" and reply.startswith(REFUSED_PREFIX), reply
+    assert "train_cox_model" in reply

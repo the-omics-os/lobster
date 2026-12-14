@@ -28,6 +28,7 @@ from lobster.agents.machine_learning.state import SurvivalAnalysisExpertState
 from lobster.agents.expert_builder import build_expert
 from lobster.config.inference_context import BoundModelFactory, InferenceContext
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.tool_contract.errors import ToolRefusal, require_modality
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -179,19 +180,24 @@ def survival_analysis_expert(
             SurvivalAnalysisService,
         )
 
-        if modality_name not in data_manager.list_modalities():
-            return f"Modality '{modality_name}' not found."
-
-        adata = data_manager.get_modality(modality_name)
-
+        adata = require_modality(data_manager, modality_name)
         if "cox_coefficient" not in adata.var.columns:
-            return "No Cox model found. Train a Cox model first."
+            # train_cox_model stores the fitted model in a new modality
+            trained = f"{modality_name}_cox_model"
+            if trained not in data_manager.list_modalities():
+                raise ToolRefusal(
+                    "cannot report hazard ratios",
+                    f"'{modality_name}' holds no trained Cox model.",
+                    "Run train_cox_model on it first.",
+                )
+            modality_name, adata = trained, data_manager.get_modality(trained)
 
         service = SurvivalAnalysisService()
         adata_result, stats, ir = service.get_hazard_ratios(adata, top_n=top_n)
 
         response = (
-            f"Top {top_n} hazard ratios (ranked by absolute Cox coefficient):\n\n"
+            f"Top {top_n} hazard ratios from '{modality_name}' "
+            "(ranked by absolute Cox coefficient):\n\n"
         )
         response += f"**Non-zero features**: {stats['n_nonzero_features']}\n\n"
 
