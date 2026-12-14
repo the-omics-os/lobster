@@ -108,8 +108,7 @@ def with_periodic_progress(
         progress_thread.join(timeout=1.0)
 
         # Send completion message
-        if progress_callback:
-            progress_callback(f"{operation_name} completed")
+        progress_callback(f"{operation_name} completed")
 
 
 def wrap_with_progress(

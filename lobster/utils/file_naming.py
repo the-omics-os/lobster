@@ -196,38 +196,32 @@ class BioinformaticsFileNaming:
             dataset_id = name_parts[1]
 
             # Handle timestamp (last two parts: YYYYMMDD_HHMMSS)
-            if len(name_parts) >= 4:
-                # Find timestamp pattern (YYYYMMDD_HHMMSS)
-                timestamp_parts = []
-                processing_parts = []
+            # Find timestamp pattern (YYYYMMDD_HHMMSS)
+            timestamp_parts = []
+            processing_parts = []
 
-                for i, part in enumerate(name_parts[2:], 2):
-                    if (
-                        re.match(r"\d{8}", part)
-                        and i + 1 < len(name_parts)
-                        and re.match(r"\d{6}", name_parts[i + 1])
-                    ):
-                        # Found timestamp start
-                        timestamp_parts = [part, name_parts[i + 1]]
-                        processing_parts = name_parts[2:i]
-                        break
+            for i, part in enumerate(name_parts[2:], 2):
+                if (
+                    re.match(r"\d{8}", part)
+                    and i + 1 < len(name_parts)
+                    and re.match(r"\d{6}", name_parts[i + 1])
+                ):
+                    # Found timestamp start
+                    timestamp_parts = [part, name_parts[i + 1]]
+                    processing_parts = name_parts[2:i]
+                    break
 
-                if timestamp_parts:
-                    timestamp = "_".join(timestamp_parts)
-                    processing_step = (
-                        "_".join(processing_parts) if processing_parts else "unknown"
-                    )
-                else:
-                    # No timestamp found, assume last part is processing step
-                    processing_step = (
-                        "_".join(name_parts[2:-2])
-                        if len(name_parts) > 4
-                        else name_parts[2]
-                    )
-                    timestamp = "_".join(name_parts[-2:])
+            if timestamp_parts:
+                timestamp = "_".join(timestamp_parts)
+                processing_step = (
+                    "_".join(processing_parts) if processing_parts else "unknown"
+                )
             else:
-                processing_step = name_parts[2]
-                timestamp = name_parts[3] if len(name_parts) > 3 else "unknown"
+                # No timestamp found, assume last part is processing step
+                processing_step = (
+                    "_".join(name_parts[2:-2]) if len(name_parts) > 4 else name_parts[2]
+                )
+                timestamp = "_".join(name_parts[-2:])
 
             return {
                 "data_source": data_source,
