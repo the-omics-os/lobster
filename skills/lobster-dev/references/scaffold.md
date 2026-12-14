@@ -71,7 +71,7 @@ optional graph store. Code-tool access is not enabled by the scaffold.
 Shared `lobster/` and `lobster/agents/` namespace boundaries have no `__init__.py`.
 The optional domain initializer must stay cheap and avoid eager agent imports.
 
-The generated `pyproject.toml` uses `lobster-ai~=1.3`. Keep engine and plugin in the same environment and validate against the version that will run the plugin.
+The generated `pyproject.toml` uses `lobster-ai>=1.3.8,<2`: the generated code imports the expert builder and the tool contract, which are new in 1.3.8. Keep engine and plugin in the same environment and validate against the version that will run the plugin.
 
 ## Replace Placeholders, Not the Contract
 

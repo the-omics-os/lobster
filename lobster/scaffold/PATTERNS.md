@@ -10,7 +10,7 @@ Date: 2026-02-28
 - State entry point group: "lobster.states"
 - Namespace config: packages.find = {where=["."], include=["lobster*"], namespaces=true}
 - Python requires: ">=3.12,<3.14"
-- Core dependency: lobster-ai~=1.3
+- Core dependency: lobster-ai>=1.3.8,<2 (the generated code imports expert_builder and tool_contract, new in 1.3.8)
 
 ## __init__.py
 - State classes always importable (unconditional)

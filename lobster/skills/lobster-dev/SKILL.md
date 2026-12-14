@@ -66,7 +66,7 @@ Fill in the generated domain logic and replace placeholder contract fixtures wit
 small real fixtures and scientific assertions. Structural validation does not
 establish that the biology is correct or that a notebook produces the same outputs.
 
-The scaffold generates `lobster-ai~=1.3`; keep the plugin's compatibility range aligned with the installed engine.
+The scaffold generates `lobster-ai>=1.3.8,<2`, the first core with the expert builder and the tool contract; keep the plugin's compatibility range aligned with the installed engine.
 
 The bundled `scripts/validate_plugin.py` runs the installed engine's
 `lobster validate-plugin` (it needs lobster-ai installed), so the two give the

@@ -1,6 +1,6 @@
 """check_plugin_compatibility evaluates a plugin's whole lobster-ai requirement.
 
-The scaffold writes ``lobster-ai~=1.3``; an upper bound such as ``<2`` must hold
+A plugin may name ``lobster-ai~=1.3``; an upper bound such as ``<2`` must hold
 too, another package whose name starts with ``lobster-ai`` is not lobster-ai, and
 a requirement under an extra does not apply to a plain install.
 """
