@@ -160,6 +160,38 @@ def snapshot_like_cloud(
     ``delegation_tools=None``, ``subscription_tier="enterprise"`` when the
     factory takes it, and no ``LOBSTER_CODE_TOOL*`` variables while it builds.
     """
+    return _like_cloud(snapshot_agent, factory, agent_name, workspace)
+
+
+def _measure_agent(factory: Callable, **kwargs: Any) -> Dict[str, int]:
+    with _recording(factory) as record:
+        factory(**kwargs)
+    if "kwargs" not in record:
+        raise AssertionError(f"{factory.__name__} did not call create_react_agent")
+    built = record["kwargs"]
+    return {
+        "prompt": len(_prompt_text(built.get("prompt"))),
+        "tool_descriptions": sum(len(t.description or "") for t in built["tools"]),
+    }
+
+
+def measure_like_cloud(
+    factory: Union[str, Callable],
+    agent_name: str,
+    workspace: Optional[Path] = None,
+) -> Dict[str, int]:
+    """Characters the model receives on each call, with the agent built as
+    ``snapshot_like_cloud`` builds it: ``prompt`` (the system prompt) and
+    ``tool_descriptions`` (all bound tools' descriptions)."""
+    return _like_cloud(_measure_agent, factory, agent_name, workspace)
+
+
+def _like_cloud(
+    build: Callable,
+    factory: Union[str, Callable],
+    agent_name: str,
+    workspace: Optional[Path],
+) -> Any:
     from lobster.core.runtime.data_manager import DataManagerV2
 
     factory = _resolve(factory)
@@ -174,4 +206,4 @@ def snapshot_like_cloud(
         }
         if "subscription_tier" in inspect.signature(factory).parameters:
             kwargs["subscription_tier"] = "enterprise"
-        return snapshot_agent(factory, **kwargs)
+        return build(factory, **kwargs)

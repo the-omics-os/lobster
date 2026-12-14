@@ -4,7 +4,7 @@ Post-generation plugin validation.
 Provides AST-level and structural checks for generated plugin packages.
 Used by `lobster validate-plugin <dir>` CLI command.
 
-Nine validation checks (ordered by severity):
+Ten validation checks (ordered by severity):
 1. PEP 420 compliance — no __init__.py at lobster/ or lobster/agents/ level
 2. pyproject.toml entry points — lobster.agents group exists with correct format
 3. AGENT_CONFIG position — before heavy imports in an agent module; a separate config
@@ -29,6 +29,10 @@ Nine validation checks (ordered by severity):
    (no execution); non-literal ones are reported as "not checked". A
    ToolContractTestMixin class with non-literal declarations can also name tools
    in literal expected_tools; these warn and defer coverage to the executed kit.
+10. Prompt size — system prompt plus tool descriptions of each expert, against
+   PROMPT_BUDGET_CHARS; a warning, never a failure. The one check that runs the
+   package's code: it builds each agent with an inert model, so the package must
+   be installed from this folder.
 
 The lobster-dev skill's scripts/validate_plugin.py runs ``lobster validate-plugin``, so it
 has no checks of its own to keep aligned.
@@ -67,7 +71,7 @@ class ValidationResult:
 def validate_plugin(plugin_dir: Path) -> List[ValidationResult]:
     """Validate a plugin package for contract compliance.
 
-    Runs 9 structural checks against the plugin directory. Each check runs on
+    Runs 10 checks against the plugin directory. Each check runs on
     its own: one that raises is a named failure, and the others still run.
     Entries that are not regular files are never opened; a last "Files read"
     result names them.
@@ -88,6 +92,7 @@ def validate_plugin(plugin_dir: Path) -> List[ValidationResult]:
         ("Import boundaries", _check_import_boundaries),
         ("No ImportError guard", _check_no_import_error_guard),
         ("Figure contract (D8)", _check_figure_contract),
+        ("Prompt size", _check_prompt_size),
     )
     results = []
     passed_over = set()
@@ -2815,4 +2820,86 @@ def _check_figure_contract(plugin_dir: Path) -> List[ValidationResult]:
                     message=f"{name}: no contract case and no skip declaration",
                 )
             )
+    return results
+
+
+# System prompt plus tool descriptions, per expert: what the model receives on
+# every call. The 19 experts of 1.3.8 measure 3,527 to 29,550 characters, about
+# 11,000 at the median; 16,000 marks the clear outliers.
+PROMPT_BUDGET_CHARS = 16_000
+
+
+def _check_prompt_size(plugin_dir: Path) -> List[ValidationResult]:
+    """Check 10: what each expert sends the model on every call, against
+    PROMPT_BUDGET_CHARS. Unlike the other checks this one runs the package's
+    code: it imports each entry point and builds the agent with an inert model,
+    as the snapshot tests do. A package that is not importable from this
+    folder (not installed, or installed from elsewhere) is not measured. Never
+    a failure: over the budget is a warning."""
+    import importlib
+
+    from lobster.testing.agent_snapshot import measure_like_cloud
+
+    check = "Prompt size"
+    results = []
+    root = plugin_dir.resolve()
+    entry_points = _entry_points(plugin_dir)
+    if not entry_points:
+        results.append(
+            ValidationResult(
+                check,
+                True,
+                "no lobster.agents entry point names a config, so no prompt is "
+                "measured",
+                "warning",
+            )
+        )
+    for name, value in entry_points:
+        module_name, _, attr = value.partition(":")
+        try:
+            module = importlib.import_module(module_name.strip())
+            here = Path(module.__file__).resolve().is_relative_to(root)
+            config = getattr(module, attr.strip()) if here else None
+        except Exception as e:
+            config, why = None, type(e).__name__
+        else:
+            why = "imported from another folder"
+        if config is None:
+            results.append(
+                ValidationResult(
+                    check,
+                    True,
+                    f"{name}: not measured ({why}); install this package with "
+                    f"'uv pip install -e {plugin_dir}' to measure it",
+                    "warning",
+                )
+            )
+            continue
+        try:
+            size = measure_like_cloud(config.factory_function, config.name)
+        except Exception as e:
+            results.append(
+                ValidationResult(
+                    check,
+                    True,
+                    f"{name}: not measured, the agent could not be built "
+                    f"({type(e).__name__} at {_raised_at(e)})",
+                    "warning",
+                )
+            )
+            continue
+        total = size["prompt"] + size["tool_descriptions"]
+        over = total > PROMPT_BUDGET_CHARS
+        results.append(
+            ValidationResult(
+                check,
+                True,
+                f"{config.name}: {total:,} characters per call (system prompt "
+                f"{size['prompt']:,} + tool descriptions "
+                f"{size['tool_descriptions']:,}); "
+                + ("over the budget" if over else "budget")
+                + f" of {PROMPT_BUDGET_CHARS:,}",
+                "warning" if over else "error",
+            )
+        )
     return results
