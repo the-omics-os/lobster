@@ -170,6 +170,9 @@ class TestMachineLearningExpertFigureContract(FigureContractTestMixin):
                 "create_ml_splits", {"modality_name": MOD}, _store, _check("split")
             ),
             FigureToolCase(
+                "create_ml_analysis_summary", {}, _store, _check("ml preprocessing")
+            ),
+            FigureToolCase(
                 "cross_validate_classifier",
                 {
                     "modality_name": MOD,

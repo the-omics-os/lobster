@@ -20,7 +20,11 @@ from lobster.agents.proteomics.config import (
     get_platform_config,
 )
 from lobster.core import session_inputs
-from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
+from lobster.core.provenance.analysis_ir import (
+    AnalysisStep,
+    ParameterSpec,
+    create_summary_ir,
+)
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.agents.proteomics.guards import require_obs_column
 from lobster.core.tool_contract.apply import apply_tool_contract
@@ -2944,10 +2948,18 @@ for protein in common_proteins:
         Returns:
             str: Complete analysis summary
         """
-        if not analysis_results["details"]:
+        summarised = list(analysis_results["details"])
+        if not summarised:
             # Nothing analysed yet is a valid, empty summary, not a failure.
             analysis_results["summary"] = (
                 "No proteomics analyses have been performed yet. Run some analysis tools first."
+            )
+            data_manager.log_tool_usage(
+                tool_name="create_proteomics_summary",
+                parameters={},
+                description="Summarised 0 earlier steps",
+                ir=create_summary_ir("create_proteomics_summary", summarised),
+                agent=agent_name,
             )
             return analysis_results["summary"]
 
@@ -2965,15 +2977,23 @@ for protein in common_proteins:
         ]
         summary += "## Current Proteomics Modalities\n"
         summary += f"Proteomics modalities: {', '.join(proteomics_modalities)}\n\n"
+        summarised += proteomics_modalities
 
         analysis_results["summary"] = summary
+        data_manager.log_tool_usage(
+            tool_name="create_proteomics_summary",
+            parameters={},
+            description=f"Summarised {len(analysis_results['details'])} earlier steps",
+            ir=create_summary_ir("create_proteomics_summary", summarised),
+            agent=agent_name,
+        )
         return summary
 
     create_proteomics_summary.metadata = {
-        "categories": ["UTILITY"],
-        "provenance": False,
+        "categories": ["SYNTHESIZE"],
+        "provenance": True,
     }
-    create_proteomics_summary.tags = ["UTILITY"]
+    create_proteomics_summary.tags = ["SYNTHESIZE"]
 
     # Return all shared tools, each with the one error reply
     tools = [
