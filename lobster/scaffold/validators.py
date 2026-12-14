@@ -2824,8 +2824,7 @@ def _check_figure_contract(plugin_dir: Path) -> List[ValidationResult]:
 
 
 # System prompt plus tool descriptions, per expert: what the model receives on
-# every call. The 19 experts of 1.3.8 measure 3,527 to 29,550 characters, about
-# 11,000 at the median; 16,000 marks the clear outliers.
+# every call. 16,000 marks the clear outliers of 1.3.8.
 PROMPT_BUDGET_CHARS = 16_000
 
 
