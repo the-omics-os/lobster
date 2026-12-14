@@ -1285,8 +1285,10 @@ stability_selected = stability_freq > 0.6""",
         if counts.min() < 2 or len(y) < 10:
             raise ToolRefusal(
                 f"cannot evaluate a panel on '{modality_name}'",
-                f"the smaller class has {counts.min()} labelled samples.",
-                "Use a target with at least 10 samples per class.",
+                f"the classes have {counts[0]} and {counts[1]} labelled samples, "
+                f"{len(y)} labelled samples in all.",
+                "Use a target with at least 2 samples in each class and at least 10 "
+                "labelled samples in all.",
             )
 
         if classifier == "logistic":

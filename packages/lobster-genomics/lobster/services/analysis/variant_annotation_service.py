@@ -904,7 +904,7 @@ class VariantAnnotationService:
                 off_severe,
             )
 
-        return min(transcript_consequences, rank)
+        return min(transcript_consequences, key=rank)
 
     # ===== Merging Methods =====
 
