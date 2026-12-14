@@ -218,3 +218,23 @@ class TestCIndexReporting:
         # Should have warning about training C-index
         warnings_text = " ".join(stats["warnings"])
         assert "training" in warnings_text.lower() or "biased" in warnings_text.lower()
+
+    @pytest.mark.parametrize("has_test_data", [True, False])
+    def test_cox_ir_test_set_section_follows_has_test_data(
+        self, service, has_test_data
+    ):
+        """Exported code has the test-set section only when a test set was used."""
+        ir = service._create_cox_model_ir(
+            time_column="time",
+            event_column="event",
+            regularized=False,
+            l1_ratio=0.5,
+            alpha_min_ratio=0.01,
+            cv_folds=5,
+            fit_baseline_model=False,
+            has_test_data=has_test_data,
+        )
+
+        code = ir.render()
+
+        assert ("X_test = test_adata.X" in code) is has_test_data

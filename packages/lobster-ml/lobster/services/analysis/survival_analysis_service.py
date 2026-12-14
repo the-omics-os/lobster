@@ -336,6 +336,7 @@ print(f"\\nCox model complete: C-index={c_index:.3f}, {nonzero_features} feature
                 "alpha_min_ratio": alpha_min_ratio,
                 "cv_folds": cv_folds,
                 "fit_baseline_model": fit_baseline_model,
+                "has_test_data": has_test_data,
                 "feature_space_key": feature_space_key,
             },
             parameter_schema=parameter_schema,
