@@ -1,8 +1,8 @@
 """list_available_databases asks ChEMBL for JSON: ChEMBL answers XML otherwise.
 
 The fake server below behaves like the real ones (checked against the live
-services): ChEMBL returns XML unless the path ends in .json or the query has format=json; Open
-Targets and PubChem return JSON.
+services): ChEMBL returns XML unless the path ends in .json or the query has
+format=json; Open Targets and PubChem return JSON.
 """
 
 import httpx
