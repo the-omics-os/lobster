@@ -82,7 +82,7 @@ def scaffold_agent_cmd(
     typer.echo(h("  2. Add services and platform configs"))
     typer.echo(
         h(
-            "  3. Replace the placeholder figure_tool_cases() in {path}/tests/test_contract.py with real fixture data (D8: analysis tools never create figures)"
+            "  3. Replace the example tool_cases() in {path}/tests/test_contract.py with real fixture data (D8: analysis tools never create figures)"
         ).format(path=rel_path)
     )
     typer.echo(h("  4. Validate: lobster validate-plugin {path}").format(path=rel_path))
