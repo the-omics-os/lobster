@@ -75,3 +75,34 @@ def test_cross_validate_refuses_unknown_model_class(dm, run_tool, make_class):
     assert status == "error"
     assert reply.startswith(REFUSED_PREFIX), reply
     assert "LogisticRegression" in reply
+
+
+def test_each_model_keeps_its_own_cv_record(dm, run_tool, make_class):
+    """Two models on one modality: each record survives and names its model."""
+    import re
+
+    dm.store_modality("cls", make_class(n=120, p=20, informative=5))
+    replies = {}
+    for model in ("LogisticRegression", "RandomForestClassifier"):
+        reply, status = run_tool(
+            AGENT,
+            dm,
+            "cross_validate_classifier",
+            modality_name="cls",
+            target_column="target",
+            model_class=model,
+            n_splits=5,
+        )
+        assert status == "success", reply
+        replies[model] = reply
+
+    uns = dm.get_modality("cls").uns
+    for model, reply in replies.items():
+        key = f"cross_validation_{model}"
+        assert f"adata.uns['{key}']" in reply, reply
+        record = uns[key]
+        assert record["model_class"] == model
+        auc = float(re.search(r"AUC ([0-9.]+)", reply).group(1))
+        assert round(record["aggregated_metrics"]["roc_auc"]["mean"], 3) == auc
+    # the unsuffixed key stays, holding the latest run
+    assert uns["cross_validation"]["model_class"] == "RandomForestClassifier"

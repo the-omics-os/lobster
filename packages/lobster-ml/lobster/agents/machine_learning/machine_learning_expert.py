@@ -1391,7 +1391,7 @@ The scVI embeddings are now available in modality.obsm['X_scvi'] and can be used
         return (
             f"Cross-validated {model_class} on '{target_column}': {n_splits} folds.\n"
             f"Out-of-fold {auc_text}.\n"
-            f"Stored in adata.uns['cross_validation'] of '{modality_name}'."
+            f"Stored in adata.uns['cross_validation_{model_class}'] of '{modality_name}'."
         )
 
     cross_validate_classifier.metadata = {"categories": ["ANALYZE"], "provenance": True}
