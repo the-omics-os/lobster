@@ -1532,7 +1532,7 @@ Which approach would you prefer?"""
         "provenance": False,
     }
     get_content_from_workspace.tags = ["UTILITY"]
-    write_to_workspace.metadata = {"categories": ["UTILITY"], "provenance": False}
+    write_to_workspace.metadata = {"categories": ["UTILITY"], "provenance": True}
     write_to_workspace.tags = ["UTILITY"]
 
     @tool
