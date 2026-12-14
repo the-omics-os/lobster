@@ -63,16 +63,12 @@ def test_min_prob_reports_a_constant_not_a_seed(agent_tools):
         dm.store_modality("ms", _ms_matrix())
 
     dm, call = agent_tools("proteomics", setup)
-    text, status = call(
-        "impute_missing_values", modality_name="ms", method="min_prob"
-    )
+    text, status = call("impute_missing_values", modality_name="ms", method="min_prob")
     assert status == "success", text
     assert "Seed" not in text
     assert "constant" in text
     act = [
-        a
-        for a in dm.provenance.activities
-        if a.get("type") == "impute_missing_values"
+        a for a in dm.provenance.activities if a.get("type") == "impute_missing_values"
     ][-1]
     assert act["ir"]["parameters"]["random_state"] is None
 
