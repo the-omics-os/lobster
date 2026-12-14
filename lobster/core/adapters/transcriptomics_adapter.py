@@ -281,7 +281,7 @@ class TranscriptomicsAdapter(BaseAdapter):
         adata.uns["transpose_info"] = sanitize_value(
             {
                 "transpose_applied": True,
-                "transpose_reason": f"{metadata.get('quantification_tool', 'Quantification')} format specification (genes × samples)",
+                "transpose_reason": f"{(metadata or {}).get('quantification_tool', 'Quantification')} format specification (genes × samples)",
                 "original_shape": [n_rows, n_cols],
                 "final_shape": list(adata.shape),
                 "data_type": data_type,
