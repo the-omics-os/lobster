@@ -72,6 +72,8 @@ class AgentContractTestMixin:
     is_parent_agent: ClassVar[bool] = (
         False  # Set True for parent agents with child agents
     )
+    #: Reason a parent may miss the minimum category set; empty means no waiver.
+    parent_minimum_waiver: ClassVar[str] = ""
     tools_required: ClassVar[bool] = True  # Set False for agents still being scaffolded
 
     # Standard factory parameters as defined in Phase 2 plugin contract
@@ -100,6 +102,15 @@ class AgentContractTestMixin:
     def _get_module(self) -> Any:
         """Import and return the config module (contains AGENT_CONFIG)."""
         return importlib.import_module(self.agent_module)
+
+    def _config_children(self) -> Optional[List[str]]:
+        """``AGENT_CONFIG.child_agents``; ``None`` when there is no config to read."""
+        if not getattr(self, "agent_module", None):
+            return None
+        config = getattr(self._get_module(), "AGENT_CONFIG", None)
+        if config is None:
+            return None
+        return list(getattr(config, "child_agents", None) or [])
 
     def _get_factory_module(self) -> Any:
         """Import and return the factory module (contains factory function)."""
@@ -663,10 +674,20 @@ class AgentContractTestMixin:
         - ANALYZE or DELEGATE: Either perform analysis or delegate to children
 
         This validates TEST-06: Minimum viable parent agent capabilities.
+        Parent status comes from ``AGENT_CONFIG.child_agents`` when the module
+        has one; ``is_parent_agent`` must agree with it.
         """
+        children = self._config_children()
+        parent = bool(self.is_parent_agent) if children is None else bool(children)
+        assert (
+            bool(self.is_parent_agent) == parent
+        ), (  # nosec B101 # Contract-test assertion.
+            f"Agent '{self.factory_name}': is_parent_agent={self.is_parent_agent} but "
+            f"AGENT_CONFIG.child_agents is {children or []}"
+        )
         # Parent-only requirements do not apply to standalone agents. Return
         # rather than skip so the aggregate contract continues its other checks.
-        if not self.is_parent_agent:
+        if not parent:
             return
 
         tools = self._require_tools()
@@ -692,6 +713,13 @@ class AgentContractTestMixin:
         if not has_analyze_or_delegate:
             missing.append("ANALYZE or DELEGATE")
 
+        waiver = (self.parent_minimum_waiver or "").strip()
+        if waiver:
+            assert missing, (  # nosec B101 # Contract-test assertion.
+                f"Parent agent '{self.factory_name}' meets the minimum: "
+                f"stale parent_minimum_waiver, remove it"
+            )
+            return
         assert (
             not missing
         ), (  # nosec B101 # Contract-test assertion, not runtime security enforcement.
