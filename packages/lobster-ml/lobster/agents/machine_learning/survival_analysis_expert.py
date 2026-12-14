@@ -75,10 +75,7 @@ def survival_analysis_expert(
         Returns:
             Summary of survival-relevant columns
         """
-        if modality_name not in data_manager.list_modalities():
-            return f"Modality '{modality_name}' not found."
-
-        adata = data_manager.get_modality(modality_name)
+        adata = require_modality(data_manager, modality_name)
 
         response = f"Survival data check for '{modality_name}':\n\n"
         response += f"**Shape**: {adata.n_obs} samples x {adata.n_vars} features\n\n"

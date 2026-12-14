@@ -55,3 +55,16 @@ def test_hazard_ratios_without_a_model_refuse(dm, run_tool, make_survival):
     )
     assert status == "error" and reply.startswith(REFUSED_PREFIX), reply
     assert "train_cox_model" in reply
+
+
+def test_survival_check_of_an_unknown_modality_refuses_and_lists_names(
+    dm, run_tool, make_survival
+):
+    from lobster.core.tool_contract.protocol import REFUSED_PREFIX
+
+    dm.store_modality("surv", make_survival(n=40, p=3))
+    reply, status = run_tool(
+        "survival_analysis_expert", dm, "check_survival_data", modality_name="survv"
+    )
+    assert status == "error" and reply.startswith(REFUSED_PREFIX), reply
+    assert "surv" in reply.replace("'survv'", "")
