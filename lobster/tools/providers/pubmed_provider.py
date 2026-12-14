@@ -1192,12 +1192,24 @@ class PubMedProvider(BasePublicationProvider):
         # Get journal
         journal = ar.get("Journal", {}).get("Title", "")
 
-        # Authors as PubMed shows them: "Smith J", or a group's name
-        people = (ar.get("AuthorList") or {}).get("Author") or []
+        # Authors as PubMed shows them: "Smith J", or a group's name. A book has
+        # two lists (authors and editors); an empty <Author/> parses as None.
+        author_list = ar.get("AuthorList")
+        if isinstance(author_list, list):
+            lists = [a for a in author_list if isinstance(a, dict)]
+            author_list = next(
+                (a for a in lists if a.get("@Type") == "authors"),
+                lists[0] if lists else None,
+            )
+        people = (
+            (author_list.get("Author") or []) if isinstance(author_list, dict) else []
+        )
         if isinstance(people, dict):
             people = [people]
         authors = []
         for person in people:
+            if not isinstance(person, dict):
+                continue
             name = self._safe_extract_text(person.get("CollectiveName")) or " ".join(
                 filter(
                     None,
