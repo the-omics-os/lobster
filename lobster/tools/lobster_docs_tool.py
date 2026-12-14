@@ -37,6 +37,7 @@ TOPICS: Dict[str, Tuple[str, Optional[str]]] = {
     "cloud": ("cloud-session-quickstart.md", None),
     "code-cost-failure": ("code-cost-failure.md", None),
     "commands": ("cli-reference.md", None),
+    "experts": ("experts.md", None),
     "figures": ("figures.md", None),
     "install": ("projects-mcp-replay.md", "## Install"),
     "lamindb": ("projects-mcp-replay.md", "## Optional LaminDB catalog"),
@@ -52,6 +53,7 @@ TOPICS: Dict[str, Tuple[str, Optional[str]]] = {
 ALIASES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     ("lamindb", ("lamin", "catalog")),
     ("mcp", ("mcp", "coding agent", "claude code", "codex", "cursor")),
+    ("experts", ("expert", "agent", "specialist")),
     ("replay", ("replay", "verify", "reproduc")),
     ("projects", ("project", "workspace")),
     ("figures", ("figure", "plot")),
