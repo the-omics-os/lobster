@@ -47,7 +47,10 @@ from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.agents.proteomics.guards import require_obs_column
 from lobster.core.tool_contract.apply import apply_tool_contract
 from lobster.core.tool_contract.errors import ToolRefusal, require_modality
-from lobster.services.analysis.proteomics_network_service import WGCNALiteService
+from lobster.services.analysis.proteomics_network_service import (
+    MIN_WGCNA_SAMPLES,
+    WGCNALiteService,
+)
 from lobster.services.analysis.proteomics_survival_service import (
     DEFAULT_MIN_SAMPLES,
     ProteomicsSurvivalService,
@@ -297,6 +300,14 @@ def biomarker_discovery_expert(
             str: Module identification results with counts, sizes, and colors
         """
         adata = require_modality(data_manager, modality_name)
+        if adata.n_obs < MIN_WGCNA_SAMPLES:
+            raise ToolRefusal(
+                f"cannot build co-expression modules on '{modality_name}'",
+                f"it has {adata.n_obs} samples; WGCNA needs at least "
+                f"{MIN_WGCNA_SAMPLES}, below that correlations are mostly noise.",
+                "Use differential expression for this design, or a dataset with at "
+                f"least {MIN_WGCNA_SAMPLES} samples.",
+            )
 
         adata_copy = adata.copy()
 

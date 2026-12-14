@@ -85,6 +85,7 @@ DEFAULT_MEAN_CONNECTIVITY_CUTOFF = 100  # Maximum mean connectivity
 # Module eigengene calculation
 MIN_PROTEINS_FOR_PCA = 3  # Minimum proteins to use PCA for eigengene
 MIN_SAMPLES_FOR_CORRELATION = 5  # Minimum samples for correlation calculation
+MIN_WGCNA_SAMPLES = 15  # Fewer samples: correlations are dominated by noise
 
 
 class ProteomicsNetworkError(Exception):
@@ -644,7 +645,6 @@ adata_modules, _, _ = service.identify_modules(
             protein_names = adata_modules.var_names.tolist()
 
             # C2 FIX: Minimum sample size guard for WGCNA
-            MIN_WGCNA_SAMPLES = 15
             if n_samples < MIN_WGCNA_SAMPLES:
                 raise ProteomicsNetworkError(
                     f"WGCNA requires at least {MIN_WGCNA_SAMPLES} samples for reliable "
