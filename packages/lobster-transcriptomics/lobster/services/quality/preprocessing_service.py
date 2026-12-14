@@ -510,10 +510,7 @@ print(f"Normalization complete (target_sum={ {{ target_sum | repr }} }, log1p tr
 
             # Ensure we have count data (not log-transformed)
             # Check if data looks like log-transformed (all values < 15 is suspicious)
-            if hasattr(count_data, "toarray"):
-                max_val = count_data.max()
-            else:
-                max_val = count_data.max()
+            max_val = count_data.max()
 
             if max_val < 15:
                 logger.warning(
