@@ -96,21 +96,31 @@ class PeptideLibraryService:
 
         sequences: List[str] = []
         names: List[str] = []
+        headers: List[str] = []
+        fasta_names = ""
         if resolved_format == "fasta":
-            current_name = ""
+            current_header = ""
             current_seq: List[str] = []
             for line in content.strip().split("\n"):
                 if line.startswith(">"):
                     if current_seq:
                         sequences.append("".join(current_seq))
-                        names.append(current_name)
-                    current_name = line[1:].strip().split()[0]
+                        headers.append(current_header)
+                    current_header = line[1:].strip()
                     current_seq = []
                 else:
                     current_seq.append(line.strip())
             if current_seq:
                 sequences.append("".join(current_seq))
-                names.append(current_name)
+                headers.append(current_header)
+            # The first word is the FASTA id; when ids repeat, the whole header
+            # tells the entries apart.
+            ids = [h.split()[0] if h else f"pep_{i}" for i, h in enumerate(headers)]
+            if len(set(ids)) == len(ids):
+                names, fasta_names = ids, "first word of each FASTA header"
+            else:
+                names = [h or f"pep_{i}" for i, h in enumerate(headers)]
+                fasta_names = "full FASTA headers (first words repeat)"
         else:
             sep = "\t" if resolved_format == "tsv" else ","
             df = pd.read_csv(path, sep=sep)
@@ -130,8 +140,9 @@ class PeptideLibraryService:
 
         valid_seqs: List[str] = []
         valid_names: List[str] = []
+        valid_headers: List[str] = []
         invalid_count = 0
-        for name, seq in zip(names, sequences):
+        for i, (name, seq) in enumerate(zip(names, sequences)):
             clean = "".join(c for c in seq.upper() if c.isalpha())
             if (
                 clean
@@ -140,6 +151,8 @@ class PeptideLibraryService:
             ):
                 valid_seqs.append(clean)
                 valid_names.append(name)
+                if headers:
+                    valid_headers.append(headers[i])
             else:
                 invalid_count += 1
 
@@ -151,6 +164,8 @@ class PeptideLibraryService:
             },
             index=valid_names,
         )
+        if headers:
+            obs["header"] = valid_headers
         adata = ad.AnnData(obs=obs)
 
         stats = {
@@ -159,6 +174,12 @@ class PeptideLibraryService:
             "n_invalid": invalid_count,
             "mean_length": float(obs["length"].mean()) if len(obs) else 0.0,
         }
+        if fasta_names:
+            stats["names"] = fasta_names
+            # Identical headers stay duplicate labels; later tools resolve them by position.
+            stats["repeated_headers"] = sorted(
+                {n for n in valid_names if valid_names.count(n) > 1}
+            )
         ir = _service_call_ir(
             operation="peptidomics.import_sequences",
             tool_name="import_peptide_sequences",
