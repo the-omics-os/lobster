@@ -30,6 +30,7 @@ AGENT_CONFIG = AgentRegistryConfig(
 
 # === Heavy imports below ===
 import asyncio
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -524,6 +525,16 @@ def variant_analysis_expert(
         Returns:
             Comprehensive variant report with consequences, frequencies, clinical significance
         """
+        # A position is not an identifier, and Ensembl needs its allele change.
+        has_allele = re.search(r"/|>|del|ins|dup", notation, re.IGNORECASE)
+        if ":" in notation and (notation_type == "id" or not has_allele):
+            raise ToolRefusal(
+                f"cannot look up '{notation}'",
+                "a genomic position needs its allele change, in HGVS or region form; "
+                "notation_type 'id' takes identifiers such as rs1042522.",
+                'Call again with notation="9:g.22125503G>C", notation_type="hgvs", '
+                'or notation="9:22125503-22125503:1/C", notation_type="region".',
+            )
         service = _get_ensembl()
         results = service.get_variant_consequences(
             notation=notation,
