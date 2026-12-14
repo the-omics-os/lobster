@@ -131,7 +131,6 @@ _PENDING_WRITE_RECORDS = frozenset(
         "read_full_publication",
         "update_metadata_status",
         "write_file",
-        "write_to_workspace",
     }
 )
 
