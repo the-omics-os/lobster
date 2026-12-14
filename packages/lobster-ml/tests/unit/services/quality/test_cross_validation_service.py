@@ -342,3 +342,27 @@ def test_each_listed_model_class_imports_what_its_cell_builds(cv_service, model_
 
     assert model_class in imported
     assert model_class in names
+
+
+def test_notebook_cell_replays_with_importances(cv_service):
+    """The IR cell runs end to end and stores the same records as the live run."""
+    from sklearn.linear_model import LogisticRegression
+
+    from lobster.testing.provenance_replay import replay_ir
+
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(60, 8))
+    adata = AnnData(X=X)
+    adata.obs["target"] = np.where(X[:, 0] + rng.normal(0, 0.5, 60) > 0, "A", "B")
+    _, _, ir = cv_service.stratified_kfold_cv(
+        adata,
+        "target",
+        lambda: LogisticRegression(max_iter=500),
+        n_splits=5,
+        model_class="LogisticRegression",
+    )
+    replayed = replay_ir(ir, adata=adata.copy(), target_column="target")["adata"]
+    assert "top_features" in replayed.uns["cross_validation"]
+    assert replayed.uns["cross_validation_LogisticRegression"]["model_class"] == (
+        "LogisticRegression"
+    )

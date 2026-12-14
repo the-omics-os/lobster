@@ -499,7 +499,7 @@ adata.uns['cross_validation']['n_predictions'] = len(all_predictions)
 
 # Store top features if available
 {% if return_importances %}
-if all_importances:
+if len(all_importances):  # an array by now; its truth value is ambiguous
     adata.uns['cross_validation']['top_features'] = top_features
 {% endif %}
 {% if model_class %}
