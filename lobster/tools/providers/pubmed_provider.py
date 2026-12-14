@@ -1192,11 +1192,32 @@ class PubMedProvider(BasePublicationProvider):
         # Get journal
         journal = ar.get("Journal", {}).get("Title", "")
 
+        # Authors as PubMed shows them: "Smith J", or a group's name
+        people = (ar.get("AuthorList") or {}).get("Author") or []
+        if isinstance(people, dict):
+            people = [people]
+        authors = []
+        for person in people:
+            name = self._safe_extract_text(person.get("CollectiveName")) or " ".join(
+                filter(
+                    None,
+                    (
+                        self._safe_extract_text(person.get("LastName")),
+                        self._safe_extract_text(
+                            person.get("Initials") or person.get("ForeName")
+                        ),
+                    ),
+                )
+            )
+            if name:
+                authors.append(name)
+
         return {
             "uid": uid,
             "Title": ar.get("ArticleTitle", ""),
             "Published": pub_date,
             "Journal": journal,
+            "Authors": authors,
             "Copyright Information": ar.get("Abstract", {}).get(
                 "CopyrightInformation", ""
             ),
@@ -1249,6 +1270,7 @@ class PubMedProvider(BasePublicationProvider):
             published=self._safe_extract_text(article.get("Published")),
             pmid=article.get("uid", ""),
             abstract=self._safe_extract_text(article.get("Summary")),
+            authors=article.get("Authors", []),
         )
 
     def _extract_dataset_accessions(self, text: str) -> Dict[str, List[str]]:

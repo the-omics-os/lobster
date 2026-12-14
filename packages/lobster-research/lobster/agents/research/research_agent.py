@@ -1995,9 +1995,15 @@ def research_agent(
             metadata = abstract_provider.get_abstract(identifier)
 
             # Format response
+            authors = (
+                ", ".join(metadata.authors[:5])
+                + ("..." if len(metadata.authors) > 5 else "")
+                if metadata.authors
+                else "not in the PubMed record"
+            )
             response = f"""## {metadata.title}
 
-**Authors:** {", ".join(metadata.authors[:5])}{"..." if len(metadata.authors) > 5 else ""}
+**Authors:** {authors}
 **Journal:** {metadata.journal or "N/A"}
 **Published:** {metadata.published or "N/A"}
 **PMID:** {metadata.pmid or "N/A"}
