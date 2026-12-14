@@ -1333,6 +1333,38 @@ def create_get_content_from_workspace_tool(
     return get_content_from_workspace
 
 
+def _workspace_write_step(
+    identifier: str,
+    workspace: str,
+    output_format: str,
+    export_mode: str,
+    files_written: List[str],
+):
+    """The step record of a workspace write: kept in provenance, never replayed or
+    exported (the content comes from the session's stores, not from a recorded step)."""
+    from lobster.core.provenance.analysis_ir import AnalysisStep
+
+    parameters = {
+        "identifier": identifier,
+        "workspace": workspace,
+        "output_format": output_format,
+        "export_mode": export_mode,
+        "files_written": files_written,
+    }
+    return parameters, AnalysisStep(
+        operation="workspace.write_to_workspace",
+        tool_name="write_to_workspace",
+        description="Content written to the workspace (not replayed)",
+        library="lobster",
+        code_template="# workspace write, not replayed: {{ identifier | tojson }}",
+        imports=[],
+        parameters=dict(parameters),
+        parameter_schema={},
+        exportable=False,
+        replayable=False,
+    )
+
+
 def create_write_to_workspace_tool(data_manager: DataManagerV2):
     """
     Factory function to create write_to_workspace tool with data_manager closure.
@@ -1357,6 +1389,7 @@ def create_write_to_workspace_tool(data_manager: DataManagerV2):
     )
 
     def _write_to_workspace_sync(
+        written: List[Path],
         identifier: str,
         workspace: str,
         content_type: str = None,
@@ -1725,6 +1758,11 @@ def create_write_to_workspace_tool(data_manager: DataManagerV2):
 - Check harmonization_log.tsv for transformation audit trail
 - Use strict.csv for MIMARKS-compliant submissions
 """
+                        written.extend(
+                            p
+                            for p in (rich_file_path, strict_file_path, prov_log_path)
+                            if p
+                        )
                         return response
 
                     else:
@@ -1875,6 +1913,7 @@ def create_write_to_workspace_tool(data_manager: DataManagerV2):
             response += "- Use `get_content_from_workspace(workspace='exports')` to list all export files\n"
             response += "- Use `execute_custom_code(load_workspace_files=True)` to access the exported data\n"
 
+            written.append(cache_file_path)
             return response
 
         except ManagedPathError:
@@ -1927,8 +1966,10 @@ def create_write_to_workspace_tool(data_manager: DataManagerV2):
         Returns:
             Confirmation message with storage location and next steps
         """
-        return await asyncio.to_thread(
+        written: List[Path] = []
+        response = await asyncio.to_thread(
             _write_to_workspace_sync,
+            written,
             identifier,
             workspace,
             content_type,
@@ -1936,6 +1977,27 @@ def create_write_to_workspace_tool(data_manager: DataManagerV2):
             export_mode,
             add_timestamp,
         )
+        if written:
+            root = Path(data_manager.workspace_path)
+            files = [
+                p.relative_to(root).as_posix() if p.is_relative_to(root) else str(p)
+                for p in map(Path, written)
+            ]
+            try:
+                parameters, ir = _workspace_write_step(
+                    identifier, workspace, output_format, export_mode, files
+                )
+                data_manager.log_tool_usage(
+                    tool_name="write_to_workspace",
+                    parameters=parameters,
+                    description="Content written to the workspace (not replayed)",
+                    ir=ir,
+                )
+            except (
+                Exception
+            ) as e:  # the file is written; a lost record must not hide that
+                logger.warning(f"write_to_workspace: step not recorded: {e}")
+        return response
 
     from lobster.tools._async_compat import enable_sync_fallback
 
