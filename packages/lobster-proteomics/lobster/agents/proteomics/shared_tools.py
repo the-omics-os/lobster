@@ -20,7 +20,11 @@ from lobster.agents.proteomics.config import (
     get_platform_config,
 )
 from lobster.core import session_inputs
-from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
+from lobster.core.provenance.analysis_ir import (
+    AnalysisStep,
+    ParameterSpec,
+    create_summary_ir,
+)
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.agents.proteomics.guards import require_obs_column
 from lobster.core.tool_contract.apply import apply_tool_contract
@@ -212,6 +216,12 @@ def create_shared_tools(
 
         # Tag as generic import in uns
         adata.uns["import_method"] = "generic_matrix"
+        # Detected once, on the data as read; later steps read this record.
+        adata.uns["platform_type"] = (
+            "affinity"
+            if tool_name == "import_affinity_data"
+            else detect_platform_type(adata)
+        )
         adata.uns["file_classification"] = {
             "format": classification.format,
             "orientation": classification.orientation,
@@ -1264,8 +1274,13 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
         response = f"Successfully imputed missing values in '{modality_name}'!\n\n"
         response += f"**Platform:** {platform_config.display_name}\n"
         response += f"**Method:** {method}\n"
-        if "random_state" in impute_stats:
+        if impute_stats.get("random_state") is not None:
             response += f"- Seed (random_state): {impute_stats['random_state']}\n"
+        if method == "min_prob":
+            response += (
+                f"- Fill: one constant per protein, the {impute_stats.get('min_prob_percentile', 2.5)}th "
+                "percentile of its observed values (no random draw)\n"
+            )
         response += "\n"
 
         if impute_stats.get("imputation_performed"):
@@ -1501,6 +1516,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
         ignored_flags = [k for k in requested if k not in declared]
 
         adata, stats = parser.parse(file_path, **parse_kwargs)[:2]
+        adata.uns["platform_type"] = "mass_spec"
         # An export never overwrites the file (or files of the folder) this read.
         read_files = session_inputs.note_import(data_manager, file_path)
 
@@ -1632,6 +1648,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
             localization_threshold=localization_threshold,
             filter_contaminants=filter_contaminants,
         )
+        adata.uns["platform_type"] = "mass_spec"
         # An export never overwrites the file this read.
         read_files = session_inputs.note_import(data_manager, file_path)
 
@@ -2115,6 +2132,7 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
             adata, stats, _ = result
         else:
             adata = result
+        adata.uns["platform_type"] = "affinity"
 
         # Merge external sample metadata if provided
         metadata_merged = False
@@ -2930,10 +2948,18 @@ for protein in common_proteins:
         Returns:
             str: Complete analysis summary
         """
-        if not analysis_results["details"]:
+        summarised = list(analysis_results["details"])
+        if not summarised:
             # Nothing analysed yet is a valid, empty summary, not a failure.
             analysis_results["summary"] = (
                 "No proteomics analyses have been performed yet. Run some analysis tools first."
+            )
+            data_manager.log_tool_usage(
+                tool_name="create_proteomics_summary",
+                parameters={},
+                description="Summarised 0 earlier steps",
+                ir=create_summary_ir("create_proteomics_summary", summarised),
+                agent=agent_name,
             )
             return analysis_results["summary"]
 
@@ -2951,15 +2977,23 @@ for protein in common_proteins:
         ]
         summary += "## Current Proteomics Modalities\n"
         summary += f"Proteomics modalities: {', '.join(proteomics_modalities)}\n\n"
+        summarised += proteomics_modalities
 
         analysis_results["summary"] = summary
+        data_manager.log_tool_usage(
+            tool_name="create_proteomics_summary",
+            parameters={},
+            description=f"Summarised {len(analysis_results['details'])} earlier steps",
+            ir=create_summary_ir("create_proteomics_summary", summarised),
+            agent=agent_name,
+        )
         return summary
 
     create_proteomics_summary.metadata = {
-        "categories": ["UTILITY"],
-        "provenance": False,
+        "categories": ["SYNTHESIZE"],
+        "provenance": True,
     }
-    create_proteomics_summary.tags = ["UTILITY"]
+    create_proteomics_summary.tags = ["SYNTHESIZE"]
 
     # Return all shared tools, each with the one error reply
     tools = [

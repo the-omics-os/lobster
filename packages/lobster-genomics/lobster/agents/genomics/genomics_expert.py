@@ -151,6 +151,23 @@ def genomics_expert(
         # Initialize VCF adapter
         adapter = VCFAdapter(strict_validation=False)
 
+        if sample_list:
+            # The sample names are in the file: read them from one variant first.
+            known = list(
+                read_genotypes(
+                    adapter, file_path, max_variants=1, filter_pass=False
+                ).obs_names
+            )
+            unknown = [s for s in sample_list if s not in known]
+            if unknown:
+                raise ToolRefusal(
+                    f"cannot load samples from '{file_path}'",
+                    f"the VCF has no sample named {', '.join(unknown)}.",
+                    "Call load_vcf again with samples from the file, or without "
+                    "samples to load all.",
+                    valid_values=known,
+                )
+
         # Load VCF with optional filtering
         adata = read_genotypes(
             adapter,
@@ -304,6 +321,13 @@ adata = adapter.from_source(
             load_plink("/data/gwas.bed", "gwas_diabetes", maf_min=0.01)
         """
         # A prefix names the same .bed file the adapter reads.
+        if not file_path.strip():
+            raise ToolRefusal(
+                "cannot load PLINK data",
+                "file_path is empty.",
+                "Call load_plink again with the path of the .bed file (the .bim and "
+                ".fam files sit next to it).",
+            )
         file_path = session_inputs.resolve(
             data_manager, str(Path(file_path).with_suffix(".bed"))
         )

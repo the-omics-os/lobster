@@ -7,7 +7,7 @@
   "agent",
   "tools"
  ],
- "prompt_sha256_normalized": "86f4365837fc364cb2fee650f3d8b5534b7214e4819f1bb2af6a870a28b3d3a1",
+ "prompt_sha256_normalized": "0368d93afcb088ecf1e6799964c0e0ea4de1af0a080670baea0071093ffd39dd",
  "state_class": "lobster.agents.metabolomics.state.MetabolomicsExpertState",
  "tool_names": [
   "import_metabolomics_data",

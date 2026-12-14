@@ -47,7 +47,10 @@ from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.agents.proteomics.guards import require_obs_column
 from lobster.core.tool_contract.apply import apply_tool_contract
 from lobster.core.tool_contract.errors import ToolRefusal, require_modality
-from lobster.services.analysis.proteomics_network_service import WGCNALiteService
+from lobster.services.analysis.proteomics_network_service import (
+    MIN_WGCNA_SAMPLES,
+    WGCNALiteService,
+)
 from lobster.services.analysis.proteomics_survival_service import (
     DEFAULT_MIN_SAMPLES,
     ProteomicsSurvivalService,
@@ -297,6 +300,14 @@ def biomarker_discovery_expert(
             str: Module identification results with counts, sizes, and colors
         """
         adata = require_modality(data_manager, modality_name)
+        if adata.n_obs < MIN_WGCNA_SAMPLES:
+            raise ToolRefusal(
+                f"cannot build co-expression modules on '{modality_name}'",
+                f"it has {adata.n_obs} samples; WGCNA needs at least "
+                f"{MIN_WGCNA_SAMPLES}, below that correlations are mostly noise.",
+                "Use differential expression for this design, or a dataset with at "
+                f"least {MIN_WGCNA_SAMPLES} samples.",
+            )
 
         adata_copy = adata.copy()
 
@@ -810,20 +821,30 @@ def biomarker_discovery_expert(
             y = le.fit_transform(y_raw.astype(str).to_numpy(dtype=object))
 
         class_counts = pd.Series(y).value_counts()
+        if len(class_counts) != 2 or class_counts.min() < MIN_SAMPLES_PER_CLASS:
+            # Name the real labels, and list the columns that would work.
+            labels = y_raw.astype(str).value_counts()
+            found = ", ".join(f"{k} ({v})" for k, v in labels.head(5).items())
+            usable = [
+                c
+                for c in adata.obs.columns
+                if (n := adata.obs[c].dropna().astype(str).value_counts()).size == 2
+                and n.min() >= MIN_SAMPLES_PER_CLASS
+            ]
         if len(class_counts) != 2:
             raise ToolRefusal(
                 f"cannot select a panel on '{modality_name}'",
-                f"the target '{target_column}' has {len(class_counts)} classes.",
+                f"the target '{target_column}' has {len(class_counts)} classes: {found}.",
                 "Pick a binary target.",
-                valid_values=[str(c) for c in class_counts.index],
+                valid_values=usable,
             )
         if class_counts.min() < MIN_SAMPLES_PER_CLASS:
             raise ToolRefusal(
                 f"cannot select a panel on '{modality_name}'",
                 f"the smaller class of '{target_column}' has {int(class_counts.min())} "
-                f"labelled samples.",
+                f"labelled samples: {found}.",
                 "Pick a binary target with at least 10 samples per class.",
-                valid_values=[str(c) for c in class_counts.index],
+                valid_values=usable,
             )
 
         # Handle NaN in X (median imputation)

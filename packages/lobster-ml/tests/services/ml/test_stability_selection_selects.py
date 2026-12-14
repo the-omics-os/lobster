@@ -73,7 +73,7 @@ def test_missing_xgboost_refused(dm, run_tool, make_class):
     original = sys.modules.get("xgboost")
     sys.modules["xgboost"] = None
     try:
-        reply, status = _run(run_tool, dm)
+        reply, status = _run(run_tool, dm, method="xgboost")
     finally:
         if original is None:
             sys.modules.pop("xgboost", None)

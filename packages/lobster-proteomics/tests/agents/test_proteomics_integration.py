@@ -245,6 +245,15 @@ class TestPrompts:
         assert isinstance(prompt, str)
         assert len(prompt) > 100
 
+    def test_sub_agent_prompts_have_no_tool_catalogue(self):
+        """Tool details reach the model as the tool descriptions."""
+        for prompt in (
+            create_de_analysis_expert_prompt(),
+            create_biomarker_discovery_expert_prompt(),
+        ):
+            assert "<Your_Tools>" not in prompt
+            assert "<Tool_Selection_Guide>" not in prompt
+
     def test_biomarker_prompt_mentions_tools(self):
         prompt = create_biomarker_discovery_expert_prompt()
         assert "identify_coexpression_modules" in prompt

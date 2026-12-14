@@ -7,7 +7,7 @@
   "agent",
   "tools"
  ],
- "prompt_sha256_normalized": "f6b555cbb094f9a1d86aa76d3c8cebeb213141bacdac0d14d546b851cc84e709",
+ "prompt_sha256_normalized": "a1958b55e8f48bc4bbb52d65cce28d0f9d0f6d83d36fbbe3c37dcbb53a9a85cc",
  "state_class": "lobster.agents.proteomics.state.BiomarkerDiscoveryExpertState",
  "tool_names": [
   "identify_coexpression_modules",

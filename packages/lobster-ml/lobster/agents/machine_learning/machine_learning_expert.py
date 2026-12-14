@@ -51,7 +51,7 @@ from lobster.core.figures.export_guard import (
     assert_export_allowed,
     export_refused,
 )
-from lobster.core.provenance.analysis_ir import AnalysisStep
+from lobster.core.provenance.analysis_ir import AnalysisStep, create_summary_ir
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.core.tool_contract.errors import ToolRefusal, require_modality
 from lobster.utils.logger import get_logger
@@ -996,7 +996,15 @@ def machine_learning_expert(
     @tool
     def create_ml_analysis_summary() -> str:
         """Create a comprehensive summary of all ML preprocessing steps performed."""
-        if not ml_results["details"]:
+        summarised = list(ml_results["details"])
+        if not summarised:
+            data_manager.log_tool_usage(
+                tool_name="create_ml_analysis_summary",
+                parameters={},
+                description="Summarised 0 earlier steps",
+                ir=create_summary_ir("create_ml_analysis_summary", summarised),
+                agent=agent_name,
+            )
             return "No ML preprocessing steps have been performed yet. Run some ML tools first."
 
         summary = "# Machine Learning Data Preparation Summary\n\n"
@@ -1015,6 +1023,7 @@ def machine_learning_expert(
                 or "test" in mod.lower()
             ]
 
+            summarised += ml_modalities
             summary += "## Current ML-Ready Modalities\n"
             summary += f"ML-prepared modalities ({len(ml_modalities)}): {', '.join(ml_modalities)}\n\n"
 
@@ -1045,13 +1054,20 @@ def machine_learning_expert(
         logger.info(
             f"Created ML analysis summary with {len(ml_results['details'])} processing steps"
         )
+        data_manager.log_tool_usage(
+            tool_name="create_ml_analysis_summary",
+            parameters={},
+            description=f"Summarised {len(ml_results['details'])} earlier steps",
+            ir=create_summary_ir("create_ml_analysis_summary", summarised),
+            agent=agent_name,
+        )
         return summary
 
     create_ml_analysis_summary.metadata = {
-        "categories": ["UTILITY"],
-        "provenance": False,
+        "categories": ["SYNTHESIZE"],
+        "provenance": True,
     }
-    create_ml_analysis_summary.tags = ["UTILITY"]
+    create_ml_analysis_summary.tags = ["SYNTHESIZE"]
 
     # -------------------------
     # DEEP LEARNING EMBEDDING TOOLS (scVI Integration)
@@ -1391,7 +1407,7 @@ The scVI embeddings are now available in modality.obsm['X_scvi'] and can be used
         return (
             f"Cross-validated {model_class} on '{target_column}': {n_splits} folds.\n"
             f"Out-of-fold {auc_text}.\n"
-            f"Stored in adata.uns['cross_validation'] of '{modality_name}'."
+            f"Stored in adata.uns['cross_validation_{model_class}'] of '{modality_name}'."
         )
 
     cross_validate_classifier.metadata = {"categories": ["ANALYZE"], "provenance": True}

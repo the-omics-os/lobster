@@ -466,6 +466,7 @@ if all_importances:
 
 # Store results in adata.uns
 adata.uns["cross_validation"] = {
+    "model_class": {{ model_class | tojson }},
     "n_splits": {{ n_splits }},
     "target_column": target_column,
     "class_names": class_names,
@@ -498,8 +499,12 @@ adata.uns['cross_validation']['n_predictions'] = len(all_predictions)
 
 # Store top features if available
 {% if return_importances %}
-if all_importances:
+if len(all_importances):  # an array by now; its truth value is ambiguous
     adata.uns['cross_validation']['top_features'] = top_features
+{% endif %}
+{% if model_class %}
+# Each model also keeps its own record
+adata.uns[{{ ('cross_validation_' ~ model_class) | tojson }}] = adata.uns['cross_validation']
 {% endif %}
 
 print(f"CV complete: accuracy={aggregated_metrics['accuracy']['mean']:.3f}+/-{aggregated_metrics['accuracy']['std']:.3f}")
@@ -793,6 +798,7 @@ print(f"CV complete: accuracy={aggregated_metrics['accuracy']['mean']:.3f}+/-{ag
         adata = adata.copy()
 
         adata.uns["cross_validation"] = {
+            "model_class": model_class,
             "n_splits": n_splits,
             "target_column": target_column,
             "class_names": class_names,
@@ -834,6 +840,9 @@ print(f"CV complete: accuracy={aggregated_metrics['accuracy']['mean']:.3f}+/-{ag
 
         if importance_stats:
             adata.uns["cross_validation"]["top_features"] = importance_stats
+        if model_class:
+            # "cross_validation" holds the latest run; each model keeps its own
+            adata.uns[f"cross_validation_{model_class}"] = adata.uns["cross_validation"]
 
         # Build stats summary
         stats = {

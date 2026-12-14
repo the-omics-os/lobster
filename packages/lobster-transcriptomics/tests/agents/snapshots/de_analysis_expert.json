@@ -7,7 +7,7 @@
   "agent",
   "tools"
  ],
- "prompt_sha256_normalized": "0650bb1da62a0d20ca84da180621927a814610d3ede80335c945c94cc62db99c",
+ "prompt_sha256_normalized": "fc5aa33a971807bd7732915d93db588fe239406ea02e8b18c5a636bdcaaf084f",
  "state_class": "lobster.agents.transcriptomics.state.DEAnalysisExpertState",
  "tool_names": [
   "create_pseudobulk_matrix",
