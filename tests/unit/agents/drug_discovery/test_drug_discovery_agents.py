@@ -13,7 +13,7 @@ class TestDrugDiscoveryExpertContract(AgentContractTestMixin):
     agent_module = "lobster.agents.drug_discovery.drug_discovery_expert"
     factory_name = "drug_discovery_expert"
     expected_tier = "free"
-    is_parent_agent = False
+    is_parent_agent = True
 
 
 class TestCheminformaticsExpertContract(AgentContractTestMixin):

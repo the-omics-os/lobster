@@ -1057,15 +1057,30 @@ def annotation_expert(
             )
 
         # Log the operation
+        from lobster.core.provenance.analysis_ir import AnalysisStep
+
+        export_parameters = {
+            "modality_name": modality_name,
+            "annotation_col": annotation_col,
+            "output_filename": output_filename,
+            "format": format,
+        }
         data_manager.log_tool_usage(
             tool_name="export_annotation_mapping",
-            parameters={
-                "modality_name": modality_name,
-                "annotation_col": annotation_col,
-                "output_filename": output_filename,
-                "format": format,
-            },
+            parameters=export_parameters,
             description=f"Exported annotation mapping with {len(export_data['cell_type_counts'])} cell types",
+            ir=AnalysisStep(
+                operation="annotation.export_annotation_mapping",
+                tool_name="export_annotation_mapping",
+                description=f"Annotation mapping of '{modality_name}' written to a file (not replayed)",
+                library="lobster",
+                code_template="# export_annotation_mapping: file written to the workspace, not replayed",
+                imports=[],
+                parameters=dict(export_parameters),
+                parameter_schema={},
+                exportable=False,
+                replayable=False,
+            ),
             agent=agent_name,
         )
 
@@ -1092,7 +1107,7 @@ Use this mapping to apply consistent annotations to similar datasets."""
 
     export_annotation_mapping.metadata = {
         "categories": ["UTILITY"],
-        "provenance": False,
+        "provenance": True,
     }
     export_annotation_mapping.tags = ["UTILITY"]
 

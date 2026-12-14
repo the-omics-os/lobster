@@ -935,16 +935,29 @@ def machine_learning_expert(
                 except (ManagedPathError, WorkspaceExportError):
                     raise  # the fixed refusal below, not the TensorFlow error text
 
+            export_parameters = {
+                "modality_name": modality_name,
+                "format": format,
+                "include_labels": include_labels,
+                "label_column": label_column,
+                "output_dir": output_dir,
+            }
             data_manager.log_tool_usage(
                 tool_name="export_for_ml_framework",
-                parameters={
-                    "modality_name": modality_name,
-                    "format": format,
-                    "include_labels": include_labels,
-                    "label_column": label_column,
-                    "output_dir": output_dir,
-                },
+                parameters=export_parameters,
                 description=f"Exported {len(exported_files)} files for {format}",
+                ir=AnalysisStep(
+                    operation="ml.export_for_ml_framework",
+                    tool_name="export_for_ml_framework",
+                    description=f"Export of '{modality_name}' for {format} (not replayed)",
+                    library="lobster",
+                    code_template="# export_for_ml_framework: files written to the workspace, not replayed",
+                    imports=[],
+                    parameters=dict(export_parameters),
+                    parameter_schema={},
+                    exportable=False,
+                    replayable=False,
+                ),
                 agent=agent_name,
             )
 
@@ -977,7 +990,7 @@ def machine_learning_expert(
             # A late write-time refusal: the fixed message, no error log.
             return MANAGED_EXPORT_MESSAGE
 
-    export_for_ml_framework.metadata = {"categories": ["UTILITY"], "provenance": False}
+    export_for_ml_framework.metadata = {"categories": ["UTILITY"], "provenance": True}
     export_for_ml_framework.tags = ["UTILITY"]
 
     @tool
