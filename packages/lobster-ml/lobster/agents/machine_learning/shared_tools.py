@@ -69,7 +69,7 @@ def create_feature_selection_tools(
         target_column: str,
         n_features: int = 100,
         n_rounds: int = 10,
-        method: str = "xgboost",
+        method: str = "random_forest",
         task: str = "auto",
     ) -> str:
         """

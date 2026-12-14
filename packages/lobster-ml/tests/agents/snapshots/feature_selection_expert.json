@@ -18,7 +18,7 @@
   ],
   "tools": [
     {
-      "args_schema_sha256": "a02927bda34c9af0a1b2dec056ab32d1b97bd5e001dacb94d094c8138df5b204",
+      "args_schema_sha256": "32039f5a2651ae444868ec19d7606ad8ceec7b03a634deb32bdc6a51570f6f90",
       "description_sha256": "aefd04f57f510caa1a67c40ca5ccfd11cba385581033ca96b15274b3191f8b96",
       "name": "run_stability_selection"
     },
