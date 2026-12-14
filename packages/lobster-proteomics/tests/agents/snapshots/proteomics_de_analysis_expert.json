@@ -7,7 +7,7 @@
   "agent",
   "tools"
  ],
- "prompt_sha256_normalized": "8fdf4ffee35fd023f869dbaeda21f0258150a8b3964eedb9ebd21c610dd8cec2",
+ "prompt_sha256_normalized": "afd9244ef71537d216875922a6f198d5770d5a433817c9e9f0800220655bee0f",
  "state_class": "lobster.agents.proteomics.state.DEAnalysisExpertState",
  "tool_names": [
   "find_differential_proteins",
