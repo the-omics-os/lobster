@@ -1,5 +1,7 @@
 """What `lobster scaffold agent` and `lobster validate-plugin` print."""
 
+import re
+
 from typer.testing import CliRunner
 
 from lobster.cli_internal.commands.light.scaffold_commands import scaffold_app
@@ -31,6 +33,16 @@ def test_a_package_inside_the_folder_is_shown_relative(tmp_path, monkeypatch):
     done = CliRunner().invoke(scaffold_app, ARGS + ["--description", "d", "-o", "out"])
     assert done.exit_code == 0, done.output
     assert "lobster validate-plugin ./out/lobster-epigenomics" in done.output
+
+
+def test_the_next_steps_name_the_cases_the_contract_test_defines(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    done = CliRunner().invoke(scaffold_app, ARGS + ["--description", "d", "-o", "out"])
+    assert done.exit_code == 0, done.output
+    contract = tmp_path / "out" / "lobster-epigenomics" / "tests" / "test_contract.py"
+    named = re.findall(r"(\w+)\(\) in \S+/tests/test_contract\.py", done.output)
+    assert named, done.output
+    assert all(f"def {m}(" in contract.read_text() for m in named), named
 
 
 def test_the_summary_counts_checks_not_results(tmp_path):
