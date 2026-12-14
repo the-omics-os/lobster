@@ -512,16 +512,7 @@ class PyMOLVisualizationService:
                 chain = chain.strip()
                 residues = residues.strip()
 
-                # Handle ranges and single residues
-                if (
-                    "-" in residues
-                    and not residues.replace("-", "").replace(" ", "").isdigit()
-                ):
-                    # Range format: 15-20
-                    selections.append(f"(chain {chain} and resi {residues})")
-                else:
-                    # Single residue or list of residues
-                    selections.append(f"(chain {chain} and resi {residues})")
+                selections.append(f"(chain {chain} and resi {residues})")
 
             return " or ".join(selections)
         else:

@@ -648,7 +648,6 @@ class ProteomicsVisualizationService:
             significant_down = (df[fold_change_col] < -fc_threshold) & (
                 df[pvalue_col] < pvalue_threshold
             )
-            ~(significant_up | significant_down)
 
             # Create colors
             colors = []

@@ -450,7 +450,6 @@ IMPORTANT:
             # Assign severity level based on recommendation and validation results
             recommendation = validation_config.recommendation
             total_samples = validation_config.total_samples
-            field_coverage = validation_config.field_coverage
 
             # Determine severity and blocking issues
             if total_samples == 0:
@@ -461,24 +460,8 @@ IMPORTANT:
                 # All required fields present with good coverage
                 validation_config.severity = ValidationSeverity.CLEAN
                 validation_config.blocking_issues = []
-            elif recommendation == "skip":
-                # Check if it's a critical structural issue or just missing optional fields
-                missing_fields = validation_config.missing_fields
-                has_low_coverage = any(
-                    coverage < 50 for coverage in field_coverage.values()
-                )
-
-                # If all fields are missing or extremely low coverage, it's likely corrupted
-                if len(missing_fields) == len(required_fields) or has_low_coverage:
-                    # Could be corrupted metadata, but still allow queueing with warning
-                    validation_config.severity = ValidationSeverity.WARNING
-                    validation_config.blocking_issues = []
-                else:
-                    # Missing optional fields - allow with warning
-                    validation_config.severity = ValidationSeverity.WARNING
-                    validation_config.blocking_issues = []
-            else:  # manual_check
-                # Some fields present but needs review - allow with warning
+            else:  # skip or manual_check
+                # Even likely corrupted metadata is queued with a warning, not blocked
                 validation_config.severity = ValidationSeverity.WARNING
                 validation_config.blocking_issues = []
 
