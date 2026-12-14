@@ -81,11 +81,6 @@ PINNED = {
                 "45b541d39c3ed199004d380331e435cf200724d5fd568d72c9eba41f8a836447",
                 "adc151a608a5317e48930cf9654d17cc8994062fb74a982884d9014878b1ac7f",
             ),
-            (
-                "search_peptide_databases",
-                "95bc02052144b8fd21a197b7f48b4809afd5b5a52411b57592042a2ae2546dde",
-                "3c6680a98e3ee1f55f96802fb7f853a950f643c97e34d1b854132a9e603687bb",
-            ),
         ],
         "prompt_sha256": "4a8d2a74ddcb740f7ac992773b599f23bbd9207686b2e411181e921fd3d45d6b",
         "state_class": "lobster.agents.research.state.ResearchAgentState",

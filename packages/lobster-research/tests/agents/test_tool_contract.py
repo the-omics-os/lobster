@@ -137,11 +137,6 @@ def _prepared(reply, dm):
     assert all(isinstance(output, str) for output in activity["outputs"])
 
 
-def _peptide_found(reply, dm):
-    assert "DBAASP:1" in reply and "LLGDFFRKSKEKIGKEFKRIVQRIKDFLRNLVPRTES" in reply
-    assert dm.provenance.activities == []
-
-
 def _validated_dataset(dm, mp):
     dm.metadata_store["GSE123456"] = {
         "metadata": {
@@ -240,7 +235,6 @@ class TestResearchAgentContract(ToolContractTestMixin):
         "get_content_from_workspace",
         "validate_dataset_metadata",
         "prepare_dataset_download",
-        "search_peptide_databases",
     }
 
     def tool_cases(self):
@@ -325,18 +319,6 @@ class TestResearchAgentContract(ToolContractTestMixin):
                     RecordedResponse(
                         r"/projects/PXD012345$",
                         RECORDED / "pride_project.json",
-                    ),
-                ],
-            ),
-            RecordedResponseCase(
-                "search_peptide_databases",
-                {"query": "LL37", "database": "dbaasp", "max_results": 1},
-                None,
-                _peptide_found,
-                [
-                    RecordedResponse(
-                        r"https://dbaasp\.org/api/v1/peptides",
-                        RECORDED / "dbaasp_peptides.json",
                     ),
                 ],
             ),
