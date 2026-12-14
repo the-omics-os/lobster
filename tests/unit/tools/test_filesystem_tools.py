@@ -46,8 +46,10 @@ class TestCreateFilesystemTools:
             assert hasattr(t, "metadata"), f"{t.name} missing .metadata"
             assert hasattr(t, "tags"), f"{t.name} missing .tags"
             assert t.metadata["categories"] == ["UTILITY"]
-            # shell_execute records each call as a step that is not replayed
-            assert t.metadata["provenance"] is (t.name == "shell_execute")
+            # shell_execute and write_file record each call as a step that is not replayed
+            assert t.metadata["provenance"] is (
+                t.name in {"shell_execute", "write_file"}
+            )
             assert t.tags == ["UTILITY"]
 
 
@@ -448,3 +450,49 @@ class TestShellExecuteStepRecord:
 
         result = await _shell(workspace, Broken()).ainvoke({"command": "echo ok"})
         assert "ok" in result
+
+
+def _write_file(workspace, data_manager):
+    from lobster.tools.filesystem_tools import create_filesystem_tools
+
+    tools = create_filesystem_tools(workspace_path=workspace, data_manager=data_manager)
+    return {t.name: t for t in tools}["write_file"]
+
+
+class TestWriteFileStepRecord:
+    """Each written file is a recorded step that a replay does not run."""
+
+    def test_a_write_is_recorded_with_its_path_and_size(self, workspace):
+        dm = _Recorder()
+        result = _write_file(workspace, dm).invoke(
+            {"path": "./data/notes.txt", "content": "hello"}
+        )
+
+        assert "Wrote" in result
+        (call,) = dm.calls
+        assert call["tool_name"] == "write_file"
+        assert call["parameters"] == {"path": "data/notes.txt", "size_bytes": 5}
+        ir = call["ir"]
+        assert ir.replayable is False and ir.exportable is False
+        assert ir.parameters == call["parameters"]
+
+    def test_a_refused_write_is_not_recorded(self, workspace):
+        dm = _Recorder()
+        result = _write_file(workspace, dm).invoke(
+            {"path": "../../evil.sh", "content": "x"}
+        )
+
+        assert "Error" in result
+        assert dm.calls == []
+
+    def test_a_failing_record_never_fails_the_write(self, workspace):
+        class Broken:
+            def log_tool_usage(self, *a, **k):
+                raise RuntimeError("provenance unavailable")
+
+        result = _write_file(workspace, Broken()).invoke(
+            {"path": "data/ok.txt", "content": "ok"}
+        )
+
+        assert "Wrote" in result
+        assert (workspace / "data" / "ok.txt").read_text() == "ok"
