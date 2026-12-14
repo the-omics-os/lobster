@@ -794,6 +794,9 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
             if random_state is None:
                 random_state = int(np.random.randint(0, 2**31 - 1))
             rng = np.random.default_rng(random_state)
+            if method not in ("mnar", "mixed"):
+                # knn and min_prob draw nothing, so no seed is reported for them
+                random_state = None
 
             # Create working copy
             adata_imputed = adata.copy()
@@ -872,7 +875,7 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
                 "min_prob_percentile": (
                     min_prob_percentile if method in ["min_prob", "mixed"] else None
                 ),
-                "random_state": int(random_state),
+                "random_state": random_state,
                 "analysis_type": "missing_value_imputation",
             }
 
@@ -1593,9 +1596,9 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
         return imputer.fit_transform(X)
 
     def _min_prob_imputation(self, X: np.ndarray, percentile: float) -> np.ndarray:
-        """Apply minimum probability imputation."""
+        """Fill each protein's gaps with one constant: its observed percentile."""
         logger.info(
-            f"Applying minimum probability imputation at {percentile}th percentile"
+            f"Filling missing values with a per-protein constant at the {percentile}th percentile"
         )
         X_imputed = X.copy()
 

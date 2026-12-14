@@ -1264,8 +1264,13 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
         response = f"Successfully imputed missing values in '{modality_name}'!\n\n"
         response += f"**Platform:** {platform_config.display_name}\n"
         response += f"**Method:** {method}\n"
-        if "random_state" in impute_stats:
+        if impute_stats.get("random_state") is not None:
             response += f"- Seed (random_state): {impute_stats['random_state']}\n"
+        if method == "min_prob":
+            response += (
+                f"- Fill: one constant per protein, the {impute_stats.get('min_prob_percentile', 2.5)}th "
+                "percentile of its observed values (no random draw)\n"
+            )
         response += "\n"
 
         if impute_stats.get("imputation_performed"):

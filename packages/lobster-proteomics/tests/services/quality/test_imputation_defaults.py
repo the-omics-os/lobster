@@ -56,6 +56,27 @@ def test_mixed_imputation_is_reproducible(agent_tools):
     np.testing.assert_array_equal(*fills)
 
 
+def test_min_prob_reports_a_constant_not_a_seed(agent_tools):
+    """min_prob fills a per-protein constant, so the reply and the IR carry no seed."""
+
+    def setup(dm):
+        dm.store_modality("ms", _ms_matrix())
+
+    dm, call = agent_tools("proteomics", setup)
+    text, status = call(
+        "impute_missing_values", modality_name="ms", method="min_prob"
+    )
+    assert status == "success", text
+    assert "Seed" not in text
+    assert "constant" in text
+    act = [
+        a
+        for a in dm.provenance.activities
+        if a.get("type") == "impute_missing_values"
+    ][-1]
+    assert act["ir"]["parameters"]["random_state"] is None
+
+
 def test_method_enum_matches_service():
     """P-22: the tool docstring names exactly the methods the service runs."""
     import inspect
