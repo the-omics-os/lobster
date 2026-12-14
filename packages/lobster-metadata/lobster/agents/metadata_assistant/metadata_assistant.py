@@ -1252,9 +1252,12 @@ def metadata_assistant(
         Example:
             filter_samples_by(workspace_key="geo_gse123456", filter_criteria="16S V4 human fecal CRC")
         """
-        # Check if microbiome services are available
         if not MICROBIOME_FEATURES_AVAILABLE:
-            return "❌ Error: Microbiome filtering features are not available in this installation. This is an optional feature."
+            raise ToolRefusal(
+                "microbiome sample filtering is not available",
+                "the microbiome filtering services of lobster-metadata did not load",
+                "Reinstall lobster-metadata; then call again.",
+            )
 
         try:
             logger.info(
@@ -3670,16 +3673,11 @@ Fix: Run without filter first to inspect data: `process_metadata_queue(status_fi
         CODE_TOOL,
         # Cross-database ID mapping (UniProt + Ensembl)
         map_cross_database_ids,
+        # Need optional parts; each refuses with a hint when its part is missing
+        filter_samples_by,
+        standardize_tissue_term,
+        standardize_disease_term,
     ]
-
-    if MICROBIOME_FEATURES_AVAILABLE:
-        tools.append(filter_samples_by)
-
-    # Semantic standardization tools (conditional on optional deps)
-    if HAS_VECTOR_SEARCH:
-        tools.append(standardize_tissue_term)
-    if HAS_ONTOLOGY_SERVICE:
-        tools.append(standardize_disease_term)
 
     # =========================================================================
     # System Prompt
