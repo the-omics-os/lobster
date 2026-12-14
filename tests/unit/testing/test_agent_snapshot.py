@@ -82,7 +82,7 @@ PINNED = {
                 "adc151a608a5317e48930cf9654d17cc8994062fb74a982884d9014878b1ac7f",
             ),
         ],
-        "prompt_sha256": "4a8d2a74ddcb740f7ac992773b599f23bbd9207686b2e411181e921fd3d45d6b",
+        "prompt_sha256": "a83d96dbd4e37832f000b28e318ffd319b792e499c3adf60e92bddbe84d44b34",
         "state_class": "lobster.agents.research.state.ResearchAgentState",
     },
     "data_expert_agent": {
