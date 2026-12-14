@@ -151,6 +151,23 @@ def genomics_expert(
         # Initialize VCF adapter
         adapter = VCFAdapter(strict_validation=False)
 
+        if sample_list:
+            # The sample names are in the file: read them from one variant first.
+            known = list(
+                read_genotypes(
+                    adapter, file_path, max_variants=1, filter_pass=False
+                ).obs_names
+            )
+            unknown = [s for s in sample_list if s not in known]
+            if unknown:
+                raise ToolRefusal(
+                    f"cannot load samples from '{file_path}'",
+                    f"the VCF has no sample named {', '.join(unknown)}.",
+                    "Call load_vcf again with samples from the file, or without "
+                    "samples to load all.",
+                    valid_values=known,
+                )
+
         # Load VCF with optional filtering
         adata = read_genotypes(
             adapter,
