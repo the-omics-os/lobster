@@ -20,8 +20,8 @@
  ],
  "tools": [
   {
-   "args_schema_sha256": "2a8b7afa5890ed83e58049f2914af26ad1dc242d56cb4e137b36d60855a903fe",
-   "description_sha256": "e7c89509d81f0df7da3b66b26606ff471775404efe6ad39d909450337435a91d",
+   "args_schema_sha256": "00801764053fc0fc79e64a4a284b30bc71fbae0d4b8ab8dcd4269ea5d221a3e3",
+   "description_sha256": "4334760d42fc5bd72f14baffd3f14f2d871ffc959008610506f6d7d7e57042fe",
    "name": "find_differential_proteins"
   },
   {
