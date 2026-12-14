@@ -321,6 +321,13 @@ adata = adapter.from_source(
             load_plink("/data/gwas.bed", "gwas_diabetes", maf_min=0.01)
         """
         # A prefix names the same .bed file the adapter reads.
+        if not file_path.strip():
+            raise ToolRefusal(
+                "cannot load PLINK data",
+                "file_path is empty.",
+                "Call load_plink again with the path of the .bed file (the .bim and "
+                ".fam files sit next to it).",
+            )
         file_path = session_inputs.resolve(
             data_manager, str(Path(file_path).with_suffix(".bed"))
         )
