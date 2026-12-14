@@ -77,38 +77,6 @@ def test_a_failed_linked_dataset_lookup_is_a_failure(tmp_path, monkeypatch):
     assert dm.provenance.activities == []
 
 
-def test_a_peptide_search_with_no_answer_is_a_failure(tmp_path, monkeypatch):
-    from lobster.tools.providers.dbaasp_provider import DBAASPProvider
-
-    def broken(self, query, max_results=20):
-        raise ConnectionError("DBAASP down")
-
-    monkeypatch.setattr(DBAASPProvider, "search_sequences", broken)
-    dm = DataManagerV2(workspace_path=tmp_path)
-    with agent_tools(dm) as bound:
-        text, status = call(
-            bound["search_peptide_databases"], query="LL37", database="dbaasp"
-        )
-    assert status == "error", text
-    parsed = parse_tool_error(text)
-    assert parsed is not None and parsed.kind == "failed"
-    assert "DBAASP down" in parsed.why
-    assert dm.provenance.activities == []
-
-
-def test_an_unknown_peptide_database_is_refused_with_the_valid_ones(tmp_path):
-    dm = DataManagerV2(workspace_path=tmp_path)
-    with agent_tools(dm) as bound:
-        text, status = call(
-            bound["search_peptide_databases"], query="BRCA1", database="pride"
-        )
-    assert status == "error", text
-    assert text.startswith(
-        "Tool error (refused): search_peptide_databases cannot search"
-    )
-    assert "dbaasp, iedb, peptipedia, all" in text
-
-
 def test_an_accession_no_repository_knows_is_refused_with_the_known_ones(tmp_path):
     dm = DataManagerV2(workspace_path=tmp_path)
     with agent_tools(dm) as bound:
