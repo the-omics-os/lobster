@@ -240,6 +240,26 @@ def _shell_step(
     )
 
 
+def _write_file_step(path: str, size_bytes: int):
+    """The step record of a file write: kept in provenance, never replayed or
+    exported (the content is the model's text, not the output of a recorded step)."""
+    from lobster.core.provenance.analysis_ir import AnalysisStep
+
+    parameters = {"path": path, "size_bytes": size_bytes}
+    return parameters, AnalysisStep(
+        operation="filesystem.write_file",
+        tool_name="write_file",
+        description="File written in the workspace (not replayed)",
+        library="lobster",
+        code_template="# file write, not replayed: {{ path | tojson }}",
+        imports=[],
+        parameters=dict(parameters),
+        parameter_schema={},
+        exportable=False,
+        replayable=False,
+    )
+
+
 def create_filesystem_tools(workspace_path: Path, data_manager: Any = None) -> List:
     """
     Factory that creates workspace-scoped filesystem tools.
@@ -249,8 +269,8 @@ def create_filesystem_tools(workspace_path: Path, data_manager: Any = None) -> L
 
     Args:
         workspace_path: Root directory for all file operations
-        data_manager: If given, each shell_execute call is recorded in its
-            provenance as a step a replay does not run
+        data_manager: If given, each shell_execute call and each written file is
+            recorded in its provenance as a step a replay does not run
 
     Returns:
         List of 6 LangChain tools with AQUADIF UTILITY metadata
@@ -445,14 +465,27 @@ def create_filesystem_tools(workspace_path: Path, data_manager: Any = None) -> L
         try:
             resolved.parent.mkdir(parents=True, exist_ok=True)
             resolved.write_text(content)
-            size = _format_file_size(len(content.encode()))
-            return f"Wrote {size} to {path}"
+            size_bytes = len(content.encode())
         except PermissionError:
             return f"Error: Permission denied writing '{path}'."
         except Exception as e:
             return f"Error writing '{path}': {e}"
+        if data_manager is not None:
+            try:
+                parameters, ir = _write_file_step(
+                    resolved.relative_to(workspace_path).as_posix(), size_bytes
+                )
+                data_manager.log_tool_usage(
+                    tool_name="write_file",
+                    parameters=parameters,
+                    description="File written in the workspace (not replayed)",
+                    ir=ir,
+                )
+            except Exception as e:  # a lost record must not hide the write
+                logger.warning(f"write_file: step not recorded: {e}")
+        return f"Wrote {_format_file_size(size_bytes)} to {path}"
 
-    write_file.metadata = {"categories": ["UTILITY"], "provenance": False}
+    write_file.metadata = {"categories": ["UTILITY"], "provenance": True}
     write_file.tags = ["UTILITY"]
 
     # =========================================================================
