@@ -15,7 +15,14 @@ class _Recorder:
         return []
 
     def log_tool_usage(self, tool_name, parameters, description=None, ir=None, **kw):
-        self.calls.append({"tool_name": tool_name, "parameters": parameters, "ir": ir})
+        self.calls.append(
+            {
+                "tool_name": tool_name,
+                "parameters": parameters,
+                "ir": ir,
+                "agent": kw.get("agent"),
+            }
+        )
 
 
 SAMPLES = {
@@ -33,10 +40,10 @@ def workspace(tmp_path):
     return ws
 
 
-def _write(dm, **kwargs):
+def _write(dm, agent_name=None, **kwargs):
     from lobster.tools.workspace_tool import create_write_to_workspace_tool
 
-    return create_write_to_workspace_tool(dm).func(**kwargs)
+    return create_write_to_workspace_tool(dm, agent_name=agent_name).func(**kwargs)
 
 
 def _only_record(dm, workspace):
@@ -95,6 +102,19 @@ def test_a_rich_csv_export_records_every_file_it_wrote(workspace):
     assert "CSV Export Complete" in result
     params = _only_record(dm, workspace)
     assert len(params["files_written"]) >= 2  # rich and strict, plus the log if any
+
+
+def test_the_record_names_the_agent_that_wrote(workspace):
+    dm = _Recorder(workspace, {"run_notes": {"key": "value"}})
+    _write(
+        dm,
+        agent_name="research_agent",
+        identifier="run_notes",
+        workspace="metadata",
+        output_format="json",
+    )
+
+    assert dm.calls[0]["agent"] == "research_agent"
 
 
 def test_a_refused_write_leaves_no_record(workspace):
