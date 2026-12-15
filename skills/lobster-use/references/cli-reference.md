@@ -151,7 +151,7 @@ mode policy. Keep credential files/backups private and out of commits/shared log
 
 Adding `--global` instead writes `providers.json` and `credentials.env` under
 `$XDG_CONFIG_HOME/lobster` or `~/.config/lobster` on Unix, `%APPDATA%\\lobster` on
-Windows. POSIX mode protection is not a Windows ACL guarantee. In global mode init
+Windows. The POSIX file mode does not set Windows ACLs. In global mode init
 writes only `providers.json` and `credentials.env`; it creates no CWD `.env` and
 no `.lobster_workspace`, and records no agent list (the installed packages serve
 every folder). Obtain permission for both global paths.
