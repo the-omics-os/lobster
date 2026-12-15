@@ -1,12 +1,28 @@
 # Specialist Agents — What Each One Does (Lobster AI 1.3)
 
 Lobster routes a request to the installed specialist agents; `lobster agents list`
-shows which are installed. The official set is 19 agents in ten packages. Name
-the modality, column and contrast in the request: the supervisor passes them to
-the expert in the handoff's task description. Each entry lists what the bound
-tools do and where they stop. Anything not listed is not offered; ask rather
-than assume. Refusals use the shared `Tool error (refused)` reply
+shows which are installed. The official set is 19 specialist agents in ten
+packages, plus the supervisor in core `lobster-ai`. Retired in 1.3.8; old names
+still resolve: `feature_selection_expert` (now `machine_learning_expert`),
+`clinical_dev_expert` and `pharmacogenomics_expert` (now `drug_discovery_expert`).
+Name the modality, column and contrast in the request: the supervisor passes them
+to the expert in the handoff's task description. Each entry lists the main
+capabilities and where they stop, not every tool; ask rather than assume.
+Refusals use the shared `Tool error (refused)` reply
 ([failure handling](code-cost-failure.md)).
+
+Tools that read, write or delete files or run commands, which matter for the
+user's permission:
+
+- `data_expert_agent`: `list_files`, `read_file`, `glob_files`, `grep_files`,
+  `write_file` (overwrites an existing file) and `shell_execute` (runs a shell
+  command with the workspace as its working directory). The code-tool switch
+  does not turn these off.
+- `research_agent` and `metadata_assistant`: `write_to_workspace` (writes JSON or
+  CSV files into the workspace).
+- Supervisor: `delete_from_workspace`.
+- `execute_custom_code`, on the agents where it is on
+  ([code access](code-cost-failure.md)).
 
 ## Transcriptomics (`lobster-transcriptomics`)
 
@@ -31,6 +47,11 @@ than assume. Refusals use the shared `Tool error (refused)` reply
 - Gene identifier conversion makes a new `<input>_converted` modality and keeps
   the original. One-to-one renames keep values; duplicate targets are summed only
   for validated count data. Use the name in `**New modality created**: '...'`.
+- Bulk route: `import_bulk_counts` (Salmon, kallisto, featureCounts, CSV/TSV)
+  → `merge_sample_metadata` → `assess_bulk_sample_quality` →
+  `filter_bulk_genes` → `prepare_bulk_for_de` (checks DE readiness) → DE.
+  Optional: `normalize_bulk_counts` (for display; run DE on the counts) and
+  `detect_batch_effects`.
 
 **de_analysis_expert**
 
@@ -131,7 +152,8 @@ feature selection)
 - Feature preparation, splits (`*_train`, `*_test`, `*_validation`), export
   (numpy, csv, pytorch, tensorflow), scVI embeddings (`lobster-ml[ml]`),
   stratified cross-validation of a classifier, variance filter, stability
-  selection (default xgboost, `lobster-ml[xgboost]`), LASSO selection and INDRA
+  selection (default `random_forest`; `method="xgboost"` needs
+  `lobster-ml[xgboost]`), LASSO selection and INDRA
   pathway enrichment of selected features.
 - Split before any label-based step. With a split, selection fits on the
   training rows only.
@@ -220,6 +242,7 @@ protein tools run on the parent)
 
 - Fetch PDB or mmCIF structures, link genes to RCSB structures, PyMOL scripts,
   geometry, contacts and secondary structure, and CA RMSD by position.
-- PyMOL scripts are written without the program; `execute=True` needs PyMOL
-  installed. Secondary structure needs `mkdssp`. `color_by="plddt"` colours a
+- `visualize_with_pymol` runs PyMOL by default and refuses if PyMOL is not
+  installed; ask for `execute=False` to get only the script. Secondary
+  structure needs `mkdssp`. `color_by="plddt"` colours a
   predicted model by confidence.

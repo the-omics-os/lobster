@@ -12,6 +12,7 @@ module paths instead of assuming everything is in the core distribution.
 | `lobster/cli_internal/commands/light/` | Configuration, workspace, files, queue, scaffold and validation commands |
 | `lobster/cli_internal/commands/heavy/` | Local chat/query, session setup, slash dispatch, visualization |
 | `lobster/agents/supervisor.py`, `graph.py` | Supervisor and graph/delegation construction |
+| `lobster/agents/expert_builder.py` | `build_expert`: an expert's graph, with the code-tool slot |
 | `lobster/core/component_registry.py` | Lazy installed component discovery |
 | `lobster/config/agent_registry.py` | AgentRegistryConfig |
 | `lobster/config/llm_factory.py`, `settings.py`, `providers/` | Inference configuration/provider construction |
@@ -19,6 +20,7 @@ module paths instead of assuming everything is in the core distribution.
 | `lobster/core/runtime/data_manager.py` | DataManagerV2 (canonical implementation) |
 | `lobster/core/adapters/`, `interfaces/` | Data adapters and interfaces |
 | `lobster/core/omics_registry.py` | Omics type metadata and detection |
+| `lobster/core/tool_contract/` | Tool error replies: protocol, `ToolRefusal`/`ToolFailure`, `apply_tool_contract` |
 | `lobster/core/provenance/` | Analysis IR, provenance persistence and stage contracts |
 | `lobster/core/governance/` | Runtime tool monitoring and result-claim checks |
 | `lobster/core/figures/` | Saved revisions, source payloads, saver, listings and custom-code snapshots |
@@ -31,7 +33,8 @@ module paths instead of assuming everything is in the core distribution.
 | `lobster/tools/download_orchestrator.py` | Queue download orchestration |
 | `lobster/services/` | Shared stateless services |
 | `lobster/testing/` | Contract mixins and IR replay/comparison helpers |
-| `lobster/scaffold/` | Plugin generators, templates and static validators |
+| `lobster/testing/contract_kit.py` | Executed contract kit (`ToolContractTestMixin`) |
+| `lobster/scaffold/` | Plugin generators, templates and the plugin validator |
 
 `lobster/core/data_manager_v2.py` is a compatibility shim, not the place to add
 runtime behavior. Provenance is a package, not an old root `provenance.py` file.
@@ -79,7 +82,8 @@ workflow. Scaffold a plugin or work in an approved source checkout instead.
 
 - Core tests: `tests/unit/`, `tests/integration/` and feature-specific directories.
 - Domain tests: each package's `tests/` directory.
-- Contract implementation: `lobster/testing/contract_mixins.py`.
+- Contract implementation: `lobster/testing/contract_kit.py` (executed kit) and
+  `lobster/testing/contract_mixins.py` (`AgentContractTestMixin`, declarations; `FigureContractTestMixin`, figure cases).
 - Generated contract example: `lobster/scaffold/templates/test_contract.py.j2`.
 - Developer guidance: this skill's `references/`, plus `CONTRIBUTING.md`.
 - Public documentation: `https://docs.omics-os.com` (discover pages through llms.txt).

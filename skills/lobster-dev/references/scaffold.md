@@ -15,19 +15,23 @@ Use an engine environment containing the expert builder and executed contract ki
 
 ```bash
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python 'lobster-ai[anthropic]~=1.3'
+uv pip install --python .venv/bin/python 'lobster-ai[anthropic]>=1.3.8,<2'
 ```
 
-When npm `lobster` is also present, use `uv run python -m lobster` to address the
-local engine explicitly. Engine and plugin must share the development environment.
+When the deprecated npm `@omicsos/lobster` (which installs a `lobster` command) is
+also present, use `.venv/bin/python -m lobster` to address the local engine
+explicitly. Engine and plugin must share the development environment.
 
 ## Generate
 
 ```bash
 lobster scaffold agent --name domain_expert --display-name "Domain Expert" \
   --description "Analyze the selected biological domain"
-lobster validate-plugin ./lobster-domain/
 ```
+
+Install the package before you validate it (see
+[Install and Discover](#install-and-discover)): check 10 measures only a
+package installed from that folder.
 
 | Flag | Meaning |
 |---|---|
@@ -106,10 +110,14 @@ After installation permission and dependency review:
 ```bash
 cd lobster-domain
 uv pip install -e '.[dev]'
-uv run python -c "from lobster.core.component_registry import component_registry; print(component_registry.has_agent('domain_expert'))"
-uv run pytest tests/ -m contract -v
+../.venv/bin/python -c "from lobster.core.component_registry import component_registry; print(component_registry.has_agent('domain_expert'))"
 lobster validate-plugin .
+../.venv/bin/python -m pytest tests/ -m contract -v
 ```
+
+Use the shared interpreter, or `python -m pytest` with that venv active. Do not
+use `uv run` (with or without `--active`) inside the plugin folder: it treats the
+folder as its own project, writes a `uv.lock` and syncs dependencies.
 
 If discovery fails, check that the editable package is installed in this Python
 environment, its `lobster.agents` entry point matches AGENT_CONFIG, and namespace
@@ -124,10 +132,14 @@ checks continue. A tool that a dependency flag or failed import leaves unbound
 fails: keep the tool bound and refuse with an install hint. A service
 availability flag that only changes behavior inside a bound tool passes.
 Contract declarations it cannot read as literals are warnings; see
-[testing.md](testing.md#static-validator-vs-executed-tests) for what it
+[testing.md](testing.md#plugin-validator-vs-executed-tests) for what it
 recognizes. Figure declarations use public tool names; duplicate implementations
-need separate agent declarations. This remains a static presence check, not
-proof of correct factory routing or that any case ran. It validates agent
+need separate agent declarations. Checks 1-9 are static presence checks, not
+proof of correct factory routing or that any case ran. Check 10 (prompt size)
+imports the package and builds each agent with an inert model to measure the
+system prompt plus tool descriptions against 16,000 characters; over budget is a
+warning. It runs the package's code, so validate only code you trust. Before the
+package is installed from that folder it warns "not measured". It validates agent
 plugins only: a package needs `lobster.agents` entry points. Results vary with package contents; do not hardcode a result count.
 It does not execute the science. Like AgentContractTestMixin, it fails a
 provenance tool whose only `log_tool_usage` call passes `ir=None`.
