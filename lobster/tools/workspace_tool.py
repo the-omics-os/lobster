@@ -1365,7 +1365,12 @@ def _workspace_write_step(
     )
 
 
-def create_write_to_workspace_tool(data_manager: DataManagerV2):
+def create_write_to_workspace_tool(
+    data_manager: DataManagerV2,
+    # Executing agent recorded in provenance; None falls back to the visible
+    # "unattributed" DEFAULT_PROVENANCE_AGENT (see create_get_content_from_workspace_tool).
+    agent_name: Optional[str] = None,
+):
     """
     Factory function to create write_to_workspace tool with data_manager closure.
 
@@ -1374,6 +1379,7 @@ def create_write_to_workspace_tool(data_manager: DataManagerV2):
 
     Args:
         data_manager: DataManagerV2 instance for workspace access
+        agent_name: Executing agent, recorded in provenance
 
     Returns:
         LangChain tool for writing content to workspace
@@ -1992,6 +1998,7 @@ def create_write_to_workspace_tool(data_manager: DataManagerV2):
                     parameters=parameters,
                     description="Content written to the workspace (not replayed)",
                     ir=ir,
+                    agent=agent_name,
                 )
             except (
                 Exception

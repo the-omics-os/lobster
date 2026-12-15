@@ -213,7 +213,7 @@ def _queue_write_ir(tool_name: str, parameters: Dict[str, Any]) -> AnalysisStep:
         tool_name=tool_name,
         description="Publication queue updated (not replayed)",
         library="lobster",
-        code_template=f"# {tool_name}: publication queue updated, not replayed",
+        code_template="# publication queue updated, not replayed",
         imports=[],
         parameters=dict(parameters),
         parameter_schema={},
@@ -1545,7 +1545,9 @@ Which approach would you prefer?"""
     get_content_from_workspace = create_get_content_from_workspace_tool(
         data_manager, agent_name="metadata_assistant"
     )
-    write_to_workspace = create_write_to_workspace_tool(data_manager)
+    write_to_workspace = create_write_to_workspace_tool(
+        data_manager, agent_name="metadata_assistant"
+    )
 
     get_content_from_workspace.metadata = {
         "categories": ["UTILITY"],
