@@ -46,8 +46,8 @@ location is unclear rather than guessing from the word "Cloud".
 
 If the deprecated npm `@omicsos/lobster` is installed, its `lobster` can shadow
 Python's: check `which lobster`; its `lobster init` is not local Python setup.
-In a Python environment, use `uv run python -m lobster <command>` to address
-the Python engine explicitly. An npm `omics-os status` result does not
+Call the Python engine through its environment's Python, for example
+`.venv/bin/python -m lobster <command>`. An npm `omics-os status` result does not
 establish that Python is installed or that its local provider is configured.
 
 ## Requirements and Permission Boundaries

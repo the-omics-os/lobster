@@ -36,7 +36,7 @@ uv pip install --python .venv/bin/python 'lobster-ai[anthropic]>=1.3.8,<2'
 
 A `uv tool` install is isolated from a project's environment; for plugin
 development, keep engine and plugin in the same `.venv`. If the deprecated
-npm `@omicsos/lobster` owns `lobster` on PATH, use `uv run python -m lobster`.
+npm `@omicsos/lobster` owns `lobster` on PATH, use `.venv/bin/python -m lobster`.
 
 ## Choose the Workflow
 

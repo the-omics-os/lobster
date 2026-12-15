@@ -19,7 +19,7 @@ uv pip install --python .venv/bin/python 'lobster-ai[anthropic]>=1.3.8,<2'
 ```
 
 When the deprecated npm `@omicsos/lobster` (which installs a `lobster` command) is
-also present, use `uv run python -m lobster` to address the local engine
+also present, use `.venv/bin/python -m lobster` to address the local engine
 explicitly. Engine and plugin must share the development environment.
 
 ## Generate

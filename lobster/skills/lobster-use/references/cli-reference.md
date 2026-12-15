@@ -5,9 +5,10 @@ An Omics-OS Cloud account can supply inference for **local Python**: install
 `lobster-ai` for that task, not npm alone. npm is for managed Cloud sessions.
 The current npm package `@omics-os/cli` (command `omics-os`) installs no `lobster`
 command. If the deprecated npm `@omicsos/lobster` is still installed, its `lobster`
-can shadow Python's: check `which lobster`, and use `uv run python -m lobster
-<command>` in an environment containing the Python engine. Its `lobster init` is
-not local Python provider configuration.
+can shadow Python's: check `which lobster`, and call the engine through the Python
+of the environment that contains it, for example `.venv/bin/python -m lobster
+<command>`. With the user's permission, `npm uninstall -g @omicsos/lobster` removes
+it. Its `lobster init` is not local Python provider configuration.
 
 ## Local language
 
