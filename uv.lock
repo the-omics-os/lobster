@@ -3963,7 +3963,7 @@ provides-extras = ["batch"]
 
 [[package]]
 name = "lobster-metadata"
-version = "1.3.0"
+version = "1.3.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "lobster-ai" },
@@ -3972,9 +3972,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "rapidfuzz" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/1a/a0/55e34a742b3238f840f3bbac5ff1bf3f55f50547381e7969b686a6b19f0b/lobster_metadata-1.3.0.tar.gz", hash = "sha256:33732a322e12ff5f64578d40799ab179d268a38b9691e641e590204ff73d5a89", size = 105875, upload-time = "2026-11-22T05:41:48.886Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8c/41/27df2a7e5a4a1a4b817ed549582a962ce32201990d5d97cd25cbd7807852/lobster_metadata-1.3.7.tar.gz", hash = "sha256:99e9460776458380090d9083cac7dd89ca753d22f77a250020805fa6f4ed160b", size = 105369, upload-time = "2026-12-11T17:54:19.167Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d9/e4/c9587657e220085986e8981fb7d9090930c483c58324cf048f2e99ed4c2c/lobster_metadata-1.3.0-py3-none-any.whl", hash = "sha256:453713b982fb83176df788eede950d43d2bb31d3858d25dc42a44790f2611518", size = 117100, upload-time = "2026-11-22T05:41:47.654Z" },
+    { url = "https://files.pythonhosted.org/packages/66/3c/d672657fe7e79ddb815f3fb019ab782f79040521829f2157e8678b48780c/lobster_metadata-1.3.7-py3-none-any.whl", hash = "sha256:ffa3986e64ba957ebe7fe332f6b8658697ae4892cd726b7cdef85c4accf720ee", size = 116497, upload-time = "2026-12-11T17:54:17.506Z" },
 ]
 
 [[package]]
