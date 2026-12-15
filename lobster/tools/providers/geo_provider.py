@@ -19,8 +19,10 @@ from pydantic import BaseModel, Field
 
 try:
     import GEOparse
-except ImportError:
-    GEOparse = None
+
+    GEOPARSE_IMPORT_ERROR = None
+except ImportError as error:
+    GEOparse, GEOPARSE_IMPORT_ERROR = None, error
 
 from lobster.config.settings import get_settings
 from lobster.core.data_manager_v2 import DataManagerV2
@@ -760,9 +762,9 @@ class GEOProvider(BasePublicationProvider):
 
         # Check if GEOparse is available
         if GEOparse is None:
-            raise ImportError(
-                "GEOparse is required for URL extraction. Install with: pip install GEOparse"
-            )
+            from lobster.services.data_access.geo_service import geoparse_unavailable
+
+            raise ImportError(geoparse_unavailable(GEOPARSE_IMPORT_ERROR))
 
         logger.debug(f"Extracting download URLs for {geo_id}")
 
