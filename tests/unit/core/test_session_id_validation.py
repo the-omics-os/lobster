@@ -1,12 +1,13 @@
 """Session folder ids are validated once, before filesystem use at every caller."""
 
 import re
-from uuid import uuid4
 
 import pytest
 
 from lobster.core import session_identity
 
+# A fixed id, not uuid4(): parametrize ids must be equal in every xdist worker.
+A_UUID = "0b8e2f4c-6d1a-4c3e-9f57-2a1b3c4d5e6f"
 ERROR_EN = (
     "Session ID must be one folder name without path separators or control characters."
 )
@@ -46,7 +47,7 @@ def test_invalid_session_ids_are_rejected_on_every_platform(session_id, monkeypa
 
 @pytest.mark.parametrize(
     "session_id",
-    [str(uuid4()), "session_20261211_123456", "command", "project.alpha-1", "名字"],
+    [A_UUID, "session_20261211_123456", "command", "project.alpha-1", "名字"],
 )
 def test_valid_session_ids_are_returned_unchanged(session_id):
     assert session_identity.validate_session_id(session_id) == session_id
@@ -145,7 +146,7 @@ def test_client_refuses_bad_ids_before_both_session_mkdir_paths(
     assert not (tmp_path / "outside").exists()
 
 
-@pytest.mark.parametrize("session_id", [None, "project.alpha-1", str(uuid4())])
+@pytest.mark.parametrize("session_id", [None, "project.alpha-1", A_UUID])
 def test_client_keeps_generated_and_valid_session_ids(
     tmp_path, client_factory, session_id
 ):
