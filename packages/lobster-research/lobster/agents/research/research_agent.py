@@ -15,7 +15,7 @@ AGENT_CONFIG = AgentRegistryConfig(
     description="Handles literature discovery, dataset identification, PDF extraction with AUTOMATIC PMID/DOI resolution, computational method analysis, and parameter extraction from publications and queuing datasets for download.",
     factory_function="lobster.agents.research.research_agent.research_agent",
     handoff_tool_name="handoff_to_research_agent",
-    handoff_tool_description="Assign literature search, dataset discovery, method analysis, parameter extraction, download queue creation, knowledgebase identifier lookups (UniProt protein accessions like P04637, Ensembl gene IDs like ENSG00000141510, gene symbols), and peptide database searches (DBAASP, IEDB, Peptipedia) to the research agent",
+    handoff_tool_description="Assign literature search, dataset discovery, method analysis, parameter extraction, download queue creation, knowledgebase identifier lookups (UniProt protein accessions like P04637, Ensembl gene IDs like ENSG00000141510, gene symbols) to the research agent",
     child_agents=["metadata_assistant"],
 )
 
@@ -93,6 +93,23 @@ def _publication_service_missing(action: str) -> ToolRefusal:
         f"({PUBLICATION_PROCESSING_ERROR or 'not registered'}); an installation "
         "problem, not a subscription limit",
         "Report the incomplete installation to the supervisor.",
+    )
+
+
+def _publication_read_ir(tool_name: str, parameters: Dict[str, Any]) -> AnalysisStep:
+    """IR of a publication read: kept in provenance, never replayed or exported
+    (the text is cached in the workspace, not computed by a step a notebook can run)."""
+    return AnalysisStep(
+        operation=f"research.{tool_name}",
+        tool_name=tool_name,
+        description="Publication read and cached (not replayed)",
+        library="lobster",
+        code_template=f"# {tool_name}: publication read and cached, not replayed",
+        imports=[],
+        parameters=dict(parameters),
+        parameter_schema={},
+        exportable=False,
+        replayable=False,
     )
 
 
@@ -1788,6 +1805,7 @@ def research_agent(
             # Batch with software focus for competitive analysis
             extract_methods("PMID:123,PMID:456", focus="software")
         """
+        read = []  # the papers whose text was read; recorded in the finally
         try:
             # Check if batch processing (comma-separated identifiers)
             identifiers = [id.strip() for id in identifier.split(",")]
@@ -1813,6 +1831,7 @@ def research_agent(
 
                         # Extract methods
                         methods = get_content_service().extract_methods(content)
+                        read.append(identifier)
 
                         batch_results.append(
                             {
@@ -1892,6 +1911,7 @@ def research_agent(
                     )
                 # Extract methods section
                 methods = get_content_service().extract_methods(content)
+                read.append(identifier)
 
                 # Apply focus filter if specified
                 if focus and focus.lower() in ["software", "parameters", "statistics"]:
@@ -1939,8 +1959,21 @@ def research_agent(
             raise ToolFailure.from_exception(
                 e, what="extract_methods did not finish"
             ) from e
+        finally:
+            if read:
+                parameters = {"identifiers": read, "focus": focus}
+                try:
+                    data_manager.log_tool_usage(
+                        tool_name="extract_methods",
+                        parameters=parameters,
+                        description="Publication read and cached (not replayed)",
+                        ir=_publication_read_ir("extract_methods", parameters),
+                        agent=agent_name,
+                    )
+                except Exception as e:  # a lost record must not hide the read
+                    logger.warning(f"extract_methods: step not recorded: {e}")
 
-    extract_methods.metadata = {"categories": ["UTILITY"], "provenance": False}
+    extract_methods.metadata = {"categories": ["UTILITY"], "provenance": True}
     extract_methods.tags = ["UTILITY"]
 
     # ============================================================
@@ -1995,9 +2028,15 @@ def research_agent(
             metadata = abstract_provider.get_abstract(identifier)
 
             # Format response
+            authors = (
+                ", ".join(metadata.authors[:5])
+                + ("..." if len(metadata.authors) > 5 else "")
+                if metadata.authors
+                else "not in the PubMed record"
+            )
             response = f"""## {metadata.title}
 
-**Authors:** {", ".join(metadata.authors[:5])}{"..." if len(metadata.authors) > 5 else ""}
+**Authors:** {authors}
 **Journal:** {metadata.journal or "N/A"}
 **Published:** {metadata.published or "N/A"}
 **PMID:** {metadata.pmid or "N/A"}
@@ -2082,6 +2121,7 @@ def research_agent(
         - Webpage: 2-5 seconds
         - PDF: 3-8 seconds
         """
+        read_from = None  # where the text came from; recorded in the finally
         try:
             logger.info(f"Getting publication overview for: {identifier}")
 
@@ -2118,6 +2158,7 @@ def research_agent(
                     logger.info(
                         f"Successfully extracted webpage: {len(markdown_content)} chars"
                     )
+                    read_from = "webpage"
                     return response
 
                 except Exception as webpage_error:
@@ -2175,6 +2216,7 @@ def research_agent(
             logger.info(
                 f"Successfully extracted content via UnifiedContentService: {len(content)} chars"
             )
+            read_from = tier_used
             return response
 
         except ToolCallError:
@@ -2184,8 +2226,21 @@ def research_agent(
             raise ToolFailure.from_exception(
                 e, what="read_full_publication did not finish"
             ) from e
+        finally:
+            if read_from is not None:
+                parameters = {"identifier": identifier, "source": read_from}
+                try:
+                    data_manager.log_tool_usage(
+                        tool_name="read_full_publication",
+                        parameters=parameters,
+                        description="Publication read and cached (not replayed)",
+                        ir=_publication_read_ir("read_full_publication", parameters),
+                        agent=agent_name,
+                    )
+                except Exception as e:  # a lost record must not hide the read
+                    logger.warning(f"read_full_publication: step not recorded: {e}")
 
-    read_full_publication.metadata = {"categories": ["UTILITY"], "provenance": False}
+    read_full_publication.metadata = {"categories": ["UTILITY"], "provenance": True}
     read_full_publication.tags = ["UTILITY"]
 
     # ============================================================
@@ -2695,7 +2750,7 @@ def research_agent(
 
     # Create workspace tools using shared factories (Phase 7+: deduplication complete)
     write_to_workspace = create_write_to_workspace_tool(data_manager)
-    write_to_workspace.metadata = {"categories": ["UTILITY"], "provenance": False}
+    write_to_workspace.metadata = {"categories": ["UTILITY"], "provenance": True}
     write_to_workspace.tags = ["UTILITY"]
     get_content_from_workspace = create_get_content_from_workspace_tool(
         data_manager, agent_name="research_agent"
@@ -2705,72 +2760,6 @@ def research_agent(
         "provenance": False,
     }
     get_content_from_workspace.tags = ["UTILITY"]
-
-    # ============================================================
-    # Peptide database search tool
-    # ============================================================
-
-    @tool
-    def search_peptide_databases(
-        query: str,
-        database: str = "all",
-        max_results: int = 10,
-    ) -> str:
-        """Search peptide databases (DBAASP, IEDB, Peptipedia) for sequences matching query.
-
-        Args:
-            query: Search query (sequence, keyword, activity type)
-            database: Which database — "dbaasp", "iedb", "peptipedia", or "all"
-            max_results: Max results per database (default 10)
-        """
-        from lobster.tools.providers.dbaasp_provider import DBAASPProvider
-        from lobster.tools.providers.iedb_provider import IEDBProvider
-        from lobster.tools.providers.peptipedia_provider import PeptipediaProvider
-
-        providers_map = {
-            "dbaasp": DBAASPProvider,
-            "iedb": IEDBProvider,
-            "peptipedia": PeptipediaProvider,
-        }
-
-        db_lower = database.lower()
-        if db_lower == "all":
-            selected = list(providers_map.items())
-        elif db_lower in providers_map:
-            selected = [(db_lower, providers_map[db_lower])]
-        else:
-            raise ToolRefusal(
-                f"search_peptide_databases cannot search '{database}'",
-                "it is not a peptide database this tool knows",
-                "Pass one of the valid values as database.",
-                valid_values=["dbaasp", "iedb", "peptipedia", "all"],
-            )
-
-        all_results = []
-        failures = []
-        for db_name, provider_cls in selected:
-            try:
-                provider = provider_cls()
-                results = provider.search_sequences(query, max_results=max_results)
-                if results:
-                    formatted = provider.format_results(results, query)
-                    all_results.append(formatted)
-            except Exception as e:
-                logger.warning(f"Peptide search failed for {db_name}: {e}")
-                failures.append(f"{db_name}: {e}")
-                all_results.append(f"## {db_name.upper()}\nSearch failed: {e}\n")
-
-        if len(failures) == len(selected):
-            raise ToolFailure(
-                "search_peptide_databases did not finish", "; ".join(failures)
-            )
-        if not all_results:
-            return f"No peptide results found for query: {query}"
-
-        return "\n---\n\n".join(all_results)
-
-    search_peptide_databases.metadata = {"categories": ["UTILITY"], "provenance": False}
-    search_peptide_databases.tags = ["UTILITY"]
 
     base_tools = [
         # --------------------------------
@@ -2797,10 +2786,7 @@ def research_agent(
         validate_dataset_metadata,
         prepare_dataset_download,  # Multi-database queue preparation (GEO, PRIDE, SRA, MassIVE)
         # --------------------------------
-        # Peptide database search (1 tool)
-        search_peptide_databases,
-        # --------------------------------
-        # Total: 14 tools (3 discovery + 4 content + 2 pub queue + 2 workspace + 2 system + 1 peptide)
+        # Total: 13 tools (3 discovery + 4 content + 2 pub queue + 2 workspace + 2 system)
     ]
 
     return build_expert(

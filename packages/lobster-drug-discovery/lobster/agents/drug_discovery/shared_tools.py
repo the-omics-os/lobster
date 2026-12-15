@@ -318,7 +318,7 @@ def create_shared_tools(
     def list_available_databases() -> str:
         """Check ChEMBL, Open Targets and PubChem using small JSON requests."""
         databases = {
-            "ChEMBL": f"{CHEMBL_API_BASE}/status",
+            "ChEMBL": f"{CHEMBL_API_BASE}/status.json",
             "Open Targets": OPENTARGETS_GRAPHQL,
             "PubChem": f"{PUBCHEM_API_BASE}/compound/name/aspirin/property/MolecularWeight/JSON",
         }

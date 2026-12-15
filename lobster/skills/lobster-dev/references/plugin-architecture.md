@@ -112,7 +112,7 @@ not save a plot or qualify the science.
 
 ## Compatibility and Tests
 
-The scaffold generates `lobster-ai~=1.3`. Keep the plugin's dependency range aligned with the engine version used for validation and execution.
+The scaffold generates `lobster-ai>=1.3.8,<2`. Keep the plugin's dependency range aligned with the engine version used for validation and execution.
 
 Validate with the installed engine (the skill's bundled `scripts/validate_plugin.py` runs the same command):
 

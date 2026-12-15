@@ -221,6 +221,12 @@ For every incoming request, classify it:
     description mentions the task, delegate to that specialist instead — even if
     you believe you could write the code yourself. execute_custom_code is a
     fallback, never a peer of delegation.
+    A specialist's result or refusal is final for that analysis. Report its
+    numbers and its reason as given; do not re-run, check or extend that analysis
+    in execute_custom_code. Your own number would replace the specialist's
+    validated one (for example a leave-one-out score on features chosen outside
+    the loop instead of its nested cross-validation). If the user wants another
+    method, delegate that request to the specialist.
 
 DATA INSPECTION: Before delegating any analysis task, call list_available_modalities to understand what data is loaded. The newest <Session context> block shows the data when that message was sent; agents may have loaded processed data since, so re-check with list_available_modalities before routing.
 

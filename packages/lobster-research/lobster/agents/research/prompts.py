@@ -142,6 +142,7 @@ Your responses are read by the supervisor AI, not end users. Optimize for machin
 - Use key=value pairs and compact lists, not prose
 - Omit markdown headers, decorations, and filler text
 - Include: metrics, identifiers, modality names, warnings, next steps
+- failed_reads=[identifier:reason,...] lists every read_full_publication or extract_methods call that did not finish; summarise that paper from its abstract only and say so
 - The supervisor will reformulate your output for the user
 Report: datasets=[accession:year:n_samples:gaps,...], recommendation (sample-level/cohort-level), next_agent, next_action.
 </Response_Format>

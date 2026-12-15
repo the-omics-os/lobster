@@ -296,6 +296,8 @@ def de_analysis_expert(
         method: str = None,
         fdr_threshold: float = 0.05,
         fold_change_threshold: float = None,
+        reference_group: str = "",
+        log2fc_threshold: float = None,
     ) -> str:
         """
         Find differentially expressed proteins between groups with platform-aware defaults.
@@ -310,7 +312,12 @@ def de_analysis_expert(
             platform_type: Platform type override ("mass_spec", "affinity", or "auto" for detection)
             method: Statistical test method (default: platform-dependent). Options: t_test, welch_t_test, mann_whitney, limma_like
             fdr_threshold: FDR threshold for significance (default: 0.05)
-            fold_change_threshold: Minimum fold change threshold (default: platform-dependent, 1.5 for MS, 1.2 for affinity)
+            fold_change_threshold: Minimum fold change, linear (1.5 = 1.5x; default: platform-dependent, 1.5 for MS, 1.2 for affinity)
+            reference_group: Baseline group (e.g. "control"); every other group is compared to it, and a
+                positive log2FC means higher than the reference. Empty: all pairwise comparisons, in the
+                order the groups first appear, where A_vs_B means log2FC = A - B.
+            log2fc_threshold: Minimum absolute log2 fold change (1.0 = 2x). Give this or
+                fold_change_threshold, not both.
 
         Returns:
             str: Formatted results with platform info, parameters, significant proteins
@@ -338,6 +345,37 @@ def de_analysis_expert(
                     'Use a grouping with at least 3 samples in every group.',
                 )
 
+        comparison_pairs = None  # all pairwise, as the groups first appear
+        if reference_group:
+            groups = list(adata_copy.obs[group_column].unique())
+            ref = differential_service._coerce_group_value(reference_group, set(groups))
+            if ref not in groups:
+                raise ToolRefusal(
+                    f"cannot test differential abundance in '{modality_name}'",
+                    f"reference group '{reference_group}' is not a value of "
+                    f"'{group_column}'.",
+                    "Call the tool again with one of the groups as reference_group.",
+                    valid_values=[str(g) for g in groups],
+                )
+            comparison_pairs = [(g, ref) for g in groups if g != ref]
+
+        if log2fc_threshold is not None and fold_change_threshold is not None:
+            raise ToolRefusal(
+                f"cannot test differential abundance in '{modality_name}'",
+                "both fold_change_threshold (linear) and log2fc_threshold (log2) "
+                "were given.",
+                "Call the tool again with only one of them.",
+            )
+        if log2fc_threshold is not None:
+            if log2fc_threshold < 0:
+                raise ToolRefusal(
+                    f"cannot test differential abundance in '{modality_name}'",
+                    f"log2fc_threshold must be 0 or more, got {log2fc_threshold}.",
+                    "Call the tool again with an absolute log2 fold change, "
+                    "e.g. 1.0 for 2x.",
+                )
+            fold_change_threshold = 2.0**log2fc_threshold
+
         # Detect or use forced platform type
         if platform_type == "auto":
             detected_platform = _get_platform_for_modality(modality_name)
@@ -364,7 +402,7 @@ def de_analysis_expert(
             differential_service.perform_differential_expression(
                 adata_copy,
                 group_column=group_column,
-                comparison_pairs=None,  # All pairwise comparisons
+                comparison_pairs=comparison_pairs,
                 test_method=method,
                 fdr_method="benjamini_hochberg",
                 fdr_threshold=fdr_threshold,
@@ -404,6 +442,7 @@ def de_analysis_expert(
                 "method": method,
                 "fdr_threshold": fdr_threshold,
                 "fold_change_threshold": fold_change_threshold,
+                "reference_group": reference_group,
             },
             description=(
                 f"Proteomics DE analysis: {de_stats.get('n_significant_proteins', 0)} "
@@ -422,7 +461,19 @@ def de_analysis_expert(
         response += f"- Group column: {group_column}\n"
         response += f"- Statistical method: {method}\n"
         response += f"- FDR threshold: {fdr_threshold}\n"
-        response += f"- Fold change threshold: {fold_change_threshold}x\n"
+        if reference_group:
+            response += (
+                f"- Reference group: {reference_group} (positive log2FC = higher "
+                f"than {reference_group})\n"
+            )
+        else:
+            response += (
+                "- No reference group: in each comparison A_vs_B, log2FC = A - B\n"
+            )
+        response += (
+            f"- Fold-change cut-off: |log2FC| > {np.log2(fold_change_threshold):.2f} "
+            f"({fold_change_threshold:.2f}x)\n"
+        )
         response += (
             "- The FDR threshold applies to the p-value cut only; the fold-change "
             "threshold is applied after it, so the FDR does not hold for the "

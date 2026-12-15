@@ -16,13 +16,13 @@ class TestAquadifResearchAgent(AgentContractTestMixin):
 
     agent_module = "lobster.agents.research.research_agent"
     factory_name = "research_agent"
-    # is_parent_agent = False: research_agent is a parent of metadata_assistant at runtime,
-    # but MVP parent check requires IMPORT + QUALITY + (ANALYZE or DELEGATE).
-    # research_agent has no IMPORT tools (it searches and queues, never loads data).
-    # DELEGATE tools are provided at runtime via delegation_tools but not in contract tests.
-    # Per the established pattern for data-prep focused agents (machine_learning_expert),
-    # set is_parent_agent=False to skip MVP parent check.
-    is_parent_agent = False
+    # Parent of metadata_assistant. It searches and queues and never loads data, and
+    # its DELEGATE tools come from the graph, which this contract does not build.
+    is_parent_agent = True
+    parent_minimum_waiver = (
+        "literature and dataset discovery, loads no data; "
+        "delegation is bound by the graph"
+    )
 
 
 @pytest.mark.contract
@@ -31,8 +31,7 @@ class TestAquadifDataExpert(AgentContractTestMixin):
 
     agent_module = "lobster.agents.data_expert.data_expert"
     factory_name = "data_expert"
-    # is_parent_agent = False: data_expert is a parent of metadata_assistant at runtime,
-    # but DELEGATE tools are provided via delegation_tools (not present in contract tests).
-    # data_expert has IMPORT + QUALITY but lacks ANALYZE/DELEGATE in base tools alone.
-    # DELEGATE tools from graph.py provide DELEGATE at runtime — cannot be verified here.
-    is_parent_agent = False
+    # Parent of metadata_assistant. It has IMPORT and QUALITY; its DELEGATE tools
+    # come from the graph, which this contract does not build.
+    is_parent_agent = True
+    parent_minimum_waiver = "delegation tools are bound by the graph, not the factory"

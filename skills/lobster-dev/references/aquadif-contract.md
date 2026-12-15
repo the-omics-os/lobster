@@ -30,6 +30,26 @@ primary category.
 - Preparing a download queue is administrative; executing the import is IMPORT.
 - Exporting a table/file is not itself proof of a scientific transformation.
 
+### SYNTHESIZE
+
+SYNTHESIZE combines or summarises the results of earlier steps into one
+account, without computing anything new from the data.
+
+- **Assign when** the input is earlier results (the session's step records,
+  stored outputs) and the output is a summary or combined interpretation.
+- **Not when** the tool computes new numbers from data, even data an earlier
+  step made (ANALYZE), or only lists what is loaded or writes a file (UTILITY).
+
+Worked examples:
+
+1. `create_proteomics_summary` reads the record of earlier steps and writes one
+   report: SYNTHESIZE. It logs one step whose IR names what was summarised in
+   `input_entities`, with `exportable=False` and `replayable=False`: a summary
+   is not replayed. It logs that step on every call, also when nothing has
+   been analysed yet.
+2. `run_pathway_enrichment` on DE results uses an earlier result but computes
+   new enrichment p-values: ANALYZE, not SYNTHESIZE.
+
 ## Metadata Pattern
 
 ```python

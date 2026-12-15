@@ -175,7 +175,16 @@ def _contains(text):
     return check
 
 
+def _one_unreplayed_step(dm, tool_name):
+    """The queue write left one step of its own, which a replay does not run."""
+    steps = [a for a in dm.provenance.activities if a["type"] == tool_name]
+    assert len(steps) == 1, [a["type"] for a in dm.provenance.activities]
+    ir = steps[0]["ir"]
+    assert ir is not None and ir["replayable"] is False and ir["exportable"] is False
+
+
 def _entry_processed(reply, dm):
+    _one_unreplayed_step(dm, "process_metadata_entry")
     entry = dm.publication_queue.get_entry(ENTRY)
     assert entry.status == "completed", reply[:600]
     assert entry.handoff_status == "metadata_complete"
@@ -188,6 +197,7 @@ def _entry_processed(reply, dm):
 
 
 def _queue_processed(reply, dm):
+    _one_unreplayed_step(dm, "process_metadata_queue")
     entry = dm.publication_queue.get_entry(ENTRY)
     assert entry.status == "completed", reply[:600]
     assert entry.handoff_status == "metadata_complete"
@@ -239,6 +249,7 @@ def _mixed_abstract_warning(reply, dm):
 
 
 def _status_updated(reply, dm):
+    _one_unreplayed_step(dm, "update_metadata_status")
     assert dm.publication_queue.get_entry(ENTRY).handoff_status == "metadata_complete"
     assert "metadata_complete" in reply
 

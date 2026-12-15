@@ -178,6 +178,75 @@ def test_import_flags_protein_length_sequences(agent_tools):
     assert "alb" in text
 
 
+AMP_FASTA = (
+    ">LL-37 human cathelicidin\nLLGDFFRKSKEKIGKEFKRIVQRIKDFLRNLVPRTES\n"
+    ">Magainin 2 frog\nGIGKFLHSAKKFGKAFVGEIMNS\n"
+    ">Magainin 1 frog\nGIGKWLHSAKKFGKAFVGEIMNS\n"
+    ">sp|P0C8A2|IND_BOVIN Indolicidin\nILPWKWPWWPWRR\n"
+)
+
+
+def test_import_keeps_fasta_headers(agent_tools):
+    """Two headers that share a first word stay two peptides, and every full
+    header is kept in obs."""
+
+    def setup(dm):
+        (dm.workspace_path / "amps.fa").write_text(AMP_FASTA)
+
+    dm, call = agent_tools("peptide", setup)
+    text, status = call(
+        "import_peptide_sequences", file_path="amps.fa", modality_name="amps"
+    )
+    assert status == "success", text
+    adata = dm.get_modality("amps")
+    assert adata.obs_names.is_unique
+    assert "Magainin 1 frog" in adata.obs_names and "Magainin 2 frog" in adata.obs_names
+    assert adata.obs.loc["Magainin 1 frog", "sequence"] == "GIGKWLHSAKKFGKAFVGEIMNS"
+    assert adata.obs["header"].tolist() == [
+        "LL-37 human cathelicidin",
+        "Magainin 2 frog",
+        "Magainin 1 frog",
+        "sp|P0C8A2|IND_BOVIN Indolicidin",
+    ]
+    assert "full FASTA headers" in text
+
+
+def test_import_unique_first_words_keep_short_names(agent_tools):
+    """When the first words differ they stay the names, as before."""
+
+    def setup(dm):
+        (dm.workspace_path / "two.fa").write_text(
+            f">mag Magainin 2\n{SEQS['magainin2']}\n>tat HIV TAT\n{SEQS['tat']}\n"
+        )
+
+    dm, call = agent_tools("peptide", setup)
+    text, status = call(
+        "import_peptide_sequences", file_path="two.fa", modality_name="two"
+    )
+    assert status == "success", text
+    adata = dm.get_modality("two")
+    assert adata.obs_names.tolist() == ["mag", "tat"]
+    assert adata.obs["header"].tolist() == ["mag Magainin 2", "tat HIV TAT"]
+
+
+def test_import_names_repeated_fasta_headers(agent_tools):
+    """Identical headers import as duplicate labels (later tools resolve them by
+    position), and the reply names them."""
+
+    def setup(dm):
+        (dm.workspace_path / "dup.fa").write_text(
+            f">pep 1\n{SEQS['magainin2']}\n>pep 1\n{SEQS['tat']}\n"
+        )
+
+    dm, call = agent_tools("peptide", setup)
+    text, status = call(
+        "import_peptide_sequences", file_path="dup.fa", modality_name="dup"
+    )
+    assert status == "success", text
+    assert "repeated_headers=1" in text and "pep 1" in text
+    assert dm.get_modality("dup").obs["header"].tolist() == ["pep 1", "pep 1"]
+
+
 def test_import_refuses_existing_name(agent_tools):
     """P-34: importing onto a loaded modality name refuses and leaves it as it was."""
 

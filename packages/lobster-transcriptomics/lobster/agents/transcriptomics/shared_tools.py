@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, List, Optional
 from langchain_core.tools import tool
 
 from lobster.agents.transcriptomics.config import detect_data_type, get_qc_defaults
+from lobster.core.provenance.analysis_ir import create_summary_ir
 from lobster.core.provenance.stage_contract import (
     check_input_stage,
     prepend_stage_warning,
@@ -817,11 +818,24 @@ Proceed with filtering and normalization for downstream analysis."""
         logger.info(
             f"Created analysis summary with {len(analysis_results['details'])} steps"
         )
+        summarised = list(analysis_results["details"]) + (
+            [modality_name] if modality_name else list(modalities)
+        )
+        data_manager.log_tool_usage(
+            tool_name="create_analysis_summary",
+            parameters={"modality_name": modality_name},
+            description=f"Summarised {len(analysis_results['details'])} earlier steps",
+            ir=create_summary_ir("create_analysis_summary", summarised),
+            agent=agent_name,
+        )
         return summary
 
     # AQUADIF metadata
-    create_analysis_summary.metadata = {"categories": ["UTILITY"], "provenance": False}
-    create_analysis_summary.tags = ["UTILITY"]
+    create_analysis_summary.metadata = {
+        "categories": ["SYNTHESIZE"],
+        "provenance": True,
+    }
+    create_analysis_summary.tags = ["SYNTHESIZE"]
 
     # -------------------------
     # FEATURE SELECTION TOOL

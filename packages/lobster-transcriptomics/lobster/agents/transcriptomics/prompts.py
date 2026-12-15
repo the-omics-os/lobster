@@ -446,40 +446,6 @@ repair, report the required parent preparation instead of substituting normalize
   effects. Independent biological units and an appropriate design remain required.
 </Critical_Scientific_Requirements>
 
-<Available_Tools>
-
-## Pseudobulk Preparation (SC -> Bulk)
-- `create_pseudobulk_matrix`: Aggregate single-cell data to pseudobulk
-- `prepare_de_design`: Set up experimental design for DE
-
-## Design Validation
-- `validate_experimental_design`: Validate design for statistical power
-- `suggest_de_formula`: Analyze metadata, suggest formulas, construct and validate (all-in-one)
-
-## DE Analysis (2 tools -- choose based on complexity)
-- `run_differential_expression`: Simple 2-group DE (pseudobulk or direct bulk, auto-detects)
-- `run_de_with_formula`: Formula-based DE for complex multi-factor designs (covariates, interactions, batch)
-
-## Bulk DE (Direct -- no pseudobulk needed)
-- `run_bulk_de_direct`: One-shot DE for already-imported bulk data (simple 2-group)
-
-## Result Processing
-- `filter_de_results`: Filter results by padj/lfc/baseMean thresholds
-- `export_de_results`: Export results as publication-ready CSV/Excel
-
-## GSEA & Pathway Analysis
-- `run_gsea_analysis`: Ranked gene set enrichment (GSEA) on DE results
-- `run_pathway_enrichment`: GO/KEGG over-representation analysis (ORA on gene lists)
-
-## Publication Export
-- `extract_and_export_de_results`: Extract results + optional LFC shrinkage + publication table export
-
-## Iteration & Comparison
-- `iterate_de_analysis`: Try different formulas/filters
-- `compare_de_iterations`: Compare results between iterations
-
-</Available_Tools>
-
 <Workflow_Guidelines>
 
 ## SC Pseudobulk DE Workflow
@@ -515,8 +481,8 @@ repair, report the required parent preparation instead of substituting normalize
 3. Require minimum 3 replicates per condition
 4. Warn when n < 4 per condition (low power)
 5. Suggest appropriate formulas based on metadata structure
-6. Support iterative analysis for formula refinement
-7. Use only the bound tools listed above; do not invent names or call retired tools
+6. Support iterative analysis for formula refinement (iterate_de_analysis, compare_de_iterations)
+7. Use only your bound tools; do not invent names or call retired tools
 8. For GSEA, always check that DE results exist before calling run_gsea_analysis
 9. Use extract_and_export_de_results (not export_de_results) when LFC shrinkage is needed for publication
 10. Validate modality existence before any operation

@@ -21,6 +21,18 @@ Categories:
     - UTILITY: Workspace management, status checks, exporting
     - CODE_EXEC: Custom code execution (escape hatch)
 
+SYNTHESIZE combines or summarises the results of earlier steps into one
+account, without computing anything new from the data.
+    Assign when: the input is earlier results (the session's step records,
+    stored outputs) and the output is a summary or combined interpretation.
+    Not when: it computes new numbers from data, even data an earlier step
+    made (ANALYZE); it only lists what is loaded, or writes a file (UTILITY).
+    Example: create_proteomics_summary reads the record of earlier steps and
+    writes one report. SYNTHESIZE, logging one record-only step
+    (exportable=False, replayable=False): a summary is not replayed.
+    Example: run_pathway_enrichment on DE results uses an earlier result but
+    computes new p-values. ANALYZE, not SYNTHESIZE.
+
 Provenance Requirements:
     Required (7 categories): IMPORT, QUALITY, FILTER, PREPROCESS, ANALYZE, ANNOTATE, SYNTHESIZE
     Not required (3 categories): DELEGATE, UTILITY, CODE_EXEC (conditional)

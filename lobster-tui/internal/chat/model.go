@@ -93,7 +93,7 @@ const localExitConfirmID = "__local_exit__"
 // It is a function so tips follow runtime language changes.
 func loadingTips() []string {
 	return []string{
-		i18n.P("Lobster AI has 22 specialist agents across 10 domains"),
+		i18n.P("Lobster AI has 19 specialist agents across 10 domains"),
 		i18n.P("Try /help for available commands"),
 		i18n.P("Use /data to inspect loaded modalities"),
 		i18n.P("Sessions auto-save — use --session-id latest to resume"),

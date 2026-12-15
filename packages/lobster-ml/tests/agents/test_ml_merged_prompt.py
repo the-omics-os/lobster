@@ -65,3 +65,9 @@ def test_split_before_selection_and_train_only():
     assert prompt.index("2. **Split") < prompt.index("3. **Prepare")
     assert "_train" in prompt
     assert "test rows" in prompt.lower()
+
+
+def test_prompt_has_no_tool_catalogue():
+    """Tool signatures reach the model as the tool descriptions; the prompt
+    names tools in its workflow and does not repeat them."""
+    assert "<Your_Tools>" not in create_ml_expert_prompt()

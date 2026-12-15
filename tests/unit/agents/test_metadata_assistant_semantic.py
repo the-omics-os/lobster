@@ -476,17 +476,10 @@ class TestStandardizeDiseaseTerm:
 
 
 class TestConditionalRegistration:
-    """Test that semantic tools are conditionally registered based on available deps."""
+    """The semantic tools are bound whatever optional parts are installed."""
 
     def test_conditional_registration(self, mock_data_manager):
-        """Verify tools appear based on HAS_VECTOR_SEARCH and HAS_ONTOLOGY_SERVICE flags."""
-        from lobster.agents.metadata_assistant.metadata_assistant import (
-            HAS_ONTOLOGY_SERVICE as actual_ontology,
-        )
-        from lobster.agents.metadata_assistant.metadata_assistant import (
-            HAS_VECTOR_SEARCH as actual_vector,
-        )
-
+        """Each tool refuses with a hint when its part is missing (validate-plugin)."""
         # Build the agent and check its tools
         # We need to mock out the LLM to avoid needing API keys
         with (
@@ -516,20 +509,5 @@ class TestConditionalRegistration:
 
             tool_names = [t.name for t in tools]
 
-            if actual_vector:
-                assert (
-                    "standardize_tissue_term" in tool_names
-                ), "standardize_tissue_term should be registered when HAS_VECTOR_SEARCH=True"
-            else:
-                assert (
-                    "standardize_tissue_term" not in tool_names
-                ), "standardize_tissue_term should NOT be registered when HAS_VECTOR_SEARCH=False"
-
-            if actual_ontology:
-                assert (
-                    "standardize_disease_term" in tool_names
-                ), "standardize_disease_term should be registered when HAS_ONTOLOGY_SERVICE=True"
-            else:
-                assert (
-                    "standardize_disease_term" not in tool_names
-                ), "standardize_disease_term should NOT be registered when HAS_ONTOLOGY_SERVICE=False"
+            assert "standardize_tissue_term" in tool_names
+            assert "standardize_disease_term" in tool_names

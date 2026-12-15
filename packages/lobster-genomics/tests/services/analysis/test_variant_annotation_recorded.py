@@ -222,6 +222,23 @@ def test_mane_select_chosen(no_sleep):
         assert row["biotype"] == "protein_coding"
 
 
+def test_without_mane_or_canonical_the_most_severe_is_chosen(no_sleep):
+    """No MANE Select or canonical flag: the first transcript of the highest impact wins."""
+    body = json.loads(BRCA1_BODY)
+    entries = body[0]["transcript_consequences"]
+    for tc in entries:
+        tc.pop("mane_select", None)
+        tc.pop("canonical", None)
+    body[0]["transcript_consequences"] = [entries[2]] + entries[:2] + entries[3:]
+    with patch.object(vas.requests, "get", return_value=_reply(200, json.dumps(body))):
+        annotated, stats, _ = vas.VariantAnnotationService().annotate_variants(
+            mini(n=1), use_cache=False, retry_attempts=1
+        )
+    row = annotated.var.loc["v0"]
+    assert row["transcript_id"] == "ENST00000352993", stats
+    assert row["consequence"] == "frameshift_variant"
+
+
 def test_mane_request_sent(no_sleep):
     with patch.object(
         vas.requests, "get", return_value=_reply(TP53_STATUS, TP53_BODY)

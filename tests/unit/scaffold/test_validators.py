@@ -251,7 +251,8 @@ class TestEachToolIsChecked:
         return [r for r in results if r.check == check and tool in r.message]
 
     def test_a_clean_scaffold_names_no_tool_in_a_finding(self, pkg):
-        results = validate_plugin(pkg)
+        # Prompt size is measured only for an installed package; this one is not.
+        results = [r for r in validate_plugin(pkg) if r.check != "Prompt size"]
         assert all(r.passed and r.severity == "error" for r in results)
 
     @pytest.mark.parametrize(

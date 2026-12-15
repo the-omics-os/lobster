@@ -172,6 +172,14 @@ def create_peptide_tools(
         )
 
         result = f"STATUS: complete\npeptides_imported={stats['n_sequences']}"
+        if stats.get("names"):
+            result += f"\nnames={stats['names']}; full headers in obs['header']"
+        if stats.get("repeated_headers"):
+            repeated = stats["repeated_headers"]
+            result += (
+                f"\nrepeated_headers={len(repeated)} (identical FASTA headers, so the "
+                f"names repeat; tell these apart by sequence: {', '.join(repeated[:10])})"
+            )
         if stats["n_invalid"]:
             result += f"\ninvalid_skipped={stats['n_invalid']}"
         too_long = adata.obs_names[adata.obs["length"] > PEPTIDE_MAX_LENGTH].tolist()

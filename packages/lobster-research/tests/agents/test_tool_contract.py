@@ -108,17 +108,25 @@ def _found_one_paper(reply, dm):
     assert "35042229" in reply, reply[:400]
 
 
+def _one_unreplayed_step(dm, tool_name):
+    """The cached read left one step of its own, which a replay does not run."""
+    steps = [a for a in dm.provenance.activities if a["type"] == tool_name]
+    assert len(steps) == 1, [a["type"] for a in dm.provenance.activities]
+    ir = steps[0]["ir"]
+    assert ir is not None and ir["replayable"] is False and ir["exportable"] is False
+
+
 def _full_publication(reply, dm):
     assert "PMC8765432" in reply and "min_genes=200" in reply, reply[:400]
     cached = dm.get_cached_publication("PMC8765432")
     assert "scanpy" in cached["content"].lower()
-    assert all(a["type"] != "read_full_publication" for a in dm.provenance.activities)
+    _one_unreplayed_step(dm, "read_full_publication")
 
 
 def _methods_found(reply, dm):
     assert "scanpy" in reply.lower(), reply[:400]
     assert "pmc_xml" in reply
-    assert all(a["type"] != "extract_methods" for a in dm.provenance.activities)
+    _one_unreplayed_step(dm, "extract_methods")
 
 
 def _empty_download_queue(dm, mp):
@@ -135,11 +143,6 @@ def _prepared(reply, dm):
     activity = dm.provenance.activities[-1]
     assert activity["type"] == "prepare_dataset_download"
     assert all(isinstance(output, str) for output in activity["outputs"])
-
-
-def _peptide_found(reply, dm):
-    assert "DBAASP:1" in reply and "LLGDFFRKSKEKIGKEFKRIVQRIKDFLRNLVPRTES" in reply
-    assert dm.provenance.activities == []
 
 
 def _validated_dataset(dm, mp):
@@ -240,7 +243,6 @@ class TestResearchAgentContract(ToolContractTestMixin):
         "get_content_from_workspace",
         "validate_dataset_metadata",
         "prepare_dataset_download",
-        "search_peptide_databases",
     }
 
     def tool_cases(self):
@@ -325,18 +327,6 @@ class TestResearchAgentContract(ToolContractTestMixin):
                     RecordedResponse(
                         r"/projects/PXD012345$",
                         RECORDED / "pride_project.json",
-                    ),
-                ],
-            ),
-            RecordedResponseCase(
-                "search_peptide_databases",
-                {"query": "LL37", "database": "dbaasp", "max_results": 1},
-                None,
-                _peptide_found,
-                [
-                    RecordedResponse(
-                        r"https://dbaasp\.org/api/v1/peptides",
-                        RECORDED / "dbaasp_peptides.json",
                     ),
                 ],
             ),

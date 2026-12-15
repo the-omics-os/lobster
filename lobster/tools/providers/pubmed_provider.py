@@ -1192,11 +1192,44 @@ class PubMedProvider(BasePublicationProvider):
         # Get journal
         journal = ar.get("Journal", {}).get("Title", "")
 
+        # Authors as PubMed shows them: "Smith J", or a group's name. A book has
+        # two lists (authors and editors); an empty <Author/> parses as None.
+        author_list = ar.get("AuthorList")
+        if isinstance(author_list, list):
+            lists = [a for a in author_list if isinstance(a, dict)]
+            author_list = next(
+                (a for a in lists if a.get("@Type") == "authors"),
+                lists[0] if lists else None,
+            )
+        people = (
+            (author_list.get("Author") or []) if isinstance(author_list, dict) else []
+        )
+        if isinstance(people, dict):
+            people = [people]
+        authors = []
+        for person in people:
+            if not isinstance(person, dict):
+                continue
+            name = self._safe_extract_text(person.get("CollectiveName")) or " ".join(
+                filter(
+                    None,
+                    (
+                        self._safe_extract_text(person.get("LastName")),
+                        self._safe_extract_text(
+                            person.get("Initials") or person.get("ForeName")
+                        ),
+                    ),
+                )
+            )
+            if name:
+                authors.append(name)
+
         return {
             "uid": uid,
             "Title": ar.get("ArticleTitle", ""),
             "Published": pub_date,
             "Journal": journal,
+            "Authors": authors,
             "Copyright Information": ar.get("Abstract", {}).get(
                 "CopyrightInformation", ""
             ),
@@ -1249,6 +1282,7 @@ class PubMedProvider(BasePublicationProvider):
             published=self._safe_extract_text(article.get("Published")),
             pmid=article.get("uid", ""),
             abstract=self._safe_extract_text(article.get("Summary")),
+            authors=article.get("Authors", []),
         )
 
     def _extract_dataset_accessions(self, text: str) -> Dict[str, List[str]]:

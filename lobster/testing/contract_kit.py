@@ -117,6 +117,10 @@ _SNAKE_WORD = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
 _MODALITY_PARAM = re.compile(r"modality")
 _TEMPLATE_LEFTOVER = re.compile(r"\{\{.*?\}\}|\{%.*?%\}")
 _TODO = re.compile(r"#\s*TODO")
+#: Replies a successful call must not give: a tool returned None ("null") or nothing.
+_NO_REPLY = frozenset({"", "null", "None"})
+#: ``_file_tree`` digest of an empty file.
+_EMPTY_FILE = hashlib.sha256(b"").hexdigest()
 
 
 class ToolContractReport(UserWarning):
@@ -874,6 +878,8 @@ class _Outcome:
     after: Optional[_Snapshot] = None
     figure_before: Dict[str, Any] = field(default_factory=dict)
     tree_after: Dict[str, str] = field(default_factory=dict)
+    store_before: str = ""
+    store_after: str = ""
     isolation: List[str] = field(default_factory=list)
 
     @property
@@ -949,6 +955,7 @@ def _call(
         "readers": _readers(ctx.dm),
         "data": _dataset_digests(ctx.dm) if producer else None,
     }
+    outcome.store_before = _store_digest(ctx.dm)
     build_problems, ctx.pending = ctx.pending, []
     ctx.iso.reset(replies)
     spies = pytest.MonkeyPatch()
@@ -962,6 +969,7 @@ def _call(
         spies.undo()
     outcome.after = _snapshot(ctx.dm)
     outcome.tree_after = _file_tree(ctx.workspace)
+    outcome.store_after = _store_digest(ctx.dm)
     outcome.isolation = build_problems + ctx.iso.problems()
     return outcome
 
@@ -1014,6 +1022,8 @@ def _success_problems(
     if outcome.status == "error" or outcome.reply is not None:
         problems.append(("success", f"returned an error: {_first_line(outcome.text)}"))
         return problems
+    if outcome.text.strip() in _NO_REPLY:
+        problems.append(("success", f"returned no reply ({outcome.text.strip()!r})"))
     aggregation = getattr(spec, "row_aggregation", "")
     if (not isinstance(aggregation, str) or aggregation != "") and not callable(
         assert_success
@@ -1048,7 +1058,34 @@ def _success_problems(
     problems += [
         ("provenance", p) for p in _provenance_problems(metadata, outcome.logged)
     ]
+    problems += [("utility write", p) for p in _utility_write_problems(outcome)]
     return problems
+
+
+def _store_digest(dm) -> str:
+    """Digest of ``metadata_store``, where tools keep results that later tools read."""
+    return _digest(getattr(dm, "metadata_store", None))
+
+
+def _utility_write_problems(outcome) -> List[str]:
+    """A Utility call that writes a workspace file (queues included) or the metadata
+    store logs one step of its own with an IR, so the session record shows the write."""
+    if outcome.primary != "UTILITY":
+        return []
+    added, changed, removed = _tree_delta(
+        outcome.figure_before["tree"], outcome.tree_after
+    )
+    # A queue touches its empty file on first access; an empty new file holds nothing.
+    added = [rel for rel in added if outcome.tree_after[rel] != _EMPTY_FILE]
+    wrote = added + changed + removed
+    if outcome.store_before != outcome.store_after:
+        wrote.append("metadata_store")
+    name = outcome.tool.name
+    recorded = any(step[0] == name and step[1] is not None for step in outcome.logged)
+    if not wrote or recorded:
+        return []
+    shown = ", ".join(wrote[:5]) + (" ..." if len(wrote) > 5 else "")
+    return [f"wrote {shown} without a provenance step for '{name}' with an IR"]
 
 
 def _allowed_failure_writes(workspace, patterns):
