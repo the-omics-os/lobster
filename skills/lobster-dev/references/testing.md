@@ -23,7 +23,7 @@ a `uv.lock` and syncs dependencies. Use the same environment for the engine,
 installed editable plugin and test runner. Do not start with
 unbounded parallelism or the full suite when a small focused check is sufficient.
 
-## Static Validator vs Executed Tests
+## Plugin Validator vs Executed Tests
 
 `lobster validate-plugin` runs ten checks. Nine read source without importing it:
 package structure, entry points, config position, factory signatures,

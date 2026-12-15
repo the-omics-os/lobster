@@ -132,7 +132,7 @@ checks continue. A tool that a dependency flag or failed import leaves unbound
 fails: keep the tool bound and refuse with an install hint. A service
 availability flag that only changes behavior inside a bound tool passes.
 Contract declarations it cannot read as literals are warnings; see
-[testing.md](testing.md#static-validator-vs-executed-tests) for what it
+[testing.md](testing.md#plugin-validator-vs-executed-tests) for what it
 recognizes. Figure declarations use public tool names; duplicate implementations
 need separate agent declarations. Checks 1-9 are static presence checks, not
 proof of correct factory routing or that any case ran. Check 10 (prompt size)

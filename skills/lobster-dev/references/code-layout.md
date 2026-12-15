@@ -83,7 +83,7 @@ workflow. Scaffold a plugin or work in an approved source checkout instead.
 - Core tests: `tests/unit/`, `tests/integration/` and feature-specific directories.
 - Domain tests: each package's `tests/` directory.
 - Contract implementation: `lobster/testing/contract_kit.py` (executed kit) and
-  `lobster/testing/contract_mixins.py` (declaration mixins).
+  `lobster/testing/contract_mixins.py` (`AgentContractTestMixin`, declarations; `FigureContractTestMixin`, figure cases).
 - Generated contract example: `lobster/scaffold/templates/test_contract.py.j2`.
 - Developer guidance: this skill's `references/`, plus `CONTRIBUTING.md`.
 - Public documentation: `https://docs.omics-os.com` (discover pages through llms.txt).

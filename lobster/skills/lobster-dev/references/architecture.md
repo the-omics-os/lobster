@@ -34,7 +34,7 @@ old `handoff_tools` parameter.
 | Template discovery/drawing | `lobster/figure_templates/`, `lobster/figure_template_providers/` |
 | List-price data and normalization | `lobster/pricing/` |
 | Runtime tool monitoring | `lobster/core/governance/aquadif_monitor.py` |
-| Plugin contracts | `lobster/testing/contract_kit.py` (executed kit, `ToolContractTestMixin`); `lobster/testing/contract_mixins.py` (declaration mixins) |
+| Plugin contracts | `lobster/testing/contract_kit.py` (executed kit, `ToolContractTestMixin`); `lobster/testing/contract_mixins.py` (`AgentContractTestMixin`, declarations; `FigureContractTestMixin`, figure cases) |
 
 The `lobster/core/data_manager_v2.py` module is a compatibility shim. Use
 `from lobster.core.runtime.data_manager import DataManagerV2` in new code.

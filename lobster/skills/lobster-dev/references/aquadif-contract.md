@@ -182,7 +182,7 @@ case. Preview cases (`save_plot=False`) do not satisfy that saving requirement.
 The harness observes the real factory/data manager and reports coverage limits.
 See [testing.md](testing.md).
 
-## Static vs Runtime Checks
+## Declaration vs Executed Checks
 
 `AgentContractTestMixin` is a declaration check: it validates factory/config/
 schema/category/IR contracts and rejects literal hollow IR and unreadable tool

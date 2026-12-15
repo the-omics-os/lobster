@@ -15,7 +15,7 @@ uv pip install --python .venv/bin/python 'lobster-ai~=1.3'
 
 Do not replace an existing `.venv` without permission. In an already approved
 Python environment, reuse its interpreter instead. These explicit Python commands
-avoid a Python/npm binary collision. A `uv tool` install is another option in the
+also avoid the `lobster` command of the deprecated npm `@omicsos/lobster`. A `uv tool` install is another option in the
 [CLI reference](cli-reference.md#installation-and-local-configuration).
 
 Get an authorized key from `https://app.omics-os.com/account` through the

@@ -18,6 +18,8 @@ user's permission:
   `write_file` (overwrites an existing file) and `shell_execute` (runs a shell
   command with the workspace as its working directory). The code-tool switch
   does not turn these off.
+- `research_agent` and `metadata_assistant`: `write_to_workspace` (writes JSON or
+  CSV files into the workspace).
 - Supervisor: `delete_from_workspace`.
 - `execute_custom_code`, on the agents where it is on
   ([code access](code-cost-failure.md)).

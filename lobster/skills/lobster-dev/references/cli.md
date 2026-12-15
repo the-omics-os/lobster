@@ -129,12 +129,12 @@ lobster mcp --stdio [--workspace <folder>]   # MCP server, nine `lobster_*` tool
 lobster agent --stdio                  # JSON Lines host protocol
 lobster commands --json                # lobster.commands/1 manifest
 lobster skills list | install          # skills shipped in the wheel
-lobster lamin status | ls | prune | use
+lobster lamin init | status | ls | prune | use
 lobster replay --verify <nb.ipynb> -w <workspace> [--input <file>] [--json]
 ```
 
 `replay` exits 0 MATCH, 1 MISMATCH, 2 usage, 3 NOT_COMPARED, 4 REFUSED, 5 notebook
-failed, 6 MATCH_CUSTOM_POLICY. The LaminDB catalog is an optional `[lamin]` extra:
+failed, 6 MATCH_CUSTOM_POLICY, 130 interrupted. The LaminDB catalog is an optional `[lamin]` extra:
 core talks to a `Catalog` port and only `lobster/core/catalog/lamin.py` imports
 LaminDB, so never import it elsewhere. User-level description of these commands is
 in the `lobster-use` skill (`projects-mcp-replay.md`).

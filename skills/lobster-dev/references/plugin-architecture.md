@@ -136,4 +136,4 @@ coverage. See [scaffold.md](scaffold.md), [testing.md](testing.md) and
 `lobster/agents/expert_builder.py` (expert build path),
 `lobster/core/tool_contract/` (tool error replies),
 `lobster/testing/contract_kit.py` (executed kit, `ToolContractTestMixin`) and
-`lobster/testing/contract_mixins.py` (declaration mixins).
+`lobster/testing/contract_mixins.py` (`AgentContractTestMixin`, declarations; `FigureContractTestMixin`, figure cases).
