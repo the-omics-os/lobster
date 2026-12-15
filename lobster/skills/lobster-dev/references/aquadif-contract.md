@@ -16,7 +16,7 @@ runtime actually does, not merely the intended scientific workflow.
 | ANNOTATE | Biological labels/meaning | Yes |
 | SYNTHESIZE | Combine scientific results | Yes |
 | DELEGATE | Handoff to specialist | No |
-| UTILITY | Session/queue/file administration | No |
+| UTILITY | Session/queue/file administration | Only for a call that writes (below) |
 | CODE_EXEC | Custom code escape hatch | Exempt from category-required IR |
 
 Use the primary category first. Up to three categories are supported; choose
@@ -95,6 +95,41 @@ Administrative logging can still exist; do not infer a blanket ban on
 `log_tool_usage` from the exemption. Conversely, an exempt category is not a way
 to disguise an actual scientific transformation that should have a real IR.
 
+The executed kit sets one rule for UTILITY: a call that adds a non-empty
+workspace file, changes or removes one (queues included), or changes
+`metadata_store` logs one step for its own tool name with an IR that is not
+None. A read-only Utility tool needs no IR, though it may still log. A write is
+recorded, not replayed:
+
+```python
+@tool
+def queue_download(accession: str) -> str:
+    """Add an accession to the download queue."""
+    download_queue.add(accession)
+    parameters = {"accession": accession}
+    ir = AnalysisStep(
+        operation="domain.queue_download",
+        tool_name="queue_download",
+        description="Download queued (not replayed)",
+        library="lobster",
+        code_template="# download queued, not replayed",
+        imports=[],
+        parameters=dict(parameters),
+        parameter_schema={},
+        exportable=False,
+        replayable=False,
+    )
+    data_manager.log_tool_usage(
+        "queue_download", parameters, description="Queued a download",
+        ir=ir, agent=AGENT_CONFIG.name,
+    )
+    return f"Queued {accession}"
+```
+
+Keep the `code_template` a fixed comment that interpolates no names. In an
+`async def` tool, put the log call in the coroutine body: the source check
+reads the coroutine, not a sync wrapper.
+
 ## Real IR, Not a Keyword Placeholder
 
 For required categories:
@@ -115,7 +150,8 @@ and compare the recorded transformation.
 | Writes QC columns into AnnData | IR must perform the same column updates, not only report counts |
 | Changes metadata outside notebook AnnData | Explicit outcome record with replayable=False when appropriate |
 | Read-only scientific check/drawing | Real IR; record-only when it cannot transform notebook data |
-| Administrative queue/file/listing operation | No category-required IR |
+| Administrative listing (read-only) | No IR needed |
+| Administrative call that writes a workspace file (queues included) or `metadata_store` | One record-only step with an IR for that tool (above) |
 
 Record seeds or outcomes for nondeterministic steps. A derived train/test/split
 modality requires an IR that selects the same data. Do not assume the notebook's
@@ -146,7 +182,7 @@ case. Preview cases (`save_plot=False`) do not satisfy that saving requirement.
 The harness observes the real factory/data manager and reports coverage limits.
 See [testing.md](testing.md).
 
-## Static vs Runtime Checks
+## Declaration vs Executed Checks
 
 `AgentContractTestMixin` is a declaration check: it validates factory/config/
 schema/category/IR contracts and rejects literal hollow IR and unreadable tool
@@ -155,8 +191,11 @@ contract a new or changed expert adopts: it runs every bound tool on a real
 DataManagerV2 and checks the category rule, the error reply, the inventory and
 IR. `FigureContractTestMixin` also executes its figure cases; the kit includes
 those figure checks.
-`lobster validate-plugin` statically inspects package declarations and fails a
+`lobster validate-plugin` inspects package declarations and fails a
 provenance tool that only calls `log_tool_usage(ir=None)`, as the contract does.
+Nine of its ten checks read source without importing it. Check 10 (prompt size)
+imports the package and builds its agents, so validate only code you trust; it
+measures only a package installed from that folder.
 Figure declaration checks are not execution tests.
 
 ```bash

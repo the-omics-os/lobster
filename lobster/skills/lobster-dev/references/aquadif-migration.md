@@ -35,6 +35,11 @@ the honest contract. Do not invent an IR addition operator for a multi-step tool
 
 UTILITY/DELEGATE/CODE_EXEC have no category-required IR gate. This does not
 prohibit administrative logging or excuse misclassifying a scientific transform.
+The executed kit still requires one step with an IR that is not None, for the
+tool's own name, when a UTILITY call adds a non-empty workspace file, changes or
+removes one (queues included), or changes `metadata_store`. Read-only Utility
+tools need no IR. See the record-only example in
+[aquadif-contract.md](aquadif-contract.md#metadata-pattern).
 
 ## Update Contract Test Configuration
 
@@ -89,8 +94,11 @@ edits. See [testing.md](testing.md).
 
 ## Align Versions and Code Access
 
-The scaffold generates `lobster-ai>=1.3.8,<2`. Replace unconditional code-tool
-construction with `attach_code_tool` using the canonical registry name and declared
+The scaffold generates `lobster-ai>=1.3.8,<2`. A factory built with
+`build_expert` (`lobster/agents/expert_builder.py`) sets `code_tool=` and
+`code_tool_default=` and gets the switch without further wiring. Only a
+hand-built factory replaces unconditional code-tool construction with
+`attach_code_tool` using the canonical registry name and declared
 `code_tool_default`; keep its returned tool list. Most participating built-in
 experts default to disabled; supervisor/data/metadata/visualization roles default
 to enabled. See [cli.md](cli.md#code-tool-availability) for exact identifiers,
@@ -109,8 +117,10 @@ uv run pytest packages/lobster-domain/tests/ -m contract -v
 uv run pytest packages/lobster-domain/tests/ -v
 ```
 
-Run only the scope authorized for the task. The validator is static; like
-AgentContractTestMixin, it rejects hollow IR. Neither is a release gate on its own.
+Run only the scope authorized for the task. Like AgentContractTestMixin, the
+validator rejects hollow IR. Nine of its checks read source; check 10 imports
+the package and builds its agents, so validate only code you trust; it measures
+only a package installed from that folder. Neither is a release gate on its own.
 
 Report executed cases, skip reasons, warnings, scientific comparisons and any
 notebook execution separately. Do not treat a successful export, metadata check

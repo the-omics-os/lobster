@@ -56,6 +56,9 @@ dependencies = [
     "statsmodels>=0.14.0",
     "gseapy>=1.1.0",
     "GEOparse",
+    # GEOparse imports six without declaring it, and python-dateutil 3.0+ no longer
+    # brings it in, so an unlocked install had no six and GEOparse failed on import.
+    "six>=1.16",
     # Data I/O
     "openpyxl>=3.1.0",
     "pyreadr>=0.4.0",

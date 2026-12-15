@@ -26,8 +26,11 @@ import pandas as pd
 
 try:
     import GEOparse
-except ImportError:
-    GEOparse = None
+
+    GEOPARSE_IMPORT_ERROR = None
+except ImportError as error:
+    # Kept: an installed GEOparse can fail on a dependency it does not declare.
+    GEOparse, GEOPARSE_IMPORT_ERROR = None, error
 
 from lobster.core.data_manager_v2 import DataManagerV2
 from lobster.services.data_access.geo.archive_processing import ArchiveProcessor
@@ -75,6 +78,20 @@ geoparse_logger = logging.getLogger("GEOparse")
 geoparse_logger.setLevel(logging.WARNING)
 
 
+def geoparse_unavailable(error: Optional[ImportError]) -> str:
+    """Why GEOparse cannot be used, with the package to install."""
+    from lobster.core.component_registry import get_install_command
+
+    missing = getattr(error, "name", None)
+    if missing in (None, "GEOparse"):
+        cmd = get_install_command("GEOparse")
+        return f"GEOparse is required but not installed. Install with: {cmd}"
+    return (
+        f"GEOparse is installed but could not be imported ({error}). "
+        f"Install the missing package with: {get_install_command(missing)}"
+    )
+
+
 class GEOService:
     """
     Professional service for accessing and processing GEO data.
@@ -103,12 +120,7 @@ class GEOService:
             email: Optional email for NCBI Entrez (for backward compatibility, not currently used)
         """
         if GEOparse is None:
-            from lobster.core.component_registry import get_install_command
-
-            cmd = get_install_command("GEOparse")
-            raise ImportError(
-                f"GEOparse is required but not installed. Install with: {cmd}"
-            )
+            raise ImportError(geoparse_unavailable(GEOPARSE_IMPORT_ERROR))
 
         self.data_manager = data_manager
         self.cache_dir = (

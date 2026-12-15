@@ -128,6 +128,7 @@ def assess_quality(modality_name: str) -> str:
         {"modality_name": modality_name},
         description="Assessed modality quality",
         ir=ir,
+        agent=AGENT_CONFIG.name,
     )
     return str(stats)
 

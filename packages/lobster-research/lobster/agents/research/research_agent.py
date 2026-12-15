@@ -104,7 +104,7 @@ def _publication_read_ir(tool_name: str, parameters: Dict[str, Any]) -> Analysis
         tool_name=tool_name,
         description="Publication read and cached (not replayed)",
         library="lobster",
-        code_template=f"# {tool_name}: publication read and cached, not replayed",
+        code_template="# publication read and cached, not replayed",
         imports=[],
         parameters=dict(parameters),
         parameter_schema={},
@@ -2749,7 +2749,9 @@ def research_agent(
     # ============================================================
 
     # Create workspace tools using shared factories (Phase 7+: deduplication complete)
-    write_to_workspace = create_write_to_workspace_tool(data_manager)
+    write_to_workspace = create_write_to_workspace_tool(
+        data_manager, agent_name="research_agent"
+    )
     write_to_workspace.metadata = {"categories": ["UTILITY"], "provenance": True}
     write_to_workspace.tags = ["UTILITY"]
     get_content_from_workspace = create_get_content_from_workspace_tool(
