@@ -5,6 +5,7 @@ import importlib.util
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import anndata as ad
 import numpy as np
@@ -269,8 +270,16 @@ def drug_local_cases():
     ]
 
 
-def plm_skips():
-    dependency = next(
+ESM2 = "facebook/esm2_t6_8M_UR50D"
+ESM2_REVISION = "c731040fcd8d73dceaa04b0a8e6329b345b0f5df"
+PLM_ARGS = {
+    "predict_mutation_effect": {"sequence": "MKTAY", "mutations": "K2A"},
+    "extract_protein_embedding": {"sequence": "MKTAY"},
+}
+
+
+def missing_plm_dependency():
+    return next(
         (
             name
             for name in ("torch", "transformers")
@@ -278,6 +287,11 @@ def plm_skips():
         ),
         "",
     )
+
+
+def plm_skips():
+    """Without torch or transformers both tools must refuse and name the package."""
+    dependency = missing_plm_dependency()
     if not dependency:
         return {}
     return {
@@ -288,11 +302,96 @@ def plm_skips():
             args=args,
             setup=setup_reference,
         )
-        for name, args in {
-            "predict_mutation_effect": {"sequence": "MKTAY", "mutations": "K2A"},
-            "extract_protein_embedding": {"sequence": "MKTAY"},
-        }.items()
+        for name, args in PLM_ARGS.items()
     }
+
+
+def setup_fill_mask(dm, mp):
+    """ESM2 fill-mask stand-in with fixed probabilities, so no model is downloaded."""
+    setup_reference(dm, mp)
+    masked = []
+
+    def pipeline(task, model=None, **kwargs):
+        assert (task, model) == ("fill-mask", ESM2), (task, model)
+
+        def fill_mask(sequence, top_k=5):
+            masked.append(sequence)
+            return [{"token_str": "K", "score": 0.5}, {"token_str": "A", "score": 0.05}]
+
+        return fill_mask
+
+    mp.setattr("transformers.pipeline", pipeline)
+    dm._kit_masked = masked
+
+
+def check_mutation_effect(reply, dm):
+    checked(
+        "predict_mutation_effect",
+        {"sequence_length": 5, "mutations": ["K2A"], "model": "esm2"},
+    )(reply, dm)
+    assert dm._kit_masked == ["M<mask>TAY"]
+    # log(0.05 / 0.5) = -2.3026: the mutant is ten times less likely, so deleterious.
+    assert "K2A: WT=0.5000, MT=0.0500, log(MT/WT)=-2.3026 [deleterious]" in str(reply)
+
+
+def setup_esm_embedding(dm, mp):
+    """ESM2 tokenizer and model stand-ins: BOS, five residue states and EOS."""
+    import torch
+
+    setup_reference(dm, mp)
+    # Residue i has state [i, 2i, 0, -i]; BOS and EOS are 100s, which the mean must leave out.
+    states = [[100.0] * 4] + [[i, 2 * i, 0.0, -i] for i in range(1, 6)] + [[100.0] * 4]
+    hidden = torch.tensor([states])
+
+    class Tokenizer:
+        @staticmethod
+        def from_pretrained(name, revision=None):
+            assert (name, revision) == (ESM2, ESM2_REVISION), (name, revision)
+            return lambda sequence, **kwargs: {
+                "input_ids": torch.zeros((1, len(sequence) + 2), dtype=torch.long)
+            }
+
+    class Model:
+        @staticmethod
+        def from_pretrained(name, revision=None):
+            assert (name, revision) == (ESM2, ESM2_REVISION), (name, revision)
+            return lambda input_ids: SimpleNamespace(last_hidden_state=hidden)
+
+    mp.setattr("transformers.AutoTokenizer", Tokenizer)
+    mp.setattr("transformers.AutoModel", Model)
+
+
+def check_embedding(reply, dm):
+    checked("extract_protein_embedding", {"sequence_length": 5, "model": "esm2"})(
+        reply, dm
+    )
+    # Mean over residues 1-5 of [i, 2i, 0, -i] is [3, 6, 0, -3].
+    assert number_after(reply, "Embedding dimension:") == 4
+    assert number_after(reply, "Mean:") == pytest.approx(1.5)
+    assert number_after(reply, "Std:") == pytest.approx(3.872983, abs=1e-6)
+    assert number_after(reply, "Min:") == pytest.approx(-3.0)
+    assert number_after(reply, "Max:") == pytest.approx(6.0)
+    assert "First 5 values: [3.0000, 6.0000, 0.0000, -3.0000...]" in str(reply)
+
+
+def plm_cases():
+    """With torch and transformers present the tools run, on stand-in models."""
+    if missing_plm_dependency():
+        return []
+    return [
+        ToolCase(
+            "predict_mutation_effect",
+            PLM_ARGS["predict_mutation_effect"],
+            setup_fill_mask,
+            check_mutation_effect,
+        ),
+        ToolCase(
+            "extract_protein_embedding",
+            PLM_ARGS["extract_protein_embedding"],
+            setup_esm_embedding,
+            check_embedding,
+        ),
+    ]
 
 
 def check_databases(reply, dm):

@@ -14,6 +14,7 @@ from .kit_cases import (
     chem_skips,
     drug_local_cases,
     drug_recorded_cases,
+    plm_cases,
     plm_skips,
     setup_reference,
     synergy_check,
@@ -55,7 +56,7 @@ class TestDrugDiscoveryExpertToolContract(ToolContractTestMixin):
     tool_contract_skips = plm_skips()
 
     def tool_cases(self):
-        return drug_local_cases()
+        return drug_local_cases() + plm_cases()
 
     def recorded_response_cases(self):
         return drug_recorded_cases() + evidence_recorded_cases()
