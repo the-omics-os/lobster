@@ -3,9 +3,11 @@
 Examples here target the Python engine unless marked **npm Cloud sessions**.
 An Omics-OS Cloud account can supply inference for **local Python**: install
 `lobster-ai` for that task, not npm alone. npm is for managed Cloud sessions.
-If npm `lobster` is also installed, use `uv run python -m lobster <command>` in
-an environment containing the Python engine to avoid selecting the npm binary.
-In particular, npm `lobster init` is not local Python provider configuration.
+The current npm package `@omics-os/cli` (command `omics-os`) installs no `lobster`
+command. If the deprecated npm `@omicsos/lobster` is still installed, its `lobster`
+can shadow Python's: check `which lobster`, and use `uv run python -m lobster
+<command>` in an environment containing the Python engine. Its `lobster init` is
+not local Python provider configuration.
 
 ## Local language
 
@@ -20,10 +22,9 @@ language up on its next launch. JSON field names and command names stay English.
 
 ## Installation and Local Configuration
 
-Install or upgrade only with the user's permission. The Cloud init flags in this
-reference require Python engine **1.2.2+**. Install plain `lobster-ai`, then let
-`lobster init --non-interactive` install the analysis packages with `--preset`
-(scrna-basic, scrna-full, multiomics-full) or `--agents a,b`; without them a plain
+Install or upgrade only with the user's permission. Install plain `lobster-ai`,
+then let `lobster init --non-interactive` install the analysis packages with
+`--preset` (scrna-basic, scrna-full, multiomics-full) or `--agents a,b`; without them a plain
 install can leave **no specialist agents**. Inspect installed/enabled task agents.
 `'lobster-ai[full]'` installs all ten agent packages, every provider, the classic
 TUI and the optional data readers at once (a larger install); `[lamin]` is separate.
@@ -87,9 +88,11 @@ which init refuses):
   explicit provider takes priority. No third-party provider key is required for
   Omics-only setup. `--cloud-key` and `LOBSTER_CLOUD_KEY` are no longer used:
   init warns and saves nothing for them, and chat starts with your provider.
-- Init's success message means **saved, not checked**. It does not verify account
-  access, format, validity or inference, even if a nonempty key was accepted.
-  Do not report authentication verified from init alone.
+- Init saves the key, then makes one read-only check of it, with three outcomes:
+  `✓ … works`, a rejected-key line, or "could not check" (offline, or an
+  endpoint outside the allowlist). Init exits 0 in all three, so read the line.
+  The check makes no model call and does not test inference. To re-check later,
+  `lobster cloud status` makes one read-only request, with no model call.
 - Capture exit status and output. Missing/blank keys fail nonzero without a
   hidden prompt. Stop on failures; do not use private/internal credential APIs
   as a workaround. If `init --help` lacks the flags, upgrade with permission.
@@ -122,11 +125,11 @@ exposes the key in argv and login does not select the local provider. npm device
 login requires human approval and is not a non-interactive setup shortcut; the
 two keep separate sign-ins, and Python Lobster never reads the npm CLI's.
 
-A tenant host is chosen at sign-in, not by the tool: `lobster cloud login
---api-key <key> --endpoint https://<tenant>.omics-os.com`. For a single command
-or process, `OMICS_OS_ENDPOINT` does the same without a stored value; with
-neither, Lobster uses `https://app.omics-os.com`. Any `*.omics-os.com` host over
-https is accepted, so a tenant is `<tenant>.omics-os.com`; the bare
+To use a tenant, set `OMICS_OS_ENDPOINT=https://<tenant>.omics-os.com` in the
+shell, or in the project `.env` or the global `credentials.env` (Lobster loads
+both). Lobster stores no endpoint, and `lobster cloud login` has no endpoint
+option. Without the variable, Lobster uses `https://app.omics-os.com`. Any
+`*.omics-os.com` host over https is accepted, so a tenant is `<tenant>.omics-os.com`; the bare
 `omics-os.com` is rejected, and so is any host outside the domain. The endpoint
 is an origin: a path or a query string is refused.
 
@@ -147,10 +150,10 @@ mode policy. Keep credential files/backups private and out of commits/shared log
 
 Adding `--global` instead writes `providers.json` and `credentials.env` under
 `$XDG_CONFIG_HOME/lobster` or `~/.config/lobster` on Unix, `%APPDATA%\\lobster` on
-Windows. POSIX mode protection is not a Windows ACL guarantee. No CWD `.env` is
-written in global mode, but non-interactive init still creates CWD
-`.lobster_workspace`; agent-selection flags can write agent configuration there.
-Obtain permission for both global paths and any CWD side effects.
+Windows. POSIX mode protection is not a Windows ACL guarantee. In global mode init
+writes only `providers.json` and `credentials.env`; it creates no CWD `.env` and
+no `.lobster_workspace`, and records no agent list (the installed packages serve
+every folder). Obtain permission for both global paths.
 
 With non-interactive Cloud selected and without `--force`:
 - Existing different-provider configuration fails nonzero and asks for `--force`.
@@ -158,7 +161,9 @@ With non-interactive Cloud selected and without `--force`:
   `.env`, including when that provider JSON cannot be loaded.
 - Existing Cloud configuration with a usable key can return "already configured"
   and exit 0 **without rewriting**. A supplied replacement key is not thereby
-  persisted; this is not key rotation or account verification.
+  persisted; this is not key rotation or account verification. `--preset` and
+  `--agents` are not applied either: add packages with
+  `lobster agents install <package>`.
 - Missing required credentials fail before replacement/backup. Do not interpret
   any other init mode's existing-config exit 0 as a completed reconfiguration.
 
@@ -228,7 +233,7 @@ this small connectivity test.
 |---|---|
 | `--non-interactive` | Machine mode, no wizard; select a provider explicitly |
 | `--use-omics-os` / `--omics-os-key` | Non-interactive Cloud gateway selection/key as above |
-| `--model`, `-m` | Selected provider's model ID |
+| `--model`, `-m` | Selected provider's model ID; not with `--use-omics-os` (exit 2) |
 | `--profile` | Anthropic/Bedrock profile: development, production, performance, max |
 | `--ncbi-key` | Optional NCBI key |
 | `--agents` | Comma-separated enabled agent identifiers |
@@ -307,11 +312,12 @@ lobster command data -w ./analysis --session-id study --json
 lobster command modalities -w ./analysis --session-id study --json
 lobster command files -w ./analysis --session-id study --json
 lobster command plots -w ./analysis --session-id study --json
-lobster command "queue list" -w ./analysis --session-id study --json
+lobster command "queue list download" -w ./analysis --session-id study --json
 lobster command "pipeline export" -w ./analysis --session-id study --json
 ```
 
 `command` takes one quoted command string, optional workspace/session and `--json`.
+Bare `queue list` shows the publication queue; `queue` shows the status of both.
 Leading `/` is stripped, but **only the supported dispatcher commands work**.
 Do not assume every interactive slash command has a programmatic counterpart.
 For example `/tokens`, `/plot` and `/open` are interactive controls, not
@@ -426,9 +432,11 @@ environment, workspace `config.toml`, then the declared default (otherwise off):
 - `[agent_settings.<agent_name>] code_tool = true|false` in the chosen
   workspace's `config.toml`; these must be TOML booleans.
 
-Missing/blank environment values defer; invalid values warn and skip only that
-layer. No user/global configuration is read for this switch. A per-agent `1`
-overrides global `none`; a factory without code-tool wiring is unaffected by `all`.
+Missing/blank environment values defer; invalid environment values warn and skip
+that layer. An unreadable `config.toml` or a non-boolean `code_tool` turns the
+tool off (for every agent, or for that agent) with a warning; the environment
+layers still apply. No user/global configuration is read for this switch. A
+per-agent `1` overrides global `none`; a factory without code-tool wiring is unaffected by `all`.
 
 Without environment overrides, a workspace setting can disable an agent:
 
@@ -498,7 +506,7 @@ all logs or every exception are free of sensitive content.
 
 Use this section only for a managed Cloud session. It does not install Python
 `lobster-ai` or configure its local `omics-os` provider.
-These examples use the npm CLI `omics-os`:
+These examples use the npm package `@omics-os/cli` (command `omics-os`):
 
 ```bash
 npm install -g @omics-os/cli  # permission required

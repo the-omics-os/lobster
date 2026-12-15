@@ -133,12 +133,15 @@ With installation/test permission and the actual package path:
 ```bash
 cd lobster-domain
 uv pip install -e '.[dev]'
-uv run python -c "from lobster.core.component_registry import component_registry; print(component_registry.has_agent('domain_expert'))"
+../.venv/bin/python -c "from lobster.core.component_registry import component_registry; print(component_registry.has_agent('domain_expert'))"
 lobster validate-plugin .
-uv run pytest tests/ -m contract -v
+../.venv/bin/python -m pytest tests/ -m contract -v
 ```
 
+Use the shared interpreter, not `uv run`, inside the plugin folder (see
+[scaffold.md](scaffold.md#install-and-discover)).
+
 Then run approved focused scientific tests. Report warnings, skips and untested
-integration separately. Static validation, executed contracts, scientific
+integration separately. Plugin validation, executed contracts, scientific
 comparison and notebook execution are different forms of evidence. None implies
 permission to push, open a public PR, tag or publish a package.

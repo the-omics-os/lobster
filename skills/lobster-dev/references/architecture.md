@@ -24,6 +24,8 @@ old `handoff_tools` parameter.
 |---|---|
 | Agent configuration and discovery | `lobster/config/agent_registry.py`, `lobster/core/component_registry.py` |
 | Graph construction/delegation | `lobster/agents/graph.py` |
+| Expert build path (`build_expert`) | `lobster/agents/expert_builder.py` |
+| Tool error replies (refusal, failure, wrapper) | `lobster/core/tool_contract/` |
 | Local client/session execution | `lobster/core/client.py` |
 | Data manager | `lobster/core/runtime/data_manager.py` |
 | Analysis IR | `lobster/core/provenance/analysis_ir.py` |
@@ -32,7 +34,7 @@ old `handoff_tools` parameter.
 | Template discovery/drawing | `lobster/figure_templates/`, `lobster/figure_template_providers/` |
 | List-price data and normalization | `lobster/pricing/` |
 | Runtime tool monitoring | `lobster/core/governance/aquadif_monitor.py` |
-| Plugin contracts | `lobster/testing/contract_mixins.py` |
+| Plugin contracts | `lobster/testing/contract_kit.py` (executed kit, `ToolContractTestMixin`); `lobster/testing/contract_mixins.py` (declaration mixins) |
 
 The `lobster/core/data_manager_v2.py` module is a compatibility shim. Use
 `from lobster.core.runtime.data_manager import DataManagerV2` in new code.
@@ -47,7 +49,7 @@ the wrapping tool stores data and logs the step.
 ```python
 result_adata, stats, ir = service.analyze(adata, **parameters)
 data_manager.store_modality("input_analyzed", result_adata)
-data_manager.log_tool_usage("analyze_input", parameters, description="Analyzed input", ir=ir)
+data_manager.log_tool_usage("analyze_input", parameters, description="Analyzed input", ir=ir, agent=AGENT_CONFIG.name)
 ```
 
 This is a pattern, not a complete implementation: services must supply real

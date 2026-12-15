@@ -1,6 +1,5 @@
 # Local Python Setup with an Omics-OS Cloud Account
 
-The non-interactive Cloud init flags below require **Lobster AI 1.2.2 or later**.
 Install plain `lobster-ai`; `lobster init` installs the analysis packages for the
 `--preset` or `--agents` you pass. Without them a plain install can leave no
 specialist agents; check the agents needed for the task. If `uv` is absent, obtain
@@ -55,8 +54,11 @@ backup; see the [write/overwrite details](cli-reference.md#cloud-init-writes-and
 Do not call internal credential/config APIs to bypass an unsupported CLI; check
 `init --help` and upgrade the Python install with permission instead.
 
-**Saved, not checked:** init persists configuration but does not verify account
-access, key validity or inference. In Python `status`, inspect `Initialization`,
+**Key check:** init saves the key, then makes one read-only check of it, with three
+outcomes: `✓ … works`, a rejected-key line, or "could not check" (offline, or an
+endpoint outside the allowlist). Init exits 0 in all three, so read the line. The
+check does not test inference. To re-check later, `lobster cloud status` makes one
+read-only request, with no model call. In Python `status`, inspect `Initialization`,
 `Provider` and `Configuration Source`: expect provider `omics-os`, but
 `Account Access: Not checked (configuration only)` is **not authentication proof**.
 `--skip-ssl-test` skips init's SSL test, not all possible network activity.

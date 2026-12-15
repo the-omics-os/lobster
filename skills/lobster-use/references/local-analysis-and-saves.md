@@ -23,11 +23,8 @@ lobster query -w "$WORKSPACE" --session-id pbmc3k --json \
 lobster command "workspace list" -w "$WORKSPACE" --session-id pbmc3k --json
 ```
 
-PBMC 3k's local 1.2.1 load was checked at **2,700 cells × 32,738 genes**. This
-one-query load/QC request is an illustrative agent-drivable combination, not an
-additional executed acceptance run. The checked 1.2.1 workflow used separate
-requests in one human chat, explicit `/save` and a restart check;
-that evidence is not query-to-query memory persistence or population-level DE.
+Expected shape: **2,700 cells × 32,738 genes**. If the reply differs, stop and
+report it.
 
 `-w` names the workspace folder; given a project folder, Lobster uses the
 project's `.lobster_workspace`. Do not append another `.lobster_workspace` to a
@@ -80,5 +77,4 @@ before continuing. Do not use a TUI as a required coding-agent interface.
 For other datasets, inspect identity, files and supported representation before
 approving a download or QC. Some text-only GEO series, including GSE109564,
 are not selected by GEO download and their compressed text can be refused by the
-single-cell loader. Do not claim they load or silently switch studies. See the
-[1.2.1 known limitations](https://github.com/the-omics-os/lobster/releases/tag/v1.2.1#known-limitations).
+single-cell loader. Do not claim they load or silently switch studies.

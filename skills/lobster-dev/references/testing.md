@@ -15,15 +15,22 @@ lobster validate-plugin ./packages/lobster-domain/
 ```
 
 The domain/test paths are placeholders for your package. External plugin authors
-run the generated package's `tests/` from its directory. Use the same environment
-for the engine, installed editable plugin and test runner. Do not start with
+run the generated package's `tests/` from its directory with the shared
+interpreter: `cd lobster-domain && ../.venv/bin/python -m pytest tests/ -m contract -v`,
+or `python -m pytest ...` with that venv active. Do not use `uv run` (with or
+without `--active`) there: it treats the plugin folder as its own project, writes
+a `uv.lock` and syncs dependencies. Use the same environment for the engine,
+installed editable plugin and test runner. Do not start with
 unbounded parallelism or the full suite when a small focused check is sufficient.
 
 ## Static Validator vs Executed Tests
 
-`lobster validate-plugin` inspects package structure, entry points, config position,
-factory signatures, metadata/provenance declarations, imports and figure-contract
-declarations. It is not an execution test. Both it and `AgentContractTestMixin`
+`lobster validate-plugin` runs ten checks. Nine read source without importing it:
+package structure, entry points, config position, factory signatures,
+metadata/provenance declarations, imports and figure-contract declarations. Check
+10 (prompt size) imports the package and builds each agent with an inert model,
+so it runs the package's code: validate only code you trust. It measures only a
+package installed from that folder; otherwise it warns. It never executes tools. Both it and `AgentContractTestMixin`
 fail hollow provenance (`ir=None`); the mixin also rejects unreadable tool source.
 
 The bundled skill `scripts/validate_plugin.py` runs the installed engine's
@@ -185,9 +192,12 @@ checks what the tool does, not what it declares. It replaces the agent's
 `FigureContractTestMixin` class and runs the figure checks too.
 
 ```python
+import pytest
+
 from lobster.testing import ToolCase, ToolContractTestMixin, stores
 
 
+@pytest.mark.contract
 class TestDomainExpertContract(ToolContractTestMixin):
     agent_module = "lobster.agents.domain.domain_expert"
     factory_name = "domain_expert"
@@ -201,6 +211,9 @@ class TestDomainExpertContract(ToolContractTestMixin):
             ...
         ]
 ```
+
+Mark every contract class with `@pytest.mark.contract`: the kit does not apply
+the marker, and `-m contract` selects only marked classes.
 
 Each call runs the real factory on a fresh `DataManagerV2`, with the tool
 wrapped by `apply_tool_contract`, inside three doubles:
@@ -257,7 +270,7 @@ The category rule is the one of the tool's primary category:
 | Preprocess | a new modality; inputs unchanged; counts kept (below) |
 | Analyze | writes the keys in `writes` (`"obs:leiden"`, trailing `*` allowed); an undeclared new key fails; `X` and existing keys unchanged |
 | Annotate | only new obs or var columns; a new uns key, or an input's uns key with a new value, only when declared in `writes` |
-| Utility | no modality added, removed or changed |
+| Utility | no modality added, removed or changed; a call that adds a non-empty workspace file, changes or removes one (queues included), or changes `metadata_store` logs one step for its own tool name with an IR that is not None |
 
 `uns["lineage"]` and `uns["provenance"]` are bookkeeping and not compared.
 
@@ -340,6 +353,6 @@ as part of a documentation or contract inspection task.
 ## Report What Actually Ran
 
 Record commands and outcomes, including skips, warnings and limits. Keep these
-categories separate: source inspection, static validation, executed contract,
+categories separate: source inspection, plugin validation, executed contract,
 scientific fixture comparison, notebook execution and live integration. A pass
 in one category does not establish another.

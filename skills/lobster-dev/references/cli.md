@@ -1,7 +1,8 @@
 # Developer CLI Reference — Lobster AI 1.3
 
-This is the **local Python engine** surface. The npm client `omics-os` owns
-managed Cloud sessions and npm onboarding; its commands start with `omics-os`.
+This is the **local Python engine** surface. The npm package `@omics-os/cli`
+(command `omics-os`) owns managed Cloud sessions and npm onboarding; its commands
+start with `omics-os`.
 
 ## Source Map
 
@@ -44,6 +45,10 @@ lobster config-test --json
 lobster query -w ./analysis --session-id study --json "Describe available data"
 lobster command "workspace list" -w ./analysis --session-id study --json
 ```
+
+For every command's exact options, see
+[cli-reference.generated.md](cli-reference.generated.md), or run
+`lobster commands --json`.
 
 Local `chat` uses Go-first `--ui auto` with classic fallback. Valid surfaces are
 auto/go/classic, not ink. `--ui go` requires a TTY and available Go binary.
@@ -90,7 +95,10 @@ For an agent whose factory calls `attach_code_tool`, precedence is:
 
 Per-agent values accept only `1`/`0` after trimming whitespace. Global modes are
 trimmed and case-insensitive. Missing/blank environment values defer; invalid
-values warn and skip only that layer. Workspace values must be TOML booleans.
+environment values warn and skip only that layer. Workspace values must be TOML
+booleans; an unreadable `config.toml`, a non-table `agent_settings`, or a
+non-boolean value turns the tool off (fail closed) with a warning: for every
+agent when the file or `agent_settings` is bad, otherwise for that agent.
 No user/global configuration is read for this switch. A per-agent `1` overrides
 global `none`; `none` is not a hard stop and the switch is not a security boundary.
 A factory that never calls the helper does not gain a tool from `all`.
@@ -131,6 +139,10 @@ core talks to a `Catalog` port and only `lobster/core/catalog/lamin.py` imports
 LaminDB, so never import it elsewhere. User-level description of these commands is
 in the `lobster-use` skill (`projects-mcp-replay.md`).
 
+`lobster skills install` without `--harness` or `--target` writes into every
+coding-agent skill folder it finds in your home directory. Run it with
+`--dry-run` first, show the result, and ask before you install.
+
 ## Scaffold and Validation
 
 ```bash
@@ -139,15 +151,18 @@ lobster scaffold agent --name domain_expert --display-name "Domain Expert" \
 lobster validate-plugin ./lobster-domain/
 ```
 
-See [scaffold.md](scaffold.md). Static checks do not execute the scientific
-workflow. The skill's bundled `scripts/validate_plugin.py` runs this installed
-command. Use contract/scientific tests in addition to static validation.
+See [scaffold.md](scaffold.md). Install the package before you validate it.
+Validation does not execute the scientific workflow, but check 10 imports the
+package and builds its agents, so validate only code you trust. The skill's
+bundled `scripts/validate_plugin.py` runs this installed command. Use
+contract/scientific tests in addition to validation.
 
 ## Sessions, Outputs and Figures
 
 Named session continuation uses `--session-id`; `latest` chooses the most recent
-local session in the selected workspace. Do not invent top-level `sessions list`
-or `sessions resume` commands for the Python engine.
+local session in the selected workspace. `lobster sessions list [-w <workspace>]
+[--json]` lists saved sessions, newest first. There is no `sessions resume`:
+continue with `--session-id <id>` or `latest`.
 
 ```bash
 lobster command data -w ./analysis --session-id study --json
@@ -191,5 +206,5 @@ Bedrock can opt in with `LOBSTER_BEDROCK_PROMPT_CACHE=1`, without any promise of
 cache hits, cost savings or Cloud activation.
 
 For user orchestration/complete setup examples, read the `lobster-use` skill's
-CLI and orchestration references. Cloud command syntax comes from the supported
-npm client's help/source, not Python/Go compatibility code.
+CLI and orchestration references. Cloud command syntax comes from the help and
+source of `@omics-os/cli`, not Python/Go compatibility code.

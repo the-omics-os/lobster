@@ -10,10 +10,15 @@ uv tool install --python 3.12 lobster-ai            # venv: uv venv --python 3.1
 lobster init ~/my-study                              # a project folder (home itself is refused); asks which analysis packages to install
 cd ~/my-study                                        # run Lobster from inside the project
 lobster skills list                                  # skills shipped inside the wheel
-lobster skills install [--harness claude-code|codex|cursor|os|pi] [--dry-run]
+lobster skills install --dry-run                     # shows what it would copy; writes nothing
+lobster skills install [--harness claude-code|codex|cursor|os|pi | --target <dir>] [--json]
 ```
 
-`lobster skills install` never replaces a skill folder it did not create.
+With no `--harness`, `lobster skills install` installs into every harness it finds
+in the home folder (`~/.claude/skills`, `~/.codex/skills`, `~/.cursor/skills`,
+`~/.os/agent/skills`, `~/.pi/agent/skills`). Run `--dry-run` first and ask the
+user before installing. `--target <dir>` installs into one folder; `--json` prints
+the plan. It never replaces a skill folder it did not create.
 Plain `lobster-ai` is small and includes the default provider, Omics-OS Cloud;
 `lobster init` installs the analysis packages and other providers the user picks.
 `'lobster-ai[full]'` installs all ten agent packages, every provider, the classic
@@ -98,10 +103,12 @@ saved. It detects changes it can see; it does not prove how the outputs were com
 |---|---|---|
 | 0 | MATCH | Every saved file was compared (or was the replay's own input) and equal |
 | 1 | MISMATCH | A compared file differs |
+| 2 | (none) | Usage error: fix the command |
 | 3 | NOT_COMPARED | Not enough recorded to compare, e.g. a session migrated from 1.2.x |
 | 4 | REFUSED | A reference changed, or `--input` is not a file the session loaded |
 | 5 | NOTEBOOK_FAILED | The notebook did not run |
 | 6 | MATCH_CUSTOM_POLICY | A match under the user's own `--policy` |
+| 130 | (none) | Interrupted |
 
 A file the user loaded needs `--input`; a GEO download is found automatically. For an
 MCP run pass the run folder as `-w`. Plot cells run but figures are not compared.
