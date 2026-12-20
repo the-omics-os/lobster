@@ -32,7 +32,7 @@ def test_rf_panel_is_small(dm, run_tool, make_class):
     adata, selected = _panel(dm)
     # 5 features carry signal of 200; the panel is those, not every feature the forest touched
     assert 1 <= len(selected) <= 5
-    assert selected <= set(adata.var_names[:5])
+    assert selected <= {f"g{i}" for i in range(5)}
     assert "Selected features: " in reply
 
 

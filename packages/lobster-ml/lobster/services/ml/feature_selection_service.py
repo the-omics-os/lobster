@@ -457,6 +457,8 @@ n_selected = len(selected_features)
 adata.var["stability_probability"] = selection_probability
 adata.var["stability_mean_importance"] = mean_importances
 adata.var["stability_selected"] = selected_mask
+# Keep only the selected features; their columns stay for the record
+adata = adata[:, selected_mask].copy()
 
 # ============================================================
 # Report Results
@@ -669,6 +671,8 @@ selected_features = [feature_names[i] for i in np.where(selected_mask)[0]]
 # Store results in adata.var
 adata.var["lasso_coefficient"] = coef
 adata.var["lasso_selected"] = selected_mask
+# Keep only the selected features; their columns stay for the record
+adata = adata[:, selected_mask].copy()
 
 print(f"LASSO selected {n_selected}/{len(feature_names)} features (alpha={ {{ alpha | repr }} })")
 """
@@ -1338,6 +1342,8 @@ print(f"{'=' * 60}")
             "selected_features": selected_features,
             "used_fallback": n_selected_by_threshold == 0,
         }
+        # Later steps train on the result, so it keeps only the selected features
+        adata = adata[:, selected_mask].copy()
 
         # Build stats with top features by selection probability
         sorted_indices = np.argsort(selection_probability)[::-1]
@@ -1467,6 +1473,11 @@ print(f"{'=' * 60}")
         selected_mask = coef > 1e-8
         n_selected = selected_mask.sum()
         selected_features = [feature_names[i] for i in np.where(selected_mask)[0]]
+        if n_selected == 0:
+            raise ValueError(
+                f"LASSO selected no feature at alpha={alpha}; a smaller alpha "
+                "keeps more features."
+            )
 
         # Store results
         adata = adata.copy()
@@ -1479,6 +1490,8 @@ print(f"{'=' * 60}")
             "n_selected": int(n_selected),
             "selected_features": selected_features,
         }
+        # Later steps train on the result, so it keeps only the selected features
+        adata = adata[:, selected_mask].copy()
 
         # Build stats
         sorted_idx = np.argsort(coef)[::-1]

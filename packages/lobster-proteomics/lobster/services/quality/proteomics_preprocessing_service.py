@@ -1432,6 +1432,29 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
                     f"{protein_space.reason}",
                 )
 
+            # Pair samples by name: the protein table may list them in another
+            # order, or hold more of them.
+            for label, names in (
+                ("PTM", ptm_adata.obs_names),
+                ("protein", protein_adata.obs_names),
+            ):
+                repeated = names[names.duplicated()].unique().tolist()
+                if repeated:
+                    raise ProteomicsPreprocessingError(
+                        f"The {label} table repeats the sample names "
+                        f"{', '.join(map(str, repeated[:10]))}; samples are "
+                        "paired by name."
+                    )
+            missing = ptm_adata.obs_names.difference(protein_adata.obs_names)
+            if len(missing):
+                raise ProteomicsPreprocessingError(
+                    f"{len(missing)} PTM sample(s) are not in the protein table: "
+                    f"{', '.join(map(str, missing[:10]))}. Samples are paired by name."
+                )
+            samples_reordered = not protein_adata.obs_names.equals(ptm_adata.obs_names)
+            if samples_reordered:
+                protein_adata = protein_adata[ptm_adata.obs_names]
+
             # Get matrices
             ptm_X = safe_toarray(ptm_adata.X)
             ptm_X = np.array(ptm_X, dtype=np.float64)
@@ -1565,6 +1588,7 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
                 "method": method,
                 "n_sites_total": n_sites,
                 "n_proteins_available": protein_adata.n_vars,
+                "samples_reordered": samples_reordered,
                 "analysis_type": "ptm_to_protein_normalization",
                 **space_stats(
                     verdict,

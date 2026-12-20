@@ -1002,7 +1002,19 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
             save_path = f"{normalized_name}.h5ad"
             data_manager.save_modality(normalized_name, save_path)
 
-        # Log operation
+        # Log operation: the imputation first, so an export replays both in order
+        if impute_stats.get("imputation_performed"):
+            data_manager.log_tool_usage(
+                tool_name="normalize_proteomics_data",
+                parameters={
+                    "modality_name": modality_name,
+                    "handle_missing": impute_method,
+                },
+                description=f"Imputed missing values ({impute_stats['method']}) "
+                "before normalization",
+                ir=impute_ir,
+                agent=agent_name,
+            )
         combined_stats = {**impute_stats, **norm_stats}
         data_manager.log_tool_usage(
             tool_name="normalize_proteomics_data",
@@ -1031,12 +1043,9 @@ adata_filtered = adata_filtered[:, protein_filter].copy()""",
         response += space_line(norm_stats) + "\n"
 
         response += "**Processing Details:**\n"
-        if combined_stats.get("imputation_applied", False):
-            response += f"- Imputation applied: {combined_stats.get('imputation_method', 'unknown')}\n"
-            if "n_imputed_values" in combined_stats:
-                response += (
-                    f"- Values imputed: {combined_stats['n_imputed_values']}\n"
-                )
+        if impute_stats.get("imputation_performed"):
+            response += f"- Imputation applied: {impute_stats['method']}\n"
+            response += f"- Values imputed: {impute_stats['original_missing_count']}\n"
         else:
             if platform_config.platform_type == "mass_spec":
                 response += "- Preserved missing values (MNAR pattern preserved)\n"

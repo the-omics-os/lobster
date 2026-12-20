@@ -84,7 +84,8 @@ class PeptideLibraryService:
 
         Raises:
             FileNotFoundError: If ``file_path`` does not exist.
-            ValueError: If the file holds no sequences.
+            ValueError: If the file holds no sequences, or a table has several
+                columns and none named for sequences.
         """
         path = Path(file_path)
         if not path.exists():
@@ -124,9 +125,17 @@ class PeptideLibraryService:
         else:
             sep = "\t" if resolved_format == "tsv" else ","
             df = pd.read_csv(path, sep=sep)
-            seq_col = next(
-                (c for c in df.columns if c.lower() in _SEQUENCE_COLUMNS), df.columns[0]
+            named = next(
+                (c for c in df.columns if c.lower() in _SEQUENCE_COLUMNS), None
             )
+            if named is None and len(df.columns) > 1:
+                # Reading the first column would turn ids such as Q5TF21 into QTF.
+                raise ValueError(
+                    f"no sequence column among {list(df.columns)}; name the "
+                    f"column one of {list(_SEQUENCE_COLUMNS)}, or give a file "
+                    "with one column of sequences"
+                )
+            seq_col = named if named is not None else df.columns[0]
             sequences = df[seq_col].astype(str).tolist()
             name_col = next((c for c in df.columns if c.lower() in _NAME_COLUMNS), None)
             names = (
