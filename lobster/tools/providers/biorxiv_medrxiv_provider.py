@@ -768,13 +768,36 @@ class BioRxivMedRxivProvider(BasePublicationProvider):
         if not date_range:
             end = date.today()
             return f"{end - timedelta(days=30)}/{end}"
-        if isinstance(date_range, str):
-            return date_range
-
         expected = (
-            'expected {"start": "YYYY" or "YYYY-MM-DD", "end": ...} '
-            'or "YYYY-MM-DD/YYYY-MM-DD"'
+            'expected "YYYY-MM-DD/YYYY-MM-DD" '
+            'or {"start": "YYYY" or "YYYY-MM-DD", "end": ...}'
         )
+        if isinstance(date_range, str):
+            # The API's string form, checked like the dict below: two full
+            # ISO dates, start <= end, start <= today.
+            match = re.fullmatch(
+                r"\s*(\d{4}-\d{2}-\d{2})\s*/\s*(\d{4}-\d{2}-\d{2})\s*",
+                date_range,
+            )
+            if not match:
+                raise ValueError(f"Invalid date_range {date_range!r}: {expected}")
+            try:
+                start, end = (
+                    datetime.strptime(part, "%Y-%m-%d").date() for part in match.groups()
+                )
+            except ValueError:
+                raise ValueError(f"Invalid date_range {date_range!r}: {expected}") from None
+            today = date.today()
+            if start > end:
+                raise ValueError(
+                    f"Invalid date_range {date_range!r}: start is after end"
+                )
+            if start > today:
+                raise ValueError(
+                    f"Invalid date_range {date_range!r}: start is after today ({today})"
+                )
+            return f"{start}/{min(end, today)}"
+
         if not isinstance(date_range, dict) or not date_range.get("start"):
             raise ValueError(f"Invalid date_range {date_range!r}: {expected}")
 
@@ -973,17 +996,7 @@ class BioRxivMedRxivProvider(BasePublicationProvider):
 
             # Log the search
             if self.data_manager:
-                self.data_manager.log_tool_usage(
-                    tool_name="biorxiv_medrxiv_search",
-                    parameters={
-                        "query": query[:100],
-                        "max_results": max_results,
-                        "date_range": date_range,
-                        "category": category,
-                        "server": server or self.config.default_server,
-                    },
-                    description="bioRxiv/medRxiv preprint search",
-                )
+                pass  # provenance: the caller's step is the record
 
             return formatted_results
 
@@ -1262,15 +1275,7 @@ class BioRxivMedRxivProvider(BasePublicationProvider):
 
             # Log provenance if DataManager available
             if self.data_manager:
-                self.data_manager.log_tool_usage(
-                    tool_name="extract_biorxiv_medrxiv_full_text",
-                    parameters={"doi": doi, "server": server},
-                    description=(
-                        f"{server} full text extraction: {len(parsed.full_text)} chars, "
-                        f"{len(parsed.software_tools)} tools, "
-                        f"{len(parsed.tables)} tables"
-                    ),
-                )
+                pass  # provenance: the caller's step is the record
 
             logger.debug(
                 f"Successfully extracted full text: "
@@ -1558,18 +1563,7 @@ class BioRxivMedRxivProvider(BasePublicationProvider):
 
             # Log the search
             if self.data_manager:
-                self.data_manager.log_tool_usage(
-                    tool_name="biorxiv_medrxiv_find_datasets",
-                    parameters={
-                        "identifier": identifier,
-                        "dataset_types": (
-                            [dt.value for dt in dataset_types]
-                            if dataset_types
-                            else None
-                        ),
-                    },
-                    description="Dataset discovery from bioRxiv/medRxiv preprint",
-                )
+                pass  # provenance: the caller's step is the record
 
             return response
 

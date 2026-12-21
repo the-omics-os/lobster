@@ -10,7 +10,7 @@ import jinja2
 # packages, wheels, and zip installs — never rely on __file__ traversal.
 _TEMPLATE_DIR = str(pkg_resources.files("lobster.scaffold").joinpath("templates"))
 
-_env = jinja2.Environment(
+_env = jinja2.Environment(  # nosec B701 # renders Python source, not HTML
     loader=jinja2.FileSystemLoader(_TEMPLATE_DIR),
     keep_trailing_newline=True,
     trim_blocks=True,
@@ -77,6 +77,7 @@ def scaffold_agent(
         "package_name": package_name,
         "tier": tier,
         "has_children": len(children) > 0,
+        "is_child": False,
         "children": children,
         "agent_class_name": agent_class_name,
         "state_class": state_class,
@@ -129,7 +130,11 @@ def scaffold_agent(
             "children": [],
             "is_child": True,
         }
-        child_content = _render_template("agent.py.j2", child_context)
-        (agent_dir / f"{child_name}.py").write_text(child_content)
+        for filepath, template_name in (
+            (agent_dir / f"{child_name}.py", "agent.py.j2"),
+            (agent_dir / f"{child_name}_tools.py", "child_tools.py.j2"),
+            (test_dir / f"test_{child_name}_contract.py", "test_contract.py.j2"),
+        ):
+            filepath.write_text(_render_template(template_name, child_context))
 
     return pkg_dir

@@ -19,8 +19,10 @@ from pydantic import BaseModel, Field
 
 try:
     import GEOparse
-except ImportError:
-    GEOparse = None
+
+    GEOPARSE_IMPORT_ERROR = None
+except ImportError as error:
+    GEOparse, GEOPARSE_IMPORT_ERROR = None, error
 
 from lobster.config.settings import get_settings
 from lobster.core.data_manager_v2 import DataManagerV2
@@ -346,17 +348,6 @@ class GEOProvider(BasePublicationProvider):
             formatted_results = self.format_geo_search_results(search_result, query)
 
             # Log the search
-            self.data_manager.log_tool_usage(
-                tool_name="geo_datasets_search",
-                parameters={
-                    "query": query[:100],
-                    "max_results": (
-                        geo_filters.max_results if geo_filters else max_results
-                    ),
-                    "filters": filters,
-                },
-                description="Direct GEO database search",
-            )
 
             return formatted_results
 
@@ -408,16 +399,6 @@ class GEOProvider(BasePublicationProvider):
             response = self._format_detailed_dataset_report(summary, identifier)
 
             # Log the lookup
-            self.data_manager.log_tool_usage(
-                tool_name="geo_dataset_lookup",
-                parameters={
-                    "identifier": identifier,
-                    "dataset_types": (
-                        [dt.value for dt in dataset_types] if dataset_types else None
-                    ),
-                },
-                description="GEO dataset lookup by accession",
-            )
 
             return response
 
@@ -781,9 +762,9 @@ class GEOProvider(BasePublicationProvider):
 
         # Check if GEOparse is available
         if GEOparse is None:
-            raise ImportError(
-                "GEOparse is required for URL extraction. Install with: pip install GEOparse"
-            )
+            from lobster.services.data_access.geo_service import geoparse_unavailable
+
+            raise ImportError(geoparse_unavailable(GEOPARSE_IMPORT_ERROR))
 
         logger.debug(f"Extracting download URLs for {geo_id}")
 
@@ -1001,7 +982,7 @@ class GEOProvider(BasePublicationProvider):
 
         while retry <= self.config.max_retry:
             try:
-                with urllib.request.urlopen(url, context=ssl_context) as response:
+                with urllib.request.urlopen(url, context=ssl_context) as response:  # nosec B310 # URL built from the fixed https NCBI E-utilities bases
                     return response.read().decode("utf-8")
 
             except urllib.error.HTTPError as e:

@@ -8,6 +8,9 @@ from lobster.agents.transcriptomics.transcriptomics_expert import (
     transcriptomics_expert,
 )
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.tool_contract.apply import apply_tool_contract
+from lobster.core.tool_contract.errors import ToolCallError, ToolRefusal
+from lobster.core.tool_contract.protocol import parse_tool_error
 from lobster.testing.provenance_replay import factory_tools
 
 MODULE = "lobster.agents.transcriptomics.transcriptomics_expert"
@@ -69,11 +72,16 @@ def _assert_imported(dm, counts, reply, axis, reason, requested="auto"):
 
 def _assert_refused(dm, reply, rows, columns):
     assert "bulk" not in dm.list_modalities()
-    assert "Cannot tell which axis of counts.csv holds the genes" in reply
+    refusal = parse_tool_error(reply)
+    assert refusal.refused
+    assert refusal.what == "cannot tell which axis of counts.csv holds the genes"
     # The agent sees the labels, so it can choose (or ask) instead of guessing.
-    assert f"Rows start: {', '.join(rows[:3])}." in reply
-    assert f"Columns start: {', '.join(columns[:3])}." in reply
-    assert "Pick the axis whose labels are genes, or ask the user" in reply
+    assert f"Rows start: {', '.join(rows[:3])};" in refusal.why
+    assert f"Columns start: {', '.join(columns[:3])}." in refusal.why
+    assert refusal.next_step.startswith(
+        "Pick the axis whose labels are genes, or ask the user"
+    )
+    assert refusal.valid_values == ("rows", "columns")
     assert "genes_axis='rows' or 'columns'" in reply
 
 
@@ -135,7 +143,9 @@ def test_gene_ids_decide_the_axis(tmp_path, n_genes, n_samples, genes_as_rows):
 def test_an_unknown_genes_axis_is_refused(tmp_path):
     dm, _, reply = _import(tmp_path, ["A", "B"], ["S1"], True, genes_axis="cols")
     assert "bulk" not in dm.list_modalities()
-    assert "genes_axis must be 'auto', 'rows' or 'columns'" in reply
+    refusal = parse_tool_error(reply)
+    assert refusal.refused
+    assert refusal.valid_values == ("auto", "rows", "columns")
 
 
 def test_the_import_cell_reads_its_input_as_the_tool_did(tmp_path, monkeypatch):
@@ -174,3 +184,192 @@ def test_the_import_cell_reads_its_input_as_the_tool_did(tmp_path, monkeypatch):
     expected = np.array([[1, 3, 5], [2, 4, 6]], dtype=np.float32)
     np.testing.assert_array_equal(adata.X, expected)
     np.testing.assert_array_equal(adata.layers["counts"], expected)
+
+
+@pytest.mark.parametrize("data_type", ["bulk", "single_cell"])
+def test_adapter_writes_provenance(tmp_path, data_type):
+    import anndata as ad
+
+    from lobster.core.adapters.transcriptomics_adapter import TranscriptomicsAdapter
+
+    counts = pd.DataFrame(
+        np.arange(12).reshape(3, 4),
+        index=["S1", "S2", "S3"],
+        columns=["G1", "G2", "G3", "G4"],
+    )
+    obs = pd.DataFrame({"group": ["a", "b", "a"]}, index=counts.index)
+    adapter = TranscriptomicsAdapter(data_type=data_type)
+
+    adata = adapter.from_source(counts, obs_metadata=obs, transpose=False)
+
+    record = adata.uns["provenance"]["adapter"]
+    assert record["adapter"] == "TranscriptomicsAdapter"
+    assert record["modality"] == adapter.get_modality_name()
+    assert record["source"]["source"] == "DataFrame"
+    assert record["source"]["data_type"] == data_type
+    # Objects passed as options are named by type, never stored as their repr.
+    assert record["processing_params"]["obs_metadata"] == "DataFrame"
+    assert "group" not in str(record)
+    path = tmp_path / "provenance.h5ad"
+    adata.write_h5ad(path)
+    assert ad.read_h5ad(path).uns["provenance"]["adapter"]["adapter"] == (
+        "TranscriptomicsAdapter"
+    )
+
+
+def _write(tmp_path, table, name="table.csv"):
+    path = tmp_path / name
+    table.to_csv(path)
+    return path
+
+
+def _ensembl_table(genes_as_rows):
+    genes = [f"ENSG{i:011d}" for i in range(30)]
+    samples = [f"S{i}" for i in range(4)]
+    table = pd.DataFrame(np.arange(120).reshape(30, 4), index=genes, columns=samples)
+    return (table if genes_as_rows else table.T), samples, genes
+
+
+@pytest.mark.parametrize("data_type", ["bulk", "single_cell"])
+@pytest.mark.parametrize("genes_as_rows", [True, False])
+def test_samples_in_rows_oriented_or_refused(tmp_path, data_type, genes_as_rows):
+    from lobster.core.adapters.transcriptomics_adapter import TranscriptomicsAdapter
+
+    table, samples, genes = _ensembl_table(genes_as_rows)
+    path = _write(tmp_path, table)
+
+    adata = TranscriptomicsAdapter(data_type=data_type).from_source(path)
+
+    assert list(adata.obs_names) == samples
+    assert list(adata.var_names) == genes
+    info = adata.uns["transpose_info"]
+    assert bool(info["transpose_applied"]) is genes_as_rows
+    assert info["orientation_basis"] == "gene_ids"
+
+
+@pytest.mark.parametrize("data_type", ["bulk", "single_cell"])
+@pytest.mark.parametrize(
+    "rows, columns",
+    [
+        ([f"GENE{i}" for i in range(30)], [f"S{i}" for i in range(4)]),
+        ([f"ENSG{i:011d}" for i in range(30)], [f"ENSG{i:011d}" for i in range(4)]),
+    ],
+    ids=["neither", "both"],
+)
+def test_an_axis_that_cannot_be_told_is_refused(tmp_path, data_type, rows, columns):
+    from lobster.core.adapters.transcriptomics_adapter import (
+        OrientationRefusal,
+        TranscriptomicsAdapter,
+    )
+
+    table = pd.DataFrame(
+        np.arange(len(rows) * len(columns)).reshape(len(rows), len(columns)),
+        index=rows,
+        columns=columns,
+    )
+    path = _write(tmp_path, table)
+
+    with pytest.raises(OrientationRefusal) as refused:
+        TranscriptomicsAdapter(data_type=data_type).from_source(path)
+
+    assert isinstance(refused.value, ValueError)
+    assert isinstance(refused.value, ToolRefusal)
+    assert isinstance(refused.value, ToolCallError)
+    refusal = refused.value.reply
+    assert refusal.refused
+    percentage = 100 if rows[0].startswith("ENSG") else 0
+    assert f"{percentage}% of row labels" in refusal.why
+    assert f"{percentage}% of column labels" in refusal.why
+    message = str(refused.value)
+    assert "cannot tell which axis holds genes" in message
+    assert "transpose" in message and "load_modality" in message
+    assert repr(rows[0]) in message and repr(columns[0]) in message
+
+
+@pytest.mark.parametrize("transpose", [True, False])
+def test_an_explicit_transpose_is_kept_and_recorded(tmp_path, transpose):
+    from lobster.core.adapters.transcriptomics_adapter import TranscriptomicsAdapter
+
+    table = pd.DataFrame(
+        np.arange(12).reshape(3, 4),
+        index=["GENE0", "GENE1", "GENE2"],
+        columns=["S0", "S1", "S2", "S3"],
+    )
+    path = _write(tmp_path, table)
+
+    adata = TranscriptomicsAdapter(data_type="bulk").from_source(
+        path, transpose=transpose
+    )
+
+    assert adata.shape == ((4, 3) if transpose else (3, 4))
+    info = adata.uns["transpose_info"]
+    assert bool(info["transpose_applied"]) is transpose
+    assert info["orientation_basis"] == "explicit"
+    import anndata as ad
+
+    adata.write_h5ad(tmp_path / "oriented.h5ad")
+    restored = ad.read_h5ad(tmp_path / "oriented.h5ad").uns["transpose_info"]
+    assert bool(restored["transpose_applied"]) is transpose
+
+
+def test_load_modality_refuses_an_axis_it_cannot_tell(tmp_path):
+    # data_expert lives in lobster-research, which this package does not install
+    pytest.importorskip("lobster.agents.data_expert.data_expert")
+    from lobster.agents.data_expert.data_expert import data_expert
+
+    rows = [f"GENE{i}" for i in range(30)]
+    table = pd.DataFrame(
+        np.arange(120).reshape(30, 4), index=rows, columns=[f"S{i}" for i in range(4)]
+    )
+    dm = DataManagerV2(workspace_path=tmp_path / "ws")
+    path = _write(dm.workspace_path, table)
+    tools = factory_tools(data_expert, "lobster.agents.data_expert.data_expert", dm)
+
+    tool = apply_tool_contract(tools["load_modality"])
+    args = {
+        "modality_name": "bulk",
+        "file_path": str(path),
+        "adapter": "transcriptomics_bulk",
+    }
+    before = path.read_bytes()
+    reply = tool.invoke(args)
+
+    refusal = parse_tool_error(reply)
+    assert refusal is not None and refusal.refused, reply
+    assert "cannot tell which axis holds genes" in reply, reply
+    assert "transpose=True" in refusal.next_step
+    assert "transpose=False" in refusal.next_step
+    assert "genes are rows" in refusal.next_step
+    assert "genes are columns" in refusal.next_step
+    assert "0% of row labels (first 'GENE0')" in refusal.why
+    assert "0% of column labels (first 'S0')" in refusal.why
+    assert "bulk" not in dm.list_modalities()
+    assert path.read_bytes() == before
+
+    retry = tool.invoke({**args, "transpose": True})
+    assert parse_tool_error(retry) is None, retry
+    loaded = dm.get_modality("bulk")
+    assert loaded.obs_names.tolist() == table.columns.tolist()
+    assert loaded.var_names.tolist() == table.index.tolist()
+    np.testing.assert_array_equal(loaded.X, table.T.to_numpy())
+
+
+def test_load_modality_service_orients_samples_in_rows(tmp_path):
+    from lobster.services.data_management.modality_management_service import (
+        ModalityManagementService,
+    )
+
+    table, samples, genes = _ensembl_table(genes_as_rows=False)
+    dm = DataManagerV2(workspace_path=tmp_path / "ws")
+    path = _write(dm.workspace_path, table)
+
+    adata, _, _ = ModalityManagementService(dm).load_modality(
+        modality_name="bulk",
+        file_path=str(path),
+        adapter="transcriptomics_bulk",
+        dataset_type="custom",
+        validate=True,
+    )
+
+    assert list(adata.obs_names) == samples
+    assert bool(adata.uns["transpose_info"]["transpose_applied"]) is False

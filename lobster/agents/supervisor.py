@@ -9,11 +9,15 @@ import importlib.util
 import platform
 from datetime import date
 from pathlib import Path
-from typing import Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional
 
 import psutil
 
-from lobster.config.agent_registry import get_agent_registry_config, get_worker_agents
+from lobster.config.agent_registry import (
+    get_agent_registry_config,
+    get_worker_agents,
+    is_supervisor_accessible,
+)
 from lobster.config.supervisor_config import SupervisorConfig
 from lobster.core.data_manager_v2 import DataManagerV2
 from lobster.tools.lobster_docs_tool import TOOL_NAME as DOCS_TOOL
@@ -39,6 +43,7 @@ def create_supervisor_prompt(
     active_agents: Optional[List[str]] = None,
     interactive: bool = True,
     tool_names: Optional[Iterable[str]] = None,
+    expert_tools: Optional[Dict[str, Iterable[str]]] = None,
 ) -> str:
     """Create dynamic supervisor prompt based on system state and configuration.
 
@@ -51,6 +56,9 @@ def create_supervisor_prompt(
         tool_names: Names of the tools bound to the supervisor. The rule for
             questions about Lobster itself is added only when read_lobster_docs
             is among them, so the prompt never names a tool the model lacks.
+        expert_tools: The created agents and the names of their tools. When
+            given, the directory lists only created agents, and the prompt
+            names an agent's tool only when that agent binds it.
 
     Returns:
         str: Dynamically generated supervisor prompt
@@ -64,13 +72,17 @@ def create_supervisor_prompt(
 
     names = None if tool_names is None else set(tool_names)
     docs_tool = DOCS_TOOL in (names or ())
+    created = None if expert_tools is None else set(expert_tools)
+    tabular_plots = _TABULAR_PLOT_TOOL in set(
+        (expert_tools or {}).get(_TABULAR_PLOT_AGENT, ())
+    )
     sections = [
         _build_security_policy(),
         _build_identity_section(config, docs_tool),
         _build_cognitive_protocol(docs_tool),
         _build_task_routing_guide(active_agents),
-        _build_agent_directory(active_agents, config),
-        _build_orchestration_principles(config.response_style),
+        _build_agent_directory(active_agents, config, created),
+        _build_orchestration_principles(config.response_style, tabular_plots),
         _build_response_behavior(
             config,
             interactive=interactive,
@@ -209,6 +221,12 @@ For every incoming request, classify it:
     description mentions the task, delegate to that specialist instead — even if
     you believe you could write the code yourself. execute_custom_code is a
     fallback, never a peer of delegation.
+    A specialist's result or refusal is final for that analysis. Report its
+    numbers and its reason as given; do not re-run, check or extend that analysis
+    in execute_custom_code. Your own number would replace the specialist's
+    validated one (for example a leave-one-out score on features chosen outside
+    the loop instead of its nested cross-validation). If the user wants another
+    method, delegate that request to the specialist.
 
 DATA INSPECTION: Before delegating any analysis task, call list_available_modalities to understand what data is loaded. The newest <Session context> block shows the data when that message was sent; agents may have loaded processed data since, so re-check with list_available_modalities before routing.
 
@@ -219,12 +237,9 @@ sequence calls that depend on a previous result.
 
 
 def _supervisor_accessible_agents(active_agents: List[str]) -> List:
-    """Return configs for agents the supervisor can hand off to directly.
-
-    An agent is supervisor-accessible when it exposes a handoff tool AND it is
-    either explicitly flagged accessible or is not a child of any other agent.
-    Child-only agents (reached via their parent) are excluded so the routing
-    guide lists only real delegation targets.
+    """Return configs for agents the supervisor can hand off to directly
+    (:func:`is_supervisor_accessible`), so the routing guide lists only real
+    delegation targets.
     """
     configs = {
         name: cfg
@@ -237,19 +252,9 @@ def _supervisor_accessible_agents(active_agents: List[str]) -> List:
         if cfg.child_agents:
             child_names.update(cfg.child_agents)
 
-    accessible = []
-    for name, cfg in configs.items():
-        if not cfg.handoff_tool_name:
-            continue
-        if cfg.supervisor_accessible is True:
-            is_accessible = True
-        elif cfg.supervisor_accessible is False:
-            is_accessible = False
-        else:
-            is_accessible = name not in child_names
-        if is_accessible:
-            accessible.append(cfg)
-    return accessible
+    return [
+        cfg for cfg in configs.values() if is_supervisor_accessible(cfg, child_names)
+    ]
 
 
 def _build_task_routing_guide(active_agents: List[str]) -> str:
@@ -286,8 +291,15 @@ def _build_task_routing_guide(active_agents: List[str]) -> str:
     return "\n".join(lines)
 
 
-def _build_agent_directory(active_agents: List[str], config: SupervisorConfig) -> str:
+def _build_agent_directory(
+    active_agents: List[str],
+    config: SupervisorConfig,
+    created: Optional[Iterable[str]] = None,
+) -> str:
     """Build tree-structured agent directory from registry.
+
+    ``created``: the agents the graph created; when given, a child that was not
+    created is left out.
 
     Provides hierarchy context (parent → child relationships) and the
     download queue coordination protocol. Routing signal lives in the
@@ -325,9 +337,12 @@ def _build_agent_directory(active_agents: List[str], config: SupervisorConfig) -
 
         # Render children as sub-tree
         if agent_config.child_agents:
-            for i, child_name in enumerate(agent_config.child_agents):
+            children = [
+                c for c in agent_config.child_agents if created is None or c in created
+            ]
+            for i, child_name in enumerate(children):
                 child_config = get_agent_registry_config(child_name)
-                is_last = i == len(agent_config.child_agents) - 1
+                is_last = i == len(children) - 1
                 branch = "└──" if is_last else "├──"
                 if child_config:
                     entry += (
@@ -367,9 +382,27 @@ _NEXT_STEPS_RUN = (
 )
 
 
-def _build_orchestration_principles(response_style: str = "chat") -> str:
-    """Build multi-step coordination, error handling, and response quality."""
+# Named in the routing recovery rule only when that agent binds the tool.
+_TABULAR_PLOT_AGENT = "data_expert_agent"
+_TABULAR_PLOT_TOOL = "create_interactive_plot"
+_TABULAR_PLOT_ROUTE = (
+    '- If visualization_expert_agent reports "no modality loaded" or cannot visualize\n'
+    "  non-AnnData results (CSVs, computed tables, JSON data), route to data_expert_agent\n"
+    "  with instruction to use create_interactive_plot for tabular visualization.\n"
+)
+
+
+def _build_orchestration_principles(
+    response_style: str = "chat", tabular_plots: bool = True
+) -> str:
+    """Build multi-step coordination, error handling, and response quality.
+
+    ``tabular_plots``: whether the agent the tabular plot route names binds its
+    tool; the route is left out when it does not.
+    """
     text = _orchestration_principles_text()
+    if not tabular_plots:
+        text = text.replace(_TABULAR_PLOT_ROUTE, "")
     if response_style == "run":
         text = text.replace(_NEXT_STEPS_CHAT, _NEXT_STEPS_RUN)
     return text
@@ -498,6 +531,16 @@ def _build_agent_result_memory() -> str:
     facts and this section states what to do with them.
     """
     return """<Agent Result Memory>
+HANDOFF STATUS:
+A delegation response that starts with a "Handoff status:" line did not finish
+normally. Lobster writes that line, not the agent; without it, the run finished.
+- failed: the agent's run stopped with an error; the next lines name the tool and the
+  error. Do not repeat the same handoff unchanged: change the request or tell the user.
+- out_of_steps: the agent reached its step limit first. Only what the manifest lists
+  was done; hand off the rest once, as a smaller task.
+- no_text: the agent ended without a reply. Check the manifest or
+  list_available_modalities before you report anything as done.
+
 When you delegate to a sub-agent, the response includes a [store_key=...] reference.
 Full analysis results are stored and retrievable via retrieve_agent_result.
 
@@ -621,14 +664,20 @@ def _build_live_context(data_manager: DataManagerV2, config: SupervisorConfig) -
     # Modality snapshot
     if config.include_data_context:
         try:
-            modalities = data_manager.list_modalities()
-            if modalities:
-                lines = [f"Loaded modalities ({len(modalities)}):"]
-                for mod_name in modalities:
-                    adata = data_manager.get_modality(mod_name)
-                    lines.append(
-                        f"  - {mod_name}: {adata.n_obs} obs x {adata.n_vars} vars"
-                    )
+            # Records, not get_modality: describing the data loads none of it.
+            records = sorted(
+                data_manager.list_modality_records(), key=lambda r: r["name"]
+            )
+            if records:
+                lines = [f"Loaded modalities ({len(records)}):"]
+                for record in records:
+                    if record.get("data_status") == "spilled":
+                        lines.append(f"  - {record['name']}: spilled to disk")
+                    else:
+                        lines.append(
+                            f"  - {record['name']}: {record.get('n_obs', 0)} obs"
+                            f" x {record.get('n_vars', 0)} vars"
+                        )
                 sections.append("\n".join(lines))
         except Exception as e:
             logger.debug(f"Could not add data context: {e}")

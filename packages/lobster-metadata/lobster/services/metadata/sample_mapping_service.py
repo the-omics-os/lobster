@@ -284,13 +284,25 @@ class SampleMappingService:
                 normalized = re.sub(f"{suffix}$", "", normalized, flags=re.IGNORECASE)
             return normalized.lower()
 
-        # Create normalized lookup
-        target_normalized = {normalize_id(tid): tid for tid in available_targets}
+        # Two names that both strip to nothing (or to a bare number) are not
+        # the same sample: the removed parts were the only identity.
+        def is_distinct(normalized: str) -> bool:
+            return bool(normalized) and not normalized.isdigit()
+
+        # One target per normalized name, so no target goes to two sources.
+        target_normalized: Dict[str, str] = {}
+        for tid in available_targets:
+            normalized = normalize_id(tid)
+            if not is_distinct(normalized):
+                continue
+            target_normalized.setdefault(normalized, tid)
 
         for source_id in source_ids:
             source_norm = normalize_id(source_id)
-            if source_norm in target_normalized:
-                target_id = target_normalized[source_norm]
+            if not is_distinct(source_norm):
+                continue
+            target_id = target_normalized.pop(source_norm, None)
+            if target_id is not None:
                 matches.append(
                     SampleMatch(
                         source_id=source_id,
@@ -390,6 +402,8 @@ class SampleMappingService:
         strategies: Optional[List[str]] = None,
         source_metadata: Optional[Dict[str, Dict[str, Any]]] = None,
         target_metadata: Optional[Dict[str, Dict[str, Any]]] = None,
+        source_samples: Optional[Any] = None,
+        target_samples: Optional[Any] = None,
     ) -> SampleMappingResult:
         """Map sample IDs between source and target datasets.
 
@@ -399,6 +413,10 @@ class SampleMappingService:
             strategies: List of strategies to use (default: all available)
             source_metadata: Optional source metadata dict
             target_metadata: Optional target metadata dict
+            source_samples: Sample table (a DataFrame indexed by sample id) that
+                replaces the modality named by ``source_identifier``, for ids
+                that live in the metadata store
+            target_samples: Same for the target
 
         Returns:
             SampleMappingResult with matches, unmapped, and summary
@@ -406,18 +424,9 @@ class SampleMappingService:
         Raises:
             ValueError: If datasets not found or have no samples
         """
-        # Validate datasets exist
-        if source_identifier not in self.data_manager.list_modalities():
-            raise ValueError(f"Source dataset '{source_identifier}' not found")
-        if target_identifier not in self.data_manager.list_modalities():
-            raise ValueError(f"Target dataset '{target_identifier}' not found")
-
-        # Get sample IDs
-        source_adata = self.data_manager.get_modality(source_identifier)
-        target_adata = self.data_manager.get_modality(target_identifier)
-
-        source_ids = source_adata.obs_names.tolist()
-        target_ids = target_adata.obs_names.tolist()
+        # Validate datasets exist and get sample IDs
+        source_ids = self._sample_ids(source_identifier, "Source", source_samples)
+        target_ids = self._sample_ids(target_identifier, "Target", target_samples)
 
         if not source_ids or not target_ids:
             raise ValueError("One or both datasets have no samples")
@@ -527,6 +536,19 @@ class SampleMappingService:
             summary=summary,
             warnings=warnings,
         )
+
+    def _sample_ids(
+        self, identifier: str, role: str, samples: Optional[Any] = None
+    ) -> List[str]:
+        """Sample ids of a loaded modality, or of a table the caller resolved."""
+        if samples is not None:
+            return [str(name) for name in samples.index]
+        if identifier not in self.data_manager.list_modalities():
+            raise ValueError(
+                f"{role} dataset '{identifier}' not found. Available: "
+                f"{', '.join(self.data_manager.list_modalities())}"
+            )
+        return self.data_manager.get_modality(identifier).obs_names.tolist()
 
     def format_mapping_report(self, result: SampleMappingResult) -> str:
         """Generate human-readable markdown report from mapping result.

@@ -421,7 +421,7 @@ class MuDataBackend(BaseBackend):
                 )
 
         # Update global obs if empty
-        if mdata.obs.empty:
+        if len(mdata.obs.index) == 0:
             mdata.obs = first_mod.obs.copy()
 
         # Add modality-specific summary statistics to global obs

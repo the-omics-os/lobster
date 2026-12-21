@@ -1,8 +1,7 @@
 # Domain Knowledge Bridge: Open Skill Libraries
 
 Three open skill libraries carry domain knowledge that Lobster does not: GPTomics bio-skills, ClawBio, and K-Dense
-Scientific Agent Skills. Omics-OS Cloud pins the same three for its playground, so a skill read here and a skill read
-there are the same text.
+Scientific Agent Skills.
 
 | Library | Pinned commit | Layout | Licence |
 |---|---|---|---|
@@ -127,9 +126,9 @@ https://raw.githubusercontent.com/ClawBio/ClawBio/45498629f6ca93ef21785c22f875b7
 https://github.com/ClawBio/ClawBio/tree/45498629f6ca93ef21785c22f875b734382ce0f3/skills/{skill}/
 ```
 
-To use a skill in a host that reads Agent Skills, copy or symlink its folder into `~/.agents/skills/` or the project's
-`.agents/skills/`. The project also ships a runner: its README describes `pip install clawbio` and
-`clawbio run <cli_alias> --demo`.
+Read the skill as a specification. Copying or symlinking its folder into `~/.agents/skills/` or a project's
+`.agents/skills/`, installing the project's `clawbio` runner, or running `clawbio run <cli_alias> --demo` writes outside
+this workflow or runs third-party code: ask the user first. If they approve an install, use `uv pip`, not bare `pip`.
 
 ---
 
@@ -172,7 +171,7 @@ https://github.com/K-Dense-AI/scientific-agent-skills/tree/c21d13b3cc2894680229b
 
 ### Step 1: Identify Relevant Categories
 
-From your Planning Workflow Phase 1 summary, match the biological domain and key tools against the sources. Most
+From your [Understand the Need](planning-workflow.md#understand-the-need) summary, match the biological domain and key tools against the sources. Most
 domains map to 1-3 GPTomics categories and a handful of skills in the other two. For example:
 
 | Domain | Primary GPTomics categories | Pipeline skill |
@@ -261,7 +260,7 @@ If none of the three libraries has a relevant skill for your domain:
 4. **Developer knowledge** — ask for reference code, papers, or example scripts
 5. **Web search** — `"{tool name} tutorial"` or `"{tool name} best practices"`
 
-Document findings in the same structured format as Phase 4 of the planning workflow so the developer can review before building.
+Document findings in the format of [Present Findings](planning-workflow.md#present-findings-and-recommend-one-approach) so the developer can review before building.
 
 ---
 

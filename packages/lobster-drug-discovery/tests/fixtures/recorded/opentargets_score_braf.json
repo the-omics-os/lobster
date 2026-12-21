@@ -1,0 +1,240 @@
+{
+ "data": {
+  "target": {
+   "approvedName": "B-Raf proto-oncogene, serine/threonine kinase",
+   "approvedSymbol": "BRAF",
+   "associatedDiseases": {
+    "count": 2928,
+    "rows": [
+     {
+      "datatypeScores": [
+       {
+        "id": "genetic_literature",
+        "score": 0.8559922475132056
+       },
+       {
+        "id": "affected_pathway",
+        "score": 0.8274613634158176
+       },
+       {
+        "id": "literature",
+        "score": 0.531450530320301
+       },
+       {
+        "id": "genetic_association",
+        "score": 0.9441994301206501
+       },
+       {
+        "id": "somatic_mutation",
+        "score": 0
+       },
+       {
+        "id": "animal_model",
+        "score": 0.45199133098545663
+       }
+      ],
+      "score": 0.8769907574145904
+     },
+     {
+      "datatypeScores": [
+       {
+        "id": "genetic_literature",
+        "score": 0.8230128756026254
+       },
+       {
+        "id": "affected_pathway",
+        "score": 0.9190679877429972
+       },
+       {
+        "id": "literature",
+        "score": 0.12470976761601232
+       },
+       {
+        "id": "genetic_association",
+        "score": 0.8766606399204988
+       },
+       {
+        "id": "animal_model",
+        "score": 0.4383091017661374
+       }
+      ],
+      "score": 0.8380641899091844
+     },
+     {
+      "datatypeScores": [
+       {
+        "id": "clinical",
+        "score": 0.9778269615497763
+       },
+       {
+        "id": "affected_pathway",
+        "score": 0.43437525605146465
+       },
+       {
+        "id": "literature",
+        "score": 0.9984273951479282
+       },
+       {
+        "id": "genetic_association",
+        "score": 0.6991204172533643
+       },
+       {
+        "id": "somatic_mutation",
+        "score": 0.7964371987079912
+       }
+      ],
+      "score": 0.8195482573153725
+     }
+    ]
+   },
+   "id": "ENSG00000157764",
+   "safetyLiabilities": [
+    {
+     "event": "heart disease"
+    }
+   ],
+   "tractability": [
+    {
+     "label": "Approved Drug",
+     "modality": "SM",
+     "value": true
+    },
+    {
+     "label": "Advanced Clinical",
+     "modality": "SM",
+     "value": false
+    },
+    {
+     "label": "Phase 1 Clinical",
+     "modality": "SM",
+     "value": false
+    },
+    {
+     "label": "Structure with Ligand",
+     "modality": "SM",
+     "value": true
+    },
+    {
+     "label": "High-Quality Ligand",
+     "modality": "SM",
+     "value": true
+    },
+    {
+     "label": "High-Quality Pocket",
+     "modality": "SM",
+     "value": true
+    },
+    {
+     "label": "Med-Quality Pocket",
+     "modality": "SM",
+     "value": false
+    },
+    {
+     "label": "Druggable Family",
+     "modality": "SM",
+     "value": true
+    },
+    {
+     "label": "Approved Drug",
+     "modality": "AB",
+     "value": false
+    },
+    {
+     "label": "Advanced Clinical",
+     "modality": "AB",
+     "value": false
+    },
+    {
+     "label": "Phase 1 Clinical",
+     "modality": "AB",
+     "value": false
+    },
+    {
+     "label": "UniProt loc high conf",
+     "modality": "AB",
+     "value": true
+    },
+    {
+     "label": "GO CC high conf",
+     "modality": "AB",
+     "value": true
+    },
+    {
+     "label": "UniProt loc med conf",
+     "modality": "AB",
+     "value": false
+    },
+    {
+     "label": "UniProt SigP or TMHMM",
+     "modality": "AB",
+     "value": false
+    },
+    {
+     "label": "GO CC med conf",
+     "modality": "AB",
+     "value": false
+    },
+    {
+     "label": "Human Protein Atlas loc",
+     "modality": "AB",
+     "value": true
+    },
+    {
+     "label": "Approved Drug",
+     "modality": "PR",
+     "value": false
+    },
+    {
+     "label": "Advanced Clinical",
+     "modality": "PR",
+     "value": false
+    },
+    {
+     "label": "Phase 1 Clinical",
+     "modality": "PR",
+     "value": false
+    },
+    {
+     "label": "Literature",
+     "modality": "PR",
+     "value": true
+    },
+    {
+     "label": "UniProt Ubiquitination",
+     "modality": "PR",
+     "value": true
+    },
+    {
+     "label": "Database Ubiquitination",
+     "modality": "PR",
+     "value": true
+    },
+    {
+     "label": "Half-life Data",
+     "modality": "PR",
+     "value": true
+    },
+    {
+     "label": "Small Molecule Binder",
+     "modality": "PR",
+     "value": true
+    },
+    {
+     "label": "Approved Drug",
+     "modality": "OC",
+     "value": false
+    },
+    {
+     "label": "Advanced Clinical",
+     "modality": "OC",
+     "value": false
+    },
+    {
+     "label": "Phase 1 Clinical",
+     "modality": "OC",
+     "value": false
+    }
+   ]
+  }
+ }
+}

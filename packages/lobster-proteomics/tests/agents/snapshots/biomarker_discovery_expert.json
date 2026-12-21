@@ -1,0 +1,58 @@
+{
+ "create_llm_names": [
+  "biomarker_discovery_expert"
+ ],
+ "graph_name": "biomarker_discovery_expert",
+ "graph_nodes": [
+  "agent",
+  "tools"
+ ],
+ "prompt_sha256_normalized": "a1958b55e8f48bc4bbb52d65cce28d0f9d0f6d83d36fbbe3c37dcbb53a9a85cc",
+ "state_class": "lobster.agents.proteomics.state.BiomarkerDiscoveryExpertState",
+ "tool_names": [
+  "identify_coexpression_modules",
+  "correlate_modules_with_traits",
+  "perform_survival_analysis",
+  "find_survival_biomarkers",
+  "select_biomarker_panel",
+  "evaluate_biomarker_panel",
+  "extract_hub_proteins"
+ ],
+ "tools": [
+  {
+   "args_schema_sha256": "4e819c6df3a8dd3b5de8dc71d5f0a19565acd715642aec0ad07fa633cdd73fdc",
+   "description_sha256": "1ad9b7da6e494cf54b67522faf05a2169e024d125dcc5a0cff422192883a001f",
+   "name": "identify_coexpression_modules"
+  },
+  {
+   "args_schema_sha256": "b35603e17abce77056370ebc3a58e4cf91de912d764cbd66d4cc512c3c18197b",
+   "description_sha256": "28bdbe3ea69267da628484a4838825897508b8fb4f2b819cdfb488cc9d8f91c9",
+   "name": "correlate_modules_with_traits"
+  },
+  {
+   "args_schema_sha256": "3a04a85ad69e904c855b8596f25811aad0918e9b5909b53a38eaf9d6fa7cb507",
+   "description_sha256": "9fa7fdcceddb7c4544e1af93aeedc76143370c6ea886d4c7363f4468e48350b3",
+   "name": "perform_survival_analysis"
+  },
+  {
+   "args_schema_sha256": "9cbef2c91dc530d199518de8062f215b943326abacfc555a3e68cff46484d76d",
+   "description_sha256": "b84e97acf0de7ed5fb164f7980cd4fe02aedd7d446ef19e7ef40874af7d5dfe2",
+   "name": "find_survival_biomarkers"
+  },
+  {
+   "args_schema_sha256": "8932bfc254ece0af73b1a1eb42bfe513f49d8e171530138584d21c0baa7cc0cc",
+   "description_sha256": "219e9690a1741bcd83480a6de885da6b87ed8381467329a79f7e2d588ce7fdc0",
+   "name": "select_biomarker_panel"
+  },
+  {
+   "args_schema_sha256": "30c81edc6d6723d6a9960e7cd29398930b1cd2decaebc7d5c43f06c37efe6c85",
+   "description_sha256": "61fd626310d19a765a707e8be4b915b1d396834403a451b580f545cbf07063c0",
+   "name": "evaluate_biomarker_panel"
+  },
+  {
+   "args_schema_sha256": "15b03084ae090692000c612424d1f54ece8274dcb431caeacfa27324310f15f3",
+   "description_sha256": "e9fb1f2230329fe2dddf56988b5f633d9383cdd047de3c9e056995be82c6819b",
+   "name": "extract_hub_proteins"
+  }
+ ]
+}

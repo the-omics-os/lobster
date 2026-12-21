@@ -1,7 +1,8 @@
 """Inspect actual factory tool lists without invoking models or scientific tools.
 
 Every agent whose factory offers ``execute_custom_code`` adds it through
-``lobster.tools.code_tool_switch.attach_code_tool``. These tests build the real
+``lobster.tools.code_tool_switch.attach_code_tool``, called directly or by
+``lobster.agents.expert_builder.build_expert``. These tests build the real
 factories of the installed agents and check, per agent, the exact presence of the code
 tool in each global mode, its metadata, the arguments it is built with, and the switch
 keys. Static checks read the agent sources that are present in this checkout.
@@ -22,7 +23,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 GLOBAL_ENV_VAR = "LOBSTER_CODE_TOOL"
-CODE_EXEC = {"categories": ["CODE_EXEC"], "provenance": False}
+CODE_EXEC = {"categories": ["CODE_EXEC"], "provenance": True}
 
 #: Every first-party agent (entry point name), installed or not. A release install
 #: must provide all of them.
@@ -63,6 +64,14 @@ ATTRIBUTION = {
 
 PACKAGES_ROOT = Path(__file__).resolve().parents[3]
 EXPECT_ALL = os.environ.get("LOBSTER_EXPECT_ALL_AGENTS") == "1"
+#: Retired registrations whose module stays importable and still builds its old
+#: expert for direct callers: {retired name: module path under its package}.
+RETIRED_COMPATIBILITY_FACTORIES = {
+    "feature_selection_expert": (
+        "lobster-ml",
+        "lobster/agents/machine_learning/feature_selection_expert.py",
+    ),
+}
 
 INSTALLED = {
     entry.name: entry.value
@@ -121,12 +130,25 @@ def _build(entry_value, tmp_path, *, pass_agent_name=True):
     )
     if pass_agent_name:  # as graph.py does: agent_name=agent_config.name
         kwargs["agent_name"] = config.name
-    # Capture the real assembled tools rather than trusting source text/metadata.
-    with (
-        patch.object(module, "create_llm", return_value=MagicMock()),
-        patch.object(module, "create_react_agent", side_effect=lambda **kw: kw),
-    ):
+    # Capture the real assembled tools rather than trusting source text/metadata,
+    # where the factory or the expert builder looks the names up.
+    builder = importlib.import_module("lobster.agents.expert_builder")
+    patches = [
+        patch.object(target, name, **replacement)
+        for target in (module, builder)
+        for name, replacement in (
+            ("create_llm", {"return_value": MagicMock()}),
+            ("create_react_agent", {"side_effect": lambda **kw: kw}),
+        )
+        if hasattr(target, name)
+    ]
+    for p in patches:
+        p.start()
+    try:
         agent = getattr(module, factory_name)(**kwargs)
+    finally:
+        for p in reversed(patches):
+            p.stop()
     return config, agent["tools"]
 
 
@@ -271,14 +293,22 @@ def _source_agent_config_name(name):
 
 
 def _helper_calls(path):
+    """Switch calls (``attach_code_tool`` or ``build_expert``) and whether the
+    source builds the code tool directly."""
     calls, direct = [], False
     for node in ast.walk(ast.parse(path.read_text())):
         if isinstance(node, ast.Call):
             called = getattr(node.func, "id", getattr(node.func, "attr", None))
             direct = direct or called == "create_execute_custom_code_tool"
-            if called == "attach_code_tool":
+            if called in ("attach_code_tool", "build_expert"):
                 calls.append(node)
     return calls, direct
+
+
+def _offers_code_tool(call):
+    """False for ``build_expert(..., code_tool=False)``."""
+    keywords = {k.arg: ast.unparse(k.value) for k in call.keywords}
+    return keywords.get("code_tool") != "False"
 
 
 @pytest.mark.parametrize("entry_name", sorted(EXPECTED_AGENTS))
@@ -296,10 +326,19 @@ def test_agent_source_uses_the_switch(entry_name):
     calls, direct = _helper_calls(factory_path)
     assert not direct, f"{factory_path}: builds the code tool directly"
     if entry_name in NEVER:
-        assert calls == []
+        assert not any(_offers_code_tool(call) for call in calls)
         return
     [call] = calls
     keywords = {k.arg: ast.unparse(k.value) for k in call.keywords}
+    if getattr(call.func, "id", getattr(call.func, "attr", None)) == "build_expert":
+        # The builder keys the switch and the recorded name on the registry name.
+        registry_name = (
+            ast.unparse(call.args[0]) if call.args else keywords.get("registry_name")
+        )
+        assert registry_name == "AGENT_CONFIG.name"
+        assert keywords.get("code_tool_default") == "AGENT_CONFIG.code_tool_default"
+        assert "code_tool" not in keywords
+        return
     assert ast.unparse(call.args[2]) == "AGENT_CONFIG.name"
     assert keywords.get("default") == "AGENT_CONFIG.code_tool_default"
     expected = (
@@ -316,6 +355,11 @@ def test_no_other_source_builds_or_attaches_the_code_tool():
     factories = set()
     for name in declared:
         factories.add(_source_config(name)[1].resolve())
+    from lobster.config.agent_registry import RETIRED_AGENT_NAMES
+
+    for name, (package, module) in RETIRED_COMPATIBILITY_FACTORIES.items():
+        assert name in RETIRED_AGENT_NAMES and name not in declared, name
+        factories.add((PACKAGES_ROOT / package / module).resolve())
     for path in sorted(PACKAGES_ROOT.glob("lobster-*/lobster/agents/**/*.py")):
         calls, direct = _helper_calls(path)
         assert not direct, f"{path}: builds the code tool directly"
@@ -352,14 +396,16 @@ def test_code_tool_is_built_with_unchanged_arguments(
     [(args, kwargs)] = calls
     assert kwargs == {} and len(args) == 4
     assert isinstance(args[1], CustomCodeExecutionService)
-    factory = getattr(
-        importlib.import_module(config.factory_function.rsplit(".", 1)[0]),
-        config.factory_function.rsplit(".", 1)[1],
-    )
+    factory_module = importlib.import_module(config.factory_function.rsplit(".", 1)[0])
+    factory = getattr(factory_module, config.factory_function.rsplit(".", 1)[1])
     factory_default = inspect.signature(factory).parameters["agent_name"].default
-    expected_name = ATTRIBUTION.get(
-        entry_name, config.name if pass_agent_name else factory_default
-    )
+    if hasattr(factory_module, "build_expert"):
+        # The builder records the registry name, whatever agent_name is passed.
+        expected_name = config.name
+    else:
+        expected_name = ATTRIBUTION.get(
+            entry_name, config.name if pass_agent_name else factory_default
+        )
     assert args[2] == expected_name
     if entry_name == "metadata_assistant":
         assert args[3] is custom_code_tool.metadata_store_post_processor

@@ -6,7 +6,7 @@ Used by scVI integration to determine hardware capabilities.
 """
 
 import re
-import subprocess
+import subprocess  # nosec B404 # runs fixed commands only
 from typing import Any, Dict, Optional, Tuple
 
 from lobster.utils import IS_MACOS
@@ -24,7 +24,7 @@ class GPUDetector:
             Tuple of (gpu_available: bool, gpu_info: str or None)
         """
         try:
-            result = subprocess.run(
+            result = subprocess.run(  # nosec B603, B607 # fixed argument list, no shell; the tool is looked up on PATH by design
                 [
                     "nvidia-smi",
                     "--query-gpu=name,memory.total",
@@ -60,7 +60,7 @@ class GPUDetector:
             return False
 
         try:
-            result = subprocess.run(
+            result = subprocess.run(  # nosec B603, B607 # fixed argument list, no shell; the tool is looked up on PATH by design
                 ["sysctl", "-n", "machdep.cpu.brand_string"],
                 capture_output=True,
                 text=True,
@@ -100,7 +100,7 @@ class GPUDetector:
         """
         from lobster.core.component_registry import get_install_command
 
-        install_cmd = get_install_command("ml", is_extra=True)
+        install_cmd = get_install_command("lobster-ml[ml]")
         nvidia_available, gpu_info = GPUDetector.check_nvidia_gpu()
         apple_silicon = GPUDetector.check_apple_silicon()
 

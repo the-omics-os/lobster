@@ -10,6 +10,9 @@ pip install lobster-ml
 
 # With deep learning dependencies (scVI, PyTorch)
 pip install lobster-ml[ml]
+
+# Single-cell feature preparation (highly variable genes, needs scanpy)
+pip install 'lobster-ml[singlecell]'
 ```
 
 ## Agents

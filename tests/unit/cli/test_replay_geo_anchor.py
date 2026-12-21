@@ -15,6 +15,12 @@ import numpy as np
 import pytest
 
 from tests.unit.cli import test_replay_commands as _base
+from tests.unit.cli.test_replay_commands import (  # also set by globals().update below
+    _clean_env,
+    _verify_real,
+    needs_kernel,
+    replay_commands,
+)
 
 globals().update(
     {
@@ -428,7 +434,7 @@ def test_the_load_cell_of_a_series_names_the_merged_file_not_a_sample_file(
 
     manager = _manager(tmp_path, monkeypatch)
     for i in (1, 2):  # the stored samples come first, as in a real download
-        sample = manager.load_modality(
+        manager.load_modality(
             f"geo_gse1_sample_gsm{i}",
             _adata(),
             adapter="transcriptomics_single_cell",
@@ -449,8 +455,6 @@ def test_the_load_cell_of_a_series_names_the_merged_file_not_a_sample_file(
 
 
 def _rich_adata():
-    import pandas as pd
-
     adata = _adata()
     rng = np.random.default_rng(5)
     adata.obs["title"] = rng.choice(["a b", "c d"], adata.n_obs)  # text
@@ -804,10 +808,18 @@ def test_what_an_import_did_not_load_reaches_the_summary_and_the_provenance(
     )
     message = executor.download_dataset("GSE1", adapter="transcriptomics_single_cell")
     assert "Not loaded: GSM2_B: the files could not be read" in message
-    logged = [
+    # The caller's single download activity records the list (see the data
+    # expert's queue tool); the executor keeps it on the stored and saved modality.
+    assert not [
         a for a in manager.provenance.activities if "not_loaded" in a["parameters"]
     ]
-    assert logged and logged[-1]["parameters"]["not_loaded"] == statement
+    (name,) = manager.list_modalities()
+    stored = manager.get_modality(name).uns["geo_import"]["not_loaded"]
+    assert list(stored) == statement
+    import anndata
+
+    saved = anndata.read_h5ad(manager.data_dir / f"{name}_raw.h5ad")
+    assert list(saved.uns["geo_import"]["not_loaded"]) == statement
 
 
 @needs_kernel

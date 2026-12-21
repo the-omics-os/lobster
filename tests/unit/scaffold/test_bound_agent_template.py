@@ -7,6 +7,7 @@ from types import ModuleType
 import pytest
 from langgraph.prebuilt.chat_agent_executor import AgentState
 
+from lobster.agents import expert_builder
 from lobster.config.inference_context import InferenceContext
 from lobster.core.exceptions import InferenceRefused
 from lobster.core.runtime.data_manager import DataManagerV2
@@ -58,7 +59,8 @@ def test_rendered_factory_builds_real_bound_model_without_settings(
     def no_settings():
         raise AssertionError("Supplied binding consulted ambient settings")
 
-    monkeypatch.setattr(module, "get_settings", no_settings)
+    assert hasattr(expert_builder, "get_settings")
+    monkeypatch.setattr(expert_builder, "get_settings", no_settings)
     context = InferenceContext(
         "bedrock",
         "us.anthropic.claude-sonnet-4-5-20250929-v1:0",

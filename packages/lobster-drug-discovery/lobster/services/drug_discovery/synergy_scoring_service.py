@@ -18,6 +18,7 @@ import numpy as np
 
 from lobster.agents.drug_discovery.config import SYNERGY_THRESHOLDS
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
+from lobster.core.tool_contract.errors import ToolRefusal
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -103,9 +104,7 @@ class SynergyScoringService:
                 f"{name} must be numeric, got {type(value).__name__}"
             )
         if value <= 0:
-            raise SynergyScoringError(
-                f"{name} must be positive, got {value}"
-            )
+            raise SynergyScoringError(f"{name} must be positive, got {value}")
 
     # -------------------------------------------------------------------------
     # IR builders
@@ -517,9 +516,7 @@ print(f"Synergy: {stats['n_synergistic']}, Additive: {stats['n_additive']}, Anta
             }
 
             ir = self._create_ir_loewe(dose_a, dose_b, ic50_a, ic50_b, effect_ab)
-            logger.info(
-                "Loewe result: CI=%.4f, class=%s", ci, classification
-            )
+            logger.info("Loewe result: CI=%.4f, class=%s", ci, classification)
             return None, result, ir
 
         except SynergyScoringError:
@@ -594,9 +591,7 @@ print(f"Synergy: {stats['n_synergistic']}, Additive: {stats['n_additive']}, Anta
         except SynergyScoringError:
             raise
         except Exception as e:
-            raise SynergyScoringError(
-                f"HSA model calculation failed: {e}"
-            ) from e
+            raise SynergyScoringError(f"HSA model calculation failed: {e}") from e
 
     def score_combination_matrix(
         self,
@@ -611,7 +606,9 @@ print(f"Synergy: {stats['n_synergistic']}, Additive: {stats['n_additive']}, Anta
 
         Each observation (row) in adata represents a single well/measurement
         with columns for drug A dose, drug B dose, and observed response.
-        Monotherapy controls are identified as rows where one drug dose is 0.
+        Each drug requires a monotherapy row with its dose > 0 and the other
+        drug's dose = 0. Doses must be finite and nonnegative, and responses
+        must be finite fractional inhibition values in [0, 1].
 
         For the Bliss model, the method:
         1. Extracts monotherapy dose-response curves for each drug.
@@ -636,6 +633,8 @@ print(f"Synergy: {stats['n_synergistic']}, Additive: {stats['n_additive']}, Anta
         Raises:
             SynergyScoringError: If required columns are missing or model is
             unsupported.
+            ToolRefusal: If doses or responses are invalid, or either drug lacks
+            a measured monotherapy arm.
         """
         if model not in ("bliss", "hsa"):
             raise SynergyScoringError(
@@ -649,6 +648,70 @@ print(f"Synergy: {stats['n_synergistic']}, Additive: {stats['n_additive']}, Anta
                     f"Available: {list(adata.obs.columns)}"
                 )
 
+        numeric_columns = []
+        for col in (drug_a_col, drug_b_col, response_col):
+            try:
+                values = adata.obs[col].to_numpy(dtype=float, na_value=np.nan)
+            except (TypeError, ValueError, OverflowError) as e:
+                raise ToolRefusal(
+                    what=f"Column '{col}' contains nonnumeric values.",
+                    why="Dose and response values must be numeric for synergy scoring.",
+                    next_step=f"Correct the values in '{col}' or select a numeric column.",
+                    valid_values=(
+                        "finite numeric doses",
+                        "fractional inhibition in [0, 1]",
+                    ),
+                ) from e
+            n_nonfinite = int((~np.isfinite(values)).sum())
+            if n_nonfinite:
+                raise ToolRefusal(
+                    what=f"Column '{col}' contains {n_nonfinite} non-finite values.",
+                    why=(
+                        "Dose and response values must be finite. "
+                        f"NaN count: {int(np.isnan(values).sum())}; "
+                        f"infinity count: {int(np.isinf(values).sum())}."
+                    ),
+                    next_step=f"Supply finite measured values in '{col}' before scoring.",
+                    valid_values=(
+                        "finite numeric doses",
+                        "fractional inhibition in [0, 1]",
+                    ),
+                )
+            numeric_columns.append(values)
+
+        doses_a, doses_b, responses = numeric_columns
+        for col, doses in ((drug_a_col, doses_a), (drug_b_col, doses_b)):
+            if np.any(doses < 0):
+                raise ToolRefusal(
+                    what=f"Column '{col}' contains negative doses.",
+                    why="Concentrations must be nonnegative; zero identifies controls.",
+                    next_step=f"Supply nonnegative concentrations in '{col}'.",
+                    valid_values=("dose >= 0",),
+                )
+        if np.any((responses < 0) | (responses > 1)):
+            raise ToolRefusal(
+                what=f"Response column '{response_col}' contains values outside [0, 1].",
+                why="The reference models require fractional inhibition in [0, 1].",
+                next_step="Rescale responses or select a fractional-inhibition column.",
+                valid_values=("0 <= response <= 1",),
+            )
+
+        missing_arms = []
+        if not np.any((doses_a > 0) & (doses_b == 0)):
+            missing_arms.append("drug A")
+        if not np.any((doses_b > 0) & (doses_a == 0)):
+            missing_arms.append("drug B")
+        if missing_arms:
+            raise ToolRefusal(
+                what=f"No monotherapy arm for {', '.join(missing_arms)}.",
+                why="The single-agent effect cannot be interpolated without measured single-agent rows.",
+                next_step=(
+                    "Add at least one row per missing drug with its concentration > 0 "
+                    "and the other drug's concentration = 0."
+                ),
+                valid_values=("drug A > 0, drug B = 0", "drug A = 0, drug B > 0"),
+            )
+
         logger.info(
             "Scoring combination matrix (%d observations) with %s model",
             adata.n_obs,
@@ -657,11 +720,6 @@ print(f"Synergy: {stats['n_synergistic']}, Additive: {stats['n_additive']}, Anta
 
         try:
             adata_result = adata.copy()
-            obs = adata_result.obs
-
-            doses_a = obs[drug_a_col].values.astype(float)
-            doses_b = obs[drug_b_col].values.astype(float)
-            responses = obs[response_col].values.astype(float)
 
             # Build monotherapy lookup: dose -> mean response
             # Drug A alone: drug_b_col == 0
@@ -799,6 +857,4 @@ print(f"Synergy: {stats['n_synergistic']}, Additive: {stats['n_additive']}, Anta
         except SynergyScoringError:
             raise
         except Exception as e:
-            raise SynergyScoringError(
-                f"Combination matrix scoring failed: {e}"
-            ) from e
+            raise SynergyScoringError(f"Combination matrix scoring failed: {e}") from e

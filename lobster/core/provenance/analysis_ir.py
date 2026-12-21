@@ -640,6 +640,29 @@ def create_minimal_ir(
     )
 
 
+def create_summary_ir(tool_name: str, summarised: List[str]) -> AnalysisStep:
+    """Record-only step of a SYNTHESIZE summary tool.
+
+    ``summarised`` names the earlier steps and modalities the summary covers.
+    A summary computes nothing from the data, so it is neither exported to a
+    notebook nor replayed.
+    """
+    return AnalysisStep(
+        operation="summary.create",
+        tool_name=tool_name,
+        description="Summary of earlier analysis steps",
+        library="lobster",
+        code_template="# A summary of earlier steps; it is not replayed.",
+        imports=[],
+        parameters={},
+        parameter_schema={},
+        input_entities=list(summarised),
+        output_entities=[],
+        exportable=False,
+        replayable=False,
+    )
+
+
 def create_data_loading_ir(
     input_param_name: str = "input_data",
     description: str = "Load single-cell RNA-seq data from H5AD file",

@@ -1,4 +1,4 @@
-# AQUADIF Tool Contract — Lobster AI 1.2
+# AQUADIF Tool Contract — Lobster AI 1.3
 
 Every tool declares its primary operation, optional secondary categories and
 provenance requirement. Category declarations and tests must describe what the
@@ -16,7 +16,7 @@ runtime actually does, not merely the intended scientific workflow.
 | ANNOTATE | Biological labels/meaning | Yes |
 | SYNTHESIZE | Combine scientific results | Yes |
 | DELEGATE | Handoff to specialist | No |
-| UTILITY | Session/queue/file administration | No |
+| UTILITY | Session/queue/file administration | Only for a call that writes (below) |
 | CODE_EXEC | Custom code escape hatch | Exempt from category-required IR |
 
 Use the primary category first. Up to three categories are supported; choose
@@ -29,6 +29,26 @@ primary category.
 - ANNOTATE adds meaning; IMPORT loads an external representation.
 - Preparing a download queue is administrative; executing the import is IMPORT.
 - Exporting a table/file is not itself proof of a scientific transformation.
+
+### SYNTHESIZE
+
+SYNTHESIZE combines or summarises the results of earlier steps into one
+account, without computing anything new from the data.
+
+- **Assign when** the input is earlier results (the session's step records,
+  stored outputs) and the output is a summary or combined interpretation.
+- **Not when** the tool computes new numbers from data, even data an earlier
+  step made (ANALYZE), or only lists what is loaded or writes a file (UTILITY).
+
+Worked examples:
+
+1. `create_proteomics_summary` reads the record of earlier steps and writes one
+   report: SYNTHESIZE. It logs one step whose IR names what was summarised in
+   `input_entities`, with `exportable=False` and `replayable=False`: a summary
+   is not replayed. It logs that step on every call, also when nothing has
+   been analysed yet.
+2. `run_pathway_enrichment` on DE results uses an earlier result but computes
+   new enrichment p-values: ANALYZE, not SYNTHESIZE.
 
 ## Metadata Pattern
 
@@ -75,6 +95,41 @@ Administrative logging can still exist; do not infer a blanket ban on
 `log_tool_usage` from the exemption. Conversely, an exempt category is not a way
 to disguise an actual scientific transformation that should have a real IR.
 
+The executed kit sets one rule for UTILITY: a call that adds a non-empty
+workspace file, changes or removes one (queues included), or changes
+`metadata_store` logs one step for its own tool name with an IR that is not
+None. A read-only Utility tool needs no IR, though it may still log. A write is
+recorded, not replayed:
+
+```python
+@tool
+def queue_download(accession: str) -> str:
+    """Add an accession to the download queue."""
+    download_queue.add(accession)
+    parameters = {"accession": accession}
+    ir = AnalysisStep(
+        operation="domain.queue_download",
+        tool_name="queue_download",
+        description="Download queued (not replayed)",
+        library="lobster",
+        code_template="# download queued, not replayed",
+        imports=[],
+        parameters=dict(parameters),
+        parameter_schema={},
+        exportable=False,
+        replayable=False,
+    )
+    data_manager.log_tool_usage(
+        "queue_download", parameters, description="Queued a download",
+        ir=ir, agent=AGENT_CONFIG.name,
+    )
+    return f"Queued {accession}"
+```
+
+Keep the `code_template` a fixed comment that interpolates no names. In an
+`async def` tool, put the log call in the coroutine body: the source check
+reads the coroutine, not a sync wrapper.
+
 ## Real IR, Not a Keyword Placeholder
 
 For required categories:
@@ -95,7 +150,8 @@ and compare the recorded transformation.
 | Writes QC columns into AnnData | IR must perform the same column updates, not only report counts |
 | Changes metadata outside notebook AnnData | Explicit outcome record with replayable=False when appropriate |
 | Read-only scientific check/drawing | Real IR; record-only when it cannot transform notebook data |
-| Administrative queue/file/listing operation | No category-required IR |
+| Administrative listing (read-only) | No IR needed |
+| Administrative call that writes a workspace file (queues included) or `metadata_store` | One record-only step with an IR for that tool (above) |
 
 Record seeds or outcomes for nondeterministic steps. A derived train/test/split
 modality requires an IR that selects the same data. Do not assume the notebook's
@@ -114,23 +170,32 @@ Analysis output and figure saving are separate responsibilities:
   modalities, fit models or save to disk.
 - A figure producer uses the central saved-figure path. Preview is not a revision.
 - Custom code explicitly calls `submit_figure`; unsubmitted Figure variables are
-  warned about but not saved in 1.2.
+  warned about but not saved.
 - Editing requires an exact saved revision ref and that same `parent` on submit;
   source/config behavior is explicit, not inferred from a variable name.
 
-Use `FigureContractTestMixin` with representative valid `FigureToolCase` entries
+Use `ToolContractTestMixin` (it runs the same figure checks) or
+`FigureContractTestMixin` with representative valid `FigureToolCase` entries
 and scientific output assertions. Ordinary covered tools need cases or explicit
 skip reasons; transitional producers cannot be skipped and require a saving
 case. Preview cases (`save_plot=False`) do not satisfy that saving requirement.
 The harness observes the real factory/data manager and reports coverage limits.
 See [testing.md](testing.md).
 
-## Static vs Runtime Checks
+## Declaration vs Executed Checks
 
-`AgentContractTestMixin` validates factory/config/schema/category/IR contracts.
-It rejects literal hollow IR and unreadable tool source.
-`lobster validate-plugin` statically inspects package declarations and fails a
+`AgentContractTestMixin` is a declaration check: it validates factory/config/
+schema/category/IR contracts and rejects literal hollow IR and unreadable tool
+source. `ToolContractTestMixin` (`lobster.testing`) is the executed per-agent
+contract a new or changed expert adopts: it runs every bound tool on a real
+DataManagerV2 and checks the category rule, the error reply, the inventory and
+IR. `FigureContractTestMixin` also executes its figure cases; the kit includes
+those figure checks.
+`lobster validate-plugin` inspects package declarations and fails a
 provenance tool that only calls `log_tool_usage(ir=None)`, as the contract does.
+Nine of its ten checks read source without importing it. Check 10 (prompt size)
+imports the package and builds its agents, so validate only code you trust; it
+measures only a package installed from that folder.
 Figure declaration checks are not execution tests.
 
 ```bash
@@ -143,7 +208,10 @@ mocked and report skipped cases separately from executed behavior.
 
 `AquadifMonitor` lives in `lobster/core/governance/aquadif_monitor.py`. It observes
 invocations/category distribution and provenance calls; monitoring does not turn
-an absent IR or unsupported figure behavior into a passing contract.
+an absent IR or unsupported figure behavior into a passing contract, and it does
+not block or redirect calls. Categories are not only a build-time declaration:
+DELEGATE tools bypass the process tool lock at run time so handoffs do not
+deadlock. Categories do not order scientific steps or route models.
 
 ## Migration and Code Access
 

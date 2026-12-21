@@ -306,7 +306,7 @@ def test_complete_parser_sibling_always_calls_download_boundary(tmp_path, preexi
     method = processor._download_and_parse_result
     if preexisting:
         assert method(url, GSE) is parse
-        destination = downloader.download_file.call_args.args[1]
+        destination = next(tmp_path.glob("required_*.csv"))
         destination.write_text("synthetic cached bytes")
         downloader.reset_mock()
     assert method(url, GSE) is parse

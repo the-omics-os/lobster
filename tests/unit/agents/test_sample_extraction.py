@@ -14,11 +14,8 @@ Test Coverage:
 - Workspace key filtering
 """
 
-import json
-from pathlib import Path
 from unittest.mock import Mock, patch
 
-import pytest
 
 from lobster.core.interfaces.validator import ValidationResult
 
@@ -40,10 +37,10 @@ class TestExtractSamplesFromWorkspace:
         # Create metadata_assistant to access helper function
         with (
             patch(
-                "lobster.agents.metadata_assistant.metadata_assistant.create_react_agent"
+                "lobster.agents.expert_builder.create_react_agent"
             ),
-            patch("lobster.agents.metadata_assistant.metadata_assistant.create_llm"),
-            patch("lobster.agents.metadata_assistant.metadata_assistant.get_settings"),
+            patch("lobster.agents.expert_builder.create_llm"),
+            patch("lobster.agents.expert_builder.get_settings"),
             patch(
                 "lobster.agents.metadata_assistant.metadata_assistant.MetadataStandardizationService"
             ),
@@ -53,11 +50,11 @@ class TestExtractSamplesFromWorkspace:
         ):
             # Access the function directly from the module
             mock_dm = Mock()
-            mock_dm.workspace_path = "/tmp/test"
+            mock_dm.workspace_path = "/tmp/test"  # nosec B108 # fixed test path, not a shared temp file
             mock_dm.metadata_store = {}
             mock_dm.log_tool_usage = Mock()
 
-            agent = metadata_assistant_module.metadata_assistant(data_manager=mock_dm)
+            metadata_assistant_module.metadata_assistant(data_manager=mock_dm)
 
             # Get the helper function from the closure
             # Note: The function is defined inside metadata_assistant()
@@ -145,11 +142,6 @@ class TestExtractSamplesFromWorkspace:
     def test_empty_samples_array(self):
         """Gracefully handle empty samples array."""
         from lobster.core.schemas.sra import validate_sra_samples_batch
-
-        ws_data = {
-            "identifier": "sra_PRJNA123_samples",
-            "data": {"samples": [], "sample_count": 0},
-        }
 
         # Validate empty list
         result = validate_sra_samples_batch([])

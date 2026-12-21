@@ -1,4 +1,4 @@
-# Plugin Architecture — Lobster AI 1.2
+# Plugin Architecture — Lobster AI 1.3
 
 Plugins extend domain capabilities without editing a central catalog. Inspect
 current source and use scaffold for new agent packages; metadata declarations
@@ -112,14 +112,17 @@ not save a plot or qualify the science.
 
 ## Compatibility and Tests
 
-The scaffold generates `lobster-ai~=1.3`. Keep the plugin's dependency range aligned with the engine version used for validation and execution.
+The scaffold generates `lobster-ai>=1.3.8,<2`. Keep the plugin's dependency range aligned with the engine version used for validation and execution.
 
 Validate with the installed engine (the skill's bundled `scripts/validate_plugin.py` runs the same command):
 
 ```bash
 lobster validate-plugin ./lobster-domain/
-uv run pytest ./lobster-domain/tests/ -m contract -v
+cd lobster-domain && ../.venv/bin/python -m pytest tests/ -m contract -v
 ```
+
+Run the tests with the shared interpreter, not `uv run`, which treats the plugin
+folder as its own project (see [scaffold.md](scaffold.md#install-and-discover)).
 
 Agent contracts check source/schema/metadata and real IR. Figure contracts execute
 representative valid tool cases against a real DataManagerV2. Templates also need
@@ -129,5 +132,8 @@ coverage. See [scaffold.md](scaffold.md), [testing.md](testing.md) and
 [aquadif-contract.md](aquadif-contract.md).
 
 **Source:** `lobster/core/component_registry.py`, `lobster/core/omics_registry.py`,
-`lobster/core/interfaces/`, `lobster/figure_templates/_api.py` and
-`lobster/testing/contract_mixins.py`.
+`lobster/core/interfaces/`, `lobster/figure_templates/_api.py`,
+`lobster/agents/expert_builder.py` (expert build path),
+`lobster/core/tool_contract/` (tool error replies),
+`lobster/testing/contract_kit.py` (executed kit, `ToolContractTestMixin`) and
+`lobster/testing/contract_mixins.py` (`AgentContractTestMixin`, declarations; `FigureContractTestMixin`, figure cases).

@@ -14,7 +14,9 @@ from lobster.agents.proteomics.prompts import (
     create_proteomics_expert_prompt,
 )
 from lobster.agents.proteomics.proteomics_expert import AGENT_CONFIG as PARENT_CONFIG
+from lobster.agents.proteomics.peptide_expert import AGENT_CONFIG as PEPTIDE_CONFIG
 from lobster.agents.proteomics.shared_tools import create_shared_tools
+from lobster.config.agent_registry import is_supervisor_accessible
 from lobster.agents.proteomics.state import (
     BiomarkerDiscoveryExpertState,
     DEAnalysisExpertState,
@@ -70,6 +72,20 @@ class TestDESubAgentConfig:
         )
 
 
+class TestPeptideSupervisorEdge:
+    """The supervisor reaches peptide_expert directly; the parent keeps it as a child."""
+
+    def test_supervisor_reaches_peptide_expert(self):
+        assert is_supervisor_accessible(PEPTIDE_CONFIG, PARENT_CONFIG.child_agents)
+
+    def test_parent_keeps_peptide_expert_as_child(self):
+        assert "peptide_expert" in PARENT_CONFIG.child_agents
+
+    def test_peptide_handoff_names_its_tasks(self):
+        text = PEPTIDE_CONFIG.handoff_tool_description
+        assert "digestion" in text and "DBAASP" in text
+
+
 class TestBiomarkerSubAgentConfig:
     """Tests for biomarker discovery sub-agent AGENT_CONFIG."""
 
@@ -82,8 +98,9 @@ class TestBiomarkerSubAgentConfig:
     def test_biomarker_no_handoff_tool(self):
         assert BIOMARKER_CONFIG.handoff_tool_name is None
 
-    def test_biomarker_no_handoff_description(self):
-        assert BIOMARKER_CONFIG.handoff_tool_description is None
+    def test_biomarker_handoff_description_names_its_tasks(self):
+        text = BIOMARKER_CONFIG.handoff_tool_description
+        assert "panel selection" in text and "Kaplan-Meier" in text
 
     def test_biomarker_tier_free(self):
         assert BIOMARKER_CONFIG.tier_requirement == "free"
@@ -227,6 +244,15 @@ class TestPrompts:
         prompt = create_biomarker_discovery_expert_prompt()
         assert isinstance(prompt, str)
         assert len(prompt) > 100
+
+    def test_sub_agent_prompts_have_no_tool_catalogue(self):
+        """Tool details reach the model as the tool descriptions."""
+        for prompt in (
+            create_de_analysis_expert_prompt(),
+            create_biomarker_discovery_expert_prompt(),
+        ):
+            assert "<Your_Tools>" not in prompt
+            assert "<Tool_Selection_Guide>" not in prompt
 
     def test_biomarker_prompt_mentions_tools(self):
         prompt = create_biomarker_discovery_expert_prompt()

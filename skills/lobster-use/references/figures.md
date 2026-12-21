@@ -1,6 +1,6 @@
 # Figures: Save, Then Edit the Saved Revision
 
-These figure rules describe the **local 1.2 engine**, not Cloud feature availability.
+These figure rules describe the **local 1.3 engine**, not Cloud feature availability.
 
 - Run `assess_data_quality` before `create_qc_plots`, then draw the full QC-assessed
   modality, not a DE/small-gene subset. Drawing does not compute or repair QC metrics.

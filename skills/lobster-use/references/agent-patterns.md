@@ -9,7 +9,7 @@ installation; see [client selection](../SKILL.md#choose-the-correct-client-befor
 ## Local Setup and Session Continuity
 
 First complete the [local Python Cloud-account setup](local-setup-omics-os.md)
-when that is the task: Python 1.2.2+ engine, plain `lobster-ai`, then supported
+when that is the task: Python engine, plain `lobster-ai`, then supported
 non-interactive init with `--preset`/`--agents` (it installs the analysis packages)
 or environment-only provider selection.
 Do not install npm instead, pin an older engine or call internal credential APIs
@@ -79,7 +79,7 @@ lobster command data -w "$WORKSPACE" --session-id "$SESSION" --json
 lobster command modalities -w "$WORKSPACE" --session-id "$SESSION" --json
 lobster command files -w "$WORKSPACE" --session-id "$SESSION" --json
 lobster command plots -w "$WORKSPACE" --session-id "$SESSION" --json
-lobster command "queue list" -w "$WORKSPACE" --session-id "$SESSION" --json
+lobster command "queue list download" -w "$WORKSPACE" --session-id "$SESSION" --json
 ```
 
 These are supported local commands without an LLM call. A successful inspection
@@ -119,14 +119,17 @@ SESSION="study"
 : "${CASE:?Set the approved comparison group}"
 
 lobster query -w "$WORKSPACE" --session-id "$SESSION" --json \
-  "Verify '$COUNTS_FILE' exists and choose its registered adapter; explicitly load it
-   with load_modality in this query. Inspect raw-count origin evidence, replicate
-   metadata and the approved contrast: formula='~$GROUP_KEY',
-   contrast=['$GROUP_KEY', '$CASE', '$REFERENCE'] (case versus reference).
+  "Verify '$COUNTS_FILE' exists; in this query, import a count table with
+   import_bulk_counts, or load a saved H5AD with load_modality. Inspect
+   raw-count origin evidence, replicate metadata and the approved contrast:
+   formula='~$GROUP_KEY', contrast=['$GROUP_KEY', '$CASE', '$REFERENCE'] (case versus reference).
    Stop if raw-count origin is unestablished or metadata is missing; do not invent
    a design or substitute normalized data. Report any design, count, HDF-read or
    export-path refusal verbatim and stop; do not retry it through custom code.
-   Run assess_data_quality and pass its resulting QC-assessed modality as
+   Follow the bulk route on the modality each step returns: merge_sample_metadata
+   (only for a separate sample sheet), assess_bulk_sample_quality,
+   filter_bulk_genes, then prepare_bulk_for_de with group_key='$GROUP_KEY'; stop
+   if it reports the data not ready. Pass the filtered counts modality as
    pseudobulk_modality to run_de_with_formula with the approved formula/contrast
    and save_results=True. Report input/output modality names, the H5AD and CSV
    paths, save errors and any memory-only intermediates; do not ignore failed saves."
@@ -142,10 +145,10 @@ promise that every QC intermediate was saved. Before a later query, explicitly
 load the needed saved file in that query and inspect its metadata/representation.
 The formula tool's argument is named `pseudobulk_modality`; supplying a registered
 bulk-count modality does not itself aggregate cells or create biological replicates.
-`run_bulk_de_direct` still applies marker-style out-group filtering by
-default; prefer `run_de_with_formula` for bulk designs. A `DE refused: no genes
-remain after filtering.` reply is not a zero-DE biological result. Keep approved
-comparison labels free of `/` to avoid the saved-result pointer limitation.
+Bulk DE paths do not apply marker-style out-group filters. A
+`DE refused: no gene was tested.` reply means no gene passed the expression
+pre-filter in at least 2 samples; it is not a zero-DE biological result. Keep
+approved comparison labels free of `/` to avoid the saved-result pointer limitation.
 More complex or multi-factor designs require a separately agreed workflow; follow
 the [design-question rule](../SKILL.md#scientific-workflow-rules), not this shortcut.
 
@@ -222,9 +225,9 @@ provider refusals are not a guarantee that every log is safe to share.
 
 ## npm Managed Cloud Session Orchestration
 
-Use the npm CLI `omics-os` only for managed Cloud sessions, not as a
-replacement for local Python using a Cloud account. Its sign-in/status results
-do not establish a configured Python engine:
+Use the npm `@omics-os/cli` (command `omics-os`) only for managed Cloud sessions,
+not as a replacement for local Python using a Cloud account. Its sign-in/status
+results do not establish a configured Python engine:
 
 ```bash
 omics-os login --device  # human approves the displayed URL/code

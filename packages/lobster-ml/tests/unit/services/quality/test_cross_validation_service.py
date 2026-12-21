@@ -50,9 +50,8 @@ class TestCrossValidationService:
         adata = self._create_test_adata(n_obs=100, n_vars=20, binary_target=True)
 
         # Model factory (typical user API)
-        model_factory = lambda: RandomForestClassifier(
-            n_estimators=50, max_depth=5, random_state=42
-        )
+        def model_factory():
+            return RandomForestClassifier(n_estimators=50, max_depth=5, random_state=42)
 
         result_adata, stats, ir = cv_service.stratified_kfold_cv(
             adata=adata,
@@ -87,7 +86,9 @@ class TestCrossValidationService:
 
         monkeypatch.setattr(psutil, "virtual_memory", mock_virtual_memory)
 
-        model_factory = lambda: RandomForestClassifier()
+        def model_factory():
+
+            return RandomForestClassifier()
 
         # Should raise MemoryError with actionable message
         with pytest.raises(MemoryError) as exc_info:
@@ -108,7 +109,9 @@ class TestCrossValidationService:
         # Large dataset (5000 samples, 5 folds = 1000 predictions/fold)
         adata = self._create_test_adata(n_obs=5000, n_vars=20, binary_target=True)
 
-        model_factory = lambda: RandomForestClassifier(random_state=42)
+        def model_factory():
+
+            return RandomForestClassifier(random_state=42)
 
         # With store_predictions=True
         result_adata, stats, ir = cv_service.stratified_kfold_cv(
@@ -146,7 +149,9 @@ class TestCrossValidationService:
         """Test feature importance stored in var (full) + uns (top 100) (F3)."""
         adata = self._create_test_adata(n_obs=200, n_vars=500, binary_target=True)
 
-        model_factory = lambda: RandomForestClassifier(random_state=42)
+        def model_factory():
+
+            return RandomForestClassifier(random_state=42)
 
         result_adata, stats, ir = cv_service.stratified_kfold_cv(
             adata=adata,
@@ -172,7 +177,9 @@ class TestCrossValidationService:
         """Test exact sklearn version captured (not requirement range) (F6)."""
         adata = self._create_test_adata(n_obs=100, n_vars=20, binary_target=True)
 
-        model_factory = lambda: RandomForestClassifier()
+        def model_factory():
+
+            return RandomForestClassifier()
 
         result_adata, stats, ir = cv_service.stratified_kfold_cv(
             adata=adata,
@@ -219,7 +226,9 @@ class TestCrossValidationService:
         """Test that explicitly provided model_class overrides extraction."""
         adata = self._create_test_adata(n_obs=100, n_vars=20, binary_target=True)
 
-        model_factory = lambda: RandomForestClassifier(n_estimators=50)
+        def model_factory():
+
+            return RandomForestClassifier(n_estimators=50)
 
         result_adata, stats, ir = cv_service.stratified_kfold_cv(
             adata=adata,
@@ -239,7 +248,9 @@ class TestCrossValidationService:
         """Test that basic CV functionality still works after changes."""
         adata = self._create_test_adata(n_obs=200, n_vars=20, binary_target=True)
 
-        model_factory = lambda: RandomForestClassifier(n_estimators=10, random_state=42)
+        def model_factory():
+
+            return RandomForestClassifier(n_estimators=10, random_state=42)
 
         result_adata, stats, ir = cv_service.stratified_kfold_cv(
             adata=adata,
@@ -342,3 +353,27 @@ def test_each_listed_model_class_imports_what_its_cell_builds(cv_service, model_
 
     assert model_class in imported
     assert model_class in names
+
+
+def test_notebook_cell_replays_with_importances(cv_service):
+    """The IR cell runs end to end and stores the same records as the live run."""
+    from sklearn.linear_model import LogisticRegression
+
+    from lobster.testing.provenance_replay import replay_ir
+
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(60, 8))
+    adata = AnnData(X=X)
+    adata.obs["target"] = np.where(X[:, 0] + rng.normal(0, 0.5, 60) > 0, "A", "B")
+    _, _, ir = cv_service.stratified_kfold_cv(
+        adata,
+        "target",
+        lambda: LogisticRegression(max_iter=500),
+        n_splits=5,
+        model_class="LogisticRegression",
+    )
+    replayed = replay_ir(ir, adata=adata.copy(), target_column="target")["adata"]
+    assert "top_features" in replayed.uns["cross_validation"]
+    assert replayed.uns["cross_validation_LogisticRegression"]["model_class"] == (
+        "LogisticRegression"
+    )

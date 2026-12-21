@@ -4,7 +4,6 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import pytest
-import scanpy as sc
 from scipy import sparse
 
 from lobster.services.analysis.clustering_service import ClusteringService
@@ -22,17 +21,15 @@ def normalized():
         var=pd.DataFrame(index=[f"G{i}" for i in range(600)]),
     )
     adata.raw = adata.copy()
-    sc.pp.normalize_total(adata, target_sum=1e4)
-    sc.pp.log1p(adata)
     return adata
 
 
 def replayed(ir, adata):
     scope = {"adata": adata}
     for statement in ir.imports:
-        exec(compile(statement, "<ir-import>", "exec"), scope)
+        exec(compile(statement, "<ir-import>", "exec"), scope)  # nosec B102 # runs code the test generated itself
     for helper in ir.helper_code or []:
-        exec(compile(helper, "<ir-helper>", "exec"), scope)
+        exec(compile(helper, "<ir-helper>", "exec"), scope)  # nosec B102 # runs code the test generated itself
     return replay_ir(ir, **scope)["adata"]
 
 

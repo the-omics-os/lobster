@@ -253,7 +253,7 @@ class TestAgentGuidedFormulaConstruction:
 
         # Create agent (this would normally require actual services)
         with patch(
-            "lobster.agents.transcriptomics.transcriptomics_expert.get_settings"
+            "lobster.agents.expert_builder.get_settings"
         ) as mock_settings:
             mock_settings.return_value.get_agent_llm_params.return_value = {
                 "model_id": "test-model",
@@ -262,10 +262,10 @@ class TestAgentGuidedFormulaConstruction:
 
             with (
                 patch(
-                    "lobster.agents.transcriptomics.transcriptomics_expert.create_llm"
+                    "lobster.agents.expert_builder.create_llm"
                 ) as mock_create_llm,
                 patch(
-                    "lobster.agents.transcriptomics.transcriptomics_expert.create_react_agent"
+                    "lobster.agents.expert_builder.create_react_agent"
                 ) as mock_create_react_agent,
             ):
                 mock_create_llm.return_value = MagicMock(name="mock_llm")

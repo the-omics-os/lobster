@@ -9,14 +9,15 @@ import threading
 import time
 from contextlib import contextmanager
 from copy import deepcopy
+from importlib.metadata import version
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import anndata
 import numpy as np
 import plotly.express as px
 import plotly.graph_objects as go
-import scanpy as sc
 from fast_array_utils.stats import mean_var as _mean_var  # used by sc.pp.scale
+from packaging.version import Version
 from scipy import sparse
 from sklearn.metrics import (
     calinski_harabasz_score,
@@ -24,6 +25,13 @@ from sklearn.metrics import (
     silhouette_samples,
     silhouette_score,
 )
+
+try:
+    import scanpy as sc
+except ImportError as e:
+    raise ImportError(
+        "Clustering requires scanpy. Install it with: pip install lobster-transcriptomics"
+    ) from e
 
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.core.runtime.buffer_sharing import (
@@ -176,7 +184,12 @@ def _pca_for_clustering(
     scratch.obsm["X_pca"] = coordinates.astype(np.float32)
     scratch.varm["PCs"] = pca.components_.T
     scratch.uns["pca"] = {
-        "params": {"zero_center": True, "use_highly_variable": False, "mask_var": None},
+        "params": {
+            "zero_center": True,
+            "mask_var": None,
+            # Scanpy 1.12 writes the deprecated key; 1.13 removes it.
+            **({"use_highly_variable": False} if Version(version("scanpy")).release < (1, 13) else {}),
+        },
         "variance": pca.explained_variance_,
         "variance_ratio": pca.explained_variance_ratio_,
     }
@@ -185,13 +198,17 @@ def _pca_for_clustering(
 
 
 def _raw_snapshot(adata: anndata.AnnData) -> None:
-    """``adata.raw = adata.copy()``; with ``LOBSTER_SHARE_MODALITY_BUFFERS=1``,
-    ``.raw`` shares ``X`` when it has no stored zeros.
+    """Keep an existing raw snapshot, or create one from X when absent.
+
+    With ``LOBSTER_SHARE_MODALITY_BUFFERS=1``, a new CSR snapshot shares ``X``
+    when it has no stored zeros.
 
     ``rank_genes_groups`` compacts stored zeros of ``.raw.X`` in place. A shared
     ``X`` is made read-only, so a write cannot change ``.raw`` with it. With
     sharing off (the default), ``.raw.X`` is a separate copy.
     """
+    if adata.raw is not None:
+        return
     x = adata.X
     shareable = (
         sharing_enabled()
@@ -355,6 +372,30 @@ class ClusteringService:
         return effective, adjustments
 
     @staticmethod
+    def _is_count_matrix(matrix):
+        values = matrix.data if sparse.issparse(matrix) else np.asarray(matrix)
+        return bool(
+            np.issubdtype(values.dtype, np.number)
+            and not np.iscomplexobj(values)
+            and np.isfinite(values).all()
+            and (values >= 0).all()
+            and (values == np.floor(values)).all()
+        )
+
+    @classmethod
+    def _require_counts_input(cls, adata):
+        if (
+            "log1p" in adata.uns
+            or not cls._is_count_matrix(adata.X)
+            or ("counts" in adata.layers and not cls._is_count_matrix(adata.layers["counts"]))
+        ):
+            raise ClusteringError(
+                "Full clustering requires raw counts, not logged or normalized X. "
+                "Name a prepared representation with use_rep='X_pca', or start "
+                "from the counts modality."
+            )
+
+    @staticmethod
     def _validate_representation(adata, use_rep):
         """Mechanical compatibility only, not scientific freshness certification."""
         if not isinstance(use_rep, str) or not use_rep or use_rep not in adata.obsm:
@@ -488,7 +529,7 @@ adata = ClusteringService()._perform_batch_correction(adata, {{ batch_key | repr
 from lobster.utils.deviance import calculate_deviance
 
 # 1. Feature selection BEFORE normalization (deviance method)
-deviance_scores = calculate_deviance(adata.X)
+deviance_scores = calculate_deviance(adata.layers['counts'])
 n_features_to_select = min({{ n_features }}, len(deviance_scores))
 top_deviance_idx = np.argsort(deviance_scores)[::-1][:n_features_to_select]
 
@@ -723,9 +764,26 @@ print(f"Clustering pipeline complete: {adata.n_obs} cells in {n_clusters} cluste
         # Both legacy branch templates share these operations. Bind the graph
         # explicitly to computed PCs even when Scanpy would otherwise select X
         # for <=50 selected genes, and replay the actual marker-skip branch.
-        code_template = code_template.replace(
-            "sc.pp.neighbors(adata_selected, n_neighbors={{ n_neighbors }}, n_pcs={{ n_pcs }})",
-            "sc.pp.neighbors(adata_selected, n_neighbors={{ n_neighbors }}, n_pcs={{ n_pcs }}, use_rep='X_pca')",
+        code_template = (
+            code_template.replace(
+                "sc.pp.neighbors(adata_selected, n_neighbors={{ n_neighbors }}, n_pcs={{ n_pcs }})",
+                "sc.pp.neighbors(adata_selected, n_neighbors={{ n_neighbors }}, n_pcs={{ n_pcs }}, use_rep='X_pca')",
+            )
+            .replace(
+                "adata.raw = adata.copy()",
+                "if adata.raw is None:\n    adata.raw = adata.copy()",
+            )
+            .replace(
+                "sc.pp.normalize_total(adata, target_sum=1e4)\nsc.pp.log1p(adata)",
+                "if 'log1p' not in adata.uns:\n"
+                "    sc.pp.normalize_total(adata, target_sum=1e4)\n"
+                "    sc.pp.log1p(adata)",
+            )
+            .replace(
+                "sc.tl.rank_genes_groups(adata, {{ algorithm | string | repr }}, method='wilcoxon')",
+                "sc.tl.rank_genes_groups(adata, {{ algorithm | string | repr }}, method='wilcoxon', "
+                "use_raw=adata.raw is not None and not ClusteringService._is_count_matrix(adata.raw.X))",
+            )
         )
         marker_start = code_template.index("# 10. Marker genes")
         marker_end = code_template.index('print(f"Clustering pipeline complete:')
@@ -816,11 +874,16 @@ n_clusters = adata_selected.obs[primary_key].nunique()
                 "batch_key": batch_key,
             }
         )
-        code_template = self._clustering_ir_prelude() + code_template
-        if batch_correction_attempted:
-            imports.append(
-                "from lobster.services.analysis.clustering_service import ClusteringService"
-            )
+        code_template = (
+            "ClusteringService._require_counts_input(adata)\n"
+            "if 'counts' not in adata.layers:\n"
+            "    adata.layers['counts'] = adata.X.copy()\n"
+            + self._clustering_ir_prelude()
+            + code_template
+        )
+        imports.append(
+            "from lobster.services.analysis.clustering_service import ClusteringService"
+        )
         return AnalysisStep(
             operation=f"scanpy.tl.{algorithm}",
             tool_name="cluster_and_visualize",
@@ -911,9 +974,9 @@ n_clusters = adata_selected.obs[primary_key].nunique()
                         "Using all genes for PCA."
                     )
 
-            # Store raw data BEFORE scaling — required for downstream
-            # find_marker_genes_for_clusters which uses adata.raw for fold-change
-            adata_processed.raw = adata_processed.copy()
+            # A pre-existing snapshot may hold counts needed for pseudobulk.
+            if adata_processed.raw is None:
+                adata_processed.raw = adata_processed.copy()
 
             # Subset to selected features for PCA computation
             if feature_col is not None:
@@ -1019,7 +1082,8 @@ n_clusters = adata_selected.obs[primary_key].nunique()
         if algorithm not in ("leiden", "louvain"):
             raise ValueError(f"Unknown clustering algorithm {algorithm!r}")
         code_template = """# Clustering on the existing embedding (no normalization or PCA)
-adata.raw = adata.copy()
+if adata.raw is None:
+    adata.raw = adata.copy()
 n_neighbors = {{ n_neighbors }}
 sc.pp.neighbors(adata, use_rep={{ use_rep | repr }}, n_neighbors=n_neighbors, n_pcs={{ n_pcs }})
 sc.tl.{{ algorithm }}(adata, resolution={{ resolution }}, key_added={{ algorithm | repr }})
@@ -1030,7 +1094,10 @@ sc.tl.umap(adata)
 {% endif %}
 {% if find_markers %}
 try:
-    sc.tl.rank_genes_groups(adata, {{ algorithm | repr }}, method={{ marker_method | repr }})
+    sc.tl.rank_genes_groups(
+        adata, {{ algorithm | repr }}, method={{ marker_method | repr }},
+        use_raw=adata.raw is not None and not ClusteringService._is_count_matrix(adata.raw.X),
+    )
 except ValueError as e:
     print(f"Skipping marker gene identification: {e}")
 {% endif %}
@@ -1060,7 +1127,10 @@ print(f"Clustering complete: {adata.obs[{{ algorithm | repr }}].nunique()} clust
             ),
             library="scanpy",
             code_template=code_template,
-            imports=["import scanpy as sc"],
+            imports=[
+                "import scanpy as sc",
+                "from lobster.services.analysis.clustering_service import ClusteringService",
+            ],
             parameters=parameters,
             parameter_schema={},
             input_entities=["adata"],
@@ -1103,8 +1173,9 @@ print(f"Clustering complete: {adata.obs[{{ algorithm | repr }}].nunique()} clust
         }
 
         code_template = """# PCA dimensionality reduction
-# Store raw data before scaling (needed for marker gene fold-change)
-adata.raw = adata.copy()
+# Do not replace an existing snapshot, which may hold counts.
+if adata.raw is None:
+    adata.raw = adata.copy()
 
 {% if use_highly_variable %}# Subset to selected features
 if 'highly_variable' in adata.var.columns:
@@ -1413,6 +1484,8 @@ print(f"Neighborhood graph computed (n_neighbors={{ {{{{ n_neighbors | repr }}}}
         self._validate_feature_request(
             use_rep, feature_selection_method, n_features, flavor, resolutions
         )
+        if use_rep is None:
+            self._require_counts_input(adata)
         execution_details = {
             "requested_parameters": {
                 "n_neighbors": n_neighbors,
@@ -1448,9 +1521,11 @@ print(f"Neighborhood graph computed (n_neighbors={{ {{{{ n_neighbors | repr }}}}
 
             logger.debug(f"Performing clustering with resolution {resolution}")
 
-            # Create working copy (without .raw for the standard PCA workflow)
-            drops_raw = use_rep is None and not batch_correction
+            # Never drop an existing raw snapshot; keep the lean no-prior-raw path.
+            drops_raw = adata.raw is None and use_rep is None and not batch_correction
             adata_clustered = _clustering_working_copy(adata, drops_raw)
+            if use_rep is None and "counts" not in adata_clustered.layers:
+                adata_clustered.layers["counts"] = adata_clustered.X.copy()
             original_shape = adata_clustered.shape
 
             logger.debug(
@@ -1759,6 +1834,7 @@ print(f"Neighborhood graph computed (n_neighbors={{ {{{{ n_neighbors | repr }}}}
             anndata.AnnData: Batch-corrected AnnData object
         """
         logger.info(f"Performing batch correction using batch key: {batch_key}")
+        self._require_counts_input(adata)
 
         try:
             # Track original observation columns for verification
@@ -1782,6 +1858,9 @@ print(f"Neighborhood graph computed (n_neighbors={{ {{{{ n_neighbors | repr }}}}
             adata_corrected = anndata.concat(
                 batch_list, label=batch_key, keys=unique_batches
             )
+            # concat drops uns by default; retain the transform mark so the full
+            # pipeline does not normalize and log these values a second time.
+            adata_corrected.uns["log1p"] = {"base": None}
 
             # Verify metadata preservation after batch correction
             corrected_obs_cols = set(adata_corrected.obs.columns)
@@ -1918,8 +1997,8 @@ print(f"Neighborhood graph computed (n_neighbors={{ {{{{ n_neighbors | repr }}}}
                 f"Custom embedding shape: {embedding_shape[0]} cells × {embedding_shape[1]} dimensions"
             )
 
-            # Store raw data for marker gene analysis
-            adata.raw = adata.copy()
+            if adata.raw is None:
+                adata.raw = adata.copy()
             self._update_progress(
                 "Using custom embeddings (skipping normalization/PCA)"
             )
@@ -1990,9 +2069,6 @@ print(f"Neighborhood graph computed (n_neighbors={{ {{{{ n_neighbors | repr }}}}
                     f"Custom embedding '{use_rep}' not found in adata.obsm, using standard PCA workflow"
                 )
 
-            # .raw is replaced by the normalized X below; release it now.
-            adata.raw = None
-
             # Feature selection: deviance (recommended) or HVG (traditional)
             logger.info(
                 f"Using '{feature_selection_method}' feature selection method with n_features={n_features}"
@@ -2004,7 +2080,9 @@ print(f"Neighborhood graph computed (n_neighbors={{ {{{{ n_neighbors | repr }}}}
                 logger.info(
                     "Selecting features using deviance (on raw counts, before normalization)"
                 )
-                deviance_scores = calculate_deviance(adata.X)
+                deviance_scores = calculate_deviance(
+                    adata.layers["counts"] if "counts" in adata.layers else adata.X
+                )
 
                 # Select top n_features by deviance
                 n_features_to_select = min(n_features, len(deviance_scores))
@@ -2026,9 +2104,10 @@ print(f"Neighborhood graph computed (n_neighbors={{ {{{{ n_neighbors | repr }}}}
                 )
 
                 # Step 2: Normalize data (AFTER feature selection)
-                logger.info("Normalizing data (after feature selection)")
-                sc.pp.normalize_total(adata, target_sum=1e4)
-                sc.pp.log1p(adata)
+                if "log1p" not in adata.uns:
+                    logger.info("Normalizing data (after feature selection)")
+                    sc.pp.normalize_total(adata, target_sum=1e4)
+                    sc.pp.log1p(adata)
                 self._update_progress("Normalization completed")
 
                 # Step 3: Subset to selected features
@@ -2093,9 +2172,10 @@ print(f"Neighborhood graph computed (n_neighbors={{ {{{{ n_neighbors | repr }}}}
             elif feature_selection_method == "hvg":
                 # TRADITIONAL HVG FEATURE SELECTION (AFTER NORMALIZATION)
                 # Step 1: Normalize FIRST (required for HVG method)
-                logger.info("Normalizing data (before HVG selection)")
-                sc.pp.normalize_total(adata, target_sum=1e4)
-                sc.pp.log1p(adata)
+                if "log1p" not in adata.uns:
+                    logger.info("Normalizing data (before HVG selection)")
+                    sc.pp.normalize_total(adata, target_sum=1e4)
+                    sc.pp.log1p(adata)
                 self._update_progress("Normalization completed")
 
                 # Step 2: Find highly variable genes on normalized data
@@ -2348,7 +2428,7 @@ print(f"Neighborhood graph computed (n_neighbors={{ {{{{ n_neighbors | repr }}}}
                     "umap_distance_warning"
                 ]
 
-            # .raw = normalized X, for marker gene analysis
+            # Keep an existing snapshot; only create a normalized one when absent.
             del adata_selected
             _raw_snapshot(adata)
 
@@ -2371,7 +2451,10 @@ print(f"Neighborhood graph computed (n_neighbors={{ {{{{ n_neighbors | repr }}}}
                 ):
                     raw_x = adata.raw.X if adata.raw is not None else None
                     with skip_noop_eliminate_zeros(raw_x):
-                        sc.tl.rank_genes_groups(adata, cluster_col, method=method)
+                        use_raw = adata.raw is not None and not self._is_count_matrix(adata.raw.X)
+                        sc.tl.rank_genes_groups(
+                            adata, cluster_col, method=method, use_raw=use_raw
+                        )
 
                 self._update_progress("Marker genes identified")
             except ValueError as e:

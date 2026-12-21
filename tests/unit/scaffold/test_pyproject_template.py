@@ -1,6 +1,9 @@
 import tomllib
+from pathlib import Path
 
 from lobster.scaffold.generators.agent import _render_template
+
+ROOT = Path(__file__).resolve().parents[3]
 
 
 class TestPyprojectTemplate:
@@ -51,14 +54,20 @@ class TestPyprojectTemplate:
         deps = parsed["project"]["dependencies"]
         assert any("lobster-ai" in d for d in deps)
 
-    def test_lobster_ai_pin_tracks_engine_minor(self):
-        """The generated pin follows the engine's major.minor, so a version bump cannot leave it behind."""
-        from lobster.version import __version__
+    def test_lobster_ai_range_matches_the_agent_plugins(self):
+        """The generated agent imports expert_builder and tool_contract, as the shipped agent plugins do.
 
-        major, minor = __version__.split(".")[:2]
+        It needs their core range: a looser one (``~=1.3``) installs next to a core that lacks those
+        modules and then fails on import. The plugins' floor is checked by test_plugin_core_floor.
+        """
+        shipped_toml = ROOT / "packages" / "lobster-transcriptomics" / "pyproject.toml"
+        shipped = tomllib.loads(shipped_toml.read_text())
+        expected = next(
+            d for d in shipped["project"]["dependencies"] if d.startswith("lobster-ai")
+        )
         content = _render_template("pyproject.toml.j2", self.CONTEXT)
         deps = tomllib.loads(content)["project"]["dependencies"]
-        assert f"lobster-ai~={major}.{minor}" in deps
+        assert expected in deps
 
     def test_state_entry_point(self):
         """Must have state entry point."""

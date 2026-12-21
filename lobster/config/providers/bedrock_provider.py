@@ -24,8 +24,82 @@ from typing import Any, List, Optional
 
 from lobster.config.providers.base_provider import ILLMProvider, ModelInfo
 from lobster.config.providers.retired import refuse_retired
+from lobster.i18n import t
 
 logger = logging.getLogger(__name__)
+
+CREDENTIALS_ENV = "LOBSTER_BEDROCK_CREDENTIALS"
+DEFAULT_CHAIN = "default-chain"
+
+
+class BedrockCredentialsError(ValueError):
+    """Bedrock credentials refused. The message names variables, never values."""
+
+
+def _default_chain_requested() -> bool:
+    """True when LOBSTER_BEDROCK_CREDENTIALS=default-chain; unset or empty is off."""
+    value = (os.environ.get(CREDENTIALS_ENV) or "").strip()
+    if not value:
+        return False
+    if value != DEFAULT_CHAIN:
+        raise BedrockCredentialsError(
+            t(
+                "config.bedrock_credentials_unknown",
+                var=CREDENTIALS_ENV,
+                value=DEFAULT_CHAIN,
+            )
+        )
+    return True
+
+
+def _require_default_chain(region: str, static_keys: List[str]) -> None:
+    """Refuse unless no static key is set and boto3's default chain has credentials.
+
+    A static key next to the flag is refused so a leftover key never keeps working.
+    """
+    if static_keys:
+        raise BedrockCredentialsError(
+            t(
+                "config.bedrock_credentials_keys_set",
+                var=CREDENTIALS_ENV,
+                value=DEFAULT_CHAIN,
+                names=", ".join(static_keys),
+            )
+        )
+    try:
+        import boto3
+        from botocore.exceptions import BotoCoreError, ClientError
+    except ImportError:
+        credentials = None
+    else:
+        try:
+            credentials = boto3.Session(region_name=region).get_credentials()
+        except (BotoCoreError, ClientError):
+            credentials = None
+    if credentials is None:
+        # Raised outside the except block: no botocore error (which can name the
+        # credential source) is chained to the refusal.
+        raise BedrockCredentialsError(
+            t(
+                "config.bedrock_credentials_none",
+                var=CREDENTIALS_ENV,
+                value=DEFAULT_CHAIN,
+            )
+        )
+
+
+def _static_keys_set() -> List[str]:
+    # langchain-aws reads AWS_BEARER_TOKEN_BEDROCK by itself and prefers it over
+    # the chain, so a leftover Bedrock API key counts as a static key too.
+    return [
+        name
+        for name in (
+            "AWS_BEDROCK_ACCESS_KEY",
+            "AWS_BEDROCK_SECRET_ACCESS_KEY",
+            "AWS_BEARER_TOKEN_BEDROCK",
+        )
+        if os.environ.get(name)
+    ]
 
 
 # === TEMPORARY FIX FOR CHATBEDROCKCONVERSE STREAMING BUG ===
@@ -44,6 +118,9 @@ class BedrockProvider(ILLMProvider):
         AWS_BEDROCK_ACCESS_KEY: AWS access key ID
         AWS_BEDROCK_SECRET_ACCESS_KEY: AWS secret access key
         AWS_REGION: AWS region (optional, default: us-east-1)
+        LOBSTER_BEDROCK_CREDENTIALS: "default-chain" uses boto3's default
+            credential chain (for example an ECS task role) instead of the two
+            keys above, which must then be unset.
         LOBSTER_BEDROCK_MODEL_ID: Default model ID (optional). Used when no
             explicit model, workspace config or global config chooses one.
 
@@ -525,7 +602,20 @@ class BedrockProvider(ILLMProvider):
             >>> provider = BedrockProvider()
             >>> if not provider.is_configured():
             ...     print("Set AWS_BEDROCK_ACCESS_KEY and AWS_BEDROCK_SECRET_ACCESS_KEY")
+
+        With LOBSTER_BEDROCK_CREDENTIALS=default-chain: True only when neither key
+        is set and boto3's default chain yields credentials.
         """
+        if (os.environ.get(CREDENTIALS_ENV) or "").strip():
+            try:
+                if _default_chain_requested():
+                    _require_default_chain(
+                        os.environ.get("AWS_REGION", self.DEFAULT_REGION),
+                        _static_keys_set(),
+                    )
+            except BedrockCredentialsError:
+                return False
+            return True
         return bool(
             os.environ.get("AWS_BEDROCK_ACCESS_KEY")
             and os.environ.get("AWS_BEDROCK_SECRET_ACCESS_KEY")
@@ -613,6 +703,8 @@ class BedrockProvider(ILLMProvider):
         Raises:
             ImportError: If langchain-aws not installed
             ValueError: If model_id is invalid or credentials missing
+            BedrockCredentialsError: LOBSTER_BEDROCK_CREDENTIALS is set and its
+                value is unknown, a static key is set, or the default chain is empty
         """
         refuse_retired(self.RETIRED_MODELS, model_id)
         # Import check
@@ -626,14 +718,17 @@ class BedrockProvider(ILLMProvider):
                 f"langchain-aws package not installed. Install with: {cmd}"
             )
 
+        if _default_chain_requested():
+            return self._create_with_default_chain(
+                model_id, temperature, max_tokens, **kwargs
+            )
+
         # Check credentials
         if not self.is_configured():
             raise ValueError(
                 "AWS Bedrock credentials not configured. "
                 "Set AWS_BEDROCK_ACCESS_KEY and AWS_BEDROCK_SECRET_ACCESS_KEY."
             )
-
-        from lobster.config.providers.bedrock_builder import build_bedrock_converse
 
         region = kwargs.pop("region_name", None) or os.environ.get(
             "AWS_REGION", self.DEFAULT_REGION
@@ -650,6 +745,50 @@ class BedrockProvider(ILLMProvider):
                 "AWS credentials required but not found. "
                 "Set AWS_BEDROCK_ACCESS_KEY and AWS_BEDROCK_SECRET_ACCESS_KEY."
             )
+
+        return self._build(
+            model_id,
+            temperature,
+            max_tokens,
+            region,
+            aws_access_key,
+            aws_secret_key,
+            kwargs,
+        )
+
+    def _create_with_default_chain(
+        self,
+        model_id: str,
+        temperature: Optional[float],
+        max_tokens: Optional[int],
+        **kwargs: Any,
+    ) -> Any:
+        region = kwargs.pop("region_name", None) or os.environ.get(
+            "AWS_REGION", self.DEFAULT_REGION
+        )
+        static_keys = _static_keys_set() + [
+            name
+            for name in ("aws_access_key_id", "aws_secret_access_key")
+            if kwargs.pop(name, None)
+        ]
+        _require_default_chain(region, static_keys)
+        logger.debug("Bedrock: using the AWS default credential chain")
+        # No keys: langchain-aws then builds its clients from boto3's default chain.
+        return self._build(
+            model_id, temperature, max_tokens, region, None, None, kwargs
+        )
+
+    def _build(
+        self,
+        model_id: str,
+        temperature: Optional[float],
+        max_tokens: Optional[int],
+        region: str,
+        aws_access_key: Optional[str],
+        aws_secret_key: Optional[str],
+        kwargs: dict,
+    ) -> Any:
+        from lobster.config.providers.bedrock_builder import build_bedrock_converse
 
         # Handle thinking parameter specially for ChatBedrockConverse
         if "thinking" in kwargs:

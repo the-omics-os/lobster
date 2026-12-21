@@ -1,4 +1,4 @@
-# Architecture — Lobster AI 1.2
+# Architecture — Lobster AI 1.3
 
 Read implementation source when changing a contract. This reference describes the
 local engine, not a Python/Go Cloud-client contract.
@@ -24,6 +24,8 @@ old `handoff_tools` parameter.
 |---|---|
 | Agent configuration and discovery | `lobster/config/agent_registry.py`, `lobster/core/component_registry.py` |
 | Graph construction/delegation | `lobster/agents/graph.py` |
+| Expert build path (`build_expert`) | `lobster/agents/expert_builder.py` |
+| Tool error replies (refusal, failure, wrapper) | `lobster/core/tool_contract/` |
 | Local client/session execution | `lobster/core/client.py` |
 | Data manager | `lobster/core/runtime/data_manager.py` |
 | Analysis IR | `lobster/core/provenance/analysis_ir.py` |
@@ -32,7 +34,7 @@ old `handoff_tools` parameter.
 | Template discovery/drawing | `lobster/figure_templates/`, `lobster/figure_template_providers/` |
 | List-price data and normalization | `lobster/pricing/` |
 | Runtime tool monitoring | `lobster/core/governance/aquadif_monitor.py` |
-| Plugin contracts | `lobster/testing/contract_mixins.py` |
+| Plugin contracts | `lobster/testing/contract_kit.py` (executed kit, `ToolContractTestMixin`); `lobster/testing/contract_mixins.py` (`AgentContractTestMixin`, declarations; `FigureContractTestMixin`, figure cases) |
 
 The `lobster/core/data_manager_v2.py` module is a compatibility shim. Use
 `from lobster.core.runtime.data_manager import DataManagerV2` in new code.
@@ -47,7 +49,7 @@ the wrapping tool stores data and logs the step.
 ```python
 result_adata, stats, ir = service.analyze(adata, **parameters)
 data_manager.store_modality("input_analyzed", result_adata)
-data_manager.log_tool_usage("analyze_input", parameters, description="Analyzed input", ir=ir)
+data_manager.log_tool_usage("analyze_input", parameters, description="Analyzed input", ir=ir, agent=AGENT_CONFIG.name)
 ```
 
 This is a pattern, not a complete implementation: services must supply real
@@ -89,7 +91,7 @@ a saved revision has figure/revision identity and associated execution data.
 A preview is not a saved revision. Do not directly write catalog files or use a
 Plotly variable as evidence that a save happened.
 
-Custom code explicitly calls `submit_figure`. No auto-capture is performed in 1.2.
+Custom code explicitly calls `submit_figure`. No auto-capture is performed.
 A saved edit loads an exact revision and submits with that same `parent`; a new
 revision preserves the old one. Frozen source data must be supplied explicitly
 when regeneration data is needed. Template recipe metadata is a declaration,

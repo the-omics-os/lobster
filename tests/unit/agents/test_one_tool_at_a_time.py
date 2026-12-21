@@ -10,8 +10,9 @@ outside the lock: the expert they start needs it for its own tools.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
-import subprocess
+import subprocess  # nosec B404 # the test runs fixed commands
 import sys
 import threading
 import time
@@ -24,6 +25,7 @@ from langchain_core.tools import tool
 from langgraph.prebuilt import create_react_agent
 
 from lobster.agents.graph import _create_agent_tool, _one_tool_at_a_time
+from lobster.core.tool_contract.apply import has_tool_contract
 from lobster.tools._async_compat import enable_sync_fallback
 
 REPO = Path(__file__).resolve().parents[3]
@@ -153,23 +155,25 @@ def test_without_the_lock_the_same_tools_overlap():
 def test_handoffs_and_tools_with_a_coroutine_stay_outside():
     rec = Recorder()
     ask = rec.async_tool("ask")
-    ask_func = ask.func
+    ask_func = inspect.unwrap(ask.func)
     expert = create_react_agent(Fake(responses=[AIMessage("ok")]), [rec.tool("x")])
     handoff = _create_agent_tool("expert", expert, "handoff_to_expert", "Delegate.")
     work = rec.tool("own")
-    plain = work.func
+    plain = inspect.unwrap(work.func)
     agent = create_react_agent(Fake(responses=[]), [handoff, ask, work])
-    handoff_func = handoff.func
+    handoff_func = inspect.unwrap(handoff.func)
 
     _one_tool_at_a_time(agent)
     _one_tool_at_a_time(agent)  # a second pass does not lock twice
 
     # Every tool sits behind the plan gate; only the plain sync tool takes the lock.
-    assert handoff.func.__wrapped__ is handoff_func
-    assert ask.func.__wrapped__ is ask_func
+    assert inspect.unwrap(handoff.func) is handoff_func
+    assert inspect.unwrap(ask.func) is ask_func
     assert not getattr(handoff.func, "holds_tool_lock", False)
     assert not getattr(ask.func, "holds_tool_lock", False)
-    assert work.func.holds_tool_lock and work.func.__wrapped__.__wrapped__ is plain
+    assert work.func.holds_tool_lock and inspect.unwrap(work.func) is plain
+    assert all(has_tool_contract(t) for t in (handoff, ask, work))
+    assert all(t.func.plan_first for t in (handoff, ask, work))
 
 
 SCANPY_PAIR = """
@@ -218,7 +222,7 @@ def run_scanpy_pair(tmp: Path, mode: str) -> subprocess.CompletedProcess:
         "PYTHONPATH": str(REPO),
         "NUMBA_CACHE_DIR": str(tmp / "numba"),
     }
-    return subprocess.run(
+    return subprocess.run(  # nosec B603 # fixed argument list, no shell
         [sys.executable, str(script), mode],
         env=env,
         cwd=tmp,

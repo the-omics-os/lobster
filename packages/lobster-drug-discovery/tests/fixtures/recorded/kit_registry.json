@@ -1,0 +1,21 @@
+{
+  "_note": "Field projection of a public ClinicalTrials.gov melanoma/vemurafenib page. Two source studies, count and continuation token are unchanged; no contacts or investigator names are retained.",
+  "totalCount": 92,
+  "nextPageToken": "ZVNj7o2Elu8o3lp9VN2yvL7umpOQJJxuZ_Gg1PMW",
+  "studies": [
+    {"protocolSection": {
+      "identificationModule": {"nctId": "NCT02303951"},
+      "statusModule": {"overallStatus": "TERMINATED"},
+      "designModule": {"phases": ["PHASE2"]},
+      "conditionsModule": {"conditions": ["Malignant Melanoma"]},
+      "armsInterventionsModule": {"interventions": [{"type": "DRUG", "name": "Vemurafenib"}, {"type": "DRUG", "name": "Cobimetinib"}, {"type": "DRUG", "name": "Atezolizumab"}]}
+    }},
+    {"protocolSection": {
+      "identificationModule": {"nctId": "NCT02145910"},
+      "statusModule": {"overallStatus": "WITHDRAWN"},
+      "designModule": {"phases": ["PHASE1"]},
+      "conditionsModule": {"conditions": ["Recurrent Melanoma", "Stage IV Melanoma", "Tumors Metastatic to Brain"]},
+      "armsInterventionsModule": {"interventions": [{"type": "DRUG", "name": "Vemurafenib"}, {"type": "RADIATION", "name": "Whole-brain radiation therapy (WBRT)"}, {"type": "RADIATION", "name": "Radiosurgery (SRS)"}]}
+    }}
+  ]
+}

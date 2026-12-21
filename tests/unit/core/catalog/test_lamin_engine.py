@@ -3455,7 +3455,7 @@ NAMED_SAVE = """
     settings.get_agent_llm_params.return_value = {}
     llm = MagicMock()
     llm.with_config.return_value = llm
-    module = "lobster.agents.data_expert.data_expert"
+    module = "lobster.agents.expert_builder"
     with patch(module + ".get_settings", return_value=settings), patch(
         module + ".create_llm", return_value=llm
     ), patch(
@@ -3590,7 +3590,7 @@ HANDOFF_SAVE = """
     settings.get_agent_llm_params.return_value = {}
     llm = MagicMock()
     llm.with_config.return_value = llm
-    module = "lobster.agents.data_expert.data_expert"
+    module = "lobster.agents.expert_builder"
     with patch(module + ".get_settings", return_value=settings), patch(
         module + ".create_llm", return_value=llm
     ), patch(
@@ -4120,7 +4120,8 @@ def test_a_file_the_catalog_never_recorded_is_still_refused(tmp_path):
     assert _versions(tmp_path, "u.h5ad") == []
 
 
-def test_a_recorded_file_changed_outside_lobster_is_still_refused(tmp_path):
+@pytest.mark.parametrize("tool", ["", "1"])
+def test_a_recorded_file_changed_outside_lobster_is_still_refused(tmp_path, tool):
     def edit(data):
         import anndata
         import numpy
@@ -4128,8 +4129,10 @@ def test_a_recorded_file_changed_outside_lobster_is_still_refused(tmp_path):
         changed = anndata.AnnData(numpy.zeros((5, 4), dtype="float32"))
         changed.write_h5ad(data / "x.h5ad")
 
-    first, later = _resave(tmp_path, between=edit)
+    first, later = _resave(tmp_path, later_env={"TOOL": tool}, between=edit)
     assert later["error"].startswith("RecordedInputError: data/x.h5ad is a file ")
+    # y names the file: another file name is the way out, not another modality.
+    assert later["error"].endswith("Save under another file name.")
     assert later["before"] != first["sha"] and later["after"] == later["before"]
     assert later["shape"] == [5, 4] and later["kept"] is None
     assert _versions(tmp_path) == [["0000", True]]
@@ -4156,7 +4159,7 @@ def test_a_file_another_backed_modality_reads_is_refused(tmp_path):
     assert later["was_backed"] == {"x": True}
     assert later["error"] == (
         "RecordedInputError: data/x.h5ad is still read from disk by modality 'x' "
-        "(backed); saving 'y' there would replace it. Save under a new modality name."
+        "(backed); saving 'y' there would replace it. Save under another file name."
     )
     assert later["after"] == first["sha"] and later["open_at_write"] == []
     assert _versions(tmp_path) == [["0000", True]]

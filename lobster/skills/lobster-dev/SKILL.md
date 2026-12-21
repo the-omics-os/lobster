@@ -13,8 +13,8 @@ description: |
 
 Lobster AI is the Python bioinformatics engine powering Omics-OS. Plugins are
 namespace packages discovered through entry points. This skill covers engine
-implementation; the supported Cloud client is npm `omics-os`, a separate
-client contract, not Python/Go Cloud compatibility.
+implementation; the Cloud client is npm `@omics-os/cli` (command `omics-os`),
+a separate client contract, not Python/Go Cloud compatibility.
 
 ## Start with the Installed Environment and Source
 
@@ -31,12 +31,12 @@ approval before installation or environment changes:
 
 ```bash
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python 'lobster-ai[anthropic]~=1.3'
+uv pip install --python .venv/bin/python 'lobster-ai[anthropic]>=1.3.8,<2'
 ```
 
-A `uv tool` installation is isolated from a project's Python environment. For
-plugin development, keep engine and plugin in the same `.venv`. When npm's
-`lobster` wins PATH, `uv run python -m lobster` targets the local engine explicitly.
+A `uv tool` install is isolated from a project's environment; for plugin
+development, keep engine and plugin in the same `.venv`. If the deprecated
+npm `@omicsos/lobster` owns `lobster` on PATH, use `.venv/bin/python -m lobster`.
 
 ## Choose the Workflow
 
@@ -50,7 +50,7 @@ plugin development, keep engine and plugin in the same `.venv`. When npm's
 | Contract migration | [aquadif-migration.md](references/aquadif-migration.md) |
 | Tests | [testing.md](references/testing.md) |
 | Source discovery / architecture | [code-layout.md](references/code-layout.md) → [architecture.md](references/architecture.md) |
-| Local developer commands | [cli.md](references/cli.md) |
+| Local developer commands | [cli.md](references/cli.md), [cli-reference.generated.md](references/cli-reference.generated.md) |
 | A new local UI string | [cli.md](references/cli.md#local-language) and `lobster/i18n/README.md` |
 | External domain knowledge | [bioskills-bridge.md](references/bioskills-bridge.md) |
 
@@ -59,18 +59,20 @@ plugin development, keep engine and plugin in the same `.venv`. When npm's
 ```bash
 lobster scaffold agent --name domain_expert --display-name "Domain Expert" \
   --description "Analyze the chosen biological domain"
+uv pip install -e ./lobster-domain
 lobster validate-plugin ./lobster-domain/
 ```
+
+Then run its [contract tests](references/scaffold.md#install-and-discover).
+Check 10 imports the package and builds its agents, so validate only code you
+trust; it measures only a package installed from that folder.
 
 Fill in the generated domain logic and replace placeholder contract fixtures with
 small real fixtures and scientific assertions. Structural validation does not
 establish that the biology is correct or that a notebook produces the same outputs.
 
-The scaffold generates `lobster-ai~=1.3`; keep the plugin's compatibility range aligned with the installed engine.
-
-The bundled `scripts/validate_plugin.py` runs the installed engine's
-`lobster validate-plugin` (it needs lobster-ai installed), so the two give the
-same checks and exit code. Neither replaces the package's executed contract tests.
+The bundled `scripts/validate_plugin.py` runs the installed `lobster validate-plugin`
+(same checks and exit code). Neither replaces executed contract tests.
 
 ## Hard Rules
 
@@ -87,8 +89,8 @@ same checks and exit code. Neither replaces the package's executed contract test
    primary category first, parameterized collection types in its schema.
 7. Ordinary scientific tools should provide results and template suggestions,
    not silently save figures. Use the shared saved-figure path for a figure producer.
-8. Run the current `AgentContractTestMixin` and `FigureContractTestMixin` cases.
-   A metadata declaration or placeholder reply assertion is not an execution check.
+8. Adopt the executed `ToolContractTestMixin` (it includes the figure checks);
+   `AgentContractTestMixin` checks declarations only, which is not execution.
 9. Preserve raw-count source for DESeq2; never round normalized values to satisfy
    count validation. Drawing a figure must not rerun an analysis unnecessarily.
 10. Propagate terminal `InferenceRefused` through recovery handlers; do not switch
@@ -97,7 +99,7 @@ same checks and exit code. Neither replaces the package's executed contract test
     change. Follow [local language](references/cli.md#local-language). Do not
     translate command names, flags, JSON keys, tool docstrings, or agent prompts.
 
-Custom-code exposure uses `attach_code_tool` and the canonical registry name. The supervisor, `data_expert_agent`, `metadata_assistant`, and `visualization_expert_agent` default to enabled; other participating built-in experts default to disabled. `research_agent` does not offer this tool. See [CLI configuration](references/cli.md#code-tool-availability) for overrides and precedence. Code runs as your own OS user, not within a confinement boundary; run only code you trust.
+Custom code: `build_expert(code_tool=…, code_tool_default=…)` attaches the tool; a hand-built factory calls `attach_code_tool` with the canonical registry name. Defaults and overrides: [CLI configuration](references/cli.md#code-tool-availability). Code runs as your own OS user, not within a confinement boundary; run only code you trust.
 
 ## Completion Checklist
 

@@ -371,11 +371,11 @@ class TestAgentToolCount:
 
         with (
             patch(
-                "lobster.agents.research.research_agent.create_llm",
+                "lobster.agents.expert_builder.create_llm",
                 return_value=Mock(name="mock_llm"),
             ),
             patch(
-                "lobster.agents.research.research_agent.create_react_agent",
+                "lobster.agents.expert_builder.create_react_agent",
                 side_effect=fake_create_react_agent,
             ),
         ):

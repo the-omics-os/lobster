@@ -49,7 +49,10 @@ CORE_LISTS = {
     "1.3.2": "core_1_3_2.txt",
     # 1.3.5 reached TestPyPI only, from the commit tagged v1.3.5-test
     "1.3.5": "core_1_3_5.txt",
-    "1.3.7": None,
+    # 1.3.7 from the frozen commit tagged v1.3.7-test; the production tag waits
+    # for approval
+    "1.3.7": "core_1_3_7.txt",
+    "1.3.8": None,
 }
 # sha256 of each list's lines, so a list is not edited by hand unnoticed
 CORE_LISTS_SHA256 = {
@@ -57,6 +60,7 @@ CORE_LISTS_SHA256 = {
     "core_1_3_1.txt": "65d980d927c6374d4b9f37fd500189828f12c4f52f61b39379de5827cf653065",
     "core_1_3_2.txt": "c6acd9a4b98f3af5b94093a759e9c99c65c220ecc6d549d300ea8d54b14c3c5d",
     "core_1_3_5.txt": "5c6c41b7785efd8ddb1dde474712a7fdbab82c4d88e64faddf95b1cc2cadb018",
+    "core_1_3_7.txt": "438e5911a9c0a766849f5d41a7598316f5352bb4c2b97f1d59da46f64a99a4ba",
 }
 # Import failures the plugin handles itself
 _OPTIONAL = {"ImportError", "ModuleNotFoundError", "Exception"}
@@ -138,9 +142,10 @@ def _core(sources: Iterable[Tuple[str, str]]) -> Dict[str, Names]:
     return core
 
 
-def _listing(version: str, commit: str) -> Optional[str]:
+def _listing(version: str, commit: str, tag: Optional[str] = None) -> Optional[str]:
     """The checked-in list for core *version*, from git at *commit*; None when
-    this clone does not have the commit."""
+    this clone does not have the commit. *tag* is the header's tag text
+    (default ``v<version>``)."""
     found = subprocess.run(  # nosec B603 B607
         ["git", "-C", str(ROOT), "archive", commit, "lobster"], capture_output=True
     )
@@ -158,9 +163,9 @@ def _listing(version: str, commit: str) -> Optional[str]:
     ]
     header = [
         f"# Core (lobster-ai) modules and their top-level names at release {version},"
-        f" commit {commit} (tag v{version}).",
+        f" commit {commit} (tag {tag or 'v' + version}).",
         f"# Regenerate: python tests/unit/release/{Path(__file__).name}"
-        f" {version} {commit}",
+        f" {version} {commit}" + (f" '{tag}'" if tag else ""),
         '# One line per module, "module: names"; "*" means any name may resolve.',
     ]
     return "\n".join(header + lines) + "\n"
@@ -370,8 +375,10 @@ def test_each_core_list_is_unchanged_and_matches_its_release():
         assert all(line.startswith("lobster") and ":" in line for line in lines)
         # where this clone has the release commit, the list is what git gives
         text = (FIXTURES / name).read_text(encoding="utf-8")
-        commit = text.splitlines()[0].split("commit ")[1].split()[0]
-        regenerated = _listing(version, commit)
+        first = text.splitlines()[0]
+        commit = first.split("commit ")[1].split()[0]
+        tag = first.split("(tag ", 1)[1].rsplit(").", 1)[0]
+        regenerated = _listing(version, commit, None if tag == f"v{version}" else tag)
         if regenerated is not None:
             assert regenerated == text, name
     assert set(CORE_LISTS_SHA256) == {n for n in CORE_LISTS.values() if n}
@@ -397,7 +404,7 @@ def test_a_package_left_out_has_no_lobster_code_and_no_core_floor():
 
 
 if __name__ == "__main__":
-    listing = _listing(sys.argv[1], sys.argv[2])
+    listing = _listing(sys.argv[1], sys.argv[2], *sys.argv[3:4])
     if listing is None:
         sys.exit(f"git cannot read commit {sys.argv[2]}")
     sys.stdout.write(listing)

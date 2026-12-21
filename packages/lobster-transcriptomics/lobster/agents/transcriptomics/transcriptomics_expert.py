@@ -31,7 +31,9 @@ AGENT_CONFIG = AgentRegistryConfig(
         "differential expression, pseudobulk, trajectory, pathway enrichment/functional analysis. "
         "Covers RNA-seq, single-cell DNA variant QC, CITE-seq/ADT protein data, and multi-modal "
         "single-cell assays. Use this agent — not data_expert — for ANY task that requires "
-        "computing biological metrics or interpreting single-cell data."
+        "computing biological metrics or interpreting single-cell data. "
+        "Import or prepare new data and repair count-source or QC problems here. "
+        "DE-only follow-ups on an already prepared modality can go directly to de_analysis_expert."
     ),
     child_agents=["annotation_expert", "de_analysis_expert"],
 )
@@ -44,18 +46,15 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 import pandas as pd
 from langchain_core.tools import tool
-from langgraph.prebuilt import create_react_agent
 
 from lobster.agents.transcriptomics.prompts import create_transcriptomics_expert_prompt
 from lobster.agents.transcriptomics.shared_tools import create_shared_tools
 from lobster.agents.transcriptomics.state import TranscriptomicsExpertState
+from lobster.agents.expert_builder import build_expert
 from lobster.config.inference_context import (
     BoundModelFactory,
     InferenceContext,
-    validate_inference_binding,
 )
-from lobster.config.llm_factory import create_llm
-from lobster.config.settings import get_settings
 from lobster.core import session_inputs
 from lobster.core.provenance.analysis_ir import AnalysisStep
 from lobster.core.runtime.data_manager import DataManagerV2
@@ -67,7 +66,7 @@ from lobster.services.analysis.bulk_import import (
 from lobster.services.analysis.bulk_preprocessing_service import (
     BulkPreprocessingService,
 )
-from lobster.services.analysis.bulk_rnaseq_service import BulkRNASeqService
+from lobster.services.analysis.bulk_rnaseq_service import BulkRNASeqError, BulkRNASeqService
 from lobster.services.analysis.clustering_service import (
     ClusteringError,
     ClusteringService,
@@ -80,6 +79,8 @@ from lobster.services.analysis.enhanced_singlecell_service import (
 )
 from lobster.services.quality.preprocessing_service import PreprocessingService
 from lobster.services.quality.quality_service import QualityService
+from lobster.core.tool_contract.apply import apply_tool_contract
+from lobster.core.tool_contract.errors import ToolRefusal, require_modality
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -264,33 +265,6 @@ def transcriptomics_expert(
     Returns:
         Configured ReAct agent with transcriptomics analysis capabilities
     """
-    strict_binding = validate_inference_binding(inference_context, model_factory)
-    model_params = {}
-    if not strict_binding:
-        settings = get_settings()
-        model_params = settings.get_agent_llm_params("transcriptomics_expert")
-    llm = create_llm(
-        "transcriptomics_expert",
-        model_params,
-        provider_override=provider_override,
-        model_override=model_override,
-        workspace_path=workspace_path,
-        **(
-            {"inference_context": inference_context, "model_factory": model_factory}
-            if strict_binding
-            else {}
-        ),
-    )
-
-    # Normalize callbacks to a flat list (fix double-nesting bug)
-    if callback_handler and hasattr(llm, "with_config"):
-        callbacks = (
-            callback_handler
-            if isinstance(callback_handler, list)
-            else [callback_handler]
-        )
-        llm = llm.with_config(callbacks=callbacks)
-
     # Initialize services
     quality_service = QualityService()
     preprocessing_service = PreprocessingService()
@@ -338,7 +312,8 @@ def transcriptomics_expert(
         """
         Perform single-cell clustering and UMAP visualization.
 
-        Full pipeline: feature selection → PCA → neighbors → clustering → UMAP.
+        Full pipeline starts from raw counts, then normalizes and constructs features/embeddings.
+        For prepared data, name an actual obsm representation with use_rep to avoid repeating upstream steps.
         Supports multi-resolution testing via 'resolutions' parameter.
 
         Args:
@@ -354,37 +329,38 @@ def transcriptomics_expert(
             feature_selection_method: 'deviance' (default, raw counts) or 'hvg' (normalized data)
             n_features: Unset keeps deviance limit 4000. Exact full-pipeline HVG counts
                 are unsupported; select features, run_pca, then name use_rep='X_pca'.
-            algorithm: 'leiden' (default) or 'louvain'
+            algorithm: 'leiden' only (default); Louvain and unknown methods refuse.
             n_neighbors: Unset defaults to 15 with disclosed size adjustment; explicit is strict
             n_pcs: Unset defaults to 30 with disclosed size adjustment; explicit is strict
             flavor: Exact full-pipeline HVG flavor requests are unsupported. Prepare
                 features separately and name the representation to reuse them.
         """
         try:
+            algorithm_lower = algorithm.lower()
+            if algorithm_lower != "leiden":
+                raise ToolRefusal(
+                    f"cannot cluster with algorithm '{algorithm}'",
+                    "the algorithm is not supported.",
+                    "Call the tool again with algorithm='leiden'.",
+                    valid_values=["leiden"],
+                )
             ClusteringService._validate_feature_request(
                 use_rep, feature_selection_method, n_features, flavor, resolutions
             )
             if use_rep is not None and batch_correction is True:
-                return "Error: Prepared representation and explicit batch correction cannot be combined."
+                raise ToolRefusal(
+                    "cannot combine a prepared representation with batch correction",
+                    f"use_rep='{use_rep}' names a representation that is already prepared, "
+                    "and batch_correction=True would correct the counts again.",
+                    "Call the tool again without batch_correction, or without use_rep.",
+                )
             effective_batch_request = (
                 use_rep is None if batch_correction is None else batch_correction
             )
-            # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
-                )
-
-            # Get the modality
-            adata = data_manager.get_modality(modality_name)
+            adata = require_modality(data_manager, modality_name)
             logger.info(
                 f"Clustering single-cell modality '{modality_name}': {adata.shape[0]} cells x {adata.shape[1]} genes"
             )
-
-            # Validate algorithm parameter
-            algorithm_lower = algorithm.lower()
-            if algorithm_lower not in ("leiden", "louvain"):
-                return f"Error: Unknown clustering algorithm '{algorithm}'. Use 'leiden' or 'louvain'."
 
             # Use clustering service
             adata_clustered, clustering_stats, ir = (
@@ -557,12 +533,12 @@ def transcriptomics_expert(
             analysis_results["details"]["clustering"] = response
             return response
 
-        except (ClusteringError, ModalityNotFoundError) as e:
-            logger.error(f"Error in single-cell clustering: {e}")
-            return f"Error clustering single-cell modality: {str(e)}"
-        except Exception as e:
-            logger.error(f"Unexpected error in single-cell clustering: {e}")
-            return f"Unexpected error: {str(e)}"
+        except ClusteringError as e:
+            raise ToolRefusal(
+                "cannot run cluster_cells",
+                str(e),
+                "Change the input named in the reason, then call the tool again.",
+            ) from e
 
     # AQUADIF metadata
     cluster_cells.metadata = {"categories": ["ANALYZE"], "provenance": True}
@@ -592,23 +568,23 @@ def transcriptomics_expert(
             n_pcs: PCs for sub-clustering (default: 20)
             n_neighbors: KNN neighbors (default: 15)
             demo_mode: Faster parameters for testing
-            algorithm: 'leiden' (default) or 'louvain'
+            algorithm: 'leiden' only (default); Louvain and unknown methods refuse.
         """
         try:
-            # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
+            algorithm_lower = algorithm.lower()
+            if algorithm_lower != "leiden":
+                raise ToolRefusal(
+                    f"cannot subcluster with algorithm '{algorithm}'",
+                    "the algorithm is not supported.",
+                    "Call the tool again with algorithm='leiden'.",
+                    valid_values=["leiden"],
                 )
-
-            # Get the modality
-            adata = data_manager.get_modality(modality_name)
+            adata = require_modality(data_manager, modality_name)
             logger.info(
                 f"Sub-clustering modality '{modality_name}': {adata.shape[0]} cells x {adata.shape[1]} genes"
             )
 
             # Perform sub-clustering using service
-            algorithm_lower = algorithm.lower()
             result, stats, ir = clustering_service.subcluster_cells(
                 adata,
                 cluster_key=cluster_key,
@@ -662,30 +638,17 @@ def transcriptomics_expert(
             return response
 
         except ValueError as e:
-            # User-friendly error messages for validation failures
-            return f"""Error: {str(e)}
-
-Please check:
-- Cluster key '{cluster_key}' exists in adata.obs
-- Cluster IDs in clusters_to_refine are valid
-- Initial clustering has been performed"""
-        except (ClusteringError, ModalityNotFoundError) as e:
-            logger.error(f"Error in sub-clustering: {e}")
-            return f"Error sub-clustering modality: {str(e)}"
-        except Exception as e:
-            # The response handler formats stats returned by the clustering service.
-            # as though the analysis itself had failed - after the analysis had
-            # already been logged as successful. exc_info makes the difference
-            # visible in the log instead of collapsing it to "Unexpected
-            # error: 'primary_column'".
-            logger.error(f"Unexpected error in sub-clustering: {e}", exc_info=True)
-            if isinstance(e, KeyError):
-                return (
-                    f"Sub-clustering computed successfully, but the result could "
-                    f"not be summarised: missing key {e}. The modality was "
-                    f"created; inspect it with check_data_status()."
-                )
-            return f"Unexpected error: {str(e)}"
+            raise ToolRefusal(
+                "cannot run subcluster_cells",
+                str(e),
+                "Change the input named in the reason, then call the tool again.",
+            ) from e
+        except ClusteringError as e:
+            raise ToolRefusal(
+                "cannot run subcluster_cells",
+                str(e),
+                "Change the input named in the reason, then call the tool again.",
+            ) from e
 
     # AQUADIF metadata
     subcluster_cells.metadata = {"categories": ["ANALYZE"], "provenance": True}
@@ -709,200 +672,179 @@ Please check:
             n_pcs: Number of PCs (default: None = all). Recommended: 30 full, 20 sub-clustering.
             metrics: Specific metrics to compute (default: all 3). Options: silhouette, davies_bouldin, calinski_harabasz.
         """
+        adata = require_modality(data_manager, modality_name)
+
+        if cluster_key not in adata.obs.columns:
+            raise ToolRefusal(
+                f"cannot evaluate clusters in '{modality_name}'",
+                f"obs has no column '{cluster_key}'.",
+                "Call the tool again with one of the obs columns.",
+                valid_values=list(adata.obs.columns),
+            )
+
+        # Call service
         try:
-            # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                available = ", ".join(data_manager.list_modalities()[:5])
-                return (
-                    f"Error: Modality '{modality_name}' not found.\n\n"
-                    f"Available modalities: {available}...\n\n"
-                    f"Use check_data_status() to see all available modalities."
-                )
-
-            # Get modality
-            adata = data_manager.get_modality(modality_name)
-
-            # Validate cluster_key exists
-            if cluster_key not in adata.obs.columns:
-                available_cols = list(adata.obs.columns)
-                return (
-                    f"Error: Cluster key '{cluster_key}' not found in adata.obs.\n\n"
-                    f"Available columns: {available_cols}\n\n"
-                    f"Use check_data_status() to identify the correct cluster column."
-                )
-
-            # Call service
-            try:
-                result, stats, ir = clustering_service.compute_clustering_quality(
-                    adata,
-                    cluster_key=cluster_key,
-                    use_rep=use_rep,
-                    n_pcs=n_pcs,
-                    metrics=metrics,
-                )
-            except ValueError as e:
-                return (
-                    f"Error: {str(e)}\n\n"
-                    f"Please check:\n"
-                    f"- Cluster key '{cluster_key}' exists in adata.obs\n"
-                    f"- Representation '{use_rep}' exists in adata.obsm\n"
-                    f"- At least 2 clusters are present\n"
-                    f"- PCA has been computed (if use_rep='X_pca')"
-                )
-            except Exception as e:
-                raise ClusteringError(f"Clustering quality evaluation failed: {str(e)}")
-
-            # Store result with quality evaluation suffix
-            new_name = f"{modality_name}_quality_evaluated"
-            data_manager.store_modality(
-                name=new_name,
-                adata=result,
-                parent_name=modality_name,
-                step_summary=f"Evaluated clustering quality with {len(stats['metrics'])} metrics",
+            result, stats, ir = clustering_service.compute_clustering_quality(
+                adata,
+                cluster_key=cluster_key,
+                use_rep=use_rep,
+                n_pcs=n_pcs,
+                metrics=metrics,
             )
+        except ValueError as e:
+            raise ToolRefusal(
+                f"cannot evaluate clusters in '{modality_name}'",
+                str(e),
+                f"Check that '{use_rep}' is in obsm (run PCA first for X_pca) and that "
+                f"'{cluster_key}' holds at least 2 clusters, then call the tool again.",
+                valid_values=list(adata.obsm.keys()),
+            ) from e
 
-            # Log with IR (mandatory for reproducibility)
-            data_manager.log_tool_usage(
-                "evaluate_clustering_quality",
-                {
-                    "cluster_key": cluster_key,
-                    "use_rep": use_rep,
-                    "n_pcs": n_pcs,
-                    "metrics": (
-                        metrics
-                        if metrics
-                        else ["silhouette", "davies_bouldin", "calinski_harabasz"]
-                    ),
-                },
-                description=f"Evaluated clustering quality with {len(stats['metrics'])} metrics",
-                ir=ir,
-                agent=agent_name,
-            )
+        # Store result with quality evaluation suffix
+        new_name = f"{modality_name}_quality_evaluated"
+        data_manager.store_modality(
+            name=new_name,
+            adata=result,
+            parent_name=modality_name,
+            step_summary=f"Evaluated clustering quality with {len(stats['metrics'])} metrics",
+        )
 
-            # Build response
-            response_lines = []
+        # Log with IR (mandatory for reproducibility)
+        data_manager.log_tool_usage(
+            "evaluate_clustering_quality",
+            {
+                "cluster_key": cluster_key,
+                "use_rep": use_rep,
+                "n_pcs": n_pcs,
+                "metrics": (
+                    metrics
+                    if metrics
+                    else ["silhouette", "davies_bouldin", "calinski_harabasz"]
+                ),
+            },
+            description=f"Evaluated clustering quality with {len(stats['metrics'])} metrics",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            # Header
-            response_lines.append("=" * 70)
-            response_lines.append(f"CLUSTERING QUALITY EVALUATION: {cluster_key}")
-            response_lines.append("=" * 70)
-            response_lines.append("")
+        # Build response
+        response_lines = []
 
-            # Basic info
-            response_lines.append(f"**Modality**: {modality_name} -> {new_name}")
-            response_lines.append(f"**Cells**: {stats['n_cells']:,}")
-            response_lines.append(f"**Clusters**: {stats['n_clusters']}")
+        # Header
+        response_lines.append("=" * 70)
+        response_lines.append(f"CLUSTERING QUALITY EVALUATION: {cluster_key}")
+        response_lines.append("=" * 70)
+        response_lines.append("")
+
+        # Basic info
+        response_lines.append(f"**Modality**: {modality_name} -> {new_name}")
+        response_lines.append(f"**Cells**: {stats['n_cells']:,}")
+        response_lines.append(f"**Clusters**: {stats['n_clusters']}")
+        response_lines.append(
+            f"**Representation**: {stats['use_rep']} ({stats['n_pcs_used']} components)"
+        )
+        response_lines.append("")
+
+        # Quality metrics section
+        response_lines.append("**Quality Metrics:**")
+        response_lines.append("-" * 70)
+
+        # Silhouette score
+        if "silhouette_score" in stats:
+            score = stats["silhouette_score"]
+            emoji = "[GOOD]" if score > 0.5 else "[OK]" if score > 0.25 else "[LOW]"
             response_lines.append(
-                f"**Representation**: {stats['use_rep']} ({stats['n_pcs_used']} components)"
+                f"{emoji} **Silhouette Score**: {score:.4f} "
+                f"(range: -1 to 1, higher = better separation)"
             )
-            response_lines.append("")
 
-            # Quality metrics section
-            response_lines.append("**Quality Metrics:**")
-            response_lines.append("-" * 70)
+        # Davies-Bouldin index
+        if "davies_bouldin_index" in stats:
+            score = stats["davies_bouldin_index"]
+            emoji = "[GOOD]" if score < 1.0 else "[OK]" if score < 2.0 else "[HIGH]"
+            response_lines.append(
+                f"{emoji} **Davies-Bouldin Index**: {score:.4f} "
+                f"(range: 0 to inf, lower = better compactness)"
+            )
 
-            # Silhouette score
-            if "silhouette_score" in stats:
-                score = stats["silhouette_score"]
-                emoji = "[GOOD]" if score > 0.5 else "[OK]" if score > 0.25 else "[LOW]"
+        # Calinski-Harabasz score
+        if "calinski_harabasz_score" in stats:
+            score = stats["calinski_harabasz_score"]
+            emoji = "[GOOD]" if score > 1000 else "[OK]" if score > 100 else "[LOW]"
+            response_lines.append(
+                f"{emoji} **Calinski-Harabasz Score**: {score:.1f} "
+                f"(range: 0 to inf, higher = better variance ratio)"
+            )
+
+        response_lines.append("")
+
+        # Per-cluster silhouette scores (if available)
+        if "per_cluster_silhouette" in stats:
+            response_lines.append("**Per-Cluster Silhouette Scores:**")
+            per_cluster = stats["per_cluster_silhouette"]
+
+            # Sort by score (lowest first to highlight problems)
+            sorted_clusters = sorted(per_cluster.items(), key=lambda x: x[1])
+
+            for cluster_id, score in sorted_clusters[:10]:
+                size = stats["cluster_sizes"].get(cluster_id, 0)
+                emoji = (
+                    "[GOOD]" if score > 0.5 else "[OK]" if score > 0.25 else "[LOW]"
+                )
                 response_lines.append(
-                    f"{emoji} **Silhouette Score**: {score:.4f} "
-                    f"(range: -1 to 1, higher = better separation)"
+                    f"  {emoji} Cluster {cluster_id}: {score:.4f} ({size} cells)"
                 )
 
-            # Davies-Bouldin index
-            if "davies_bouldin_index" in stats:
-                score = stats["davies_bouldin_index"]
-                emoji = "[GOOD]" if score < 1.0 else "[OK]" if score < 2.0 else "[HIGH]"
+            if len(sorted_clusters) > 10:
                 response_lines.append(
-                    f"{emoji} **Davies-Bouldin Index**: {score:.4f} "
-                    f"(range: 0 to inf, lower = better compactness)"
+                    f"  ... and {len(sorted_clusters) - 10} more clusters"
                 )
-
-            # Calinski-Harabasz score
-            if "calinski_harabasz_score" in stats:
-                score = stats["calinski_harabasz_score"]
-                emoji = "[GOOD]" if score > 1000 else "[OK]" if score > 100 else "[LOW]"
-                response_lines.append(
-                    f"{emoji} **Calinski-Harabasz Score**: {score:.1f} "
-                    f"(range: 0 to inf, higher = better variance ratio)"
-                )
-
             response_lines.append("")
 
-            # Per-cluster silhouette scores (if available)
-            if "per_cluster_silhouette" in stats:
-                response_lines.append("**Per-Cluster Silhouette Scores:**")
-                per_cluster = stats["per_cluster_silhouette"]
+        # Interpretation section
+        response_lines.append("**Interpretation:**")
+        response_lines.append("-" * 70)
+        interpretation = stats.get("interpretation", "")
+        for line in interpretation.split("\n"):
+            if line.strip():
+                response_lines.append(f"* {line}")
+        response_lines.append("")
 
-                # Sort by score (lowest first to highlight problems)
-                sorted_clusters = sorted(per_cluster.items(), key=lambda x: x[1])
-
-                for cluster_id, score in sorted_clusters[:10]:
-                    size = stats["cluster_sizes"].get(cluster_id, 0)
-                    emoji = (
-                        "[GOOD]" if score > 0.5 else "[OK]" if score > 0.25 else "[LOW]"
-                    )
-                    response_lines.append(
-                        f"  {emoji} Cluster {cluster_id}: {score:.4f} ({size} cells)"
-                    )
-
-                if len(sorted_clusters) > 10:
-                    response_lines.append(
-                        f"  ... and {len(sorted_clusters) - 10} more clusters"
-                    )
-                response_lines.append("")
-
-            # Interpretation section
-            response_lines.append("**Interpretation:**")
+        # Recommendations section
+        recommendations = stats.get("recommendations", [])
+        if recommendations:
+            response_lines.append("**Recommendations:**")
             response_lines.append("-" * 70)
-            interpretation = stats.get("interpretation", "")
-            for line in interpretation.split("\n"):
-                if line.strip():
-                    response_lines.append(f"* {line}")
+            for rec in recommendations:
+                response_lines.append(f"* {rec}")
             response_lines.append("")
 
-            # Recommendations section
-            recommendations = stats.get("recommendations", [])
-            if recommendations:
-                response_lines.append("**Recommendations:**")
-                response_lines.append("-" * 70)
-                for rec in recommendations:
-                    response_lines.append(f"* {rec}")
-                response_lines.append("")
+        # Next steps
+        response_lines.append("**Next Steps:**")
+        response_lines.append("-" * 70)
+        response_lines.append(
+            "* If comparing resolutions: Run this on each resolution key (leiden_res0_25, leiden_res0_5, etc.)"
+        )
+        response_lines.append(
+            "* If silhouette < 0.25: Try lower resolution or different preprocessing"
+        )
+        response_lines.append(
+            "* If clusters look good: Proceed with find_marker_genes()"
+        )
+        response_lines.append(
+            "* To visualize: Request visualization through supervisor"
+        )
+        response_lines.append("")
 
-            # Next steps
-            response_lines.append("**Next Steps:**")
-            response_lines.append("-" * 70)
-            response_lines.append(
-                "* If comparing resolutions: Run this on each resolution key (leiden_res0_25, leiden_res0_5, etc.)"
-            )
-            response_lines.append(
-                "* If silhouette < 0.25: Try lower resolution or different preprocessing"
-            )
-            response_lines.append(
-                "* If clusters look good: Proceed with find_marker_genes()"
-            )
-            response_lines.append(
-                "* To visualize: Request visualization through supervisor"
-            )
-            response_lines.append("")
+        # Footer
+        response_lines.append("=" * 70)
+        response_lines.append(
+            f"Evaluation completed in {stats['execution_time_seconds']:.2f}s"
+        )
+        response_lines.append("=" * 70)
 
-            # Footer
-            response_lines.append("=" * 70)
-            response_lines.append(
-                f"Evaluation completed in {stats['execution_time_seconds']:.2f}s"
-            )
-            response_lines.append("=" * 70)
+        return "\n".join(response_lines)
 
-            return "\n".join(response_lines)
-
-        except ModalityNotFoundError as e:
-            logger.error(f"Error in clustering quality evaluation: {e}")
-            return f"Error evaluating clustering quality: {str(e)}"
-        except Exception as e:
-            logger.error(f"Unexpected error in clustering quality evaluation: {e}")
-            return f"Unexpected error: {str(e)}"
 
     # AQUADIF metadata
     evaluate_clustering_quality.metadata = {
@@ -939,10 +881,7 @@ Please check:
         """
         try:
             # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
-                )
+            require_modality(data_manager, modality_name)
 
             # Get the modality
             adata = data_manager.get_modality(modality_name)
@@ -952,11 +891,11 @@ Please check:
 
             # Validate groupby column exists
             if groupby not in adata.obs.columns:
-                available_columns = list(adata.obs.columns)
-                return (
-                    f"Column '{groupby}' not found in adata.obs.\n\n"
-                    f"Available columns: {available_columns}\n\n"
-                    f"Use check_data_status() to identify the correct column name."
+                raise ToolRefusal(
+                    f"cannot find markers in '{modality_name}'",
+                    f"obs has no column '{groupby}'.",
+                    "Call the tool again with one of the obs columns.",
+                    valid_values=list(adata.obs.columns),
                 )
 
             # Use singlecell service for marker gene detection
@@ -1115,12 +1054,12 @@ Please check:
             analysis_results["details"]["marker_genes"] = response
             return response
 
-        except (ServiceSingleCellError, ModalityNotFoundError) as e:
-            logger.error(f"Error finding single-cell marker genes: {e}")
-            return f"Error finding marker genes for single-cell clusters: {str(e)}"
-        except Exception as e:
-            logger.error(f"Unexpected error finding single-cell marker genes: {e}")
-            return f"Unexpected error: {str(e)}"
+        except ServiceSingleCellError as e:
+            raise ToolRefusal(
+                "cannot run find_marker_genes",
+                str(e),
+                "Change the input named in the reason, then call the tool again.",
+            ) from e
 
     # AQUADIF metadata
     find_marker_genes.metadata = {"categories": ["ANALYZE"], "provenance": True}
@@ -1146,11 +1085,7 @@ Please check:
         """
         try:
             # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. "
-                    f"Available: {data_manager.list_modalities()}"
-                )
+            require_modality(data_manager, modality_name)
 
             adata = data_manager.get_modality(modality_name)
             logger.info(
@@ -1215,12 +1150,12 @@ Please check:
             analysis_results["details"]["doublet_detection"] = response
             return response
 
-        except (ServiceSingleCellError, ModalityNotFoundError) as e:
-            logger.error(f"Error in doublet detection: {e}")
-            return f"Error detecting doublets: {str(e)}"
-        except Exception as e:
-            logger.error(f"Unexpected error in doublet detection: {e}")
-            return f"Unexpected error: {str(e)}"
+        except ServiceSingleCellError as e:
+            raise ToolRefusal(
+                "cannot run detect_doublets",
+                str(e),
+                "Change the input named in the reason, then call the tool again.",
+            ) from e
 
     # AQUADIF metadata
     detect_doublets.metadata = {"categories": ["QUALITY"], "provenance": True}
@@ -1251,11 +1186,7 @@ Please check:
         """
         try:
             # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. "
-                    f"Available: {data_manager.list_modalities()}"
-                )
+            require_modality(data_manager, modality_name)
 
             adata = data_manager.get_modality(modality_name)
             logger.info(
@@ -1299,13 +1230,20 @@ Please check:
             batch_silhouette = stats.get("batch_silhouette", 0)
             median_lisi = stats.get("median_lisi", 0)
             integrated_key = stats.get("integrated_key", "X_pca_harmony")
+            n_pcs_used = stats.get("n_pcs_used", n_pcs)
+            pcs_line = (
+                f"**PCs used**: {n_pcs_used} (requested {stats['n_pcs_requested']}; "
+                f"the data has too few cells or genes for more)\n"
+                if n_pcs_used < stats.get("n_pcs_requested", n_pcs_used)
+                else ""
+            )
 
             response = f"""Batch integration complete for '{modality_name}'!
 
 **Method**: {method}
 **Batches integrated**: {n_batches}
 **Integrated representation**: '{integrated_key}' (use for downstream clustering)
-
+{pcs_line}
 **Quality Metrics:**
 - **Batch silhouette score**: {batch_silhouette:.3f} (closer to 0 = better batch mixing; >0.3 suggests residual batch effects)
 - **Median LISI**: {median_lisi:.2f} (closer to {n_batches} = better mixing; <1.5 suggests poor integration)
@@ -1330,12 +1268,12 @@ Please check:
             analysis_results["details"]["batch_integration"] = response
             return response
 
-        except (ServiceSingleCellError, ModalityNotFoundError) as e:
-            logger.error(f"Error in batch integration: {e}")
-            return f"Error integrating batches: {str(e)}"
-        except Exception as e:
-            logger.error(f"Unexpected error in batch integration: {e}")
-            return f"Unexpected error: {str(e)}"
+        except ServiceSingleCellError as e:
+            raise ToolRefusal(
+                "cannot run integrate_batches",
+                str(e),
+                "Change the input named in the reason, then call the tool again.",
+            ) from e
 
     # AQUADIF metadata
     integrate_batches.metadata = {"categories": ["PREPROCESS"], "provenance": True}
@@ -1361,11 +1299,7 @@ Please check:
         """
         try:
             # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. "
-                    f"Available: {data_manager.list_modalities()}"
-                )
+            require_modality(data_manager, modality_name)
 
             adata = data_manager.get_modality(modality_name)
             logger.info(
@@ -1438,12 +1372,12 @@ Please check:
             analysis_results["details"]["trajectory"] = response
             return response
 
-        except (ServiceSingleCellError, ModalityNotFoundError) as e:
-            logger.error(f"Error in trajectory computation: {e}")
-            return f"Error computing trajectory: {str(e)}"
-        except Exception as e:
-            logger.error(f"Unexpected error in trajectory computation: {e}")
-            return f"Unexpected error: {str(e)}"
+        except ServiceSingleCellError as e:
+            raise ToolRefusal(
+                "cannot run compute_trajectory",
+                str(e),
+                "Change the input named in the reason, then call the tool again.",
+            ) from e
 
     # AQUADIF metadata
     compute_trajectory.metadata = {"categories": ["ANALYZE"], "provenance": True}
@@ -1460,12 +1394,13 @@ Please check:
         source: str = "auto",
         gene_id_column: str = "auto",
         genes_axis: str = "auto",
+        tx2gene: Optional[str] = None,
     ) -> str:
         """
         Import bulk RNA-seq count data from Salmon, kallisto, featureCounts, or CSV/TSV files.
 
         Supports multiple input formats:
-        - Salmon/kallisto: Directory of per-sample quantification files
+        - Salmon/kallisto: Sum estimated transcript counts to genes through tx2gene; keep fractions unrounded
         - featureCounts: Tab-delimited output (auto-detects # comment header)
         - CSV/TSV: Generic count matrix, either layout (genes found by gene IDs or shape)
 
@@ -1476,152 +1411,219 @@ Please check:
             gene_id_column: Column containing gene IDs ('auto' for auto-detection)
             genes_axis: CSV/TSV only: 'rows' or 'columns' if the genes are on that
                 axis of the file; 'auto' detects it and refuses when unsure
+            tx2gene: Required for Salmon/kallisto directories: headered two-column
+                TSV/CSV with transcript IDs, then gene IDs, from the index annotation.
 
         Returns:
             Summary of imported data (samples, genes, source detected)
         """
-        try:
-            import anndata
+        import anndata
 
-            if genes_axis not in ("auto", "rows", "columns"):
-                return "Error: genes_axis must be 'auto', 'rows' or 'columns'."
-            axis_used = axis_reason = None
+        if genes_axis not in ("auto", "rows", "columns"):
+            raise ToolRefusal(
+                f"cannot read genes_axis='{genes_axis}'",
+                "genes_axis names the axis of the file that holds the genes.",
+                "Call the tool again with one of the valid values.",
+                valid_values=["auto", "rows", "columns"],
+            )
+        axis_used = axis_reason = None
 
-            path = Path(file_path)
-            if not path.exists():
-                return f"Error: Path '{file_path}' does not exist."
-
-            adata = None
-            detected_source = source
-
-            # Salmon/kallisto: directory-based import
-            if path.is_dir() and source in ("salmon", "kallisto", "auto"):
-                try:
-                    df, metadata = bulk_service.load_from_quantification_files(
-                        path, tool=source
-                    )
-                    detected_source = metadata["quantification_tool"].lower()
-                    # df has genes as rows, samples as columns -> transpose for AnnData
-                    adata = anndata.AnnData(
-                        X=df.T.values.astype(np.float32),
-                        obs=pd.DataFrame(index=df.columns),
-                        var=pd.DataFrame(index=df.index),
-                    )
-                    # Store raw counts in layer
-                    adata.layers["counts"] = adata.X.copy()
-                except Exception as e:
-                    if source != "auto":
-                        return f"Error loading {source} data: {str(e)}"
-                    # Fall through to CSV/TSV handling for auto
-
-            # featureCounts, or a generic CSV/TSV table with either layout
-            sep = None
-            if adata is None and path.is_file():
-                adata, detected_source, axis_used, axis_reason, df = (
-                    read_bulk_count_table(
-                        path,
-                        source=source,
-                        gene_id_column=gene_id_column,
-                        genes_axis=genes_axis,
-                    )
-                )
-                if detected_source in ("csv", "tsv"):
-                    sep = "," if detected_source == "csv" else "\t"
-                if adata is None and df is not None:
-                    rows = ", ".join(map(str, df.index[:3]))
-                    columns = ", ".join(map(str, df.columns[:3]))
-                    return (
-                        f"Error: Cannot tell which axis of {path.name} holds the genes: "
-                        f"{df.shape[0]} rows x {df.shape[1]} columns, and Ensembl/RefSeq "
-                        "gene IDs do not mark one axis. A targeted panel with more "
-                        f"samples than genes looks the same. Rows start: {rows}. "
-                        f"Columns start: {columns}. Pick the axis whose labels are "
-                        "genes, or ask the user, then re-run import_bulk_counts with "
-                        "genes_axis='rows' or 'columns'."
-                    )
-
-            if adata is None:
-                return (
-                    f"Error: Could not import data from '{file_path}'. "
-                    "Check the file format and try specifying the 'source' parameter."
-                )
-
-            # Store modality
-            data_manager.store_modality(
-                name=modality_name,
-                adata=adata,
-                parent_name=None,
-                step_summary=f"Imported bulk counts from {detected_source}: {adata.shape[0]} samples x {adata.shape[1]} genes",
+        file_path = session_inputs.resolve(data_manager, file_path)
+        tx2gene = session_inputs.resolve(data_manager, tx2gene)
+        path = Path(file_path)
+        if not path.exists():
+            raise ToolRefusal(
+                f"cannot import '{file_path}'",
+                "the path does not exist.",
+                "Check the path with the user, then call the tool again.",
             )
 
-            # Build IR
-            loaded_file = None
-            if path.is_file():
-                # The step reads the notebook's input file the way the tool read
-                # this one; the export lists this file as the one loaded.
-                ir = _bulk_count_table_ir(
-                    path, detected_source, gene_id_column, genes_axis, axis_used, sep
+        adata = None
+        detected_source = source
+
+        # Salmon/kallisto: directory-based import
+        if path.is_dir() and source in ("salmon", "kallisto", "auto"):
+            if tx2gene is None:
+                raise ToolRefusal(
+                    "cannot import quantification as gene counts",
+                    "Salmon/kallisto transcript estimates require a tx2gene table.",
+                    "Pass tx2gene=<headered two-column transcript-to-gene TSV/CSV "
+                    "from the index annotation>.",
                 )
-                loaded_file = data_manager.note_file_import(modality_name, path)
-            else:
-                ir = AnalysisStep(
-                    operation="import_bulk_counts",
-                    tool_name="import_bulk_counts",
-                    description=f"Imported bulk RNA-seq counts from {detected_source}",
-                    library="pandas",
-                    code_template=(
-                        "adata = sc.read_csv({{ file_path | string | repr }})"
-                        "  # source={{ source | repr }}"
-                    ),
-                    imports=["import scanpy as sc"],
-                    parameters={
-                        "file_path": file_path,
-                        "source": detected_source,
-                        "gene_id_column": gene_id_column,
-                        "genes_axis": genes_axis,
-                        "genes_axis_used": axis_used,
-                    },
-                    parameter_schema={},
+            try:
+                df, metadata = bulk_service.load_from_quantification_files(
+                    path, tool=source, tx2gene=Path(tx2gene)
+                )
+                detected_source = metadata["quantification_tool"].lower()
+                adata = anndata.AnnData(
+                    X=df.T.to_numpy(dtype=np.float64),
+                    obs=pd.DataFrame(index=df.columns),
+                    var=pd.DataFrame(index=df.index),
+                )
+                adata.layers["counts"] = adata.X.copy()
+                adata.uns["count_type"] = "estimated"
+            except (ValueError, OSError) as e:
+                raise ToolRefusal(
+                    f"cannot read {source} gene counts in '{file_path}'",
+                    str(e),
+                    "Check the quantification files and pass a valid tx2gene table "
+                    "from the index annotation, then retry.",
+                ) from e
+
+        # featureCounts, or a generic CSV/TSV table with either layout
+        sep = None
+        if adata is None and path.is_file():
+            adata, detected_source, axis_used, axis_reason, df = (
+                read_bulk_count_table(
+                    path,
+                    source=source,
+                    gene_id_column=gene_id_column,
+                    genes_axis=genes_axis,
+                )
+            )
+            if detected_source in ("csv", "tsv"):
+                sep = "," if detected_source == "csv" else "\t"
+            if adata is None and df is not None:
+                rows = ", ".join(map(str, df.index[:3]))
+                columns = ", ".join(map(str, df.columns[:3]))
+                raise ToolRefusal(
+                    f"cannot tell which axis of {path.name} holds the genes",
+                    f"{df.shape[0]} rows x {df.shape[1]} columns, and Ensembl/RefSeq "
+                    "gene IDs do not mark one axis (a targeted panel with more "
+                    f"samples than genes looks the same). Rows start: {rows}; "
+                    f"Columns start: {columns}.",
+                    "Pick the axis whose labels are genes, or ask the user, then call "
+                    "the tool again with genes_axis='rows' or 'columns'.",
+                    valid_values=["rows", "columns"],
                 )
 
-            # An export never overwrites the file this read.
-            read_files = session_inputs.note_import(data_manager, path)
-            data_manager.log_tool_usage(
+        if adata is None:
+            raise ToolRefusal(
+                f"cannot import '{file_path}'",
+                "no reader recognised the file or directory.",
+                "Check the file format, then call the tool again with the source "
+                "that wrote it.",
+                valid_values=["salmon", "kallisto", "featurecounts", "csv", "auto"],
+            )
+
+        # A count table must hold counts: TPM/CPM, log values or negatives in
+        # layers['counts'] would reach DESeq2 and pseudobulk as if they were.
+        if path.is_file():
+            values = np.asarray(adata.X, dtype=float)
+            not_counts = None
+            if (values < 0).any():
+                not_counts = "it has negative values"
+            elif not np.equal(values, np.round(values)).all():
+                totals = values.sum(axis=1)
+                if np.all(np.abs(totals - 1e6) <= 0.01 * 1e6):
+                    not_counts = "every sample sums to about one million (TPM/CPM-like)"
+                elif values.max() < 50:
+                    not_counts = "its values are fractional and all below 50 (log-like)"
+            if not_counts:
+                raise ToolRefusal(
+                    f"cannot import '{path.name}' as counts",
+                    f"the table does not hold counts: {not_counts}.",
+                    "Load the raw count matrix or the quantifier's estimated counts.",
+                    valid_values=["raw", "estimated"],
+                )
+
+        # Store modality
+        data_manager.store_modality(
+            name=modality_name,
+            adata=adata,
+            parent_name=None,
+            step_summary=f"Imported bulk counts from {detected_source}: {adata.shape[0]} samples x {adata.shape[1]} genes",
+        )
+
+        # Build IR
+        loaded_file = None
+        if path.is_file():
+            # The step reads the notebook's input file the way the tool read
+            # this one; the export lists this file as the one loaded.
+            ir = _bulk_count_table_ir(
+                path, detected_source, gene_id_column, genes_axis, axis_used, sep
+            )
+            loaded_file = data_manager.note_file_import(modality_name, path)
+        else:
+            ir = AnalysisStep(
+                operation="import_bulk_counts",
                 tool_name="import_bulk_counts",
+                description=f"Imported bulk RNA-seq counts from {detected_source}",
+                library="pandas",
+                code_template=(
+                    "df, metadata = BulkRNASeqService(results_dir=Path.cwd()).load_from_quantification_files(\n"
+                    "    Path({{ file_path | string | repr }}), tool={{ source | repr }},\n"
+                    "    tx2gene=Path({{ tx2gene | string | repr }}),\n"
+                    ")\n"
+                    "adata = anndata.AnnData(\n"
+                    "    X=df.T.to_numpy(dtype=np.float64),\n"
+                    "    obs=pd.DataFrame(index=df.columns), var=pd.DataFrame(index=df.index),\n"
+                    ")\n"
+                    "adata.layers['counts'] = adata.X.copy()\n"
+                    "adata.uns['count_type'] = 'estimated'\n"
+                ),
+                imports=[
+                    "from pathlib import Path",
+                    "import anndata",
+                    "import numpy as np",
+                    "import pandas as pd",
+                    "from lobster.services.analysis.bulk_rnaseq_service import BulkRNASeqService",
+                ],
                 parameters={
-                    "modality_name": modality_name,
                     "file_path": file_path,
-                    "source": source,
-                    "detected_source": detected_source,
+                    "source": detected_source,
+                    "tx2gene": tx2gene,
+                    "gene_id_column": gene_id_column,
                     "genes_axis": genes_axis,
                     "genes_axis_used": axis_used,
-                    "read_files": read_files,
-                    # kept on the step: a later process restores steps, not entities
-                    **({"loaded_file": loaded_file} if loaded_file else {}),
                 },
-                description=f"Imported bulk counts ({detected_source}): {adata.shape[0]} samples x {adata.shape[1]} genes",
-                ir=ir,
-                agent=agent_name,
+                parameter_schema={},
             )
 
-            axis_line = (
-                f"- Genes axis: {axis_used} ({axis_reason})\n" if axis_reason else ""
-            )
-            return (
-                f"Successfully imported bulk RNA-seq counts as '{modality_name}'!\n\n"
-                f"**Import Details:**\n"
-                f"- Source format: {detected_source}\n"
-                f"- Samples (obs): {adata.shape[0]}\n"
-                f"- Genes (var): {adata.shape[1]}\n"
-                f"{axis_line}"
-                f"- Raw counts stored in: adata.layers['counts']\n\n"
-                f"**Next steps**: merge_sample_metadata() if metadata available, "
-                f"then assess_bulk_sample_quality()."
-            )
+        # An export never overwrites the file this read.
+        read_files = session_inputs.note_import(data_manager, path)
+        if adata.uns.get("count_type") == "estimated":
+            read_files.update(session_inputs.note_import(data_manager, Path(tx2gene)))
+        data_manager.log_tool_usage(
+            tool_name="import_bulk_counts",
+            parameters={
+                "modality_name": modality_name,
+                "file_path": file_path,
+                "source": source,
+                "detected_source": detected_source,
+                "tx2gene": tx2gene,
+                "genes_axis": genes_axis,
+                "genes_axis_used": axis_used,
+                "read_files": read_files,
+                # kept on the step: a later process restores steps, not entities
+                **({"loaded_file": loaded_file} if loaded_file else {}),
+            },
+            description=f"Imported bulk counts ({detected_source}): {adata.shape[0]} samples x {adata.shape[1]} genes",
+            ir=ir,
+            agent=agent_name,
+        )
 
-        except Exception as e:
-            logger.error(f"Error importing bulk counts: {e}")
-            return f"Error importing bulk counts: {str(e)}"
+        axis_line = (
+            f"- Genes axis: {axis_used} ({axis_reason})\n" if axis_reason else ""
+        )
+        counts_line = (
+            "- Estimated gene counts stored in: adata.layers['counts']; no rounding applied.\n"
+            "- The current DESeq2 path requires whole-number counts.\n\n"
+            if adata.uns.get("count_type") == "estimated"
+            else "- Raw counts stored in: adata.layers['counts']\n\n"
+        )
+        return (
+            f"Successfully imported bulk RNA-seq counts as '{modality_name}'!\n\n"
+            f"**Import Details:**\n"
+            f"- Source format: {detected_source}\n"
+            f"- Samples (obs): {adata.shape[0]}\n"
+            f"- Genes (var): {adata.shape[1]}\n"
+            f"{axis_line}"
+            f"{counts_line}"
+            f"**Next steps**: merge_sample_metadata() if metadata available, "
+            f"then assess_bulk_sample_quality()."
+        )
+
 
     # AQUADIF metadata
     import_bulk_counts.metadata = {"categories": ["IMPORT"], "provenance": True}
@@ -1647,130 +1649,157 @@ Please check:
         Returns:
             Summary of merged metadata (columns added, samples matched/unmatched)
         """
-        try:
-            # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. "
-                    f"Available: {data_manager.list_modalities()}"
+        adata = require_modality(data_manager, modality_name)
+        meta_path = Path(metadata_file)
+
+        if not meta_path.exists():
+            raise ToolRefusal(
+                f"cannot read the sample sheet '{metadata_file}'",
+                "the path does not exist.",
+                "Check the path with the user, then call the tool again.",
+            )
+
+        # Read metadata (detect format from extension)
+        meta_df = read_sample_sheet(meta_path)
+
+        # Auto-detect sample ID column
+        if sample_id_column == "auto":
+            obs_names = set(adata.obs_names)
+            best_col = None
+            best_overlap = 0
+            for col in meta_df.columns:
+                col_values = set(meta_df[col].astype(str))
+                overlap = len(obs_names & col_values)
+                if overlap > best_overlap:
+                    best_overlap = overlap
+                    best_col = col
+            if best_col is None or best_overlap == 0:
+                raise ToolRefusal(
+                    f"cannot match the sample sheet to '{modality_name}'",
+                    "no column of the sheet holds the modality's sample names "
+                    f"(first: {', '.join(map(str, adata.obs_names[:3]))}).",
+                    "Call the tool again with the sample ID column named.",
+                    valid_values=list(map(str, meta_df.columns)),
                 )
-
-            adata = data_manager.get_modality(modality_name)
-            meta_path = Path(metadata_file)
-
-            if not meta_path.exists():
-                return f"Error: Metadata file '{metadata_file}' does not exist."
-
-            # Read metadata (detect format from extension)
-            meta_df = read_sample_sheet(meta_path)
-
-            # Auto-detect sample ID column
-            if sample_id_column == "auto":
-                obs_names = set(adata.obs_names)
-                best_col = None
-                best_overlap = 0
-                for col in meta_df.columns:
-                    col_values = set(meta_df[col].astype(str))
-                    overlap = len(obs_names & col_values)
-                    if overlap > best_overlap:
-                        best_overlap = overlap
-                        best_col = col
-                if best_col is None or best_overlap == 0:
-                    return (
-                        "Error: Could not auto-detect sample ID column. "
-                        "None of the metadata columns match adata.obs_names. "
-                        "Please specify sample_id_column explicitly."
-                    )
-                sample_id_column = best_col
-                logger.info(
-                    f"Auto-detected sample ID column: '{sample_id_column}' "
-                    f"({best_overlap} matches)"
-                )
-
-            # Left-join on sample IDs: the sheet's columns obs lacks
-            cols_added, matched, unmatched = add_sample_columns(
-                adata, meta_df, sample_id_column
+            sample_id_column = best_col
+            logger.info(
+                f"Auto-detected sample ID column: '{sample_id_column}' "
+                f"({best_overlap} matches)"
             )
 
-            # Store updated modality
-            data_manager.store_modality(
-                name=modality_name,
-                adata=adata,
-                parent_name=None,
-                step_summary=f"Merged {len(cols_added)} metadata columns, {len(matched)}/{len(matched)+len(unmatched)} samples matched",
+        # Many unmatched samples, or a whole group of the sheet unmatched, means
+        # the wrong ID column or ID spelling: refuse before obs changes.
+        sheet_columns = list(map(str, meta_df.columns))
+        if sample_id_column not in meta_df.columns:
+            raise ToolRefusal(
+                f"cannot match the sample sheet to '{modality_name}'",
+                f"the sheet has no column '{sample_id_column}'.",
+                "Check the sample ID column, then call the tool again.",
+                valid_values=sheet_columns,
+            )
+        sheet_ids = meta_df[sample_id_column]
+        missing = set(adata.obs_names) - set(sheet_ids)
+        whole_groups = []
+        if missing:
+            row_unmatched = ~sheet_ids.isin(adata.obs_names)
+            for col in meta_df.columns:
+                if col == sample_id_column or meta_df[col].nunique() > len(meta_df) / 2:
+                    continue
+                by_level = row_unmatched.groupby(meta_df[col]).all()
+                whole_groups += [f"{col}={level}" for level in by_level[by_level].index]
+        if len(missing) > 0.2 * adata.n_obs or whole_groups:
+            why = (
+                f"{len(missing)} of {adata.n_obs} samples have no row in the sheet "
+                f"(first: {', '.join(sorted(map(str, missing))[:3])})"
+            )
+            if whole_groups:
+                why += f", and no sheet row of {', '.join(whole_groups[:3])} matches a sample"
+            raise ToolRefusal(
+                f"cannot match the sample sheet to '{modality_name}'",
+                why + ".",
+                "Check the sample ID column: its values must equal the modality's "
+                f"sample names (first: {', '.join(map(str, adata.obs_names[:3]))}).",
+                valid_values=sheet_columns,
             )
 
-            # Build IR
-            ir = AnalysisStep(
-                operation="merge_sample_metadata",
-                tool_name="merge_sample_metadata",
-                description=f"Merged external metadata from {metadata_file}",
-                library="lobster",
-                code_template=(
-                    "add_sample_columns(\n"
-                    "    adata,\n"
-                    "    read_sample_sheet({{ metadata_file | string | repr }}),\n"
-                    "    {{ sample_id_column | repr }},\n"
-                    ")"
-                ),
-                imports=[
-                    "from lobster.services.analysis.bulk_import import "
-                    "add_sample_columns, read_sample_sheet"
-                ],
-                parameters={
-                    # the path, never the sheet's content: it may hold clinical data
-                    "metadata_file": str(meta_path.resolve()),
-                    "sample_id_column": sample_id_column,
-                },
-                parameter_schema={},
-                input_entities=["adata"],
-                output_entities=["adata"],
-            )
+        # Left-join on sample IDs: the sheet's columns obs lacks
+        cols_added, matched, unmatched = add_sample_columns(
+            adata, meta_df, sample_id_column
+        )
 
-            # An export never overwrites the file this read.
-            read_files = session_inputs.note_import(data_manager, meta_path)
-            data_manager.log_tool_usage(
-                tool_name="merge_sample_metadata",
-                parameters={
-                    "modality_name": modality_name,
-                    "metadata_file": metadata_file,
-                    "sample_id_column": sample_id_column,
-                    "read_files": read_files,
-                },
-                description=f"Merged {len(cols_added)} metadata columns into {modality_name}",
-                ir=ir,
-                agent=agent_name,
-            )
+        # Store updated modality
+        data_manager.store_modality(
+            name=modality_name,
+            adata=adata,
+            parent_name=None,
+            step_summary=f"Merged {len(cols_added)} metadata columns, {len(matched)}/{len(matched)+len(unmatched)} samples matched",
+        )
 
-            response = (
-                f"Successfully merged sample metadata into '{modality_name}'!\n\n"
-                f"**Merge Details:**\n"
-                f"- Sample ID column: {sample_id_column}\n"
-                f"- Metadata columns added: {len(cols_added)}\n"
-                f"- Samples matched: {len(matched)}\n"
-                f"- Samples unmatched: {len(unmatched)}\n"
-            )
+        # Build IR
+        ir = AnalysisStep(
+            operation="merge_sample_metadata",
+            tool_name="merge_sample_metadata",
+            description=f"Merged external metadata from {metadata_file}",
+            library="lobster",
+            code_template=(
+                "add_sample_columns(\n"
+                "    adata,\n"
+                "    read_sample_sheet({{ metadata_file | string | repr }}),\n"
+                "    {{ sample_id_column | repr }},\n"
+                ")"
+            ),
+            imports=[
+                "from lobster.services.analysis.bulk_import import "
+                "add_sample_columns, read_sample_sheet"
+            ],
+            parameters={
+                # the path, never the sheet's content: it may hold clinical data
+                "metadata_file": str(meta_path.resolve()),
+                "sample_id_column": sample_id_column,
+            },
+            parameter_schema={},
+            input_entities=["adata"],
+            output_entities=["adata"],
+        )
 
-            if cols_added:
-                response += f"- New columns: {', '.join(sorted(cols_added))}\n"
+        # An export never overwrites the file this read.
+        read_files = session_inputs.note_import(data_manager, meta_path)
+        data_manager.log_tool_usage(
+            tool_name="merge_sample_metadata",
+            parameters={
+                "modality_name": modality_name,
+                "metadata_file": metadata_file,
+                "sample_id_column": sample_id_column,
+                "read_files": read_files,
+            },
+            description=f"Merged {len(cols_added)} metadata columns into {modality_name}",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            if unmatched:
-                unmatched_list = sorted(unmatched)[:5]
-                response += (
-                    f"\n**Unmatched samples** (first 5): {', '.join(unmatched_list)}\n"
-                )
+        response = (
+            f"Successfully merged sample metadata into '{modality_name}'!\n\n"
+            f"**Merge Details:**\n"
+            f"- Sample ID column: {sample_id_column}\n"
+            f"- Metadata columns added: {len(cols_added)}\n"
+            f"- Samples matched: {len(matched)}\n"
+            f"- Samples unmatched: {len(unmatched)}\n"
+        )
 
+        if cols_added:
+            response += f"- New columns: {', '.join(sorted(cols_added))}\n"
+
+        if unmatched:
+            unmatched_list = sorted(unmatched)[:5]
             response += (
-                "\n**Next steps**: assess_bulk_sample_quality() to check for outliers."
+                f"\n**Unmatched samples** (first 5): {', '.join(unmatched_list)}\n"
             )
-            return response
 
-        except ModalityNotFoundError as e:
-            logger.error(f"Error merging metadata: {e}")
-            return f"Error: {str(e)}"
-        except Exception as e:
-            logger.error(f"Error merging sample metadata: {e}")
-            return f"Error merging sample metadata: {str(e)}"
+        response += (
+            "\n**Next steps**: assess_bulk_sample_quality() to check for outliers."
+        )
+        return response
+
 
     # AQUADIF metadata
     merge_sample_metadata.metadata = {"categories": ["ANNOTATE"], "provenance": True}
@@ -1792,88 +1821,78 @@ Please check:
         Returns:
             Quality report with outliers, correlation, batch R-squared, and recommendations
         """
-        try:
-            # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. "
-                    f"Available: {data_manager.list_modalities()}"
-                )
+        # Validate modality exists
+        require_modality(data_manager, modality_name)
 
-            adata = data_manager.get_modality(modality_name)
+        adata = data_manager.get_modality(modality_name)
 
-            # Call service
-            result, stats, ir = bulk_preprocessing_service.assess_sample_quality(
-                adata, batch_key=batch_key
+        # Call service
+        result, stats, ir = bulk_preprocessing_service.assess_sample_quality(
+            adata, batch_key=batch_key
+        )
+
+        # Store as quality-assessed modality
+        new_name = f"{modality_name}_quality_assessed"
+        data_manager.store_modality(
+            name=new_name,
+            adata=result,
+            parent_name=modality_name,
+            step_summary=f"Quality assessed: {stats['n_outliers']} outliers found",
+        )
+
+        # Log with IR
+        data_manager.log_tool_usage(
+            tool_name="assess_bulk_sample_quality",
+            parameters={
+                "modality_name": modality_name,
+                "batch_key": batch_key,
+            },
+            description=f"Assessed bulk sample quality for {modality_name}",
+            ir=ir,
+            agent=agent_name,
+        )
+
+        # Format response
+        n_outliers = stats["n_outliers"]
+        outlier_names = stats["outlier_names"]
+        median_corr = stats["median_correlation"]
+
+        response = (
+            f"Bulk sample quality assessment complete for '{modality_name}'!\n\n"
+            f"**Quality Metrics:**\n"
+            f"- Samples assessed: {stats['n_samples']}\n"
+            f"- Outlier samples: {n_outliers}\n"
+            f"- Median pairwise correlation: {median_corr:.3f}\n"
+        )
+
+        if outlier_names:
+            response += (
+                f"- Outlier names: {', '.join(str(o) for o in outlier_names)}\n"
             )
 
-            # Store as quality-assessed modality
-            new_name = f"{modality_name}_quality_assessed"
-            data_manager.store_modality(
-                name=new_name,
-                adata=result,
-                parent_name=modality_name,
-                step_summary=f"Quality assessed: {stats['n_outliers']} outliers found",
+        if batch_key and "batch_r_squared" in stats:
+            r_squared = ", ".join(
+                f"{pc} {value:.3f}" for pc, value in stats["batch_r_squared"].items()
+            )
+            response += f"- Batch R-squared (PC1-3): {r_squared}\n"
+
+        response += f"\n**New modality created**: '{new_name}'\n"
+
+        # Recommendations
+        if n_outliers > 0:
+            response += (
+                f"\n**Recommendation**: Consider removing {n_outliers} outlier sample(s) "
+                "before downstream analysis."
+            )
+        if median_corr < 0.8:
+            response += (
+                "\n**Warning**: Low median correlation (<0.8) may indicate "
+                "sample quality issues or strong biological variation."
             )
 
-            # Log with IR
-            data_manager.log_tool_usage(
-                tool_name="assess_bulk_sample_quality",
-                parameters={
-                    "modality_name": modality_name,
-                    "batch_key": batch_key,
-                },
-                description=f"Assessed bulk sample quality for {modality_name}",
-                ir=ir,
-                agent=agent_name,
-            )
+        response += "\n\n**Next steps**: filter_bulk_genes() to remove lowly-expressed genes."
+        return response
 
-            # Format response
-            n_outliers = stats["n_outliers"]
-            outlier_names = stats["outlier_names"]
-            median_corr = stats["median_correlation"]
-
-            response = (
-                f"Bulk sample quality assessment complete for '{modality_name}'!\n\n"
-                f"**Quality Metrics:**\n"
-                f"- Samples assessed: {stats['n_samples']}\n"
-                f"- Outlier samples: {n_outliers}\n"
-                f"- Median pairwise correlation: {median_corr:.3f}\n"
-            )
-
-            if outlier_names:
-                response += (
-                    f"- Outlier names: {', '.join(str(o) for o in outlier_names)}\n"
-                )
-
-            if batch_key and "batch_r_squared" in stats:
-                response += (
-                    f"- Batch R-squared (PC1-3): {stats['batch_r_squared']:.3f}\n"
-                )
-
-            response += f"\n**New modality created**: '{new_name}'\n"
-
-            # Recommendations
-            if n_outliers > 0:
-                response += (
-                    f"\n**Recommendation**: Consider removing {n_outliers} outlier sample(s) "
-                    "before downstream analysis."
-                )
-            if median_corr < 0.8:
-                response += (
-                    "\n**Warning**: Low median correlation (<0.8) may indicate "
-                    "sample quality issues or strong biological variation."
-                )
-
-            response += "\n\n**Next steps**: filter_bulk_genes() to remove lowly-expressed genes."
-            return response
-
-        except ModalityNotFoundError as e:
-            logger.error(f"Error assessing bulk quality: {e}")
-            return f"Error: {str(e)}"
-        except Exception as e:
-            logger.error(f"Error assessing bulk sample quality: {e}")
-            return f"Error assessing bulk sample quality: {str(e)}"
 
     # AQUADIF metadata
     assess_bulk_sample_quality.metadata = {
@@ -1902,64 +1921,53 @@ Please check:
         Returns:
             Summary of genes before/after filtering
         """
-        try:
-            # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. "
-                    f"Available: {data_manager.list_modalities()}"
-                )
+        # Validate modality exists
+        require_modality(data_manager, modality_name)
 
-            adata = data_manager.get_modality(modality_name)
+        adata = data_manager.get_modality(modality_name)
 
-            # Call service
-            result, stats, ir = bulk_preprocessing_service.filter_genes(
-                adata, min_counts=min_counts, min_samples=min_samples
-            )
+        # Call service
+        result, stats, ir = bulk_preprocessing_service.filter_genes(
+            adata, min_counts=min_counts, min_samples=min_samples
+        )
 
-            # Store as filtered modality
-            new_name = f"{modality_name}_filtered"
-            data_manager.store_modality(
-                name=new_name,
-                adata=result,
-                parent_name=modality_name,
-                step_summary=f"Filtered genes: {stats['n_genes_before']} -> {stats['n_genes_after']}",
-            )
+        # Store as filtered modality
+        new_name = f"{modality_name}_filtered"
+        data_manager.store_modality(
+            name=new_name,
+            adata=result,
+            parent_name=modality_name,
+            step_summary=f"Filtered genes: {stats['n_genes_before']} -> {stats['n_genes_after']}",
+        )
 
-            # Log with IR
-            data_manager.log_tool_usage(
-                tool_name="filter_bulk_genes",
-                parameters={
-                    "modality_name": modality_name,
-                    "min_counts": min_counts,
-                    "min_samples": min_samples,
-                },
-                description=f"Filtered bulk genes: {stats['n_filtered']} removed",
-                ir=ir,
-                agent=agent_name,
-            )
+        # Log with IR
+        data_manager.log_tool_usage(
+            tool_name="filter_bulk_genes",
+            parameters={
+                "modality_name": modality_name,
+                "min_counts": min_counts,
+                "min_samples": min_samples,
+            },
+            description=f"Filtered bulk genes: {stats['n_filtered']} removed",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            genes_before = stats["n_genes_before"]
-            genes_after = stats["n_genes_after"]
-            genes_removed = stats["n_filtered"]
+        genes_before = stats["n_genes_before"]
+        genes_after = stats["n_genes_after"]
+        genes_removed = stats["n_filtered"]
 
-            return (
-                f"Gene filtering complete for '{modality_name}'!\n\n"
-                f"**Filtering Results:**\n"
-                f"- Genes before: {genes_before:,}\n"
-                f"- Genes after: {genes_after:,}\n"
-                f"- Genes removed: {genes_removed:,} ({genes_removed/max(genes_before,1)*100:.1f}%)\n"
-                f"- Filter criteria: min_counts={min_counts}, min_samples={min_samples}\n\n"
-                f"**New modality created**: '{new_name}'\n\n"
-                f"**Next steps**: normalize_bulk_counts() to normalize the filtered data."
-            )
+        return (
+            f"Gene filtering complete for '{modality_name}'!\n\n"
+            f"**Filtering Results:**\n"
+            f"- Genes before: {genes_before:,}\n"
+            f"- Genes after: {genes_after:,}\n"
+            f"- Genes removed: {genes_removed:,} ({genes_removed/max(genes_before,1)*100:.1f}%)\n"
+            f"- Filter criteria: min_counts={min_counts}, min_samples={min_samples}\n\n"
+            f"**New modality created**: '{new_name}'\n\n"
+            f"**Next steps**: normalize_bulk_counts() to normalize the filtered data."
+        )
 
-        except ModalityNotFoundError as e:
-            logger.error(f"Error filtering bulk genes: {e}")
-            return f"Error: {str(e)}"
-        except Exception as e:
-            logger.error(f"Error filtering bulk genes: {e}")
-            return f"Error filtering bulk genes: {str(e)}"
 
     # AQUADIF metadata
     filter_bulk_genes.metadata = {"categories": ["FILTER"], "provenance": True}
@@ -1973,80 +1981,89 @@ Please check:
         """
         Normalize bulk RNA-seq counts using DESeq2 size factors, VST, or CPM.
 
+        Requires an unnormalized counts modality. The derived expression keeps counts in layers['counts'].
+        Run integer-count DE on the pre-normalization counts modality, not this normalized result.
+
         Args:
             modality_name: Name of the bulk modality to normalize
             method: Normalization method ('deseq2', 'vst', or 'cpm').
-                   - 'deseq2' (default): DESeq2 median-of-ratios size factors. Best for DE analysis.
+                   - 'deseq2' (default): DESeq2 median-of-ratios size factors for derived expression.
                    - 'vst': Variance-stabilizing transformation. Best for visualization/clustering.
                    - 'cpm': Counts per million. Simple, good for comparisons.
 
         Returns:
             Summary of normalization (method used, key statistics)
         """
-        try:
-            # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. "
-                    f"Available: {data_manager.list_modalities()}"
-                )
+        # Validate modality exists
+        require_modality(data_manager, modality_name)
 
-            adata = data_manager.get_modality(modality_name)
+        adata = data_manager.get_modality(modality_name)
 
-            # Call service
-            result, stats, ir = bulk_preprocessing_service.normalize_counts(
-                adata, method=method
+        # Bulk normalization materializes dense arrays; compare those same values
+        # rather than asking numpy to coerce a scipy sparse object.
+        already_normalized = "normalization" in adata.uns
+        if "counts" in adata.layers:
+            values = adata.X.toarray() if hasattr(adata.X, "toarray") else np.asarray(adata.X)
+            counts = adata.layers["counts"]
+            counts = counts.toarray() if hasattr(counts, "toarray") else np.asarray(counts)
+            already_normalized |= not np.equal(values, np.round(values)).all()
+            already_normalized |= not np.allclose(values, counts)
+        if already_normalized:
+            raise ToolRefusal(
+                f"cannot normalize '{modality_name}'",
+                "normalization metadata is present, or X is fractional or differs "
+                "from the saved raw counts in layers['counts'].",
+                "normalise from layers['counts'] in a new call on the raw modality",
             )
 
-            # Store as normalized modality
-            new_name = f"{modality_name}_normalized"
-            data_manager.store_modality(
-                name=new_name,
-                adata=result,
-                parent_name=modality_name,
-                step_summary=f"Normalized with {method}",
-            )
+        # Call service
+        result, stats, ir = bulk_preprocessing_service.normalize_counts(
+            adata, method=method
+        )
 
-            # Log with IR
-            data_manager.log_tool_usage(
-                tool_name="normalize_bulk_counts",
-                parameters={
-                    "modality_name": modality_name,
-                    "method": method,
-                },
-                description=f"Normalized {modality_name} using {method}",
-                ir=ir,
-                agent=agent_name,
-            )
+        # Store as normalized modality
+        new_name = f"{modality_name}_normalized"
+        data_manager.store_modality(
+            name=new_name,
+            adata=result,
+            parent_name=modality_name,
+            step_summary=f"Normalized with {method}",
+        )
 
-            response = (
-                f"Normalization complete for '{modality_name}'!\n\n"
-                f"**Normalization Details:**\n"
-                f"- Method: {method}\n"
-            )
+        # Log with IR
+        data_manager.log_tool_usage(
+            tool_name="normalize_bulk_counts",
+            parameters={
+                "modality_name": modality_name,
+                "method": method,
+            },
+            description=f"Normalized {modality_name} using {method}",
+            ir=ir,
+            agent=agent_name,
+        )
 
-            if method == "deseq2" and "mean_size_factor" in stats:
-                response += f"- Mean size factor: {stats['mean_size_factor']:.3f}\n"
-                size_min, size_max = stats["size_factor_range"]
-                response += f"- Size factor range: [{size_min:.3f}, {size_max:.3f}]\n"
-            elif method == "vst":
-                response += "- Variance-stabilized values stored in adata.X\n"
-            elif method == "cpm":
-                response += "- CPM values stored in adata.X\n"
+        response = (
+            f"Normalization complete for '{modality_name}'!\n\n"
+            f"**Normalization Details:**\n"
+            f"- Method: {method}\n"
+        )
 
-            response += (
-                f"\n**New modality created**: '{new_name}'\n\n"
-                f"**Next steps**: detect_batch_effects() if multiple batches, "
-                f"or prepare_bulk_for_de() to validate DE readiness."
-            )
-            return response
+        if method == "deseq2" and "mean_size_factor" in stats:
+            response += f"- Mean size factor: {stats['mean_size_factor']:.3f}\n"
+            size_min, size_max = stats["size_factor_range"]
+            response += f"- Size factor range: [{size_min:.3f}, {size_max:.3f}]\n"
+        elif method == "vst":
+            response += "- Variance-stabilized values stored in adata.X\n"
+        elif method == "cpm":
+            response += "- CPM values stored in adata.X\n"
 
-        except ModalityNotFoundError as e:
-            logger.error(f"Error normalizing bulk counts: {e}")
-            return f"Error: {str(e)}"
-        except Exception as e:
-            logger.error(f"Error normalizing bulk counts: {e}")
-            return f"Error normalizing bulk counts: {str(e)}"
+        response += (
+            f"\n**New modality created**: '{new_name}'\n\n"
+            f"**Next steps**: detect_batch_effects() if multiple batches, "
+            f"or prepare_bulk_for_de() to validate DE readiness."
+        )
+        return response
+
 
     # AQUADIF metadata
     normalize_bulk_counts.metadata = {"categories": ["PREPROCESS"], "provenance": True}
@@ -2072,71 +2089,60 @@ Please check:
         Returns:
             Variance decomposition report and batch correction recommendation
         """
-        try:
-            # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. "
-                    f"Available: {data_manager.list_modalities()}"
-                )
+        # Validate modality exists
+        require_modality(data_manager, modality_name)
 
-            adata = data_manager.get_modality(modality_name)
+        adata = data_manager.get_modality(modality_name)
 
-            # Call service
-            result, stats, ir = bulk_preprocessing_service.detect_batch_effects(
-                adata, batch_key=batch_key, condition_key=condition_key
+        # Call service
+        result, stats, ir = bulk_preprocessing_service.detect_batch_effects(
+            adata, batch_key=batch_key, condition_key=condition_key
+        )
+
+        # Store as batch-assessed modality
+        new_name = f"{modality_name}_batch_assessed"
+        data_manager.store_modality(
+            name=new_name,
+            adata=result,
+            parent_name=modality_name,
+            step_summary=f"Batch effects assessed: {stats['recommendation']}",
+        )
+
+        # Log with IR
+        data_manager.log_tool_usage(
+            tool_name="detect_batch_effects",
+            parameters={
+                "modality_name": modality_name,
+                "batch_key": batch_key,
+                "condition_key": condition_key,
+            },
+            description=f"Detected batch effects in {modality_name}",
+            ir=ir,
+            agent=agent_name,
+        )
+
+        def per_pc(variance_by_pc):
+            return ", ".join(
+                f"{pc} {value:.3f}" for pc, value in variance_by_pc.items()
             )
 
-            # Store as batch-assessed modality
-            new_name = f"{modality_name}_batch_assessed"
-            data_manager.store_modality(
-                name=new_name,
-                adata=result,
-                parent_name=modality_name,
-                step_summary=f"Batch effects assessed: {stats['recommendation']}",
-            )
+        response = (
+            f"Batch effect assessment complete for '{modality_name}'!\n\n"
+            f"**Variance Decomposition (R-squared per principal component):**\n"
+            f"- Batch variable: {batch_key}\n"
+            f"- Batch: {per_pc(stats['batch_variance_pcs'])}\n"
+        )
 
-            # Log with IR
-            data_manager.log_tool_usage(
-                tool_name="detect_batch_effects",
-                parameters={
-                    "modality_name": modality_name,
-                    "batch_key": batch_key,
-                    "condition_key": condition_key,
-                },
-                description=f"Detected batch effects in {modality_name}",
-                ir=ir,
-                agent=agent_name,
-            )
+        if condition_key and "condition_variance_pcs" in stats:
+            response += f"- Condition variable: {condition_key}\n"
+            response += f"- Condition: {per_pc(stats['condition_variance_pcs'])}\n"
 
-            def per_pc(variance_by_pc):
-                return ", ".join(
-                    f"{pc} {value:.3f}" for pc, value in variance_by_pc.items()
-                )
+        response += f"\n**New modality created**: '{new_name}'\n"
 
-            response = (
-                f"Batch effect assessment complete for '{modality_name}'!\n\n"
-                f"**Variance Decomposition (R-squared per principal component):**\n"
-                f"- Batch variable: {batch_key}\n"
-                f"- Batch: {per_pc(stats['batch_variance_pcs'])}\n"
-            )
+        response += f"\n**Recommendation**: {stats['recommendation']}"
 
-            if condition_key and "condition_variance_pcs" in stats:
-                response += f"- Condition variable: {condition_key}\n"
-                response += f"- Condition: {per_pc(stats['condition_variance_pcs'])}\n"
+        return response
 
-            response += f"\n**New modality created**: '{new_name}'\n"
-
-            response += f"\n**Recommendation**: {stats['recommendation']}"
-
-            return response
-
-        except ModalityNotFoundError as e:
-            logger.error(f"Error detecting batch effects: {e}")
-            return f"Error: {str(e)}"
-        except Exception as e:
-            logger.error(f"Error detecting batch effects: {e}")
-            return f"Error detecting batch effects: {str(e)}"
 
     # AQUADIF metadata
     detect_batch_effects.metadata = {"categories": ["QUALITY"], "provenance": True}
@@ -2147,6 +2153,7 @@ Please check:
         modality_name: str,
         source_type: str = "auto",
         target_type: str = "symbol",
+        species: str = "human",
     ) -> str:
         """
         Convert gene identifiers between Ensembl, Symbol, and Entrez formats using mygene.
@@ -2156,201 +2163,228 @@ Please check:
         - Numeric: Entrez gene IDs
         - Other: Gene symbols
 
+        Creates a distinct converted modality and leaves the source unchanged.
+        Duplicate targets sum validated count-valued X, named layers and aligned raw;
+        logged/non-count collapse refuses. One-to-one mapping preserves numerical values.
+
         Args:
             modality_name: Name of the modality to convert
             source_type: Source ID type ('ensembl', 'entrez', 'symbol', 'auto')
             target_type: Target ID type ('symbol', 'ensembl', 'entrez')
+            species: MyGene.info species name or taxonomy ID (default: 'human')
 
         Returns:
-            Conversion summary (converted count, unmapped genes)
+            Conversion summary and exact new modality name to use for downstream calls
         """
         if source_type not in ("auto", "ensembl", "entrez", "symbol"):
-            return (
+            raise ToolRefusal(
+                f"cannot convert from source_type {source_type!r}",
                 f"Unknown source_type {source_type!r}: use 'auto', 'ensembl', "
-                "'entrez' or 'symbol'."
+                "'entrez' or 'symbol'.",
+                "Call the tool again with a supported source_type.",
+                valid_values=["auto", "ensembl", "entrez", "symbol"],
             )
         if target_type not in ("symbol", "ensembl", "entrez"):
-            return (
+            raise ToolRefusal(
+                f"cannot convert to target_type {target_type!r}",
                 f"Unknown target_type {target_type!r}: use 'symbol', 'ensembl' or "
-                "'entrez'."
+                "'entrez'.",
+                "Call the tool again with a supported target_type.",
+                valid_values=["symbol", "ensembl", "entrez"],
             )
+        adata = require_modality(data_manager, modality_name)
+        gene_ids = adata.var_names.tolist()
+
+        # Auto-detect source type
+        if source_type == "auto":
+            sample = gene_ids[:20]
+            ensembl_count = sum(1 for g in sample if str(g).startswith("ENSG"))
+            numeric_count = sum(1 for g in sample if str(g).isdigit())
+            if ensembl_count > len(sample) * 0.5:
+                source_type = "ensembl"
+            elif numeric_count > len(sample) * 0.5:
+                source_type = "entrez"
+            else:
+                source_type = "symbol"
+            logger.info(f"Auto-detected gene ID type: {source_type}")
+
+        # Map types to mygene fields
+        type_to_scope = {
+            "ensembl": "ensembl.gene",
+            "symbol": "symbol",
+            "entrez": "entrezgene",
+        }
+        type_to_field = {
+            "ensembl": "ensembl.gene",
+            "symbol": "symbol",
+            "entrez": "entrezgene",
+        }
+
+        scope = type_to_scope[source_type]
+        field = type_to_field[target_type]
+
+        # Lazy import mygene
         try:
-            # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. "
-                    f"Available: {data_manager.list_modalities()}"
-                )
+            import mygene
+        except ImportError as e:
+            raise ToolRefusal(
+                "cannot convert gene identifiers",
+                "mygene, a required dependency of lobster-transcriptomics, is missing from this environment.",
+                "Reinstall lobster-transcriptomics, or run pip install mygene, then call the tool again.",
+            ) from e
 
-            adata = data_manager.get_modality(modality_name)
-            gene_ids = adata.var_names.tolist()
+        # Strip Ensembl version suffixes
+        query_ids = gene_ids
+        if source_type == "ensembl":
+            query_ids = [g.split(".")[0] for g in gene_ids]
 
-            # Auto-detect source type
-            if source_type == "auto":
-                sample = gene_ids[:20]
-                ensembl_count = sum(1 for g in sample if str(g).startswith("ENSG"))
-                numeric_count = sum(1 for g in sample if str(g).isdigit())
-                if ensembl_count > len(sample) * 0.5:
-                    source_type = "ensembl"
-                elif numeric_count > len(sample) * 0.5:
-                    source_type = "entrez"
-                else:
-                    source_type = "symbol"
-                logger.info(f"Auto-detected gene ID type: {source_type}")
+        # Query mygene
+        mg = mygene.MyGeneInfo()
+        results = mg.querymany(
+            query_ids,
+            scopes=scope,
+            fields=field,
+            species=species,
+            returnall=True,
+        )
 
-            # Map types to mygene fields
-            type_to_scope = {
-                "ensembl": "ensembl.gene",
-                "symbol": "symbol",
-                "entrez": "entrezgene",
-            }
-            type_to_field = {
-                "ensembl": "ensembl.gene",
-                "symbol": "symbol",
-                "entrez": "entrezgene",
-            }
-
-            scope = type_to_scope[source_type]
-            field = type_to_field[target_type]
-
-            # Lazy import mygene
-            try:
-                import mygene
-            except ImportError:
-                return (
-                    "Error: mygene package not installed. "
-                    "Install with: pip install mygene\n\n"
-                    "mygene is required for gene ID conversion between "
-                    "Ensembl, Symbol, and Entrez formats."
-                )
-
-            # Strip Ensembl version suffixes
-            query_ids = gene_ids
-            if source_type == "ensembl":
-                query_ids = [g.split(".")[0] for g in gene_ids]
-
-            # Query mygene
-            mg = mygene.MyGeneInfo()
-            results = mg.querymany(
-                query_ids,
-                scopes=scope,
-                fields=field,
-                species="human",
-                returnall=True,
-            )
-
-            # Build mapping
-            mapping = {}
-            for hit in results.get("out", []):
-                query = hit.get("query", "")
-                if "notfound" in hit and hit["notfound"]:
-                    continue
-                # Extract target field (handle nested fields like ensembl.gene)
-                value = hit
-                for part in field.split("."):
+        # Build mapping
+        mapping = {}
+        for hit in results.get("out", []):
+            query = hit.get("query", "")
+            if "notfound" in hit and hit["notfound"]:
+                continue
+            # Extract target field (handle nested fields like ensembl.gene)
+            value = hit
+            for part in field.split("."):
+                if isinstance(value, dict):
+                    value = value.get(part, None)
+                elif isinstance(value, list) and value:
+                    value = value[0]
                     if isinstance(value, dict):
                         value = value.get(part, None)
-                    elif isinstance(value, list) and value:
-                        value = value[0]
-                        if isinstance(value, dict):
-                            value = value.get(part, None)
-                    else:
-                        value = None
-                        break
-                if value:
-                    mapping[query] = str(value)
+                else:
+                    value = None
+                    break
+            if value:
+                mapping[query] = str(value)
 
-            # Store original IDs and apply new ones
-            adata.var["original_id"] = gene_ids
-            new_names = []
-            for i, gene in enumerate(gene_ids):
-                query = query_ids[i] if source_type == "ensembl" else gene
-                new_names.append(mapping.get(query, gene))
-
-            adata.var_names = pd.Index(new_names)
-            adata.var_names_make_unique()
-
-            n_converted = sum(
-                1
-                for q, g in zip(query_ids, gene_ids)
-                if mapping.get(q if source_type == "ensembl" else g)
+        frozen_mapping = {
+            gene: mapping.get(query_ids[i] if source_type == "ensembl" else gene, gene)
+            for i, gene in enumerate(gene_ids)
+        }
+        try:
+            adata, conversion_stats = bulk_service._convert_gene_identifiers(
+                adata, frozen_mapping, scopes=scope, fields=field, species=species
             )
-            n_unmapped = len(gene_ids) - n_converted
-            unmapped_genes = [
-                g
-                for i, g in enumerate(gene_ids)
-                if (query_ids[i] if source_type == "ensembl" else g) not in mapping
-            ][:10]
+        except BulkRNASeqError as e:
+            raise ToolRefusal(
+                "cannot convert gene identifiers",
+                str(e),
+                "Check source_type (ensembl, symbol or entrez). For a count-input error, use the original counts modality with aligned raw counts and no varm/varp annotations.",
+                valid_values=["ensembl", "symbol", "entrez"],
+            ) from e
 
-            # Store updated modality
-            data_manager.store_modality(
-                name=modality_name,
-                adata=adata,
-                parent_name=None,
-                step_summary=f"Converted gene IDs: {source_type} -> {target_type}, {n_converted}/{len(gene_ids)} mapped",
+        n_converted = sum(
+            1
+            for q, g in zip(query_ids, gene_ids)
+            if mapping.get(q if source_type == "ensembl" else g)
+        )
+        n_unmapped = len(gene_ids) - n_converted
+        unmapped_genes = [
+            g
+            for i, g in enumerate(gene_ids)
+            if (query_ids[i] if source_type == "ensembl" else g) not in mapping
+        ][:10]
+
+        # Keep the input available for comparisons and downstream count analyses.
+        base_name = f"{modality_name}_converted"
+        result_name = data_manager.unloaded_name(base_name)
+        suffix = 1
+        # unloaded_name protects recorded files; also preserve unsaved loaded results.
+        while result_name in data_manager.list_modalities():
+            suffix += 1
+            result_name = data_manager.unloaded_name(f"{base_name}_{suffix}")
+        data_manager.store_modality(
+            name=result_name,
+            adata=adata,
+            parent_name=modality_name,
+            step_summary=f"Converted gene IDs: {source_type} -> {target_type}, {n_converted}/{len(gene_ids)} mapped",
+        )
+
+        # Build IR
+        ir = AnalysisStep(
+            operation="convert_gene_identifiers",
+            tool_name="convert_gene_identifiers",
+            description=f"Converted gene IDs from {source_type} to {target_type}",
+            library="scipy",
+            code_template=(
+                "if adata.n_vars != {{ n_rows_before | repr }}:\n"
+                "    raise ValueError('Gene-ID conversion needs the recorded input feature count.')\n"
+                "adata, conversion_stats = BulkRNASeqService(results_dir=Path.cwd())._convert_gene_identifiers(\n"
+                "    adata, {{ mapping | repr }}, scopes={{ scope | repr }}, "
+                "fields={{ field | repr }}, species={{ species | repr }})"
+            ),
+            imports=[
+                "from pathlib import Path",
+                "from lobster.services.analysis.bulk_rnaseq_service import BulkRNASeqService",
+            ],
+            parameters={
+                "source_type": source_type,
+                "target_type": target_type,
+                "mapping": frozen_mapping,
+                **conversion_stats,
+            },
+            parameter_schema={},
+            input_entities=["adata"],
+            output_entities=["adata"],
+        )
+
+        data_manager.log_tool_usage(
+            tool_name="convert_gene_identifiers",
+            parameters={
+                "modality_name": modality_name,
+                "result_modality_name": result_name,
+                "source_type": source_type,
+                "target_type": target_type,
+                **conversion_stats,
+            },
+            description=f"Converted gene IDs: {source_type} -> {target_type}",
+            ir=ir,
+            agent=agent_name,
+        )
+
+        response = (
+            f"Gene ID conversion complete for '{modality_name}'!\n\n"
+            f"**Conversion Details:**\n"
+            f"- Source type: {source_type}\n"
+            f"- Target type: {target_type}\n"
+            f"- Species: {species}\n"
+            f"- Genes converted: {n_converted:,}\n"
+            f"- Genes unmapped: {n_unmapped:,}\n"
+            f"- Original IDs saved in: adata.var['original_id']\n"
+        )
+
+        if conversion_stats["n_groups_collapsed"]:
+            response += (
+                f"- Collapsed groups: {conversion_stats['n_groups_collapsed']:,}; "
+                f"features {conversion_stats['n_rows_before']:,} -> {conversion_stats['n_rows_after']:,}\n"
+            )
+        for key, label in (("dropped_var_columns", "var"), ("dropped_raw_var_columns", "raw.var")):
+            if conversion_stats[key]:
+                response += f"- Dropped conflicting {label} columns: {', '.join(conversion_stats[key])}\n"
+        if unmapped_genes:
+            response += (
+                f"\n**Unmapped genes** (first 10): {', '.join(unmapped_genes)}\n"
             )
 
-            # Build IR
-            ir = AnalysisStep(
-                operation="convert_gene_identifiers",
-                tool_name="convert_gene_identifiers",
-                description=f"Converted gene IDs from {source_type} to {target_type}",
-                library="mygene",
-                code_template=(
-                    "import mygene\n"
-                    "mg = mygene.MyGeneInfo()\n"
-                    "results = mg.querymany(adata.var_names, scopes={{ scope | repr }}, "
-                    "fields={{ field | repr }}, species='human')"
-                ),
-                imports=["import mygene"],
-                parameters={
-                    "source_type": source_type,
-                    "target_type": target_type,
-                    "scope": scope,
-                    "field": field,
-                },
-                parameter_schema={},
-            )
+        response += f"\n**New modality created**: '{result_name}'\n"
+        return response
 
-            data_manager.log_tool_usage(
-                tool_name="convert_gene_identifiers",
-                parameters={
-                    "modality_name": modality_name,
-                    "source_type": source_type,
-                    "target_type": target_type,
-                },
-                description=f"Converted gene IDs: {source_type} -> {target_type}",
-                ir=ir,
-                agent=agent_name,
-            )
-
-            response = (
-                f"Gene ID conversion complete for '{modality_name}'!\n\n"
-                f"**Conversion Details:**\n"
-                f"- Source type: {source_type}\n"
-                f"- Target type: {target_type}\n"
-                f"- Genes converted: {n_converted:,}\n"
-                f"- Genes unmapped: {n_unmapped:,}\n"
-                f"- Original IDs saved in: adata.var['original_id']\n"
-            )
-
-            if unmapped_genes:
-                response += (
-                    f"\n**Unmapped genes** (first 10): {', '.join(unmapped_genes)}\n"
-                )
-
-            return response
-
-        except ModalityNotFoundError as e:
-            logger.error(f"Error converting gene IDs: {e}")
-            return f"Error: {str(e)}"
-        except Exception as e:
-            logger.error(f"Error converting gene identifiers: {e}")
-            return f"Error converting gene identifiers: {str(e)}"
 
     # AQUADIF metadata
-    convert_gene_identifiers.metadata = {"categories": ["ANNOTATE"], "provenance": True}
-    convert_gene_identifiers.tags = ["ANNOTATE"]
+    convert_gene_identifiers.metadata = {"categories": ["PREPROCESS"], "provenance": True}
+    convert_gene_identifiers.tags = ["PREPROCESS"]
 
     @tool
     def prepare_bulk_for_de(
@@ -2375,161 +2409,164 @@ Please check:
         Returns:
             Validation report with pass/fail for each check and overall readiness
         """
-        try:
-            # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. "
-                    f"Available: {data_manager.list_modalities()}"
-                )
+        # Validate modality exists
+        require_modality(data_manager, modality_name)
 
-            adata = data_manager.get_modality(modality_name)
-            checks = []
-            all_pass = True
-            warnings = []
+        adata = data_manager.get_modality(modality_name)
+        checks = []
+        all_pass = True
+        warnings = []
 
-            # Check 1: Raw counts exist
-            has_counts_layer = "counts" in adata.layers
-            if has_counts_layer:
-                checks.append(("Raw counts (layers['counts'])", "PASS"))
+        # Check 1: Raw counts exist
+        has_counts_layer = "counts" in adata.layers
+        if has_counts_layer:
+            checks.append(("Raw counts (layers['counts'])", "PASS"))
+        else:
+            # Check if X has integer-like values
+            X = adata.X
+            if hasattr(X, "toarray"):
+                X = X.toarray()
+            sample = X.flatten()[:1000]
+            is_integer_like = np.allclose(sample, np.round(sample), atol=0.01)
+            if is_integer_like:
+                checks.append(("Raw counts (integer-like X)", "PASS"))
             else:
-                # Check if X has integer-like values
-                X = adata.X
-                if hasattr(X, "toarray"):
-                    X = X.toarray()
-                sample = X.flatten()[:1000]
-                is_integer_like = np.allclose(sample, np.round(sample), atol=0.01)
-                if is_integer_like:
-                    checks.append(("Raw counts (integer-like X)", "PASS"))
-                else:
-                    checks.append(("Raw counts", "FAIL - no raw counts found"))
-                    all_pass = False
+                checks.append(("Raw counts", "FAIL - no raw counts found"))
+                all_pass = False
 
-            # Check 2: Group key exists with >= 2 groups
-            if group_key in adata.obs.columns:
-                groups = adata.obs[group_key].dropna().unique()
-                n_groups = len(groups)
-                if n_groups >= 2:
-                    checks.append(
-                        (f"Group key '{group_key}' ({n_groups} groups)", "PASS")
-                    )
-                else:
-                    checks.append(
-                        (f"Group key '{group_key}'", f"FAIL - only {n_groups} group(s)")
-                    )
-                    all_pass = False
+        # Check 2: Group key exists with >= 2 groups
+        if group_key in adata.obs.columns:
+            groups = adata.obs[group_key].dropna().unique()
+            n_groups = len(groups)
+            if n_groups >= 2:
+                checks.append(
+                    (f"Group key '{group_key}' ({n_groups} groups)", "PASS")
+                )
             else:
                 checks.append(
-                    (f"Group key '{group_key}'", "FAIL - column not found in obs")
+                    (f"Group key '{group_key}'", f"FAIL - only {n_groups} group(s)")
                 )
                 all_pass = False
-                groups = []
-
-            # Check 3: Minimum samples per group
-            if group_key in adata.obs.columns and len(groups) >= 2:
-                group_sizes = adata.obs[group_key].value_counts()
-                min_size = group_sizes.min()
-                if min_size >= 3:
-                    checks.append((f"Sample count per group (min={min_size})", "PASS"))
-                elif min_size >= 2:
-                    checks.append((f"Sample count per group (min={min_size})", "WARN"))
-                    warnings.append(
-                        f"Group '{group_sizes.idxmin()}' has only {min_size} samples. "
-                        "DESeq2 recommends >= 3 for stable variance estimation."
-                    )
-                else:
-                    checks.append(
-                        (f"Sample count per group (min={min_size})", "FAIL - need >= 2")
-                    )
-                    all_pass = False
-
-            # Check 4: Design factors exist
-            if design_factors:
-                missing_factors = [
-                    f for f in design_factors if f not in adata.obs.columns
-                ]
-                if not missing_factors:
-                    checks.append(
-                        (f"Design factors ({', '.join(design_factors)})", "PASS")
-                    )
-                else:
-                    checks.append(
-                        (
-                            "Design factors",
-                            f"FAIL - missing: {', '.join(missing_factors)}",
-                        )
-                    )
-                    all_pass = False
-
-            # Build IR (validation only, no data modification)
-            ir = AnalysisStep(
-                operation="prepare_bulk_for_de",
-                tool_name="prepare_bulk_for_de",
-                description=f"Validated DE readiness: {'READY' if all_pass else 'NOT READY'}",
-                library="lobster",
-                code_template="# Validation step - no code generated",
-                imports=[],
-                parameters={
-                    "group_key": group_key,
-                    "design_factors": design_factors,
-                },
-                parameter_schema={},
+        else:
+            checks.append(
+                (f"Group key '{group_key}'", "FAIL - column not found in obs")
             )
+            all_pass = False
+            groups = []
 
-            data_manager.log_tool_usage(
-                tool_name="prepare_bulk_for_de",
-                parameters={
-                    "modality_name": modality_name,
-                    "group_key": group_key,
-                    "design_factors": design_factors,
-                },
-                description=f"DE readiness validation: {'READY' if all_pass else 'NOT READY'}",
-                ir=ir,
-                agent=agent_name,
-            )
-
-            # Format response
-            status = "READY" if all_pass else "NOT READY"
-            response = (
-                f"DE Readiness Validation for '{modality_name}': **{status}**\n\n"
-                f"**Validation Checks:**\n"
-            )
-            for check_name, result in checks:
-                marker = (
-                    "[PASS]"
-                    if result == "PASS"
-                    else "[WARN]" if result == "WARN" else "[FAIL]"
-                )
-                response += f"  {marker} {check_name}: {result}\n"
-
-            if warnings:
-                response += "\n**Warnings:**\n"
-                for w in warnings:
-                    response += f"  - {w}\n"
-
-            if all_pass:
-                response += (
-                    "\n**Data is ready for DE analysis.** "
-                    "INVOKE handoff_to_de_analysis_expert to proceed."
+        # Check 3: Minimum samples per group
+        if group_key in adata.obs.columns and len(groups) >= 2:
+            group_sizes = adata.obs[group_key].value_counts()
+            min_size = group_sizes.min()
+            if min_size >= 3:
+                checks.append((f"Sample count per group (min={min_size})", "PASS"))
+            elif min_size >= 2:
+                checks.append((f"Sample count per group (min={min_size})", "WARN"))
+                warnings.append(
+                    f"Group '{group_sizes.idxmin()}' has only {min_size} samples. "
+                    "DESeq2 recommends >= 3 for stable variance estimation."
                 )
             else:
-                response += (
-                    "\n**Data is NOT ready for DE analysis.** "
-                    "Please fix the failing checks above before proceeding."
+                checks.append(
+                    (f"Sample count per group (min={min_size})", "FAIL - need >= 2")
                 )
+                all_pass = False
 
-            return response
+        # Check 4: Design factors exist
+        if design_factors:
+            missing_factors = [
+                f for f in design_factors if f not in adata.obs.columns
+            ]
+            if not missing_factors:
+                checks.append(
+                    (f"Design factors ({', '.join(design_factors)})", "PASS")
+                )
+            else:
+                checks.append(
+                    (
+                        "Design factors",
+                        f"FAIL - missing: {', '.join(missing_factors)}",
+                    )
+                )
+                all_pass = False
 
-        except ModalityNotFoundError as e:
-            logger.error(f"Error validating DE readiness: {e}")
-            return f"Error: {str(e)}"
-        except Exception as e:
-            logger.error(f"Error preparing bulk for DE: {e}")
-            return f"Error preparing bulk for DE: {str(e)}"
+        if all_pass:
+            formula = "~" + " + ".join(
+                dict.fromkeys([group_key, *(design_factors or [])])
+            )
+            design_check = bulk_service.validate_experimental_design(adata.obs, formula)
+            warnings.extend(design_check["warnings"])
+            if not design_check["valid"]:
+                checks.append(
+                    ("Design matrix", "FAIL - " + "; ".join(design_check["errors"]))
+                )
+                all_pass = False
+            else:
+                checks.append(("Design matrix", "PASS"))
+
+        # Build IR (validation only, no data modification)
+        ir = AnalysisStep(
+            operation="prepare_bulk_for_de",
+            tool_name="prepare_bulk_for_de",
+            description=f"Validated DE readiness: {'READY' if all_pass else 'NOT READY'}",
+            library="lobster",
+            code_template="# Validation step - no code generated",
+            imports=[],
+            parameters={
+                "group_key": group_key,
+                "design_factors": design_factors,
+            },
+            parameter_schema={},
+        )
+
+        data_manager.log_tool_usage(
+            tool_name="prepare_bulk_for_de",
+            parameters={
+                "modality_name": modality_name,
+                "group_key": group_key,
+                "design_factors": design_factors,
+            },
+            description=f"DE readiness validation: {'READY' if all_pass else 'NOT READY'}",
+            ir=ir,
+            agent=agent_name,
+        )
+
+        # Format response
+        status = "READY" if all_pass else "NOT READY"
+        response = (
+            f"DE Readiness Validation for '{modality_name}': **{status}**\n\n"
+            f"**Validation Checks:**\n"
+        )
+        for check_name, result in checks:
+            marker = (
+                "[PASS]"
+                if result == "PASS"
+                else "[WARN]" if result == "WARN" else "[FAIL]"
+            )
+            response += f"  {marker} {check_name}: {result}\n"
+
+        if warnings:
+            response += "\n**Warnings:**\n"
+            for w in warnings:
+                response += f"  - {w}\n"
+
+        if all_pass:
+            response += (
+                "\n**Data is ready for DE analysis.** "
+                "INVOKE handoff_to_de_analysis_expert to proceed."
+            )
+        else:
+            response += (
+                "\n**Data is NOT ready for DE analysis.** "
+                "Please fix the failing checks above before proceeding."
+            )
+
+        return response
+
 
     # AQUADIF metadata
-    prepare_bulk_for_de.metadata = {"categories": ["PREPROCESS"], "provenance": True}
-    prepare_bulk_for_de.tags = ["PREPROCESS"]
+    prepare_bulk_for_de.metadata = {"categories": ["QUALITY"], "provenance": True}
+    prepare_bulk_for_de.tags = ["QUALITY"]
 
     # =========================================================================
     # COLLECT ALL TOOLS
@@ -2565,28 +2602,25 @@ Please check:
     # Combine all direct tools
     direct_tools = shared_tools + clustering_tools + sc_analysis_tools + bulk_tools
 
-    # Add delegation tools if provided (annotation_expert, de_analysis_expert)
-    tools = direct_tools
-    if delegation_tools:
-        tools = tools + delegation_tools
+    # The tool contract turns a refusal or a failure into the one error reply.
+    tools = [apply_tool_contract(tool) for tool in direct_tools]
 
     # Create system prompt
     system_prompt = create_transcriptomics_expert_prompt()
 
-    from lobster.tools.code_tool_switch import attach_code_tool
-
-    tools = attach_code_tool(
-        tools,
-        data_manager,
+    return build_expert(
         AGENT_CONFIG.name,
-        default=AGENT_CONFIG.code_tool_default,
-        tool_agent_name=agent_name,
-    )
-
-    return create_react_agent(
-        model=llm,
-        tools=tools,
-        prompt=system_prompt,
-        name=agent_name,
+        data_manager,
+        tools,
+        system_prompt,
+        agent_name=agent_name,
+        delegation_tools=delegation_tools,
         state_schema=TranscriptomicsExpertState,
+        callback_handler=callback_handler,
+        workspace_path=workspace_path,
+        provider_override=provider_override,
+        model_override=model_override,
+        inference_context=inference_context,
+        model_factory=model_factory,
+        code_tool_default=AGENT_CONFIG.code_tool_default,
     )

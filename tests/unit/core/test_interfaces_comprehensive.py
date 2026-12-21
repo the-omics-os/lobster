@@ -6,10 +6,8 @@ methods and default implementations in the interface classes to improve
 test coverage and ensure all functionality is properly tested.
 """
 
-import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
-from unittest.mock import MagicMock, Mock, patch
+from typing import Any, Dict, List
 
 import anndata as ad
 import numpy as np
@@ -21,7 +19,7 @@ from lobster.core.interfaces.backend import IDataBackend
 from lobster.core.interfaces.base_client import BaseClient
 from lobster.core.interfaces.validator import IValidator, ValidationResult
 from tests.mock_data.base import SMALL_DATASET_CONFIG
-from tests.mock_data.factories import ProteomicsDataFactory, SingleCellDataFactory
+from tests.mock_data.factories import SingleCellDataFactory
 
 # ===============================================================================
 # Concrete Method Testing for IModalityAdapter
@@ -224,10 +222,9 @@ class TestModalityAdapterConcreteMethods:
 
         # Should add provenance to uns
         assert "provenance" in result.uns
-        assert isinstance(result.uns["provenance"], list)
-        assert len(result.uns["provenance"]) == 1
+        assert isinstance(result.uns["provenance"], dict)
 
-        prov_entry = result.uns["provenance"][0]
+        prov_entry = result.uns["provenance"]["adapter"]
         assert prov_entry["adapter"] == "ConcreteModalityAdapter"
         assert prov_entry["modality"] == "concretemodality"
         assert prov_entry["source"] == source_info
@@ -241,15 +238,14 @@ class TestModalityAdapterConcreteMethods:
         adata = SingleCellDataFactory(config=SMALL_DATASET_CONFIG)
 
         # Add existing provenance
-        adata.uns["provenance"] = [{"existing": "entry"}]
+        adata.uns["provenance"] = {"existing": "entry"}
 
         source_info = {"path": "/data/test.csv"}
         result = adapter.add_provenance(adata, source_info)
 
-        # Should append to existing provenance
-        assert len(result.uns["provenance"]) == 2
-        assert result.uns["provenance"][0] == {"existing": "entry"}
-        assert "adapter" in result.uns["provenance"][1]
+        # Should keep existing provenance and add the adapter record
+        assert result.uns["provenance"]["existing"] == "entry"
+        assert result.uns["provenance"]["adapter"]["source"] == source_info
 
     def test_add_provenance_no_processing_params(self):
         """Test adding provenance without processing parameters."""
@@ -259,7 +255,7 @@ class TestModalityAdapterConcreteMethods:
         source_info = {"path": "/data/test.csv"}
         result = adapter.add_provenance(adata, source_info)
 
-        prov_entry = result.uns["provenance"][0]
+        prov_entry = result.uns["provenance"]["adapter"]
         assert prov_entry["processing_params"] == {}
 
 
@@ -778,7 +774,7 @@ class ConcreteBaseClient(BaseClient):
         pass
 
     def export_session(self, export_path=None):
-        return Path("/tmp/export")
+        return Path("/tmp/export")  # nosec B108 # fixed test path, not a shared temp file
 
 
 @pytest.mark.unit

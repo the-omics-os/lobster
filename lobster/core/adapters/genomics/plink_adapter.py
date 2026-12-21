@@ -365,30 +365,38 @@ class PLINKAdapter(BaseAdapter):
         # PLINK .fam columns (bed-reader): fid, iid, father, mother, sex, pheno
         # PLINK .bim columns (bed-reader): chrom, snp, cm, pos, a0, a1
 
+        # Columns go in as arrays: Series on a RangeIndex would align to the IID/SNP index
+        # and come out all NaN.
+        # PLINK writes -9 for a missing phenotype; bed-reader returns it as text.
+        phenotype = np.array(
+            pd.to_numeric(fam_data.iloc[:, 5], errors="coerce"), dtype=float
+        )
+        phenotype[phenotype == -9] = np.nan
+
         # Create obs (samples) metadata
         obs = pd.DataFrame(
             {
-                "individual_id": fam_data.iloc[:, 1].astype(str),  # IID
-                "family_id": fam_data.iloc[:, 0].astype(str),  # FID
-                "father_id": fam_data.iloc[:, 2].astype(str),  # Father
-                "mother_id": fam_data.iloc[:, 3].astype(str),  # Mother
-                "sex": fam_data.iloc[:, 4],  # Sex (1=male, 2=female, 0=unknown)
-                "phenotype": fam_data.iloc[:, 5],  # Phenotype
+                "individual_id": fam_data.iloc[:, 1].astype(str).to_numpy(),  # IID
+                "family_id": fam_data.iloc[:, 0].astype(str).to_numpy(),  # FID
+                "father_id": fam_data.iloc[:, 2].astype(str).to_numpy(),  # Father
+                "mother_id": fam_data.iloc[:, 3].astype(str).to_numpy(),  # Mother
+                "sex": fam_data.iloc[:, 4].to_numpy(),  # 1=male, 2=female, 0=unknown
+                "phenotype": phenotype,  # 1/2 case-control codes kept, -9 -> NaN
             },
-            index=fam_data.iloc[:, 1].astype(str),  # Use IID as index
+            index=fam_data.iloc[:, 1].astype(str).to_numpy(),  # Use IID as index
         )
 
         # Create var (SNPs) metadata
         var = pd.DataFrame(
             {
-                "snp_id": bim_data.iloc[:, 1].astype(str),  # SNP ID
-                "chromosome": bim_data.iloc[:, 0].astype(str),  # Chromosome
-                "cm_position": bim_data.iloc[:, 2],  # Genetic distance (cM)
-                "bp_position": bim_data.iloc[:, 3],  # Physical position (bp)
-                "allele_1": bim_data.iloc[:, 4].astype(str),  # Allele 1 (A1)
-                "allele_2": bim_data.iloc[:, 5].astype(str),  # Allele 2 (A2)
+                "snp_id": bim_data.iloc[:, 1].astype(str).to_numpy(),  # SNP ID
+                "chromosome": bim_data.iloc[:, 0].astype(str).to_numpy(),
+                "cm_position": bim_data.iloc[:, 2].to_numpy(),  # Genetic distance (cM)
+                "bp_position": bim_data.iloc[:, 3].to_numpy(),  # Physical position (bp)
+                "allele_1": bim_data.iloc[:, 4].astype(str).to_numpy(),  # Allele 1 (A1)
+                "allele_2": bim_data.iloc[:, 5].astype(str).to_numpy(),  # Allele 2 (A2)
             },
-            index=bim_data.iloc[:, 1].astype(str),  # Use SNP ID as index
+            index=bim_data.iloc[:, 1].astype(str).to_numpy(),  # Use SNP ID as index
         )
 
         # Ensure unique indices

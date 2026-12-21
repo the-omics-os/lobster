@@ -1,0 +1,10 @@
+{
+ "data": {
+  "target": {
+   "approvedName": "BRCA1 DNA repair associated",
+   "approvedSymbol": "BRCA1",
+   "id": "ENSG00000012048",
+   "safetyLiabilities": []
+  }
+ }
+}

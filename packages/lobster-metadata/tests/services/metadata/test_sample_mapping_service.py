@@ -139,7 +139,7 @@ class TestSampleMappingServiceInit:
 
     def test_rapidfuzz_availability_logged(self, mock_data_manager, caplog):
         """Test that RapidFuzz availability is logged on initialization."""
-        service = SampleMappingService(data_manager=mock_data_manager)
+        SampleMappingService(data_manager=mock_data_manager)
         if not RAPIDFUZZ_AVAILABLE:
             assert "RapidFuzz not available" in caplog.text
 
@@ -213,13 +213,13 @@ class TestPatternMatching:
 
     def test_pattern_match_common_suffixes(self, sample_mapping_service):
         """Test pattern matching with common suffixes."""
-        source_ids = ["Sample_Rep1", "Sample_Rep2", "Control_Batch1"]
-        target_ids = ["Sample", "Control"]
+        source_ids = ["Tumor_Rep1", "Tumor_Rep2", "Normal_Batch1"]
+        target_ids = ["Tumor", "Normal"]
 
         matches = sample_mapping_service._pattern_match(source_ids, target_ids, set())
 
-        # Should match via suffix removal
-        assert len(matches) >= 1
+        # Rep1 and Rep2 both strip to "tumor": one of them takes it
+        assert {m.target_id for m in matches} == {"Tumor", "Normal"}
 
         for match in matches:
             assert match.confidence_score == 0.9

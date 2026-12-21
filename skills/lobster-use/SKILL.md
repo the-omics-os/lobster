@@ -7,8 +7,9 @@ description: |
   Use for omics analysis, GEO downloads, quality control, clustering,
   differential expression, annotation, visualization, and notebook export.
   Covers installing and configuring the local Python engine, including using
-  an Omics-OS Cloud account for local inference. The npm omics-os client
-  is a separate route only for managed Cloud sessions, not a Python replacement.
+  an Omics-OS Cloud account for local inference. The npm @omics-os/cli client
+  (command omics-os) is a separate route only for managed Cloud sessions,
+  not a Python replacement.
 source:
   github: https://github.com/the-omics-os/lobster
   pypi: https://pypi.org/project/lobster-ai/
@@ -37,17 +38,17 @@ with npm alone does not install or configure the local Python engine.
 |---|---|---|
 | Local Lobster AI using an Omics-OS Cloud account | Python `lobster-ai`; local `omics-os` gateway provider | Local Python workspace; inference through Omics-OS Cloud |
 | Local analysis using another provider | Python `lobster-ai`; chosen provider | Local Python workspace |
-| A managed Omics-OS Cloud session | npm `omics-os`; `omics-os lobster chat/query` | Managed Cloud session |
+| A managed Omics-OS Cloud session | npm `@omics-os/cli`; `omics-os lobster chat/query` | Managed Cloud session |
 
 For a local setup request, follow the Python setup below. Use the npm route only
 when the user actually requests managed Cloud sessions; ask if the execution
-location is unclear rather than guessing from the word "Cloud". 
+location is unclear rather than guessing from the word "Cloud".
 
-When both clients are installed, check `which lobster`. npm `lobster init` is a
-Cloud onboarding wizard, not local Python setup. In a Python environment, use
-`uv run python -m lobster <command>` to address the Python engine explicitly.
-An npm `omics-os status` result does not establish that Python is installed
-or that its local provider is configured.
+If the deprecated npm `@omicsos/lobster` is installed, its `lobster` can shadow
+Python's: check `which lobster`; its `lobster init` is not local Python setup.
+Call the Python engine through its environment's Python, for example
+`.venv/bin/python -m lobster <command>`. An npm `omics-os status` result does not
+establish that Python is installed or that its local provider is configured.
 
 ## Requirements and Permission Boundaries
 
@@ -59,7 +60,8 @@ or that its local provider is configured.
   running local model rather than an API key.
 - Local Python with an Omics-OS Cloud account: use an authorized gateway key;
   Python's credential environment name is `OMICS_OS_API_KEY`.
-- Managed Cloud sessions: use npm `omics-os` and its login flow.
+- Managed Cloud sessions: use npm `@omics-os/cli` (command `omics-os`) and its
+  login flow.
   Its headless API key is also `OMICS_OS_API_KEY` (it still accepts the older `OMICSOS_API_KEY`).
 - Optional: `NCBI_API_KEY` for NCBI access.
 - Obtain permission before installation, credential writes, downloads, paid
@@ -73,7 +75,7 @@ and provider policy before analyzing sensitive material.
 ## Scientific Workflow Rules
 
 1. Check loaded modalities and sample metadata before analysis. Use
-   `lobster command` for supported local inspection without an LLM call; follow
+   `lobster command` for local inspection without an LLM call; follow
    the [save/reload requirements](references/local-analysis-and-saves.md#local-session-history-is-not-a-data-save)
    before continuing in another process.
 2. Assess quality before selecting filters or an analysis model. Ask about
@@ -92,25 +94,24 @@ and provider policy before analyzing sensitive material.
    counts layer is refused, not bypassed using `X`. The matrix must be finite,
    nonnegative and whole-number. Passing that numeric check does not establish
    the biological origin of the counts: inspect the source and aggregation method.
-7. Use approved comparison labels without `/`: a non-colliding slash-containing
-   DE key can still become unavailable through its saved result pointer after
-   H5AD save/reload. Names that normalize to the same key stop the H5AD save with
-   a collision message. Renaming an output file does not repair existing results;
-   agree on labels before analysis.
+7. Use comparison labels without `/`: results under such a label may not reload
+   after an H5AD save, and labels that normalize to the same key stop the save.
+   Agree on labels before analysis; renaming an output file does not help.
 
 ## Where the Detail Lives (read references/ for X)
 
 | Task | Reference |
 |---|---|
-| Ask for a decision with fields, views and checks (typed questions, the off switch) | [typed-questions.md](references/typed-questions.md) |
-| Local Python setup with an Omics-OS Cloud account (`init --use-omics-os`, key handling, status checks) | [local-setup-omics-os.md](references/local-setup-omics-os.md) |
-| Local analysis example, session history vs. data saves, query-mode saves | [local-analysis-and-saves.md](references/local-analysis-and-saves.md) |
+| Each specialist agent's tools and limits | [experts.md](references/experts.md) |
+| Typed questions (fields, views, checks, off switch) | [typed-questions.md](references/typed-questions.md) |
+| Local Python setup with an Omics-OS Cloud account (`init --use-omics-os`, keys, status) | [local-setup-omics-os.md](references/local-setup-omics-os.md) |
+| Local analysis example; session history vs. data saves | [local-analysis-and-saves.md](references/local-analysis-and-saves.md) |
 | Managed Cloud session quick start (npm only) | [cloud-session-quickstart.md](references/cloud-session-quickstart.md) |
-| Projects, MCP server, LaminDB catalog, replay verdicts (1.3) | [projects-mcp-replay.md](references/projects-mcp-replay.md) |
+| Projects, MCP server, LaminDB catalog, replay verdicts | [projects-mcp-replay.md](references/projects-mcp-replay.md) |
 | Figures: save, then edit the saved revision | [figures.md](references/figures.md) |
 | Code access, cost, failure handling, exports | [code-cost-failure.md](references/code-cost-failure.md) |
 | Commands, setup, figure controls | [cli-reference.md](references/cli-reference.md) |
-| Structured orchestration and failure handling | [agent-patterns.md](references/agent-patterns.md) |
+| Orchestration and failure handling | [agent-patterns.md](references/agent-patterns.md) |
 | Building agents, services or plugins | Use the `lobster-dev` skill |
 
 ## Documentation Discovery
