@@ -71,6 +71,7 @@ def test_string_without_networkx_refuses(de_tools, monkeypatch):
 
 def test_string_and_ksea_leave_the_input_unchanged(de_tools):
     """P-33: results go to the new modality only."""
+    pytest.importorskip("networkx")
     dm, call, de_name, _, _ = de_tools
     before = dm.get_modality(de_name)
     keys, x_before = set(before.uns.keys()), np.asarray(before.X).copy()

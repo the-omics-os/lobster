@@ -276,6 +276,16 @@ def stores(name: str, adata) -> Callable[[Any, Any], None]:
 # ---------------------------------------------------------------------------
 
 
+def _distribution_installed(name: str) -> bool:
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        version(name)
+    except PackageNotFoundError:
+        return False
+    return True
+
+
 def _digest(value) -> str:
     h = hashlib.sha256()
     _feed(h, value)
@@ -1587,7 +1597,7 @@ class ToolContractTestMixin(FigureContractTestMixin):
     def test_parent_and_handoffs(self, tmp_path, record_property) -> None:
         """Parent status comes from ``child_agents``; each child resolves and gets
         the graph's handoff tool; a parent has the minimum categories."""
-        from lobster.core.component_registry import component_registry
+        from lobster.core.component_registry import AGENT_TO_PACKAGE, component_registry
 
         config = self._agent_config()
         problems: List[Tuple[str, str, str]] = []
@@ -1609,6 +1619,16 @@ class ToolContractTestMixin(FigureContractTestMixin):
             child_config = agents.get(child)
             expected = f"handoff_to_{child}"
             if child_config is None:
+                package = AGENT_TO_PACKAGE.get(child)
+                if package and not _distribution_installed(package):
+                    # The child's package is optional for this one: the
+                    # install really lacks it. A typo still fails below.
+                    self._report(
+                        record_property,
+                        f"{self.factory_name}: child {child} not checked: its "
+                        f"package {package} is not installed",
+                    )
+                    continue
                 problems.append((child, "parent", "child is not in the agent registry"))
             elif child_config.handoff_tool_name not in (None, expected):
                 problems.append(

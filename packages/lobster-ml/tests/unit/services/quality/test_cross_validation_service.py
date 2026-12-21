@@ -50,9 +50,8 @@ class TestCrossValidationService:
         adata = self._create_test_adata(n_obs=100, n_vars=20, binary_target=True)
 
         # Model factory (typical user API)
-        model_factory = lambda: RandomForestClassifier(
-            n_estimators=50, max_depth=5, random_state=42
-        )
+        def model_factory():
+            return RandomForestClassifier(n_estimators=50, max_depth=5, random_state=42)
 
         result_adata, stats, ir = cv_service.stratified_kfold_cv(
             adata=adata,
@@ -87,7 +86,9 @@ class TestCrossValidationService:
 
         monkeypatch.setattr(psutil, "virtual_memory", mock_virtual_memory)
 
-        model_factory = lambda: RandomForestClassifier()
+        def model_factory():
+
+            return RandomForestClassifier()
 
         # Should raise MemoryError with actionable message
         with pytest.raises(MemoryError) as exc_info:
@@ -108,7 +109,9 @@ class TestCrossValidationService:
         # Large dataset (5000 samples, 5 folds = 1000 predictions/fold)
         adata = self._create_test_adata(n_obs=5000, n_vars=20, binary_target=True)
 
-        model_factory = lambda: RandomForestClassifier(random_state=42)
+        def model_factory():
+
+            return RandomForestClassifier(random_state=42)
 
         # With store_predictions=True
         result_adata, stats, ir = cv_service.stratified_kfold_cv(
@@ -146,7 +149,9 @@ class TestCrossValidationService:
         """Test feature importance stored in var (full) + uns (top 100) (F3)."""
         adata = self._create_test_adata(n_obs=200, n_vars=500, binary_target=True)
 
-        model_factory = lambda: RandomForestClassifier(random_state=42)
+        def model_factory():
+
+            return RandomForestClassifier(random_state=42)
 
         result_adata, stats, ir = cv_service.stratified_kfold_cv(
             adata=adata,
@@ -172,7 +177,9 @@ class TestCrossValidationService:
         """Test exact sklearn version captured (not requirement range) (F6)."""
         adata = self._create_test_adata(n_obs=100, n_vars=20, binary_target=True)
 
-        model_factory = lambda: RandomForestClassifier()
+        def model_factory():
+
+            return RandomForestClassifier()
 
         result_adata, stats, ir = cv_service.stratified_kfold_cv(
             adata=adata,
@@ -219,7 +226,9 @@ class TestCrossValidationService:
         """Test that explicitly provided model_class overrides extraction."""
         adata = self._create_test_adata(n_obs=100, n_vars=20, binary_target=True)
 
-        model_factory = lambda: RandomForestClassifier(n_estimators=50)
+        def model_factory():
+
+            return RandomForestClassifier(n_estimators=50)
 
         result_adata, stats, ir = cv_service.stratified_kfold_cv(
             adata=adata,
@@ -239,7 +248,9 @@ class TestCrossValidationService:
         """Test that basic CV functionality still works after changes."""
         adata = self._create_test_adata(n_obs=200, n_vars=20, binary_target=True)
 
-        model_factory = lambda: RandomForestClassifier(n_estimators=10, random_state=42)
+        def model_factory():
+
+            return RandomForestClassifier(n_estimators=10, random_state=42)
 
         result_adata, stats, ir = cv_service.stratified_kfold_cv(
             adata=adata,

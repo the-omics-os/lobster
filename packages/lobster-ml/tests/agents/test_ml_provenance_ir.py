@@ -1,5 +1,7 @@
 """ML preparation tools log IR that reproduces the feature matrix and the splits."""
 
+import importlib.util
+
 import anndata as ad
 import nbformat
 import numpy as np
@@ -20,6 +22,10 @@ from lobster.testing.provenance_replay import (
 )
 
 MODULE = "lobster.agents.machine_learning.machine_learning_expert"
+NEEDS_SCANPY = pytest.mark.skipif(
+    importlib.util.find_spec("scanpy") is None,
+    reason="highly variable genes need scanpy (lobster-ml[singlecell])",
+)
 
 
 @pytest.fixture
@@ -45,7 +51,7 @@ def _tools(adata):
 @pytest.mark.parametrize(
     "feature_selection,handle_zeros",
     [
-        ("highly_variable", "keep"),
+        pytest.param("highly_variable", "keep", marks=NEEDS_SCANPY),
         ("pca", "keep"),
         ("all", "remove"),
         ("all", "impute"),
@@ -262,7 +268,10 @@ def test_ambiguity_persists_across_later_ml_steps(samples):
 @pytest.mark.parametrize(
     "first",
     [
-        {"feature_selection": "highly_variable", "n_features": 10},
+        pytest.param(
+            {"feature_selection": "highly_variable", "n_features": 10},
+            marks=NEEDS_SCANPY,
+        ),
         {"feature_selection": "all", "scale": True},
     ],
 )

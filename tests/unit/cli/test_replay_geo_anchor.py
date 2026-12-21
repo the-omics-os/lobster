@@ -15,6 +15,12 @@ import numpy as np
 import pytest
 
 from tests.unit.cli import test_replay_commands as _base
+from tests.unit.cli.test_replay_commands import (  # also set by globals().update below
+    _clean_env,
+    _verify_real,
+    needs_kernel,
+    replay_commands,
+)
 
 globals().update(
     {
@@ -428,7 +434,7 @@ def test_the_load_cell_of_a_series_names_the_merged_file_not_a_sample_file(
 
     manager = _manager(tmp_path, monkeypatch)
     for i in (1, 2):  # the stored samples come first, as in a real download
-        sample = manager.load_modality(
+        manager.load_modality(
             f"geo_gse1_sample_gsm{i}",
             _adata(),
             adapter="transcriptomics_single_cell",
@@ -449,8 +455,6 @@ def test_the_load_cell_of_a_series_names_the_merged_file_not_a_sample_file(
 
 
 def _rich_adata():
-    import pandas as pd
-
     adata = _adata()
     rng = np.random.default_rng(5)
     adata.obs["title"] = rng.choice(["a b", "c d"], adata.n_obs)  # text

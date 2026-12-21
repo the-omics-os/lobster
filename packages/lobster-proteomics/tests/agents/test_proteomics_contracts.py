@@ -4,6 +4,7 @@ Every bound tool has a case that runs on a real data manager and asserts on
 data. Run ``pytest packages/lobster-proteomics/tests/agents/test_proteomics_contracts.py``.
 """
 
+import importlib.util
 import json
 from pathlib import Path
 
@@ -46,6 +47,8 @@ PEPTIDES = "peptides"
 PROT_MODULES = "proteins_modules"
 PROT_PTM = "proteins_ptm_normalized"
 PROT_DE = "proteins_de"
+# Network statistics need networkx, an extra of lobster-proteomics.
+_NETWORKX_MISSING = importlib.util.find_spec("networkx") is None
 OLINK = "olink"
 
 STRING_EDGES = [
@@ -429,7 +432,17 @@ class TestProteomicsDEAnalysisExpertContract(ToolContractTestMixin):
         "run_string_network_analysis",
     }
     tool_contract_skips = {
-        "run_string_network_analysis": _network_skip("run_string_network_analysis"),
+        "run_string_network_analysis": (
+            Skip(
+                SkipReason.OPTIONAL_DEPENDENCY,
+                "Network statistics need networkx.",
+                dependency="networkx",
+                args={"modality_name": PROT_DE},
+                setup=_store_de,
+            )
+            if _NETWORKX_MISSING
+            else _network_skip("run_string_network_analysis")
+        ),
         "run_pathway_enrichment": _network_skip("run_pathway_enrichment"),
     }
 
@@ -443,15 +456,21 @@ class TestProteomicsDEAnalysisExpertContract(ToolContractTestMixin):
         ]
 
     def recorded_response_cases(self):
-        return [
-            RecordedResponseCase(
-                "run_string_network_analysis",
-                {"modality_name": PROT_DE},
-                _store_de,
-                _has("hub proteins"),
-                [STRING_REPLY],
-                writes=("uns:*",),
-            ),
+        network = (
+            []
+            if _NETWORKX_MISSING
+            else [
+                RecordedResponseCase(
+                    "run_string_network_analysis",
+                    {"modality_name": PROT_DE},
+                    _store_de,
+                    _has("hub proteins"),
+                    [STRING_REPLY],
+                    writes=("uns:*",),
+                )
+            ]
+        )
+        return network + [
             RecordedResponseCase(
                 "run_pathway_enrichment",
                 {"modality_name": PROT_DE, "databases": "kegg"},

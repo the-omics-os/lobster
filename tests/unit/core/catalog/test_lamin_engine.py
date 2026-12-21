@@ -3455,7 +3455,7 @@ NAMED_SAVE = """
     settings.get_agent_llm_params.return_value = {}
     llm = MagicMock()
     llm.with_config.return_value = llm
-    module = "lobster.agents.data_expert.data_expert"
+    module = "lobster.agents.expert_builder"
     with patch(module + ".get_settings", return_value=settings), patch(
         module + ".create_llm", return_value=llm
     ), patch(
@@ -3590,7 +3590,7 @@ HANDOFF_SAVE = """
     settings.get_agent_llm_params.return_value = {}
     llm = MagicMock()
     llm.with_config.return_value = llm
-    module = "lobster.agents.data_expert.data_expert"
+    module = "lobster.agents.expert_builder"
     with patch(module + ".get_settings", return_value=settings), patch(
         module + ".create_llm", return_value=llm
     ), patch(

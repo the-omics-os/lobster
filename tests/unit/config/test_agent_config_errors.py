@@ -32,7 +32,8 @@ def test_unknown_preset_is_an_error_and_falls_back_to_defaults(tmp_path, caplog)
             runtime_preset="no-such-preset"
         )
     assert source == "default (all available agents)"
-    assert agents
+    # every installed agent; a core-only install has none
+    assert set(agents) == set(component_registry.list_agents())
     assert any("Unknown preset" in r.getMessage() for r in caplog.records)
 
 
