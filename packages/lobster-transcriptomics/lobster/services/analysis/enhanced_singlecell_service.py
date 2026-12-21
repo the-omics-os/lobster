@@ -43,7 +43,7 @@ try:
     PathwayEnrichmentError = _PathwayEnrichmentError
     PATHWAY_ENRICHMENT_AVAILABLE = True
 except ImportError:
-    pass  # Premium feature not available in FREE tier
+    PATHWAY_ENRICHMENT_AVAILABLE = False  # Premium feature not available in FREE tier
 
 try:
     import scrublet as scr
