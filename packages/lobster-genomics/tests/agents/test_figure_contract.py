@@ -32,6 +32,7 @@ RECORDED = Path(__file__).resolve().parents[1] / "fixtures" / "recorded"
 # cyvcf2 does not install on native Windows, where load_vcf asks for WSL 2 instead.
 HAS_CYVCF2 = importlib.util.find_spec("cyvcf2") is not None
 HAS_BED_READER = importlib.util.find_spec("bed_reader") is not None
+MINI_VCF = Path(__file__).resolve().parents[1] / "fixtures" / "mini.vcf"
 
 
 def cohort(n=200, m=40, seed=11, missing=0.02):
@@ -247,20 +248,20 @@ class TestGenomicsExpertContract(ToolContractTestMixin):
                     SkipReason.OPTIONAL_DEPENDENCY,
                     "needs cyvcf2 (WSL 2 on Windows)",
                     "cyvcf2",
-                    {"file_path": "x.vcf", "modality_name": "x"},
+                    # a real file: the adapter checks the path before cyvcf2
+                    {"file_path": str(MINI_VCF), "modality_name": "x"},
                 )
             }
         ),
     }
 
     def tool_cases(self):
-        vcf = Path(__file__).resolve().parents[1] / "fixtures" / "mini.vcf"
         return [
             *(
                 [
                     ToolCase(
                         "load_vcf",
-                        {"file_path": str(vcf), "modality_name": "vcf_data"},
+                        {"file_path": str(MINI_VCF), "modality_name": "vcf_data"},
                         None,
                         stored("vcf_data"),
                     )

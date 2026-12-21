@@ -38,6 +38,28 @@ def test_the_socket_guard_blocks_localhost_and_name_lookups(isolated):
     assert "127.0.0.1" in iso.problems()[0] and "during the call" in iso.problems()[0]
 
 
+def test_a_socketpair_built_over_loopback_is_allowed(isolated, monkeypatch):
+    """Windows has no native socketpair: Python connects two loopback sockets,
+    and asyncio's event loop needs the pair. Other connects stay blocked."""
+    monkeypatch.setattr(socket, "socketpair", socket._fallback_socketpair)
+    iso = isolated()
+    left, right = socket.socketpair()
+    try:
+        assert left.family == socket.AF_INET
+        left.sendall(b"x")
+        assert right.recv(1) == b"x"
+    finally:
+        left.close()
+        right.close()
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        with pytest.raises(doubles.NetworkBlockedError):
+            sock.connect(("127.0.0.1", 11434))
+    finally:
+        sock.close()
+    assert len(iso.problems()) == 1
+
+
 def test_every_http_client_answers_from_the_recording(isolated):
     import httpx
     import requests
