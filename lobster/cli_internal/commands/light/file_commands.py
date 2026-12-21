@@ -33,6 +33,27 @@ from lobster.i18n import h
 # This keeps light commands fast (<300ms startup).
 
 _MAX_TEXT_PREVIEW_LINES = 120
+
+_LANGUAGE_MAP = {
+    ".py": "python",
+    ".js": "javascript",
+    ".ts": "typescript",
+    ".html": "html",
+    ".css": "css",
+    ".json": "json",
+    ".xml": "xml",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+    ".sh": "bash",
+    ".bash": "bash",
+    ".md": "text",
+    ".txt": "text",
+    ".log": "text",
+    ".r": "r",
+    ".csv": "csv",
+    ".tsv": "csv",
+    ".ris": "text",
+}
 _MAX_TEXT_PREVIEW_CHARS = 20_000
 
 
@@ -222,27 +243,7 @@ def file_read(
 
                     # Language detection
                     ext = match_file.suffix.lower()
-                    language_map = {
-                        ".py": "python",
-                        ".js": "javascript",
-                        ".ts": "typescript",
-                        ".html": "html",
-                        ".css": "css",
-                        ".json": "json",
-                        ".xml": "xml",
-                        ".yaml": "yaml",
-                        ".yml": "yaml",
-                        ".sh": "bash",
-                        ".bash": "bash",
-                        ".md": "text",
-                        ".txt": "text",
-                        ".log": "text",
-                        ".r": "r",
-                        ".csv": "csv",
-                        ".tsv": "csv",
-                        ".ris": "text",
-                    }
-                    language = language_map.get(ext, "text")
+                    language = _LANGUAGE_MAP.get(ext, "text")
 
                     blocks.extend(
                         [
@@ -331,27 +332,7 @@ def file_read(
 
             # Language detection
             ext = file_path.suffix.lower()
-            language_map = {
-                ".py": "python",
-                ".js": "javascript",
-                ".ts": "typescript",
-                ".html": "html",
-                ".css": "css",
-                ".json": "json",
-                ".xml": "xml",
-                ".yaml": "yaml",
-                ".yml": "yaml",
-                ".sh": "bash",
-                ".bash": "bash",
-                ".md": "text",
-                ".txt": "text",
-                ".log": "text",
-                ".r": "r",
-                ".csv": "csv",
-                ".tsv": "csv",
-                ".ris": "text",
-            }
-            language = language_map.get(ext, "text")
+            language = _LANGUAGE_MAP.get(ext, "text")
 
             # Display using code block
             output.render_blocks(
