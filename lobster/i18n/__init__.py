@@ -11,6 +11,7 @@ import json
 import os
 import re
 import tempfile
+import warnings
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, Mapping, MutableSequence, Optional
@@ -333,6 +334,7 @@ def t(key: str, **variables: object) -> str:
     if variables:
         try:
             return text.format(**variables)
-        except (IndexError, KeyError, ValueError):
+        except (IndexError, KeyError, ValueError) as exc:
+            warnings.warn(f"i18n: unformatted template for {key!r}: {exc}", stacklevel=2)
             return text
     return text
