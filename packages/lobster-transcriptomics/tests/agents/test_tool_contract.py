@@ -4,7 +4,7 @@ import pytest
 
 from lobster.testing.contract_kit import Skip, SkipReason, ToolContractTestMixin
 
-from .contract_cases import (
+from .kit_cases import (
     annotation_recorded_cases,
     annotation_tool_cases,
     de_recorded_cases,

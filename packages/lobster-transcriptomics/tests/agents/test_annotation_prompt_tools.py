@@ -8,7 +8,7 @@ from lobster.agents.transcriptomics.prompts import (
 )
 from lobster.testing.provenance_replay import RecordingDataManager, factory_tools
 
-from .contract_cases import setup_semantic_source
+from .kit_cases import setup_semantic_source
 
 
 def test_prompt_names_only_bound_tools():

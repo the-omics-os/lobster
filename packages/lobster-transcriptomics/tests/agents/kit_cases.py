@@ -70,7 +70,7 @@ def setup_pseudobulk_source(dm, monkeypatch):
 
 
 def assert_pseudobulk_grouped_sums(reply, dm):
-    from .test_figure_contract import _check
+    from .figure_recipes import _check
 
     _check("pseudobulk")(reply, dm)
     assert parse_tool_error(reply) is None, reply
@@ -123,7 +123,7 @@ def pseudobulk_case():
 
 def _assert_de_data(name, args, reply, dm):
     """Check the tables/designs the DE tools actually produced or read."""
-    from .test_figure_contract import PSEUDO
+    from .figure_recipes import PSEUDO
 
     assert parse_tool_error(reply) is None, reply
     source = dm.get_modality(args.get("modality_name", args.get("pseudobulk_modality")))
@@ -192,7 +192,7 @@ def _assert_de_data(name, args, reply, dm):
 
 
 def de_tool_cases():
-    from .test_figure_contract import (
+    from .figure_recipes import (
         PSEUDO,
         DEAnalysisRecipes,
         _store_pseudobulk_with_de,
@@ -405,7 +405,7 @@ def setup_doublet_source(dm, monkeypatch):
     from types import SimpleNamespace
 
     import lobster.services.analysis.enhanced_singlecell_service as singlecell
-    from .test_figure_contract import _store_sc
+    from .figure_recipes import _store_sc
 
     _store_sc(dm, monkeypatch)
     monkeypatch.setattr(singlecell, "SCRUBLET_AVAILABLE", True)
@@ -418,7 +418,7 @@ def setup_doublet_source(dm, monkeypatch):
 
 
 def _assert_parent_data(name, args, reply, dm):
-    from .test_figure_contract import BULK, SC
+    from .figure_recipes import BULK, SC
 
     assert parse_tool_error(reply) is None, reply
     if name == "import_bulk_counts":
@@ -563,7 +563,7 @@ def _assert_parent_data(name, args, reply, dm):
 
 
 def parent_tool_cases():
-    from .test_figure_contract import (
+    from .figure_recipes import (
         SC,
         TranscriptomicsRecipes,
         _store_sc,
@@ -605,7 +605,7 @@ def setup_conversion_source(dm, monkeypatch):
 
     import requests
 
-    from .test_figure_contract import BULK, _bulk_adata
+    from .figure_recipes import BULK, _bulk_adata
 
     source = _bulk_adata()
     source.var_names = [f"ENSG{i:011d}" for i in range(source.n_vars)]
@@ -629,7 +629,7 @@ def setup_conversion_source(dm, monkeypatch):
 
 
 def assert_conversion_result(reply, dm):
-    from .test_figure_contract import BULK
+    from .figure_recipes import BULK
 
     assert parse_tool_error(reply) is None, reply
     source = dm.get_modality(BULK)
@@ -667,7 +667,7 @@ def parent_recorded_cases():
 
 
 def setup_review_source(dm, monkeypatch):
-    from .test_figure_contract import SC, _store_sc
+    from .figure_recipes import SC, _store_sc
 
     _store_sc(dm, monkeypatch)
     adata = dm.get_modality(SC)
@@ -675,7 +675,7 @@ def setup_review_source(dm, monkeypatch):
 
 
 def _assert_annotation_data(name, args, reply, dm):
-    from .test_figure_contract import SC
+    from .figure_recipes import SC
 
     assert parse_tool_error(reply) is None, reply
     source = dm.get_modality(SC)
@@ -752,7 +752,7 @@ def _assert_annotation_data(name, args, reply, dm):
 
 
 def annotation_tool_cases():
-    from .test_figure_contract import SC, AnnotationRecipes
+    from .figure_recipes import SC, AnnotationRecipes
 
     cases = []
     for recipe in AnnotationRecipes().figure_tool_cases():
@@ -791,7 +791,7 @@ def setup_semantic_source(dm, monkeypatch):
 
     import requests
     from lobster.core.component_registry import component_registry
-    from .test_figure_contract import SC, _store_sc
+    from .figure_recipes import SC, _store_sc
 
     _store_sc(dm, monkeypatch)
     dm._semantic_before = dm.get_modality(SC).copy()
@@ -819,7 +819,7 @@ def setup_semantic_source(dm, monkeypatch):
 
 
 def assert_semantic_result(reply, dm):
-    from .test_figure_contract import SC
+    from .figure_recipes import SC
 
     assert parse_tool_error(reply) is None, reply
     source = dm.get_modality(SC)
@@ -909,7 +909,7 @@ def parent_chain_cases():
 
 
 def parent_param_effect_cases():
-    from .test_figure_contract import BULK, SC, _store_bulk, _store_sc
+    from .figure_recipes import BULK, SC, _store_bulk, _store_sc
 
     return [
         ParamEffectCase(
