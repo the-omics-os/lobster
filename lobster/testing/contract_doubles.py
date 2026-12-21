@@ -19,6 +19,7 @@ import http
 import io
 import os
 import re
+import threading
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -74,7 +75,8 @@ class FakeModelExhausted(RuntimeError):
 
 
 class SocketGuard:
-    """Refuse and record every IP connection and name lookup."""
+    """Refuse and record every IP connection and name lookup, except the
+    loopback connect inside ``socket.socketpair``."""
 
     def __init__(self) -> None:
         self.attempts: List[str] = []
@@ -92,11 +94,6 @@ class SocketGuard:
         real_connect = socket.socket.connect
         real_connect_ex = socket.socket.connect_ex
 
-        def connect(sock, address):
-            if sock.family in ip_families:
-                guard.block(f"connect {address!r}")
-            return real_connect(sock, address)
-
         def connect_ex(sock, address):
             if sock.family in ip_families:
                 guard.block(f"connect {address!r}")
@@ -105,6 +102,25 @@ class SocketGuard:
         def getaddrinfo(host, *args, **kwargs):
             guard.block(f"resolve {host!r}")
 
+        # Without a native socketpair (Windows) Python builds one from a loopback
+        # listener and a connect to it; asyncio's event loop needs one. That
+        # connect stays on the machine, so it alone is let through.
+        real_socketpair = socket.socketpair
+        pairing = threading.local()
+
+        def socketpair(*args, **kwargs):
+            pairing.active = True
+            try:
+                return real_socketpair(*args, **kwargs)
+            finally:
+                pairing.active = False
+
+        def connect(sock, address):
+            if sock.family in ip_families and not getattr(pairing, "active", False):
+                guard.block(f"connect {address!r}")
+            return real_connect(sock, address)
+
+        mp.setattr(socket, "socketpair", socketpair)
         mp.setattr(socket.socket, "connect", connect)
         mp.setattr(socket.socket, "connect_ex", connect_ex)
         mp.setattr(socket, "getaddrinfo", getaddrinfo)
