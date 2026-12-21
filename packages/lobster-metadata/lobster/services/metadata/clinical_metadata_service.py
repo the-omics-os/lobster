@@ -202,10 +202,7 @@ class ClinicalMetadataService:
 
         # Ensure sample_id column exists
         if "sample_id" not in df.columns:
-            if df.index.name:
-                df["sample_id"] = df.index.astype(str)
-            else:
-                df["sample_id"] = df.index.astype(str)
+            df["sample_id"] = df.index.astype(str)
             logger.debug("Created sample_id from DataFrame index")
 
         # Initialize result columns
