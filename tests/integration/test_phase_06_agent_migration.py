@@ -127,13 +127,13 @@ class TestSubAgentAccessibility:
         """Sub-agents should not be accessible from supervisor."""
         config = registry.get_agent("annotation_expert")
         assert config is not None
-        assert config.supervisor_accessible == False
+        assert config.supervisor_accessible is False
 
-    def test_de_analysis_expert_not_supervisor_accessible(self, registry):
-        """Sub-agents should not be accessible from supervisor."""
+    def test_de_analysis_expert_is_supervisor_accessible(self, registry):
+        """The supervisor routes prepared DE follow-ups straight to this sub-agent."""
         config = registry.get_agent("de_analysis_expert")
         assert config is not None
-        assert config.supervisor_accessible == False
+        assert config.supervisor_accessible is True
 
     def test_main_agents_supervisor_accessible(self, registry):
         """Main agents should be supervisor-accessible (default)."""
@@ -152,7 +152,7 @@ class TestSubAgentAccessibility:
             assert config is not None, f"Agent '{name}' should exist"
             # Default is True or not specified (None means True)
             accessible = getattr(config, "supervisor_accessible", True)
-            assert accessible != False, f"{name} should be supervisor-accessible"
+            assert accessible is not False, f"{name} should be supervisor-accessible"
 
 
 class TestTierRequirements:
@@ -251,14 +251,14 @@ class TestPromptInfrastructure:
 
     def test_prompt_composer_available(self):
         """PromptComposer should be importable."""
-        from lobster.prompts import PromptComposer, get_prompt_composer
+        from lobster.prompts import PromptComposer, get_prompt_composer  # noqa: F401
 
         composer = get_prompt_composer()
         assert composer is not None
 
     def test_prompt_registry_available(self):
         """PromptRegistry should be importable."""
-        from lobster.prompts import PromptRegistry, get_prompt_registry
+        from lobster.prompts import PromptRegistry, get_prompt_registry  # noqa: F401
 
         registry = get_prompt_registry()
         assert registry is not None
@@ -285,7 +285,11 @@ class TestDynamicStateAggregation:
 
     def test_get_all_state_classes(self):
         """get_all_state_classes should return dict with core states."""
-        from lobster.agents.state import OverallState, TodoItem, get_all_state_classes
+        from lobster.agents.state import (  # noqa: F401
+            OverallState,
+            TodoItem,
+            get_all_state_classes,
+        )
 
         states = get_all_state_classes()
 

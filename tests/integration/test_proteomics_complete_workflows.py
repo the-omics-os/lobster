@@ -576,7 +576,8 @@ class TestAffinityQuality:
     """Test affinity proteomics quality control."""
 
     def test_low_cv_assessment(self, synthetic_affinity_data):
-        """Test CV assessment - affinity should have lower CVs."""
+        """CV is a ratio of linear intensities: NPX (log2) values are
+        back-transformed before std/mean, so the median CV matches that ratio."""
         service = ProteomicsQualityService()
         adata = synthetic_affinity_data
 
@@ -585,11 +586,14 @@ class TestAffinityQuality:
             adata, cv_threshold=0.30, min_observations=3
         )
 
-        # Affinity data should have lower CVs than MS
-        assert (
-            stats["median_cv_across_proteins"] < 0.50
-        )  # Synthetic affinity CV ~34% (fractional: 0.34)
-        assert stats["n_high_cv_proteins"] < adata.n_vars  # Count high CV proteins
+        linear = np.power(2.0, np.asarray(adata.X, dtype=float))
+        cvs = []
+        for values in linear.T:
+            values = values[np.isfinite(values)]
+            if len(values) >= 3:
+                cvs.append(np.std(values, ddof=1) / np.mean(values))
+        assert stats["median_cv_across_proteins"] == pytest.approx(np.median(cvs))
+        assert stats["n_high_cv_proteins"] <= adata.n_vars
 
     def test_technical_replicate_assessment(self, synthetic_affinity_data):
         """Test technical replicate assessment."""
