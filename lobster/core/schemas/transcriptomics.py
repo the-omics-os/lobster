@@ -1297,8 +1297,11 @@ def _validate_aggregation_params(adata) -> "ValidationResult":
 def _validate_cross_database_accessions(
     adata, modality: str = "transcriptomics"
 ) -> "ValidationResult":
-    """Validate cross-database accessions; see database_mappings."""
-    return validate_cross_database_accessions(adata, modality)
+    from lobster.core.schemas.validation import (
+        validate_cross_database_accessions as _shared_validate,
+    )
+
+    return _shared_validate(adata, modality)
 
 
 # =============================================================================
