@@ -257,6 +257,42 @@ class TestPeekMetadata:
         assert "batch" in meta["obs_columns"]
         assert "gene_symbol" in meta["var_columns"]
 
+    def test_peek_uses_dataframe_columns_and_categorical_encoding(self, data_dir):
+        path = data_dir / "schema.h5ad"
+        obs = pd.DataFrame(
+            {"z": pd.Categorical(["a", "b"]), "__flag": [True, False]},
+            index=pd.Index(["r1", "r2"], name="row_id"),
+        )
+        var = pd.DataFrame({"group": pd.Categorical(["x"])}, index=["c1"])
+        ad.AnnData(X=np.zeros((2, 1)), obs=obs, var=var).write_h5ad(path)
+
+        meta = _peek_h5ad_metadata(path)
+        assert list(meta["obs_columns"]) == ["z", "__flag"]
+        assert meta["obs_columns"] == {"z": "category", "__flag": "bool"}
+        assert meta["var_columns"] == {"group": "category"}
+
+    def test_peek_empty_dataframe_has_no_columns(self, data_dir):
+        path = data_dir / "indices.h5ad"
+        ad.AnnData(X=np.zeros((2, 1))).write_h5ad(path)
+
+        meta = _peek_h5ad_metadata(path)
+        assert meta["obs_columns"] == {}
+        assert meta["var_columns"] == {}
+
+    def test_peek_legacy_frame_without_column_order(self, data_dir):
+        import h5py
+
+        path = data_dir / "legacy.h5ad"
+        with h5py.File(path, "w") as f:
+            f.create_dataset("X", shape=(2, 1))
+            obs = f.create_group("obs")
+            obs.attrs["_index"] = "row_id"
+            obs.create_dataset("row_id", data=[1, 2])
+            obs.create_group("__categories")
+            obs.create_dataset("batch", data=[0, 1]).attrs["categories"] = "labels"
+
+        assert _peek_h5ad_metadata(path)["obs_columns"] == {"batch": "category"}
+
     def test_peek_reads_keys(self, data_dir, sample_adata):
         path = data_dir / "test.h5ad"
         sample_adata.write_h5ad(path)
