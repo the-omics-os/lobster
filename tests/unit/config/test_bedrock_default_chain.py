@@ -18,11 +18,11 @@ from lobster.config.providers.bedrock_provider import BedrockProvider
 
 FLAG = "LOBSTER_BEDROCK_CREDENTIALS"
 ACCESS = "AWS_BEDROCK_ACCESS_KEY"
-SECRET = "AWS_BEDROCK_SECRET_ACCESS_KEY"
+SECRET = "AWS_BEDROCK_SECRET_ACCESS_KEY"  # nosec B105 # test value, not a credential
 BEARER = "AWS_BEARER_TOKEN_BEDROCK"
 MODEL = "global.anthropic.claude-sonnet-5-5"
 ACCESS_VALUE = "sentinel-access-value-0042"
-SECRET_VALUE = "sentinel/secret+value/0099xyz"
+SECRET_VALUE = "sentinel/secret+value/0099xyz"  # nosec B105 # test value, not a credential
 
 # Today's messages, pinned: with the flag off they must not change.
 NOT_CONFIGURED = (

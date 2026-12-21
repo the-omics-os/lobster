@@ -8,7 +8,7 @@ import contextlib
 import io
 import os
 import shutil
-import subprocess
+import subprocess  # nosec B404 # the test runs fixed commands
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 

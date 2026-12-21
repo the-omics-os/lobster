@@ -252,7 +252,7 @@ def test_file_removal_is_not_a_declared_recovery_write(tmp_path):
     "pattern",
     [
         "../escape.json",
-        "/tmp/escape.json",
+        "/tmp/escape.json",  # nosec B108 # fixed test path, not a shared temp file
         "C:/escape.json",
         r"status\*.json",
         "",

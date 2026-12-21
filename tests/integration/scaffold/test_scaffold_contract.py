@@ -7,7 +7,7 @@ without any manual edits.
 Mark: slow (runs subprocess pytest)
 """
 
-import subprocess
+import subprocess  # nosec B404 # the test runs fixed commands
 import sys
 
 import pytest
@@ -33,7 +33,7 @@ class TestScaffoldContractCompliance:
 
         try:
             # Install the generated package
-            subprocess.run(
+            subprocess.run(  # nosec B603, B607 # fixed argument list, no shell; the tool is looked up on PATH by design
                 [
                     "uv",
                     "pip",
@@ -52,7 +52,7 @@ class TestScaffoldContractCompliance:
             )
 
             # Run the generated plugin's own contract tests in subprocess
-            result = subprocess.run(
+            result = subprocess.run(  # nosec B603 # fixed argument list, no shell
                 [
                     sys.executable,
                     "-m",
@@ -72,7 +72,7 @@ class TestScaffoldContractCompliance:
 
         finally:
             # Cleanup: uninstall
-            subprocess.run(
+            subprocess.run(  # nosec B603, B607 # fixed argument list, no shell; the tool is looked up on PATH by design
                 [
                     "uv",
                     "pip",

@@ -128,7 +128,7 @@ def test_generated_tools_record_executable_ir_and_the_agent(generated, tmp_path)
         code = ir.render()
         assert "# TODO" not in code
         namespace = {"adata": ad.AnnData(values.copy())}
-        exec("\n".join(ir.imports) + "\n" + code, namespace)
+        exec("\n".join(ir.imports) + "\n" + code, namespace)  # nosec B102 # runs code the test generated itself
         assert isinstance(namespace["adata"], ad.AnnData)
     np.testing.assert_allclose(
         dm.get_modality("example").var["repair_demo_mean"], values.mean(axis=0)
@@ -143,7 +143,7 @@ def test_generated_quality_ir_executes_the_recorded_assessment(generated, tmp_pa
     code = ir.render()
     assert "# TODO" not in code
     namespace = {"adata": dm.get_modality("example").copy()}
-    exec(code, namespace)
+    exec(code, namespace)  # nosec B102 # runs code the test generated itself
     assert namespace["quality_metrics"] == {"n_obs": 4, "n_vars": 3}
 
 

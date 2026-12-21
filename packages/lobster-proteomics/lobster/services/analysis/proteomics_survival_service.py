@@ -1127,7 +1127,7 @@ print(f"Median survival by group: {stats['median_survival_by_group']}")""",
                     best_p = lr_result.p_value
                     best_cutpoint = cutpoint
 
-            except Exception:
+            except Exception:  # nosec B112 # a cut point that cannot be tested is skipped
                 continue
 
         # Adjust for multiple testing (conservative Bonferroni)

@@ -145,7 +145,7 @@ def check_registry(reply, dm):
         ):
             assert json.loads(stored[key]) == study[key] == protocol[module][field]
     assert_ir(
-        dm, "search_trial_registry", {"arguments": {**REGISTRY_ARGS, "page_token": ""}}
+        dm, "search_trial_registry", {"arguments": {**REGISTRY_ARGS, "page_token": ""}}  # nosec B105 # test value, not a credential
     )
 
 

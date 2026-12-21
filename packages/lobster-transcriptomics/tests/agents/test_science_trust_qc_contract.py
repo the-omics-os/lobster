@@ -240,7 +240,7 @@ def test_real_activity_template_vars_recorded_and_ir_replays(tmp_path, counts, r
         a for a in dm.provenance.activities if a["type"] == "filter_and_normalize"
     )
     ir = activity["ir"]
-    refs = meta.find_undeclared_variables(Environment().parse(ir["code_template"]))
+    refs = meta.find_undeclared_variables(Environment().parse(ir["code_template"]))  # nosec B701 # parses a code template, not HTML
     assert refs <= set(ir["parameters"])
     serialized = sanitize_value(ir["parameters"])
     for key in refs:
@@ -250,9 +250,9 @@ def test_real_activity_template_vars_recorded_and_ir_replays(tmp_path, counts, r
     actual_ir = AnalysisStep.from_dict(ir)
     scope = {"adata": counts.copy()}
     for statement in actual_ir.imports:
-        exec(compile(statement, "<recorded-ir-import>", "exec"), scope)
+        exec(compile(statement, "<recorded-ir-import>", "exec"), scope)  # nosec B102 # runs code the test generated itself
     for helper in actual_ir.helper_code or []:
-        exec(compile(helper, "<recorded-ir-helper>", "exec"), scope)
+        exec(compile(helper, "<recorded-ir-helper>", "exec"), scope)  # nosec B102 # runs code the test generated itself
     replayed = replay_ir(actual_ir, **scope)["adata"]
     assert list(replayed.obs_names) == list(expected.obs_names)
     assert list(replayed.var_names) == list(expected.var_names)
@@ -270,7 +270,7 @@ def test_quality_ir_scientific_variables_also_recorded_top_level(tmp_path, count
         a for a in dm.provenance.activities if a["type"] == "assess_data_quality"
     )
     ir = activity["ir"]
-    refs = meta.find_undeclared_variables(Environment().parse(ir["code_template"]))
+    refs = meta.find_undeclared_variables(Environment().parse(ir["code_template"]))  # nosec B701 # parses a code template, not HTML
     assert refs <= set(ir["parameters"])
     for key in refs:
         assert key in activity["parameters"]

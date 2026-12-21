@@ -44,7 +44,7 @@ def test_existing_embedding_is_exported_and_replays_the_same_clusters():
     replay = adata.copy()
     namespace = {"adata": replay, "sc": sc}
     for statement in ir.imports:
-        exec(compile(statement, "cluster_import", "exec"), namespace)
+        exec(compile(statement, "cluster_import", "exec"), namespace)  # nosec B102 # runs code the test generated itself
     exec(compile(code, "cluster_cell", "exec"), namespace)  # nosec B102
 
     assert replay.obsm["X_pca"].shape == (120, 10)

@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import os
-import subprocess
+import subprocess  # nosec B404 # the test runs fixed commands
 import sys
 import threading
 import time
@@ -222,7 +222,7 @@ def run_scanpy_pair(tmp: Path, mode: str) -> subprocess.CompletedProcess:
         "PYTHONPATH": str(REPO),
         "NUMBA_CACHE_DIR": str(tmp / "numba"),
     }
-    return subprocess.run(
+    return subprocess.run(  # nosec B603 # fixed argument list, no shell
         [sys.executable, str(script), mode],
         env=env,
         cwd=tmp,

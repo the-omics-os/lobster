@@ -50,7 +50,7 @@ class TestExtractSamplesFromWorkspace:
         ):
             # Access the function directly from the module
             mock_dm = Mock()
-            mock_dm.workspace_path = "/tmp/test"
+            mock_dm.workspace_path = "/tmp/test"  # nosec B108 # fixed test path, not a shared temp file
             mock_dm.metadata_store = {}
             mock_dm.log_tool_usage = Mock()
 

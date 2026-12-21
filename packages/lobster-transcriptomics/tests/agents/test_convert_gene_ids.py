@@ -382,7 +382,7 @@ def test_exported_notebook_binds_the_converted_result(tmp_path, monkeypatch):
         if cell["cell_type"] != "code":
             continue
         code = "".join(cell["source"])
-        exec(compile(code, "<converted-result-notebook>", "exec"), namespace)
+        exec(compile(code, "<converted-result-notebook>", "exec"), namespace)  # nosec B102 # runs code the test generated itself
         if "parameters" in cell.get("metadata", {}).get("tags", []):
             namespace.update(
                 input_data=str(source), output_prefix=str(tmp_path / "replay")

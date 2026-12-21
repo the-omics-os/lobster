@@ -1,7 +1,7 @@
 """The text protocol of a tool error reply and the exceptions that render it."""
 
 import ast
-import pickle
+import pickle  # nosec B403 # round-trips an object the test created
 from pathlib import Path
 
 import pytest
@@ -159,7 +159,7 @@ def test_refusal_and_failure_render_the_protocol():
 
 def test_errors_survive_pickling():
     for error in (ToolRefusal("w", "y", "n", ["a"]), ToolFailure("w", "y")):
-        copy = pickle.loads(pickle.dumps(error))
+        copy = pickle.loads(pickle.dumps(error))  # nosec B301 # round-trips an object the test created
         assert type(copy) is type(error)
         assert copy.text == error.text
 

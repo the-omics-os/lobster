@@ -1,7 +1,7 @@
 """The GEO service without scanpy: it imports, and the 10x path names what is missing."""
 
 import gzip
-import subprocess
+import subprocess  # nosec B404 # the test runs fixed commands
 import sys
 from unittest.mock import MagicMock
 
@@ -24,7 +24,7 @@ print("imported")
 
 
 def test_geo_service_imports_without_scanpy():
-    run = subprocess.run(
+    run = subprocess.run(  # nosec B603 # fixed argument list, no shell
         [sys.executable, "-c", BLOCK_SCANPY], capture_output=True, text=True
     )
 

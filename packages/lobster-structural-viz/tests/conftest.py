@@ -34,7 +34,7 @@ def auto_mock_provider_config(request):
     env_patches = {
         "ANTHROPIC_API_KEY": "test-anthropic-key-12345",
         "AWS_BEDROCK_ACCESS_KEY": "test-bedrock-access-12345",
-        "AWS_BEDROCK_SECRET_ACCESS_KEY": "test-bedrock-secret-12345",
+        "AWS_BEDROCK_SECRET_ACCESS_KEY": "test-bedrock-secret-12345",  # nosec B105 # test value, not a credential
         "NCBI_API_KEY": "test-ncbi-key-12345",
         "LOBSTER_LLM_PROVIDER": "anthropic",  # Set explicit provider
     }

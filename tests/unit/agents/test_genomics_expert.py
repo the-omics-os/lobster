@@ -186,7 +186,7 @@ class TestGenomicsExpertSubscriptionTiers:
         # Test with workspace_path
         from pathlib import Path
 
-        agent3 = genomics_expert(mock_data_manager, workspace_path=Path("/tmp/test"))
+        agent3 = genomics_expert(mock_data_manager, workspace_path=Path("/tmp/test"))  # nosec B108 # fixed test path, not a shared temp file
         assert agent3 is not None
 
 

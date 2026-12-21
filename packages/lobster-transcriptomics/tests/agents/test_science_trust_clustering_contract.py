@@ -177,9 +177,9 @@ def test_explicit_prepared_pca_first40_and_neighbors10_no_upstream_repeat(
     assert ir.parameters["n_neighbors"] == 10 and ir.parameters["n_pcs"] == 40
     namespace = {"adata": source.copy()}
     for statement in ir.imports:
-        exec(compile(statement, "<clustering-ir-import>", "exec"), namespace)
+        exec(compile(statement, "<clustering-ir-import>", "exec"), namespace)  # nosec B102 # runs code the test generated itself
     for helper in getattr(ir, "helper_code", []):
-        exec(compile(helper, "<clustering-ir-helper>", "exec"), namespace)
+        exec(compile(helper, "<clustering-ir-helper>", "exec"), namespace)  # nosec B102 # runs code the test generated itself
     replayed = replay_ir(ir, **namespace)["adata"]
     np.testing.assert_allclose(
         replayed.obsp["distances"].toarray(), result.obsp["distances"].toarray()
@@ -352,9 +352,9 @@ def _replay_recorded(record, source):
     ir = AnalysisStep.from_dict(record)
     namespace = {"adata": source.copy()}
     for statement in ir.imports:
-        exec(compile(statement, "<recorded-clustering-import>", "exec"), namespace)
+        exec(compile(statement, "<recorded-clustering-import>", "exec"), namespace)  # nosec B102 # runs code the test generated itself
     for helper in getattr(ir, "helper_code", []):
-        exec(compile(helper, "<recorded-clustering-helper>", "exec"), namespace)
+        exec(compile(helper, "<recorded-clustering-helper>", "exec"), namespace)  # nosec B102 # runs code the test generated itself
     return replay_ir(ir, **namespace)["adata"]
 
 
@@ -484,7 +484,7 @@ def test_full_low_gene_pipeline_honors_pcs_not_scanpy_auto_x(prepared):
     assert ir.parameters["n_pcs"] == 30
     namespace = {"adata": source.copy()}
     for statement in ir.imports:
-        exec(compile(statement, "<full-cluster-import>", "exec"), namespace)
+        exec(compile(statement, "<full-cluster-import>", "exec"), namespace)  # nosec B102 # runs code the test generated itself
     replayed = replay_ir(ir, **namespace)["adata"]
     np.testing.assert_allclose(
         replayed.obsp["distances"].toarray(), result.obsp["distances"].toarray()
@@ -501,7 +501,7 @@ def test_full_pipeline_recorded_skip_markers_matches_actual_branch(prepared):
     assert ir.parameters.get("find_markers") is False
     namespace = {"adata": source.copy()}
     for statement in ir.imports:
-        exec(compile(statement, "<skip-cluster-import>", "exec"), namespace)
+        exec(compile(statement, "<skip-cluster-import>", "exec"), namespace)  # nosec B102 # runs code the test generated itself
     replayed = replay_ir(ir, **namespace)["adata"]
     assert "rank_genes_groups" not in replayed.uns
     assert stats["applied_parameters"]["n_pcs"] == ir.parameters["n_pcs"]

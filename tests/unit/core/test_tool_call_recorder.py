@@ -4,7 +4,7 @@ of every tool call of every agent, in the session's own folder."""
 import asyncio
 import json
 import logging
-import subprocess
+import subprocess  # nosec B404 # the test runs fixed commands
 import sys
 import textwrap
 from uuid import uuid4
@@ -91,7 +91,7 @@ def test_secrets_are_replaced_at_any_depth_by_key_name(tmp_path):
     @tool
     def connect(settings: dict, headers: list, keywords: str) -> dict:
         """Connect to a service."""
-        return {"rows": 2, "session": {"Access_Token": "tok-out"}}
+        return {"rows": 2, "session": {"Access_Token": "tok-out"}}  # nosec B105 # test value, not a credential
 
     recorder = open_tool_call_log(tmp_path, "s1")
     connect.invoke(
@@ -245,7 +245,7 @@ def test_each_line_is_on_disk_when_the_process_is_killed_in_a_tool(tmp_path):
         recorder = open_tool_call_log(sys.argv[1], "killed")
         wait_forever.invoke({"minutes": 9}, config={"callbacks": [recorder]})
         """)
-    process = subprocess.Popen(
+    process = subprocess.Popen(  # nosec B603 # fixed argument list, no shell
         [sys.executable, "-c", script, str(tmp_path)],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,

@@ -12,7 +12,7 @@ unchanged. Ordinary outputs keep their names, files and replies.
 from __future__ import annotations
 
 import os
-import subprocess
+import subprocess  # nosec B404 # the test runs fixed commands
 import types
 from pathlib import Path
 from unittest.mock import Mock
