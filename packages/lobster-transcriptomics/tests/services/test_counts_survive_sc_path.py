@@ -164,7 +164,50 @@ def test_batch_path_normalizes_once_and_selects_on_counts():
     np.testing.assert_array_equal(replayed.raw.X, result.raw.X)
 
 
+# The reference markers were recorded with the versions in uv.lock. Other versions
+# of these libraries can order tied genes differently, so the comparison runs only
+# on the locked versions (a frozen install). When the lock moves one of them, this
+# test runs against the new versions and the reference is recorded again.
+REFERENCE_LIBRARIES = (
+    "anndata",
+    "igraph",
+    "leidenalg",
+    "numba",
+    "numpy",
+    "pandas",
+    "scanpy",
+    "scikit-learn",
+    "scipy",
+)
+LOCK = Path(__file__).resolve().parents[4] / "uv.lock"
+
+
+def _off_lock():
+    import tomllib
+    from importlib.metadata import PackageNotFoundError, version
+
+    if not LOCK.is_file():
+        return ["no uv.lock"]
+    locked = {
+        p["name"]: p.get("version")
+        for p in tomllib.loads(LOCK.read_text())["package"]
+        if p["name"] in REFERENCE_LIBRARIES
+    }
+    off = []
+    for name in REFERENCE_LIBRARIES:
+        try:
+            found = version(name)
+        except PackageNotFoundError:
+            found = None
+        if found != locked.get(name):
+            off.append(f"{name} {found} (locked {locked.get(name)})")
+    return off
+
+
 def test_no_prior_raw_marker_names_order_and_lfcs_stay_equal():
+    off = _off_lock()
+    if off:
+        pytest.skip("not the locked versions: " + ", ".join(off))
     source = _cells()
     result, _, _ = ClusteringService().cluster_and_visualize(source, **CLUSTER_KWARGS)
     expected = json.loads(FIXTURE.read_text())

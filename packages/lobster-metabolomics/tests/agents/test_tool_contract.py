@@ -6,6 +6,7 @@ stored in the case's own DataManagerV2. Each case asserts on the data the tool
 wrote, not only on its reply.
 """
 
+import importlib.util
 import re
 from pathlib import Path
 
@@ -18,12 +19,16 @@ from lobster.testing import (
     ChainCase,
     ChainStep,
     ParamEffectCase,
+    Skip,
+    SkipReason,
     ToolCase,
     ToolContractTestMixin,
     stores,
 )
 
 MODALITY = "metab"
+BATCH_ARGS = {"modality_name": MODALITY, "batch_key": "batch"}
+_SCANPY_MISSING = importlib.util.find_spec("scanpy") is None
 
 
 STATISTICS_WRITES = (
@@ -154,6 +159,22 @@ class TestMetabolomicsExpertContract(ToolContractTestMixin):
     agent_module = "lobster.agents.metabolomics.metabolomics_expert"
     factory_name = "metabolomics_expert"
 
+    # ComBat needs scanpy, which this package does not install: without it the
+    # tool must refuse and name scanpy (the kit checks the reply).
+    tool_contract_skips = (
+        {
+            "correct_batch_effects": Skip(
+                SkipReason.OPTIONAL_DEPENDENCY,
+                "ComBat needs scanpy.",
+                dependency="scanpy",
+                args=BATCH_ARGS,
+                setup=_stored,
+            )
+        }
+        if _SCANPY_MISSING
+        else {}
+    )
+
     expected_tools = {
         "import_metabolomics_data",
         "assess_metabolomics_quality",
@@ -168,7 +189,14 @@ class TestMetabolomicsExpertContract(ToolContractTestMixin):
     }
 
     def tool_cases(self):
-        return [
+        batch = (
+            []
+            if _SCANPY_MISSING
+            else [
+                ToolCase("correct_batch_effects", BATCH_ARGS, _stored, _batch_corrected)
+            ]
+        )
+        return batch + [
             ToolCase(
                 "import_metabolomics_data",
                 {"file_path": "study.csv"},
@@ -199,12 +227,6 @@ class TestMetabolomicsExpertContract(ToolContractTestMixin):
                 {"modality_name": MODALITY, "log_transform": False},
                 _stored,
                 _normalized,
-            ),
-            ToolCase(
-                "correct_batch_effects",
-                {"modality_name": MODALITY, "batch_key": "batch"},
-                _stored,
-                _batch_corrected,
             ),
             ToolCase(
                 "run_metabolomics_statistics",

@@ -1,5 +1,6 @@
 """D8 figure contract for lobster-ml."""
 
+import importlib.util
 import re
 
 import anndata as ad
@@ -10,6 +11,15 @@ import pytest
 from lobster.testing.contract_mixins import FigureContractTestMixin, FigureToolCase
 
 MOD = "ml_data"
+
+# The default feature selection (highly variable genes) needs scanpy, which
+# lobster-ml installs only with its singlecell extra.
+PREPARE_ARGS = (
+    {"modality_name": MOD}
+    if importlib.util.find_spec("scanpy")
+    else {"modality_name": MOD, "feature_selection": "pca"}
+)
+
 COX = "ml_data_cox"
 
 
@@ -164,7 +174,7 @@ class TestMachineLearningExpertFigureContract(FigureContractTestMixin):
     def figure_tool_cases(self):
         return [
             FigureToolCase(
-                "prepare_ml_features", {"modality_name": MOD}, _store, _check("feature")
+                "prepare_ml_features", PREPARE_ARGS, _store, _check("feature")
             ),
             FigureToolCase(
                 "create_ml_splits", {"modality_name": MOD}, _store, _check("split")

@@ -48,8 +48,8 @@ failed call unchanged. An expert that fails, runs out of steps or returns no tex
 gives the supervisor a `Handoff status:` line, which stays English in every
 language; the supervisor's own reply follows in the user's language.
 
-Agent loading is loud. A bad `config.toml`, unknown preset or unknown agent name
-is logged as an error; `LOBSTER_STRICT=1` makes it fatal. The first reply after
+Agent loading is loud. A `config.toml` that cannot be read is logged as an error,
+and the default agents load. The first reply after
 the graph loads names the agents not in this session, with a reason each (not
 installed, import failed, factory raised, filtered by tier, not in config).
 Retired names resolve to their new owner with one warning:

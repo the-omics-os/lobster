@@ -1,8 +1,6 @@
 """Tests for filesystem_tools factory."""
 
 import os
-import tempfile
-from pathlib import Path
 
 import pytest
 
@@ -108,7 +106,7 @@ class TestReadFile:
         # Should contain first line (header)
         assert "gene" in result
         # Line count should be limited
-        lines = [l for l in result.strip().split("\n") if l.strip()]
+        lines = [line for line in result.strip().split("\n") if line.strip()]
         # With cat -n format, should have limited lines
         assert len(lines) <= 3  # header + 1 line + possible metadata
 
@@ -161,7 +159,7 @@ class TestWriteFile:
         from lobster.tools.filesystem_tools import create_filesystem_tools
 
         tools = {t.name: t for t in create_filesystem_tools(workspace_path=workspace)}
-        result = tools["write_file"].invoke(
+        tools["write_file"].invoke(
             {"path": "data/new_dir/output.txt", "content": "hello"}
         )
         assert (workspace / "data" / "new_dir" / "output.txt").exists()

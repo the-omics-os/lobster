@@ -53,7 +53,7 @@ def _qc_slope(adata, batch):
 
 
 def test_a_combat_error_is_a_failure_not_a_fallback(dm, tools, monkeypatch):
-    import scanpy as sc
+    sc = pytest.importorskip("scanpy")
 
     def broken(*args, **kwargs):
         raise RuntimeError("combat broke")

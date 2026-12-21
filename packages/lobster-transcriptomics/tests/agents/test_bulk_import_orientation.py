@@ -313,6 +313,8 @@ def test_an_explicit_transpose_is_kept_and_recorded(tmp_path, transpose):
 
 
 def test_load_modality_refuses_an_axis_it_cannot_tell(tmp_path):
+    # data_expert lives in lobster-research, which this package does not install
+    pytest.importorskip("lobster.agents.data_expert.data_expert")
     from lobster.agents.data_expert.data_expert import data_expert
 
     rows = [f"GENE{i}" for i in range(30)]
