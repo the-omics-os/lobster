@@ -774,7 +774,7 @@ class ConcreteBaseClient(BaseClient):
         pass
 
     def export_session(self, export_path=None):
-        return Path("/tmp/export")
+        return Path("/tmp/export")  # nosec B108 # fixed test path, not a shared temp file
 
 
 @pytest.mark.unit

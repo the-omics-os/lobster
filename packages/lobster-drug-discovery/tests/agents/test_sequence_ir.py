@@ -105,7 +105,7 @@ def test_sequence_ir_records_exact_inputs_and_current_outcome(
     assert ir.parameters["comparison_result"] == outcome
     assert ir.output_entities == ["comparison_result"]
     namespace = {}
-    exec(ir.render(), namespace)
+    exec(ir.render(), namespace)  # nosec B102 # runs code the test generated itself
     assert namespace["wt_sequence"] == sequence
     assert namespace["mutations"] == mutations
     assert namespace["comparison_result"] == outcome

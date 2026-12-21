@@ -63,7 +63,7 @@ def test_preprocessing_writes_counts_layer(as_sparse):
     assert "counts" in result.layers
     np.testing.assert_array_equal(_dense(result.layers["counts"]), _dense(source.X))
     helpers = {}
-    exec("\n".join(ir.helper_code), helpers)
+    exec("\n".join(ir.helper_code), helpers)  # nosec B102 # runs code the test generated itself
     replayed = replay_ir(ir, adata=source.copy(), **helpers)["adata"]
     np.testing.assert_array_equal(_dense(replayed.layers["counts"]), _dense(source.X))
 
@@ -84,7 +84,7 @@ def test_preprocessing_preserves_existing_raw_genes(as_sparse):
     np.testing.assert_array_equal(_dense(result.raw.X), matrix)
     assert result.raw.var_names.tolist() == source.var_names.tolist()
     helpers = {}
-    exec("\n".join(ir.helper_code), helpers)
+    exec("\n".join(ir.helper_code), helpers)  # nosec B102 # runs code the test generated itself
     replayed = replay_ir(ir, adata=source.copy(), **helpers)["adata"]
     np.testing.assert_array_equal(_dense(replayed.raw.X), matrix)
 

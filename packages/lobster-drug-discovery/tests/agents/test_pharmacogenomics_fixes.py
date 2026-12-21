@@ -63,8 +63,8 @@ def plm_double(monkeypatch):
     transformers.pipeline = MagicMock(
         return_value=MagicMock(
             return_value=[
-                {"token_str": "M", "score": 0.6},
-                {"token_str": "A", "score": 0.2},
+                {"token_str": "M", "score": 0.6},  # nosec B105 # test value, not a credential
+                {"token_str": "A", "score": 0.2},  # nosec B105 # test value, not a credential
             ]
         )
     )

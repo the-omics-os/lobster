@@ -1,6 +1,6 @@
 """Optional analysis imports explain which package installs the dependency."""
 
-import subprocess
+import subprocess  # nosec B404 # the test runs fixed commands
 import sys
 
 import anndata as ad
@@ -11,7 +11,7 @@ import lobster.services.analysis.enhanced_singlecell_service as singlecell
 
 
 def test_message_names_package():
-    result = subprocess.run(
+    result = subprocess.run(  # nosec B603 # fixed argument list, no shell
         [
             sys.executable,
             "-c",

@@ -281,7 +281,7 @@ class BiomedicalEvidenceService(BaseAPIService):
         )
         return ad.AnnData(obs=table) if summaries else None, stats, ir
 
-    def search_trial_registry(
+    def search_trial_registry(  # nosec B107 # empty default, not a password
         self,
         condition: str = "",
         intervention: str = "",

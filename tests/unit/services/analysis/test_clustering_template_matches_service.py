@@ -27,9 +27,9 @@ def normalized():
 def replayed(ir, adata):
     scope = {"adata": adata}
     for statement in ir.imports:
-        exec(compile(statement, "<ir-import>", "exec"), scope)
+        exec(compile(statement, "<ir-import>", "exec"), scope)  # nosec B102 # runs code the test generated itself
     for helper in ir.helper_code or []:
-        exec(compile(helper, "<ir-helper>", "exec"), scope)
+        exec(compile(helper, "<ir-helper>", "exec"), scope)  # nosec B102 # runs code the test generated itself
     return replay_ir(ir, **scope)["adata"]
 
 

@@ -124,7 +124,7 @@ def _bad_tools(dm):
     @tool
     def fetch_toy_remote() -> str:
         """Call a local service."""
-        return urllib.request.urlopen("http://127.0.0.1:9/").read().decode()
+        return urllib.request.urlopen("http://127.0.0.1:9/").read().decode()  # nosec B310 # fixed local address in a test tool
 
     @tool
     def ask_toy_model(question: str) -> str:

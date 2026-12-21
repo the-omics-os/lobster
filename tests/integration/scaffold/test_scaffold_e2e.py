@@ -8,7 +8,7 @@ Requires: running in a venv with lobster-ai installed.
 Mark: slow (installs/uninstalls packages)
 """
 
-import subprocess
+import subprocess  # nosec B404 # the test runs fixed commands
 import sys
 
 import pytest
@@ -33,7 +33,7 @@ class TestScaffoldE2E:
 
         try:
             # Install
-            subprocess.run(
+            subprocess.run(  # nosec B603, B607 # fixed argument list, no shell; the tool is looked up on PATH by design
                 [
                     "uv",
                     "pip",
@@ -52,7 +52,7 @@ class TestScaffoldE2E:
             )
 
             # Discover via subprocess (fresh Python process sees new entry points)
-            result = subprocess.run(
+            result = subprocess.run(  # nosec B603 # fixed argument list, no shell
                 [
                     sys.executable,
                     "-c",
@@ -77,7 +77,7 @@ class TestScaffoldE2E:
 
         finally:
             # Cleanup: uninstall
-            subprocess.run(
+            subprocess.run(  # nosec B603, B607 # fixed argument list, no shell; the tool is looked up on PATH by design
                 [
                     "uv",
                     "pip",

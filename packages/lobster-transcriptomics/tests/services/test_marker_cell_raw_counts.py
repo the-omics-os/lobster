@@ -105,7 +105,7 @@ def test_ranking_normalization_text_stays_a_literal(normalized_for_ranking):
     )
     guard = next(node for node in tree.body if isinstance(node, ast.If))
     with pytest.raises(ValueError) as error:
-        exec(
+        exec(  # nosec B102 # runs code the test generated itself
             compile(ast.Module(body=[guard], type_ignores=[]), "marker_guard", "exec"),
             {
                 "adata": object(),

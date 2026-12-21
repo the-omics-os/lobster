@@ -41,7 +41,7 @@ def test_option_returns_pearson_residuals(counts):
     # Notebook export emits helper_code before the step; replay_ir executes only
     # imports and the step itself.
     helpers = {}
-    exec("\n".join(ir.helper_code), helpers)
+    exec("\n".join(ir.helper_code), helpers)  # nosec B102 # runs code the test generated itself
     replayed = replay_ir(ir, adata=counts.copy(), **helpers)["adata"]
     np.testing.assert_allclose(replayed.X, result.X)
 

@@ -311,7 +311,7 @@ def test_shared_summary_records_executable_ir(tmp_path, modality):
     activity = dm.provenance.activities[-1]
     ir = AnalysisStep.from_dict(activity["ir"])
     namespace = {"data_manager": dm, "adata": dm.get_modality("input")}
-    exec("\n".join(ir.imports) + "\n" + ir.render(), namespace)
+    exec("\n".join(ir.imports) + "\n" + ir.render(), namespace)  # nosec B102 # runs code the test generated itself
     assert namespace["summary"] == message.content
     assert ir.input_entities == ["input"] and ir.output_entities == []
     assert not ir.exportable and not ir.replayable

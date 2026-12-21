@@ -1117,7 +1117,7 @@ class GWASService:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
                     fit = sm.Logit(y[rows], design).fit(disp=0)
-            except Exception:  # separation or a singular design: no estimate
+            except Exception:  # nosec B112 # separation or a singular design: no estimate
                 continue
             if not fit.mle_retvals.get("converged", False):
                 continue

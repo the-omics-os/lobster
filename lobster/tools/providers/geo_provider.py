@@ -982,7 +982,7 @@ class GEOProvider(BasePublicationProvider):
 
         while retry <= self.config.max_retry:
             try:
-                with urllib.request.urlopen(url, context=ssl_context) as response:
+                with urllib.request.urlopen(url, context=ssl_context) as response:  # nosec B310 # URL built from the fixed https NCBI E-utilities bases
                     return response.read().decode("utf-8")
 
             except urllib.error.HTTPError as e:

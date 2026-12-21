@@ -316,7 +316,7 @@ def setup_fill_mask(dm, mp):
 
         def fill_mask(sequence, top_k=5):
             masked.append(sequence)
-            return [{"token_str": "K", "score": 0.5}, {"token_str": "A", "score": 0.05}]
+            return [{"token_str": "K", "score": 0.5}, {"token_str": "A", "score": 0.05}]  # nosec B105 # test value, not a credential
 
         return fill_mask
 

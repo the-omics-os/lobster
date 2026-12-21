@@ -10,7 +10,7 @@ import jinja2
 # packages, wheels, and zip installs — never rely on __file__ traversal.
 _TEMPLATE_DIR = str(pkg_resources.files("lobster.scaffold").joinpath("templates"))
 
-_env = jinja2.Environment(
+_env = jinja2.Environment(  # nosec B701 # renders Python source, not HTML
     loader=jinja2.FileSystemLoader(_TEMPLATE_DIR),
     keep_trailing_newline=True,
     trim_blocks=True,

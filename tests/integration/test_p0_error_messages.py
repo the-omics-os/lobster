@@ -112,7 +112,7 @@ def _extract_tool(factory_fn, data_manager, tool_name, **factory_kwargs):
 
     try:
         factory_fn(data_manager=data_manager, **factory_kwargs)
-    except Exception:
+    except Exception:  # nosec B110 # the factory may fail on LLM creation; this test checks the messages
         pass  # Factory might fail on LLM creation, that's OK
     finally:
         langgraph.prebuilt.create_react_agent = original_cra

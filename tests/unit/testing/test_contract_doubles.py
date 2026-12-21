@@ -43,13 +43,13 @@ def test_every_http_client_answers_from_the_recording(isolated):
     import requests
 
     iso = isolated(served=doubles.serve([GOOD], "recorded"))
-    assert requests.get("https://example.org/api?x=1").json() == {"rows": [1, 2, 3]}
+    assert requests.get("https://example.org/api?x=1").json() == {"rows": [1, 2, 3]}  # nosec B113 # requests is replaced by a test double here
     assert httpx.get("https://example.org/api").json() == {"rows": [1, 2, 3]}
-    with urllib.request.urlopen("https://example.org/api") as fh:
+    with urllib.request.urlopen("https://example.org/api") as fh:  # nosec B310 # urlopen is replaced by a test double here
         assert fh.read() == b'{"rows": [1, 2, 3]}'
     assert iso.problems() == []
     with pytest.raises(doubles.NetworkBlockedError):
-        requests.get("https://other.org/")
+        requests.get("https://other.org/")  # nosec B113 # requests is replaced by a test double here
     assert iso.problems() == [
         "tried to reach the network: unrecorded request https://other.org/ (during the call)"
     ]
@@ -59,7 +59,7 @@ def test_the_bad_variants_are_derived_from_the_recording(isolated):
     import requests
 
     isolated(served=doubles.serve([GOOD], "html"))
-    page = requests.get("https://example.org/api")
+    page = requests.get("https://example.org/api")  # nosec B113 # requests is replaced by a test double here
     assert page.status_code == 200 and page.text.startswith("<!DOCTYPE html>")
 
 
@@ -71,9 +71,9 @@ def test_the_cut_and_rate_limited_variants(monkeypatch):
     (cut,) = doubles.serve([GOOD], "cut")
     assert cut.body == GOOD.load()[: len(GOOD.load()) // 2]
     with doubles.isolate(monkeypatch, served=doubles.serve([GOOD], "rate_limited")):
-        assert requests.get("https://example.org/api").status_code == 429
+        assert requests.get("https://example.org/api").status_code == 429  # nosec B113 # requests is replaced by a test double here
         with pytest.raises(urllib.error.HTTPError) as caught:
-            urllib.request.urlopen("https://example.org/api")
+            urllib.request.urlopen("https://example.org/api")  # nosec B310 # urlopen is replaced by a test double here
         assert caught.value.code == 429
 
 

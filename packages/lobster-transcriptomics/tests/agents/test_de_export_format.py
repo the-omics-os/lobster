@@ -79,7 +79,7 @@ def test_the_cell_writes_with_the_method_of_its_format(
     code = ir.render(output_path=str(written))
     assert f"results_df.{writer}(" in code, reply
 
-    exec("\n".join([*ir.imports, code]), {"adata": dm.modalities["de"]})
+    exec("\n".join([*ir.imports, code]), {"adata": dm.modalities["de"]})  # nosec B102 # runs code the test generated itself
 
     pd.testing.assert_frame_equal(
         read(written, index_col=0), table.sort_values("padj"), check_names=False
@@ -110,7 +110,7 @@ def test_a_filtered_export_cell_writes_the_filtered_rows(tmp_path, monkeypatch):
     tools["export_de_results"].invoke({"modality_name": "de", "filtered_only": True})
     ir = dm.last_ir("export_de_results")
     written = tmp_path / "replayed.csv"
-    exec(
+    exec(  # nosec B102 # runs code the test generated itself
         "\n".join([*ir.imports, ir.render(output_path=str(written))]),
         {"adata": adata},
     )

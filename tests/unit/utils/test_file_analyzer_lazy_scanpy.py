@@ -1,6 +1,6 @@
 """The file analyzer imports scanpy only when it reads an H5AD file."""
 
-import subprocess
+import subprocess  # nosec B404 # the test runs fixed commands
 import sys
 import textwrap
 
@@ -9,7 +9,7 @@ import numpy as np
 
 
 def _run(code: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    return subprocess.run(  # nosec B603 # fixed argument list, no shell
         [sys.executable, "-c", textwrap.dedent(code)],
         capture_output=True,
         text=True,

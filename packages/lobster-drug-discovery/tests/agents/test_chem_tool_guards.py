@@ -68,7 +68,7 @@ def services():
             "calculate_descriptors",
             {"formula": "C2H6O"},
         ),
-        (molecular.lipinski_check, "lipinski_check", {"overall_pass": True}),
+        (molecular.lipinski_check, "lipinski_check", {"overall_pass": True}),  # nosec B105 # test value, not a credential
         (
             molecular.fingerprint_similarity,
             "fingerprint_similarity",

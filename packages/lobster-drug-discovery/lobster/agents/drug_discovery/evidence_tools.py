@@ -90,7 +90,7 @@ def create_evidence_tools(
         return json.dumps(stats)
 
     @tool
-    def search_trial_registry(
+    def search_trial_registry(  # nosec B107 # empty default, not a password
         condition: str = "",
         intervention: str = "",
         limit: int = 20,

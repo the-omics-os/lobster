@@ -21,7 +21,7 @@ def _registry():
     from lobster.core.runtime.data_manager import DataManagerV2
     from lobster.services.data_access.content_access_service import ContentAccessService
 
-    dm = DataManagerV2(workspace_path=Path("/tmp/does-not-exist-r"))
+    dm = DataManagerV2(workspace_path=Path("/tmp/does-not-exist-r"))  # nosec B108 # fixed test path, not a shared temp file
     return ContentAccessService(dm).registry
 
 

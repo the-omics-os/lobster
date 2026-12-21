@@ -302,7 +302,7 @@ def test_curation_groups_and_reports_filtered_page(monkeypatch, tmp_path):
     }
     ir = _assert_ir(dm, "curate_target_bioactivity")
     replay = {}
-    exec("\n".join(ir.imports) + "\n" + ir.render(), replay)
+    exec("\n".join(ir.imports) + "\n" + ir.render(), replay)  # nosec B102 # runs code the test generated itself
     assert replay["result"].obs.equals(table)
 
 
@@ -329,7 +329,7 @@ def test_registry_exposes_query_and_paging_without_overwrite(monkeypatch, tmp_pa
         "condition": "melanoma",
         "intervention": "vemurafenib",
         "limit": 2,
-        "page_token": "opaque-token",
+        "page_token": "opaque-token",  # nosec B105 # test value, not a credential
     }
     first = json.loads(tools["search_trial_registry"].invoke(args))
     second = json.loads(tools["search_trial_registry"].invoke(args))
@@ -345,7 +345,7 @@ def test_registry_exposes_query_and_paging_without_overwrite(monkeypatch, tmp_pa
     }
     ir = _assert_ir(dm, "search_trial_registry")
     replay = {}
-    exec("\n".join(ir.imports) + "\n" + ir.render(), replay)
+    exec("\n".join(ir.imports) + "\n" + ir.render(), replay)  # nosec B102 # runs code the test generated itself
     assert replay["result"].obs.equals(dm.get_modality(first["stored_as"]).obs)
 
 

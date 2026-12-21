@@ -9,7 +9,7 @@ but logs one warning unless the call updates the modality in place.
 import copy
 import json
 import logging
-import pickle
+import pickle  # nosec B403 # round-trips an object the test created
 from types import SimpleNamespace
 
 import anndata as ad
@@ -273,7 +273,7 @@ def test_errors_keep_their_fields_through_pickle():
     error = ModalityNotFound(
         "Modality 'x' not found", modality_name="x", loaded=("a", "b")
     )
-    copy = pickle.loads(pickle.dumps(error))
+    copy = pickle.loads(pickle.dumps(error))  # nosec B301 # round-trips an object the test created
     assert str(copy) == "Modality 'x' not found"
     assert (copy.modality_name, copy.reason, copy.loaded) == (
         "x",
@@ -289,7 +289,7 @@ def test_stored_name_behaves_as_the_plain_name():
     assert {stored: 1}["pbmc"] == 1
     assert json.dumps(stored) == json.dumps("pbmc")
     assert f"{stored}" == "pbmc" and repr(stored) == repr("pbmc")
-    copy = pickle.loads(pickle.dumps(stored))
+    copy = pickle.loads(pickle.dumps(stored))  # nosec B301 # round-trips an object the test created
     assert copy == "pbmc" and copy.replaced is True
 
 
