@@ -36,6 +36,13 @@ _BEDROCK_ID = re.compile(
 )
 
 
+def _format_tokens(count: int) -> str:
+    """Format token count with k suffix for readability."""
+    if count >= 1000:
+        return f"{count / 1000:.1f}k"
+    return str(count)
+
+
 class EventType(Enum):
     """Types of events in the agent system."""
 
@@ -1895,13 +1902,7 @@ class TokenTrackingCallback(BaseCallbackHandler):
                 return "Session: usage not reported by the provider"
             return ""
 
-        def format_tokens(count: int) -> str:
-            """Format token count with k suffix for readability."""
-            if count >= 1000:
-                return f"{count / 1000:.1f}k"
-            return str(count)
-
-        total_str = format_tokens(self.total_tokens)
+        total_str = _format_tokens(self.total_tokens)
 
         # An unpriced session is NOT a local session. Falling through to "(local)" here is
         # how an unpriced paid session could be reported as local.
@@ -1933,12 +1934,7 @@ class TokenTrackingCallback(BaseCallbackHandler):
         if not self.invocations:
             return ""
 
-        def format_tokens(count: int) -> str:
-            if count >= 1000:
-                return f"{count / 1000:.1f}k"
-            return str(count)
-
-        total_str = format_tokens(self.total_tokens)
+        total_str = _format_tokens(self.total_tokens)
         cost_str = f"${self.total_cost_usd:.4f}".rstrip("0").rstrip(".")
         if cost_str == "$0.":
             cost_str = "$0.00"
@@ -1956,7 +1952,7 @@ class TokenTrackingCallback(BaseCallbackHandler):
         )
         for agent_name, stats in sorted_agents:
             display_name = agent_name.replace("_", " ").title()
-            tokens_str = format_tokens(stats["total_tokens"])
+            tokens_str = _format_tokens(stats["total_tokens"])
             lines.append(f"  {display_name:<30s} {tokens_str}")
 
         return "\n".join(lines)
