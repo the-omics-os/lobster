@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import pandas as pd
 from anndata import AnnData
 
+from lobster.core.exceptions import reraise_inference_refusal
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
 from lobster.tools.rate_limiter import RateLimiter
 from lobster.utils.logger import get_logger
@@ -22,6 +23,34 @@ try:
     import gseapy as gp
 except ImportError:
     gp = None  # Will be caught in methods with helpful error message
+
+
+#: Columns every non-empty Enrichr table must carry; the stats and the stored
+#: results read them.
+ENRICHR_REQUIRED_COLUMNS = ("Term", "Adjusted P-value")
+
+
+def accepted_enrichr_results(enr_result: Any) -> pd.DataFrame:
+    """The term table of one Enrichr reply, or ValueError when it is malformed.
+
+    An empty table is a valid answer. A table with terms must carry the
+    columns the results read.
+    """
+    if not hasattr(enr_result, "results"):
+        raise ValueError("unexpected Enrichr reply: no results attribute")
+    results = enr_result.results
+    if results is None:
+        # Enrichr answers "no hits" this way; it is the empty case.
+        return pd.DataFrame()
+    if not isinstance(results, pd.DataFrame):
+        raise ValueError(
+            f"unexpected Enrichr reply: results is {type(results).__name__}"
+        )
+    if not results.empty:
+        missing = [c for c in ENRICHR_REQUIRED_COLUMNS if c not in results.columns]
+        if missing:
+            raise ValueError(f"Enrichr reply has no column {missing}")
+    return results
 
 
 class PathwayEnrichmentError(Exception):
@@ -133,8 +162,12 @@ class PathwayEnrichmentService:
                     "Install Rust: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh"
                 )
 
-            # Run enrichment with rate limiting
+            # Run enrichment with rate limiting. A library that answered (even
+            # with no terms) is a completed query; a library that raised is named
+            # in the stats, and only "every library failed" is an error.
             all_results = []
+            completed = []
+            failed: Dict[str, str] = {}
             for database in databases:
                 try:
                     logger.info(f"Querying {database}...")
@@ -142,21 +175,38 @@ class PathwayEnrichmentService:
                         enr_result = gp.enrichr(
                             gene_list=gene_list,
                             gene_sets=[database],
-                            organism=organism.capitalize(),
+                            organism=organism,
                             background=background_genes,
                             cutoff=p_value_threshold,
                         )
-
-                    if enr_result.results is not None and not enr_result.results.empty:
-                        results_df = enr_result.results.copy()
+                    results = accepted_enrichr_results(enr_result)
+                    if not results.empty:
+                        results_df = results.copy()
                         results_df["database"] = database
                         all_results.append(results_df)
                         logger.info(
                             f"Found {len(results_df)} enriched terms in {database}"
                         )
+                    completed.append(database)
                 except Exception as e:
+                    reraise_inference_refusal(e)
                     logger.warning(f"Failed to query {database}: {e}")
+                    failed[database] = (
+                        str(e).strip().splitlines()[0]
+                        if str(e).strip()
+                        else type(e).__name__
+                    )
                     continue
+
+            if failed and not completed:
+                raise PathwayEnrichmentError(
+                    "Every enrichment library failed, so there is no result: "
+                    + "; ".join(f"{name}: {reason}" for name, reason in failed.items())
+                )
+            if failed:
+                logger.warning(
+                    f"Enrichment is incomplete; failed libraries: {sorted(failed)}"
+                )
 
             # Combine results
             if not all_results:
@@ -198,6 +248,7 @@ class PathwayEnrichmentService:
                 "organism": organism,
                 "p_value_threshold": p_value_threshold,
                 "method": "gseapy.enrichr (ORA)",
+                "failed_libraries": sorted(failed),
             }
 
             # Store in AnnData if requested
@@ -231,6 +282,7 @@ class PathwayEnrichmentService:
             return adata, stats, ir
 
         except Exception as e:
+            reraise_inference_refusal(e)
             if isinstance(e, PathwayEnrichmentError):
                 raise
             else:

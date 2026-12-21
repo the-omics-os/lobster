@@ -230,11 +230,7 @@ class AbstractProvider:
 
             # Log provenance if DataManager available
             if self.data_manager:
-                self.data_manager.log_tool_usage(
-                    tool_name="get_abstract",
-                    parameters={"identifier": identifier},
-                    description=f"Abstract retrieval: {len(metadata.abstract)} chars",
-                )
+                pass  # provenance: the caller's step is the record
 
             logger.debug(
                 f"Successfully retrieved abstract: {len(metadata.abstract)} chars, "

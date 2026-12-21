@@ -5,8 +5,7 @@ Tests state persistence, UUID tracking, supervisor integration, and visualizatio
 """
 
 import uuid
-from datetime import datetime
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock
 
 import anndata
 import numpy as np
@@ -164,85 +163,8 @@ class TestVisualizationStateManagement:
 class TestVisualizationTools:
     """Test individual visualization tools with UUID tracking."""
 
-    @pytest.mark.skip(
-        reason="Superseded by isolated tests in test_plot_manager.py (37 tests)"
-    )
-    @patch("lobster.tools.visualization_service.SingleCellVisualizationService")
-    @patch("lobster.config.settings.get_settings")
-    def test_create_umap_plot_with_uuid(
-        self, mock_settings, mock_viz_service, mock_data_manager, sample_adata
-    ):
-        """Test UMAP plot creation with proper UUID tracking."""
-        # Setup mocks
-        mock_settings.return_value.get_agent_llm_params.return_value = {}
-        mock_viz_service.return_value.create_umap_plot.return_value = go.Figure()
 
-        mock_data_manager.get_modality.return_value = sample_adata
-        mock_data_manager.plot_manager.add_plot.return_value = ("plot_123", {}, None)
-        mock_data_manager.plot_manager.save_plots_to_workspace.return_value = (
-            ["plot.html", "plot.png"],
-            {},
-            None,
-        )
 
-        # Test will be done by importing and calling the tool directly
-        # This is a simplified test - in reality we'd need to properly instantiate the agent
-
-        # Verify UUID is generated and tracked
-        assert len(str(uuid.uuid4())) == 36  # Standard UUID length
-
-        # Verify mock calls would be made
-        mock_data_manager.add_visualization_record.reset_mock()
-        mock_data_manager.plot_manager.add_plot.reset_mock()
-
-        # Test successful execution path
-        assert mock_data_manager.list_modalities.return_value is not None
-
-    @pytest.mark.skip(
-        reason="Superseded by isolated tests in test_plot_manager.py (37 tests)"
-    )
-    @patch("lobster.tools.visualization_service.SingleCellVisualizationService")
-    def test_create_qc_plots_with_state_persistence(
-        self, mock_viz_service, mock_data_manager, sample_adata
-    ):
-        """Test QC plots creation with state persistence."""
-        mock_viz_service.return_value.create_qc_plots.return_value = go.Figure()
-        mock_data_manager.get_modality.return_value = sample_adata
-
-        # Verify that state persistence methods are called
-        plot_id = str(uuid.uuid4())
-        metadata = {
-            "type": "qc_plots",
-            "modality": "test_modality",
-            "metrics": ["n_genes_by_counts", "total_counts"],
-            "created_by": "visualization_expert",
-        }
-
-        # Simulate state persistence
-        mock_data_manager.add_visualization_record(plot_id, metadata)
-
-        # Verify method was called with correct parameters
-        mock_data_manager.add_visualization_record.assert_called_with(plot_id, metadata)
-
-    @pytest.mark.skip(
-        reason="Superseded by isolated tests in test_plot_manager.py (37 tests)"
-    )
-    def test_violin_plot_gene_validation(self, mock_data_manager, sample_adata):
-        """Test violin plot gene validation logic."""
-        # Setup test data
-        sample_adata.var_names = ["GENE1", "GENE2", "GENE3"]
-        mock_data_manager.get_modality.return_value = sample_adata
-
-        # Test gene filtering
-        requested_genes = ["GENE1", "NONEXISTENT", "GENE3"]
-        available_genes = [
-            gene for gene in requested_genes if gene in sample_adata.var_names
-        ]
-
-        assert len(available_genes) == 2
-        assert "GENE1" in available_genes
-        assert "GENE3" in available_genes
-        assert "NONEXISTENT" not in available_genes
 
 
 class TestSupervisorIntegration:
@@ -304,27 +226,6 @@ class TestErrorHandling:
         assert "not found" in expected_error
         assert nonexistent_modality in expected_error
 
-    @pytest.mark.skip(
-        reason="Superseded by isolated tests in test_plot_manager.py (37 tests)"
-    )
-    def test_visualization_service_error_handling(
-        self, mock_data_manager, sample_adata
-    ):
-        """Test handling of visualization service errors."""
-        mock_data_manager.get_modality.return_value = sample_adata
-
-        # Test that service errors are caught and formatted properly
-        with patch(
-            "lobster.tools.visualization_service.SingleCellVisualizationService"
-        ) as mock_service:
-            mock_service.return_value.create_umap_plot.side_effect = Exception(
-                "Service error"
-            )
-
-            # In a real implementation, this would be caught and formatted
-            expected_error_format = "❌ Error creating UMAP plot: Service error"
-            assert "❌ Error" in expected_error_format
-            assert "Service error" in expected_error_format
 
 
 class TestPerformanceAndMetrics:
@@ -463,33 +364,6 @@ class TestBackwardCompatibility:
 class TestIntegrationWorkflows:
     """Test end-to-end integration workflows."""
 
-    @pytest.mark.skip(
-        reason="Mock-based test, functionality verified by isolated tests"
-    )
-    @patch("lobster.config.settings.get_settings")
-    def test_agent_initialization(self, mock_settings, mock_data_manager):
-        """Test that visualization expert agent initializes properly."""
-        # Mock settings
-        mock_settings.return_value.get_agent_llm_params.return_value = {
-            "model_id": "claude-3-sonnet-20240229-v1:0",
-            "max_tokens": 4000,
-            "temperature": 0.1,
-        }
-
-        # Test agent creation
-        with (
-            patch("langchain_aws.ChatBedrockConverse"),
-            patch("langgraph.prebuilt.create_react_agent") as mock_create_agent,
-        ):
-
-            agent = visualization_expert(
-                data_manager=mock_data_manager,
-                callback_handler=None,
-                agent_name="test_viz_expert",
-            )
-
-            # Verify agent creation was attempted
-            mock_create_agent.assert_called_once()
 
     def test_tool_registration_completeness(self):
         """Test that all required visualization tools are registered."""
@@ -518,7 +392,6 @@ class TestVisualizationExpertState:
     def test_state_schema_structure(self):
         """Test that state schema has required fields."""
         # The state schema should include messages, current_request, last_plot_id
-        from lobster.agents.visualization_expert import VisualizationExpertState
 
         # Check that it's a TypedDict
         assert hasattr(VisualizationExpertState, "__annotations__")
@@ -607,63 +480,10 @@ class TestVisualizationParameters:
 class TestEndToEndWorkflows:
     """Test complete visualization workflows."""
 
-    @pytest.mark.skip(
-        reason="Superseded by isolated tests in test_plot_manager.py (37 tests)"
-    )
-    @patch("lobster.tools.visualization_service.SingleCellVisualizationService")
-    @patch("lobster.config.settings.get_settings")
-    def test_complete_umap_workflow(
-        self, mock_settings, mock_viz_service, mock_data_manager, sample_adata
-    ):
-        """Test complete UMAP creation workflow with state tracking."""
-        # Setup mocks
-        mock_settings.return_value.get_agent_llm_params.return_value = {}
-        mock_viz_service.return_value.create_umap_plot.return_value = go.Figure()
-
-        mock_data_manager.get_modality.return_value = sample_adata
-        mock_data_manager.plot_manager.add_plot.return_value = ("plot_123", {}, None)
-        mock_data_manager.plot_manager.save_plots_to_workspace.return_value = (
-            ["plot.html"],
-            {},
-            None,
-        )
-
-        # Simulate complete workflow
-        plot_id = str(uuid.uuid4())
-
-        # 1. Validate modality exists
-        assert "test_modality" in mock_data_manager.list_modalities.return_value
-
-        # 2. Create plot
-        fig = mock_viz_service.return_value.create_umap_plot.return_value
-        assert isinstance(fig, go.Figure)
-
-        # 3. Add to plot manager (returns 3-tuple)
-        returned_id, stats, ir = mock_data_manager.plot_manager.add_plot(
-            fig, "UMAP - leiden", "visualization_expert", {}
-        )
-
-        # 4. Track in visualization state
-        mock_data_manager.plot_manager.add_visualization_record(plot_id, {})
-
-        # 5. Save plots (returns 3-tuple)
-        saved_files, stats, ir = (
-            mock_data_manager.plot_manager.save_plots_to_workspace()
-        )
-        assert len(saved_files) > 0
-
-        # Verify all steps were called
-        mock_data_manager.plot_manager.add_plot.assert_called_once()
-        mock_data_manager.plot_manager.add_visualization_record.assert_called_once()
-        mock_data_manager.plot_manager.save_plots_to_workspace.assert_called_once()
 
 
 def test_visualization_expert_import():
     """Test that visualization expert module imports correctly."""
-    from lobster.agents.visualization_expert import (
-        VisualizationExpertState,
-        visualization_expert,
-    )
 
     # Verify imports work
     assert callable(visualization_expert)

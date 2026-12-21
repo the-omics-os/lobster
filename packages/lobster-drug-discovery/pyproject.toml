@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lobster-drug-discovery"
-version = "1.3.7"
+version = "1.3.8"
 description = "Drug discovery agent for Lobster AI — target identification, compound profiling, clinical translation, pharmacogenomics"
 readme = "README.md"
 license = "AGPL-3.0-or-later"
@@ -22,7 +22,7 @@ classifiers = [
 ]
 requires-python = ">=3.12,<3.14"
 dependencies = [
-    "lobster-ai~=1.3",
+    "lobster-ai>=1.3.8,<2",  # imports lobster.agents.expert_builder and lobster.core.tool_contract (new in 1.3.8)
     "anndata>=0.12.7",
     "numpy>=1.23.0",
     "pandas>=1.5.0",
@@ -45,8 +45,6 @@ Repository = "https://github.com/the-omics-os/lobster"
 [project.entry-points."lobster.agents"]
 drug_discovery_expert = "lobster.agents.drug_discovery.drug_discovery_expert:AGENT_CONFIG"
 cheminformatics_expert = "lobster.agents.drug_discovery.cheminformatics_expert:AGENT_CONFIG"
-clinical_dev_expert = "lobster.agents.drug_discovery.clinical_dev_expert:AGENT_CONFIG"
-pharmacogenomics_expert = "lobster.agents.drug_discovery.pharmacogenomics_expert:AGENT_CONFIG"
 
 [project.entry-points."lobster.states"]
 DrugDiscoveryExpertState = "lobster.agents.drug_discovery.state:DrugDiscoveryExpertState"

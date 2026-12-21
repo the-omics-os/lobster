@@ -87,15 +87,30 @@ KNOWN = {
         "extreme_log2fc_threshold",
     ): "the module constant EXTREME_LOG2FC_THRESHOLD",
     (
-        "packages/lobster-visualization/lobster/agents/visualization_expert.py",
-        "_plot_ir",
+        "packages/lobster-visualization/lobster/services/visualization/visualization_service.py",
+        "plot_step",
         "service_method",
     ): "a method name each caller writes as a constant",
     (
-        "packages/lobster-visualization/lobster/agents/visualization_expert.py",
-        "_plot_ir",
+        "packages/lobster-visualization/lobster/services/visualization/visualization_service.py",
+        "plot_step",
         "kwargs_template",
     ): "built from the keyword names; each value is repr'd",
+    (
+        "packages/lobster-drug-discovery/lobster/services/drug_discovery/biomedical_evidence_service.py",
+        "_ir",
+        "method",
+    ): "a method name each caller writes as a constant",
+    (
+        "packages/lobster-proteomics/lobster/agents/proteomics/shared_tools.py",
+        "import_proteomics_data",
+        "parser_cls_name",
+    ): "the class name of a parser from the fixed parser registry",
+    (
+        "packages/lobster-metadata/lobster/agents/metadata_assistant/metadata_assistant.py",
+        "_combine_analysis_steps",
+        "rendered_code",
+    ): "the steps' cells, each rendered with its own parameters; a value, never template source",
 }
 # The drug-discovery request cells pass the module's DEFAULT_HTTP_TIMEOUT.
 _DRUG_DISCOVERY = "packages/lobster-drug-discovery/lobster/services/drug_discovery/"
@@ -105,7 +120,6 @@ KNOWN.update(
         for name, functions in {
             "chembl_service.py": [
                 "_create_ir_get_bioactivity",
-                "_create_ir_get_target_compounds",
                 "_create_ir_search_compounds",
             ],
             "opentargets_service.py": [
@@ -113,7 +127,6 @@ KNOWN.update(
                 "_create_ir_get_drug_indications",
                 "_create_ir_get_safety_profile",
                 "_create_ir_get_target_disease_evidence",
-                "_create_ir_score_target",
             ],
             "pubchem_service.py": [
                 "_create_ir_get_compound_properties",
@@ -145,10 +158,6 @@ UNREAD = {
         "_service_call_ir",
     ): "each value is repr'd",
     ("lobster/tools/user_interaction.py", "_decision_ir"): "each value is repr'd",
-    (
-        "packages/lobster-metadata/lobster/agents/metadata_assistant/metadata_assistant.py",
-        "_combine_analysis_steps",
-    ): "joins templates read above",
     (
         "packages/lobster-metadata/lobster/services/metadata/metadata_filtering_service.py",
         "_create_ir",

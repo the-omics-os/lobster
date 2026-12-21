@@ -42,7 +42,12 @@ WRITTEN_TEMPLATES: Dict[str, Tuple[str, FrozenSet[str]]] = {
     ),
     "import_bulk_counts": (
         "import_bulk_counts",
-        frozenset({"086d0cdb37563ff892bd5233260e028f6ffb499387a7de216c5f0104b12716f8"}),
+        frozenset(
+            {
+                "086d0cdb37563ff892bd5233260e028f6ffb499387a7de216c5f0104b12716f8",
+                "35a17835535b8a0e3417f49e1c01f83de2997ba244bda71d31d211d98206d391",
+            }
+        ),
     ),
     "merge_sample_metadata": (
         "merge_sample_metadata",
@@ -55,7 +60,12 @@ WRITTEN_TEMPLATES: Dict[str, Tuple[str, FrozenSet[str]]] = {
     ),
     "convert_gene_identifiers": (
         "convert_gene_identifiers",
-        frozenset({"092845efd28d3e9ecd43e1e70e37f58c30e52dab375efaf6ac9939b84306a614"}),
+        frozenset(
+            {
+                "092845efd28d3e9ecd43e1e70e37f58c30e52dab375efaf6ac9939b84306a614",
+                "316919fbc8db1fadd88792530c373f5aaa5c456a439955eaeec81d648e4fc247",
+            }
+        ),
     ),
     "anndata.concat": (
         "concatenate_samples",

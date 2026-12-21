@@ -111,7 +111,6 @@ def _tool(tools, name):
     "tool_name, args",
     [
         ("get_compound_bioactivity", {"chembl_id": "CHEMBL25"}),
-        ("search_clinical_trials", {"chembl_id": "CHEMBL25"}),
         ("get_pharmacogenomic_evidence", {"chembl_id": "CHEMBL25"}),
         ("compare_drug_candidates", {"candidates": "CHEMBL25, CHEMBL1201585"}),
     ],

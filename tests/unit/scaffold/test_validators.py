@@ -251,7 +251,8 @@ class TestEachToolIsChecked:
         return [r for r in results if r.check == check and tool in r.message]
 
     def test_a_clean_scaffold_names_no_tool_in_a_finding(self, pkg):
-        results = validate_plugin(pkg)
+        # Prompt size is measured only for an installed package; this one is not.
+        results = [r for r in validate_plugin(pkg) if r.check != "Prompt size"]
         assert all(r.passed and r.severity == "error" for r in results)
 
     @pytest.mark.parametrize(
@@ -1953,7 +1954,7 @@ class TestNamesAreResolvedAsPythonDoes:
 
 
 class TestEveryCheckFinishes:
-    """A check that raises is a named warning, and the other checks still run."""
+    """A check that raises is a named failure, and the other checks still run."""
 
     def test_a_check_that_raises_is_named_and_the_others_still_run(
         self, tmp_path, monkeypatch
@@ -1975,7 +1976,7 @@ class TestEveryCheckFinishes:
         check = "Provenance calls"
         named = [r for r in after if r.check == check]
         assert len(named) == 1, [r.message for r in named]
-        assert named[0].passed and named[0].severity == "warning"
+        assert not named[0].passed and named[0].severity == "error"
         assert re.fullmatch(
             r"check 6 could not finish: RuntimeError at [\w.]+:\d+", named[0].message
         ), named[0].message
@@ -2396,7 +2397,7 @@ class TestTheSkillScriptIsTheCommand:
         tests = pkg / "tests" / "test_contract.py"
         tests.write_text(
             tests.read_text().replace(
-                "class TestEpigenomicsExpertFigureContract(FigureContractTestMixin):",
+                "class TestEpigenomicsExpertFigureContract(ToolContractTestMixin):",
                 "class TestEpigenomicsExpertFigureContract:",
             )
         )

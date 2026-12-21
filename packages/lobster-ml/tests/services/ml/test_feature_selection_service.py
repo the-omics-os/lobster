@@ -112,10 +112,10 @@ class TestStabilitySelection:
         # Old column name must NOT exist
         assert "selected_feature" not in adata_result.var.columns
 
-    def test_fsl02_full_adata_return(self, feature_selection_service, sample_adata):
-        """FSL-02: Returns full adata with selection columns, not filtered."""
-        n_original_features = sample_adata.shape[1]
-
+    def test_fsl02_returns_the_selected_features(
+        self, feature_selection_service, sample_adata
+    ):
+        """FSL-02: Returns only the selected features, with their selection columns."""
         adata_result, stats, ir = feature_selection_service.stability_selection(
             sample_adata,
             target_column="target",
@@ -125,11 +125,13 @@ class TestStabilitySelection:
             random_state=42,
         )
 
-        # Must return full adata (not filtered)
-        assert adata_result.shape[1] == n_original_features
+        # Later steps train on the result, so it holds the selection only
+        assert adata_result.shape[1] == stats["n_selected_features"]
+        assert adata_result.shape[1] < sample_adata.shape[1]
 
         # Selection mask should be boolean
         assert adata_result.var["stability_selected"].dtype == bool
+        assert adata_result.var["stability_selected"].all()
 
     def test_fsl03_rng_reproducibility(self, feature_selection_service, sample_adata):
         """FSL-03: Same random_state produces identical results."""
@@ -209,10 +211,10 @@ class TestLassoSelection:
         assert "lasso_coefficient" in adata_result.var.columns
         assert "lasso_selected" in adata_result.var.columns
 
-    def test_lasso_full_adata_return(self, feature_selection_service, sample_adata):
-        """Lasso returns full adata with selection columns, not filtered."""
-        n_original_features = sample_adata.shape[1]
-
+    def test_lasso_returns_the_selected_features(
+        self, feature_selection_service, sample_adata
+    ):
+        """Lasso returns only the selected features, with their selection columns."""
         adata_result, stats, ir = feature_selection_service.lasso_selection(
             sample_adata,
             target_column="target",
@@ -220,8 +222,9 @@ class TestLassoSelection:
             random_state=42,
         )
 
-        # Must return full adata (not filtered)
-        assert adata_result.shape[1] == n_original_features
+        # Later steps train on the result, so it holds the selection only
+        assert adata_result.shape[1] == stats["n_selected_features"]
+        assert adata_result.var["lasso_selected"].all()
 
 
 class TestVarianceFilter:
@@ -240,17 +243,19 @@ class TestVarianceFilter:
         assert "variance" in adata_result.var.columns
         assert "variance_selected" in adata_result.var.columns
 
-    def test_variance_full_adata_return(self, feature_selection_service, sample_adata):
-        """Variance filter returns full adata with selection columns."""
-        n_original_features = sample_adata.shape[1]
-
+    def test_variance_removes_columns(self, feature_selection_service, sample_adata):
+        """Variance filter keeps only the features above the cut (a FILTER)."""
         adata_result, stats, ir = feature_selection_service.variance_filter(
             sample_adata,
             percentile=20.0,
         )
 
-        # Must return full adata (not filtered)
-        assert adata_result.shape[1] == n_original_features
+        assert adata_result.shape[1] == stats["n_selected_features"]
+        assert (
+            adata_result.shape[1] == sample_adata.shape[1] - stats["n_removed_features"]
+        )
+        assert stats["percentile_used"] == 20.0
+        assert adata_result.var["variance_selected"].all()
 
 
 class TestGetSelectedFeatures:

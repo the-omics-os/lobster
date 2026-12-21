@@ -1,8 +1,8 @@
 # Managed Cloud Session Quick Start — npm Only
 
 Use this route only for a managed Cloud session, not to set up local Python
-Lobster AI using a Cloud account. These examples use the npm CLI `omics-os`,
-not Python's binary:
+Lobster AI using a Cloud account. These examples use the npm package
+`@omics-os/cli` (command `omics-os`), not Python's binary:
 
 ```bash
 npm install -g @omics-os/cli  # only with permission

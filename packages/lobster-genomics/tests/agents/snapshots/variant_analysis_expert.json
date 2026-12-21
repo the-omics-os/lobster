@@ -1,0 +1,52 @@
+{
+  "create_llm_names": [
+    "variant_analysis_expert"
+  ],
+  "graph_name": "variant_analysis_expert",
+  "graph_nodes": [
+    "agent",
+    "tools"
+  ],
+  "prompt_sha256_normalized": "eae1254c4af0bbd481631c265758e9b3e51d91c5a28366f7b6749d443f33d284",
+  "state_class": "lobster.agents.genomics.state.VariantAnalysisExpertState",
+  "tool_names": [
+    "normalize_variants",
+    "predict_consequences",
+    "prioritize_variants",
+    "lookup_variant",
+    "get_ensembl_sequence",
+    "summarize_modality"
+  ],
+  "tools": [
+    {
+      "args_schema_sha256": "8c3c1f0ad350299ff04409a7b62bdda383684c8f62766a781fa6fdb9f4dfff3c",
+      "description_sha256": "5f165abfd825939d1c6555ba159c72c5ef346bf112888faedc8e7d9fd1719da5",
+      "name": "normalize_variants"
+    },
+    {
+      "args_schema_sha256": "06311f3a151755c5b7a463c24ed85fddad322a8444700437caeacf6df7c5bf9b",
+      "description_sha256": "eaa6306909a1f6c01ad00cb773debbb18275207acee543293af00e80b3147c18",
+      "name": "predict_consequences"
+    },
+    {
+      "args_schema_sha256": "26ba2fdce73e5765aef647db86a54100378361712b5f5ea950f793e0af41fba5",
+      "description_sha256": "216b8d4aac8f4f61ad2b6df9a28cc5ceff27245b1a36697b458d5d7c2cd7e6e2",
+      "name": "prioritize_variants"
+    },
+    {
+      "args_schema_sha256": "f2c1cee42f9e91e93ed788116225954d82a32f8273ab61512dbf97193938de24",
+      "description_sha256": "5b642201a91f0feceefe801d9083b79be90549b0bbe3ecce8045a9c1b148c148",
+      "name": "lookup_variant"
+    },
+    {
+      "args_schema_sha256": "1a10cb6c9cd6f452ec41908d962ef7d90aee1d6882caf5e2dd10dd32a51a938b",
+      "description_sha256": "9816448124d6eab44d7e6ce336c974dc7543ee85691a582a6962c8eec53c9c0b",
+      "name": "get_ensembl_sequence"
+    },
+    {
+      "args_schema_sha256": "2a484e7c8567deca645e53ff2189cecae4648c75c252e529f1a38dc792ed1f54",
+      "description_sha256": "856025f4308738dc852fb06ca8bc525edb5eb7656440c9c32668f769fa10873f",
+      "name": "summarize_modality"
+    }
+  ]
+}

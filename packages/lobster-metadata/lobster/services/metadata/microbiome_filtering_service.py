@@ -1258,7 +1258,7 @@ import difflib
 
 metadata = {{ metadata }}
 allowed_hosts = {{ allowed_hosts }}
-threshold = {{ threshold }}
+threshold = {{ fuzzy_threshold }}
 
 # Host aliases
 HOST_ALIASES = {

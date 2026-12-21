@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING, Optional
 from langchain_core.tools import tool
 
 from lobster.core.provenance.analysis_ir import AnalysisStep, ParameterSpec
+from lobster.core.tool_contract.apply import apply_tool_contract
+from lobster.core.tool_contract.errors import ToolFailure, require_modality
 from lobster.core.utils.layer_keys import layer_names
 from lobster.utils.logger import get_logger
 
@@ -321,11 +323,13 @@ def create_cross_database_id_mapping_tool(data_manager: DataManagerV2):
 
         except Exception as e:
             logger.error(f"Cross-database ID mapping error: {e}")
-            return f"Error mapping IDs: {str(e)}"
+            raise ToolFailure.from_exception(
+                e, what="map_cross_database_ids did not finish"
+            ) from e
 
     from lobster.tools._async_compat import enable_sync_fallback
 
-    return enable_sync_fallback(map_cross_database_ids)
+    return enable_sync_fallback(apply_tool_contract(map_cross_database_ids))
 
 
 def _map_to_ensembl_external_db(to_db: str) -> Optional[str]:
@@ -482,11 +486,11 @@ def create_variant_consequence_tool(data_manager: DataManagerV2):
 
         except Exception as e:
             logger.error(f"VEP prediction error: {e}")
-            return f"Error predicting variant consequences: {str(e)}"
+            raise
 
     from lobster.tools._async_compat import enable_sync_fallback
 
-    return enable_sync_fallback(predict_variant_consequences)
+    return enable_sync_fallback(apply_tool_contract(predict_variant_consequences))
 
 
 # =============================================================================
@@ -574,16 +578,40 @@ def create_sequence_retrieval_tool(data_manager: DataManagerV2):
 
         except Exception as e:
             logger.error(f"Sequence retrieval error: {e}")
-            return f"Error retrieving sequence: {str(e)}"
+            raise
 
     from lobster.tools._async_compat import enable_sync_fallback
 
-    return enable_sync_fallback(get_ensembl_sequence)
+    return enable_sync_fallback(apply_tool_contract(get_ensembl_sequence))
 
 
 # =============================================================================
 # Tool 4: Summarize Modality (shared across agents)
 # =============================================================================
+
+
+def _summary_ir(modality_name, names):
+    # Inspection requires the live workspace, not a portable analysis cell.
+    return AnalysisStep(
+        operation="workspace.inspect_modalities",
+        tool_name="summarize_modality",
+        description="Inspect workspace modality metadata",
+        library="lobster",
+        code_template=(
+            "summary = create_summarize_modality_tool(data_manager).invoke("
+            f"{{'modality_name': {modality_name!r}}})"
+        ),
+        imports=[
+            "from lobster.tools.knowledgebase_tools import create_summarize_modality_tool"
+        ],
+        parameters={"modality_name": modality_name},
+        parameter_schema={},
+        input_entities=list(names),
+        output_entities=[],
+        execution_context={"requires_live_workspace": True},
+        exportable=False,
+        replayable=False,
+    )
 
 
 def create_summarize_modality_tool(data_manager: DataManagerV2):
@@ -630,35 +658,26 @@ def create_summarize_modality_tool(data_manager: DataManagerV2):
 
                 lines = [f"**Loaded Modalities** ({len(all_modalities)} total):\n"]
                 for mod_name in all_modalities:
-                    try:
-                        adata = data_manager.get_modality(mod_name)
-                        data_type = adata.uns.get("data_type", "unknown")
-                        layers = layer_names(adata)
-                        lines.append(
-                            f"  - **{mod_name}** ({data_type}): "
-                            f"{adata.n_obs:,} obs x {adata.n_vars:,} vars"
-                            f"{f', layers: {layers}' if layers else ''}"
-                        )
-                    except Exception:
-                        lines.append(f"  - **{mod_name}**: (error reading)")
+                    adata = data_manager.get_modality(mod_name)
+                    data_type = adata.uns.get("data_type", "unknown")
+                    layers = layer_names(adata)
+                    lines.append(
+                        f"  - **{mod_name}** ({data_type}): "
+                        f"{adata.n_obs:,} obs x {adata.n_vars:,} vars"
+                        f"{f', layers: {layers}' if layers else ''}"
+                    )
 
                 data_manager.log_tool_usage(
                     tool_name="summarize_modality",
                     parameters={"modality_name": None},
                     description=f"Listed {len(all_modalities)} modalities",
+                    ir=_summary_ir(None, all_modalities),
                 )
                 return "\n".join(lines)
 
             else:
                 # Detailed info for specific modality
-                all_modalities = data_manager.list_modalities()
-                if modality_name not in all_modalities:
-                    return (
-                        f"Modality '{modality_name}' not found. "
-                        f"Available: {all_modalities}"
-                    )
-
-                adata = data_manager.get_modality(modality_name)
+                adata = require_modality(data_manager, modality_name)
 
                 data_type = adata.uns.get("data_type", "unknown")
                 modality_type = adata.uns.get("modality", "unknown")
@@ -702,14 +721,15 @@ def create_summarize_modality_tool(data_manager: DataManagerV2):
                     tool_name="summarize_modality",
                     parameters={"modality_name": modality_name},
                     description=f"Detailed info for modality '{modality_name}'",
+                    ir=_summary_ir(modality_name, [modality_name]),
                 )
                 return "\n".join(lines)
 
         except Exception as e:
             logger.error(f"Error in summarize_modality: {e}")
-            return f"Error: {str(e)}"
+            raise
 
-    return summarize_modality
+    return apply_tool_contract(summarize_modality)
 
 
 # =============================================================================

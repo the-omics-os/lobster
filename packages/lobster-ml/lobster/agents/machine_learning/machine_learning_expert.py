@@ -15,23 +15,29 @@ AGENT_CONFIG = ML_EXPERT_CONFIG
 
 # === Heavy imports below ===
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
 
 import numpy as np
 import pandas as pd
 from langchain_core.tools import tool
-from langgraph.prebuilt import create_react_agent
-
 from lobster.agents.machine_learning.prompts import create_ml_expert_prompt
-from lobster.agents.machine_learning.state import MachineLearningExpertState
-from lobster.config.inference_context import (
-    BoundModelFactory,
-    InferenceContext,
-    validate_inference_binding,
+from lobster.agents.machine_learning.shared_tools import (
+    create_feature_selection_tools,
+    with_tool_contract,
 )
-from lobster.config.llm_factory import create_llm
-from lobster.config.settings import get_settings
+from lobster.agents.machine_learning.state import MachineLearningExpertState
+from lobster.services.ml.feature_selection_service import _fit_rows_line
+from lobster.services.ml.ml_preparation_service import (
+    FEATURE_SELECTIONS,
+    ML_NOTEBOOK_BINDINGS,
+    SCANPY_MISSING,
+    MLPreparationService,
+)
+
+from lobster.agents.expert_builder import build_expert
+from lobster.config.inference_context import BoundModelFactory, InferenceContext
 from lobster.core.export_scope import (
     WORKSPACE_EXPORT_MESSAGE,
     WorkspaceExportError,
@@ -45,12 +51,9 @@ from lobster.core.figures.export_guard import (
     assert_export_allowed,
     export_refused,
 )
-from lobster.core.provenance.analysis_ir import AnalysisStep
+from lobster.core.provenance.analysis_ir import AnalysisStep, create_summary_ir
 from lobster.core.runtime.data_manager import DataManagerV2
-from lobster.services.ml.ml_preparation_service import (
-    ML_NOTEBOOK_BINDINGS,
-    MLPreparationService,
-)
+from lobster.core.tool_contract.errors import ToolRefusal, require_modality
 from lobster.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -159,6 +162,85 @@ def _ml_split_ir(
     )
 
 
+def create_feature_selection_results_tool(data_manager: DataManagerV2):
+    """Read back the selection stored on a modality (the parent's selection tool)."""
+
+    @tool
+    def get_feature_selection_results(modality_name: str) -> str:
+        """Get feature selection results from a processed modality."""
+        if modality_name not in data_manager.list_modalities():
+            return f"Modality '{modality_name}' not found."
+
+        adata = data_manager.get_modality(modality_name)
+
+        response = f"Feature selection results for '{modality_name}':\n\n"
+
+        # Check for selection results in var
+        selection_cols = [
+            col
+            for col in adata.var.columns
+            if "select" in col.lower() or "importance" in col.lower()
+        ]
+
+        if not selection_cols:
+            return f"No feature selection results found in '{modality_name}'. Run selection first."
+
+        for col in selection_cols:
+            response += f"- {col}: {adata.var[col].dtype}\n"
+
+        # Show top features if importance available
+        if "feature_mean_importance" in adata.var.columns:
+            top_features = adata.var.nlargest(10, "feature_mean_importance")
+            response += "\n**Top 10 Features by Importance**:\n"
+            for i, (feat, row) in enumerate(top_features.iterrows(), 1):
+                response += f"  {i}. {feat}: {row['feature_mean_importance']:.4f}\n"
+
+        return response
+
+    get_feature_selection_results.metadata = {
+        "categories": ["UTILITY"],
+        "provenance": False,
+    }
+    get_feature_selection_results.tags = ["UTILITY"]
+    return get_feature_selection_results
+
+
+def _cv_model_factory(model_class: str):
+    """A fresh, unfitted classifier per fold, named by its CV_MODEL_CLASSES entry."""
+    from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.svm import SVC
+
+    builders = {
+        "LogisticRegression": lambda: LogisticRegression(max_iter=1000),
+        "RandomForestClassifier": lambda: RandomForestClassifier(
+            n_estimators=100, random_state=42
+        ),
+        "GradientBoostingClassifier": lambda: GradientBoostingClassifier(
+            random_state=42
+        ),
+        "SVC": lambda: SVC(probability=True, random_state=42),
+    }
+    if model_class == "XGBClassifier":
+        from xgboost import XGBClassifier  # the xgboost extra, checked by the caller
+
+        return lambda: XGBClassifier(n_estimators=100, random_state=42)
+    return builders[model_class]
+
+
+@contextmanager
+def _scvi_refusals():
+    """The scVI service's input refusals keep their message."""
+    try:
+        yield
+    except ValueError as error:
+        raise ToolRefusal(
+            "cannot train a scVI embedding",
+            str(error),
+            "Pass layer='counts' or the layer that holds raw counts.",
+        ) from error
+
+
 def _split_binding(modality_name: str, adata) -> Optional[Dict[str, str]]:
     """The create_ml_splits split ``adata`` is, read from its own tag, else None.
 
@@ -198,7 +280,7 @@ class DataPreparationError(MachineLearningError):
 def machine_learning_expert(
     data_manager: DataManagerV2,
     callback_handler=None,
-    agent_name: str = "machine_learning_expert_agent",
+    agent_name: Optional[str] = None,
     delegation_tools: List = None,
     workspace_path: Optional[Path] = None,
     provider_override: Optional[str] = None,
@@ -216,32 +298,7 @@ def machine_learning_expert(
         delegation_tools: List of delegation tools for child agent handoffs
         workspace_path: Optional workspace path for LLM configuration
     """
-    strict_binding = validate_inference_binding(inference_context, model_factory)
-    model_params = {}
-    if not strict_binding:
-        settings = get_settings()
-        model_params = settings.get_agent_llm_params(agent_name)
-    llm = create_llm(
-        agent_name,
-        model_params,
-        provider_override=provider_override,
-        model_override=model_override,
-        workspace_path=workspace_path,
-        **(
-            {"inference_context": inference_context, "model_factory": model_factory}
-            if strict_binding
-            else {}
-        ),
-    )
-
-    # Normalize callbacks to a flat list
-    if callback_handler and hasattr(llm, "with_config"):
-        callbacks = (
-            callback_handler
-            if isinstance(callback_handler, list)
-            else [callback_handler]
-        )
-        llm = llm.with_config(callbacks=callbacks)
+    agent_name = agent_name or AGENT_CONFIG.name
 
     # Store ML-specific results and metadata
     ml_results = {"summary": "", "details": {}}
@@ -263,110 +320,98 @@ def machine_learning_expert(
         Returns:
             str: Summary of ML-ready modalities with their characteristics
         """
-        try:
-            modalities = data_manager.list_modalities()
-            if not modalities:
-                return "No modalities loaded. Please ask the data expert to load biological datasets first."
+        modalities = data_manager.list_modalities()
+        if not modalities:
+            return "No modalities loaded. Please ask the data expert to load biological datasets first."
 
-            ml_ready_modalities = []
+        ml_ready_modalities = []
 
-            ml_service = MLPreparationService()
-            for mod_name in modalities:
-                adata = data_manager.get_modality(mod_name)
-                mod_type = ml_service._detect_modality_type(mod_name)
+        ml_service = MLPreparationService()
+        for mod_name in modalities:
+            adata = data_manager.get_modality(mod_name)
+            mod_type = ml_service._detect_modality_type(mod_name)
 
-                # Check if modality matches requested type
-                if modality_type != "all":
-                    if (
-                        modality_type == "transcriptomics"
-                        and "rna" not in mod_type.lower()
-                    ):
-                        continue
-                    elif (
-                        modality_type == "proteomics"
-                        and "proteomics" not in mod_type.lower()
-                    ):
-                        continue
+            # Check if modality matches requested type
+            if modality_type != "all":
+                if modality_type == "transcriptomics" and "rna" not in mod_type.lower():
+                    continue
+                elif (
+                    modality_type == "proteomics"
+                    and "proteomics" not in mod_type.lower()
+                ):
+                    continue
 
-                # Assess ML readiness
-                ml_info = {
-                    "name": mod_name,
-                    "type": mod_type,
-                    "shape": adata.shape,
-                    "has_labels": any(
-                        col in adata.obs.columns
-                        for col in [
-                            "condition",
-                            "cell_type",
-                            "treatment",
-                            "group",
-                            "label",
-                            "class",
-                        ]
-                    ),
-                    "normalized": "normalized" in mod_name or adata.X.max() <= 100,
-                    "filtered": "filtered" in mod_name,
-                    "clustered": any(
-                        c in adata.obs.columns
-                        for c in ["leiden", "louvain", "seurat_clusters", "cluster"]
-                    )
-                    or any(
-                        c.startswith(("leiden_", "louvain_", "RNA_snn_res"))
-                        for c in adata.obs.columns
-                    ),
-                }
-
-                # Check for batch information
-                ml_info["has_batch"] = any(
-                    col in adata.obs.columns for col in ["batch", "sample", "donor"]
+            # Assess ML readiness
+            ml_info = {
+                "name": mod_name,
+                "type": mod_type,
+                "shape": adata.shape,
+                "has_labels": any(
+                    col in adata.obs.columns
+                    for col in [
+                        "condition",
+                        "cell_type",
+                        "treatment",
+                        "group",
+                        "label",
+                        "class",
+                    ]
+                ),
+                "normalized": "normalized" in mod_name or adata.X.max() <= 100,
+                "filtered": "filtered" in mod_name,
+                "clustered": any(
+                    c in adata.obs.columns
+                    for c in ["leiden", "louvain", "seurat_clusters", "cluster"]
                 )
+                or any(
+                    c.startswith(("leiden_", "louvain_", "RNA_snn_res"))
+                    for c in adata.obs.columns
+                ),
+            }
 
-                # Check data sparsity
-                if hasattr(adata.X, "nnz"):
-                    ml_info["sparsity"] = 1 - (
-                        adata.X.nnz / (adata.X.shape[0] * adata.X.shape[1])
-                    )
-                else:
-                    ml_info["sparsity"] = (
-                        np.mean(adata.X == 0) if adata.X.size > 0 else 0
-                    )
-
-                ml_ready_modalities.append(ml_info)
-
-            # Format response
-            response = (
-                f"Found {len(ml_ready_modalities)} modalities suitable for ML:\n\n"
+            # Check for batch information
+            ml_info["has_batch"] = any(
+                col in adata.obs.columns for col in ["batch", "sample", "donor"]
             )
 
-            for info in ml_ready_modalities:
-                response += f"**{info['name']}** ({info['type']}):\n"
-                response += f"  - Shape: {info['shape'][0]} samples x {info['shape'][1]} features\n"
-                response += (
-                    f"  - Labels available: {'Yes' if info['has_labels'] else 'No'}\n"
+            # Check data sparsity
+            if hasattr(adata.X, "nnz"):
+                ml_info["sparsity"] = 1 - (
+                    adata.X.nnz / (adata.X.shape[0] * adata.X.shape[1])
                 )
-                response += f"  - Normalized: {'Yes' if info['normalized'] else 'No'}\n"
-                response += f"  - Filtered: {'Yes' if info['filtered'] else 'No'}\n"
-                response += f"  - Sparsity: {info['sparsity']:.1%}\n"
+            else:
+                ml_info["sparsity"] = np.mean(adata.X == 0) if adata.X.size > 0 else 0
 
-                if info["has_batch"]:
-                    response += "  - Batch info: Yes (consider batch correction)\n"
+            ml_ready_modalities.append(ml_info)
 
-                # ML recommendations
-                if info["shape"][0] < 50:
-                    response += (
-                        "  - Warning: Small sample size - consider regularization\n"
-                    )
-                elif info["shape"][0] > 10000:
-                    response += "  - Note: Large dataset - suitable for deep learning\n"
+        # Format response
+        response = f"Found {len(ml_ready_modalities)} modalities suitable for ML:\n\n"
 
-                response += "\n"
+        for info in ml_ready_modalities:
+            response += f"**{info['name']}** ({info['type']}):\n"
+            response += (
+                f"  - Shape: {info['shape'][0]} samples x {info['shape'][1]} features\n"
+            )
+            response += (
+                f"  - Labels available: {'Yes' if info['has_labels'] else 'No'}\n"
+            )
+            response += f"  - Normalized: {'Yes' if info['normalized'] else 'No'}\n"
+            response += f"  - Filtered: {'Yes' if info['filtered'] else 'No'}\n"
+            response += f"  - Sparsity: {info['sparsity']:.1%}\n"
 
-            ml_results["details"]["ml_ready_check"] = response
-            return response
+            if info["has_batch"]:
+                response += "  - Batch info: Yes (consider batch correction)\n"
 
-        except Exception as e:
-            logger.error(f"Error checking ML-ready modalities: {e}")
-            return f"Error checking ML-ready modalities: {str(e)}"
+            # ML recommendations
+            if info["shape"][0] < 50:
+                response += "  - Warning: Small sample size - consider regularization\n"
+            elif info["shape"][0] > 10000:
+                response += "  - Note: Large dataset - suitable for deep learning\n"
+
+            response += "\n"
+
+        ml_results["details"]["ml_ready_check"] = response
+        return response
 
     check_ml_ready_modalities.metadata = {
         "categories": ["UTILITY"],
@@ -377,7 +422,9 @@ def machine_learning_expert(
     @tool
     def prepare_ml_features(
         modality_name: str,
-        feature_selection: str = "highly_variable",
+        feature_selection: Literal[
+            "highly_variable", "pca", "all", "marker_genes"
+        ] = "highly_variable",
         n_features: int = 2000,
         scale: bool = True,
         handle_zeros: str = "keep",
@@ -398,70 +445,86 @@ def machine_learning_expert(
         Returns:
             str: Summary of feature preparation
         """
-        try:
-            # Validate modality exists
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
-                )
-
-            # Get the modality
-            adata = data_manager.get_modality(modality_name)
-            logger.info(f"Preparing ML features from '{modality_name}': {adata.shape}")
-
-            # A modality made by create_ml_splits carries its split tag; the IR
-            # then replays on exactly that split rather than the current adata.
-            split_binding = _split_binding(modality_name, adata)
-
-            adata_ml, _, ir = ml_prep_service.select_ml_features(
-                adata,
-                modality_name=modality_name,
-                feature_selection=feature_selection,
-                n_features=n_features,
-                scale=scale,
-                handle_zeros=handle_zeros,
-                split_binding=split_binding,
+        adata = require_modality(data_manager, modality_name)
+        logger.info(f"Preparing ML features from '{modality_name}': {adata.shape}")
+        if feature_selection not in FEATURE_SELECTIONS:
+            raise ToolRefusal(
+                f"cannot prepare features with feature_selection='{feature_selection}'",
+                "that selection does not exist.",
+                "Call the tool again with one of the valid values.",
+                FEATURE_SELECTIONS,
             )
-
-            # Save as new modality
-            ml_modality_name = data_manager.unloaded_name(
-                f"{modality_name}_ml_features"
+        if feature_selection == "marker_genes" and "rank_genes_groups" not in adata.uns:
+            raise ToolRefusal(
+                "cannot select marker genes",
+                f"'{modality_name}' has no uns['rank_genes_groups'].",
+                "Run differential expression first, or use highly_variable.",
+                FEATURE_SELECTIONS,
             )
-            data_manager.store_modality(
-                name=ml_modality_name,
-                adata=adata_ml,
-                parent_name=modality_name,
-                step_summary=f"Prepared ML features: {adata_ml.shape[1]} features",
-            )
+        if (
+            feature_selection == "highly_variable"
+            and "highly_variable" not in adata.var.columns
+        ):
+            try:
+                import scanpy  # noqa: F401 - availability probe
+            except ImportError:
+                raise ToolRefusal(
+                    "cannot select highly variable genes",
+                    SCANPY_MISSING,
+                    "Install lobster-ml[singlecell], or call again with "
+                    "feature_selection='pca' or 'all'.",
+                    ("pca", "all"),
+                ) from None
 
-            if save_result:
-                save_path = f"{ml_modality_name}.h5ad"
-                data_manager.save_modality(ml_modality_name, save_path)
+        # A modality made by create_ml_splits carries its split tag; the IR
+        # then replays on exactly that split rather than the current adata.
+        split_binding = _split_binding(modality_name, adata)
 
-            # Log the operation
-            data_manager.log_tool_usage(
-                tool_name="prepare_ml_features",
-                parameters={
-                    "modality_name": modality_name,
-                    "feature_selection": feature_selection,
-                    "n_features": n_features,
-                    "scale": scale,
-                    "handle_zeros": handle_zeros,
-                },
-                description=f"Prepared ML features: {adata_ml.shape}",
-                ir=ir,
-                agent=agent_name,
-            )
+        adata_ml, _, ir = ml_prep_service.select_ml_features(
+            adata,
+            modality_name=modality_name,
+            feature_selection=feature_selection,
+            n_features=n_features,
+            scale=scale,
+            handle_zeros=handle_zeros,
+            split_binding=split_binding,
+        )
 
-            # Calculate sparsity
-            if hasattr(adata_ml.X, "nnz"):
-                sparsity = 1.0 - (
-                    adata_ml.X.nnz / (adata_ml.shape[0] * adata_ml.shape[1])
-                )
-            else:
-                sparsity = np.mean(adata_ml.X == 0)
+        # Save as new modality
+        ml_modality_name = data_manager.unloaded_name(f"{modality_name}_ml_features")
+        data_manager.store_modality(
+            name=ml_modality_name,
+            adata=adata_ml,
+            parent_name=modality_name,
+            step_summary=f"Prepared ML features: {adata_ml.shape[1]} features",
+        )
 
-            response = f"""Successfully prepared features for machine learning from '{modality_name}'!
+        if save_result:
+            save_path = f"{ml_modality_name}.h5ad"
+            data_manager.save_modality(ml_modality_name, save_path)
+
+        # Log the operation
+        data_manager.log_tool_usage(
+            tool_name="prepare_ml_features",
+            parameters={
+                "modality_name": modality_name,
+                "feature_selection": feature_selection,
+                "n_features": n_features,
+                "scale": scale,
+                "handle_zeros": handle_zeros,
+            },
+            description=f"Prepared ML features: {adata_ml.shape}",
+            ir=ir,
+            agent=agent_name,
+        )
+
+        # Calculate sparsity
+        if hasattr(adata_ml.X, "nnz"):
+            sparsity = 1.0 - (adata_ml.X.nnz / (adata_ml.shape[0] * adata_ml.shape[1]))
+        else:
+            sparsity = np.mean(adata_ml.X == 0)
+
+        response = f"""Successfully prepared features for machine learning from '{modality_name}'!
 
 **Feature Preparation Results:**
 - Original shape: {adata.shape[0]} samples x {adata.shape[1]} features
@@ -476,22 +539,16 @@ def machine_learning_expert(
 
 **New modality created**: '{ml_modality_name}'"""
 
-            if save_result:
-                response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
+        if save_result:
+            response += f"\n**Saved to**: {data_manager.shown_path(save_path)}"
 
-            response += (
-                "\n\nNext steps: create train/test splits or export for ML frameworks."
-            )
+        response += "\n\n" + _fit_rows_line(modality_name, adata)
+        response += (
+            "\n\nNext steps: create train/test splits or export for ML frameworks."
+        )
 
-            ml_results["details"]["feature_preparation"] = response
-            return response
-
-        except (ModalityNotFoundError, DataPreparationError) as e:
-            logger.error(f"Error preparing ML features: {e}")
-            return f"Error preparing ML features: {str(e)}"
-        except Exception as e:
-            logger.error(f"Unexpected error in ML feature preparation: {e}")
-            return f"Unexpected error: {str(e)}"
+        ml_results["details"]["feature_preparation"] = response
+        return response
 
     prepare_ml_features.metadata = {"categories": ["PREPROCESS"], "provenance": True}
     prepare_ml_features.tags = ["PREPROCESS"]
@@ -519,177 +576,165 @@ def machine_learning_expert(
         Returns:
             str: Summary of data splitting
         """
-        try:
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
-                )
+        adata = require_modality(data_manager, modality_name)
 
-            adata = data_manager.get_modality(modality_name)
-
-            if stratify_by and stratify_by not in adata.obs.columns:
-                available_cols = list(adata.obs.columns)
-                return (
-                    f"Stratification column '{stratify_by}' not found.\n\n"
-                    f"Available columns: {available_cols}"
-                )
-
-            if save_result:
-                # The split names are fixed (the notebook export finds the split
-                # files by them): refused before anything, the input included,
-                # changes in memory.
-                splits = [f"{modality_name}_train", f"{modality_name}_test"]
-                if validation_size > 0:
-                    splits.append(f"{modality_name}_validation")
-                for split in splits:
-                    data_manager.assert_save_target(split)
-
-            from sklearn.model_selection import train_test_split
-
-            n_samples = adata.n_obs
-            indices = np.arange(n_samples)
-            stratify_labels = adata.obs[stratify_by].values if stratify_by else None
-
-            # First split: train+val vs test
-            train_val_idx, test_idx = train_test_split(
-                indices,
-                test_size=test_size,
-                random_state=random_state,
-                stratify=stratify_labels,
+        if stratify_by and stratify_by not in adata.obs.columns:
+            available_cols = list(adata.obs.columns)
+            return (
+                f"Stratification column '{stratify_by}' not found.\n\n"
+                f"Available columns: {available_cols}"
             )
 
-            # Second split: train vs val
+        if save_result:
+            # The split names are fixed (the notebook export finds the split
+            # files by them): refused before anything, the input included,
+            # changes in memory.
+            splits = [f"{modality_name}_train", f"{modality_name}_test"]
             if validation_size > 0:
-                stratify_labels_tv = (
-                    stratify_labels[train_val_idx]
-                    if stratify_labels is not None
-                    else None
-                )
-                train_idx, val_idx = train_test_split(
-                    train_val_idx,
-                    test_size=validation_size,
-                    random_state=random_state,
-                    stratify=stratify_labels_tv,
-                )
-            else:
-                train_idx = train_val_idx
-                val_idx = np.array([])
+                splits.append(f"{modality_name}_validation")
+            for split in splits:
+                data_manager.assert_save_target(split)
 
-            # Create split annotations
-            adata.obs["ml_split"] = "unassigned"
-            adata.obs.loc[adata.obs_names[train_idx], "ml_split"] = "train"
-            adata.obs.loc[adata.obs_names[test_idx], "ml_split"] = "test"
-            if len(val_idx) > 0:
-                adata.obs.loc[adata.obs_names[val_idx], "ml_split"] = "validation"
+        from sklearn.model_selection import train_test_split
 
-            # Tag this split generation, so each split modality can later be
-            # matched to exactly the split cell that produced it.
-            split_id = uuid.uuid4().hex
-            adata.uns["ml_split_id"] = split_id
+        n_samples = adata.n_obs
+        indices = np.arange(n_samples)
+        stratify_labels = adata.obs[stratify_by].values if stratify_by else None
 
-            def tagged(split_idx, split_name):
-                view = adata[split_idx, :].copy()
-                view.uns["ml_split_source"] = {
-                    "modality": f"{modality_name}_{split_name}",
-                    "parent": modality_name,
-                    "split": split_name,
-                    "split_id": split_id,
-                }
-                return view
+        # First split: train+val vs test
+        train_val_idx, test_idx = train_test_split(
+            indices,
+            test_size=test_size,
+            random_state=random_state,
+            stratify=stratify_labels,
+        )
 
-            # Create separate modalities for each split
-            adata_train = tagged(train_idx, "train")
-            adata_test = tagged(test_idx, "test")
-
-            train_modality = f"{modality_name}_train"
-            test_modality = f"{modality_name}_test"
-            data_manager.store_modality(
-                name=train_modality,
-                adata=adata_train,
-                parent_name=modality_name,
-                step_summary=f"Train split: {len(train_idx)} samples",
+        # Second split: train vs val
+        if validation_size > 0:
+            stratify_labels_tv = (
+                stratify_labels[train_val_idx] if stratify_labels is not None else None
             )
-            data_manager.store_modality(
-                name=test_modality,
-                adata=adata_test,
-                parent_name=modality_name,
-                step_summary=f"Test split: {len(test_idx)} samples",
+            train_idx, val_idx = train_test_split(
+                train_val_idx,
+                test_size=validation_size,
+                random_state=random_state,
+                stratify=stratify_labels_tv,
             )
+        else:
+            train_idx = train_val_idx
+            val_idx = np.array([])
 
-            if len(val_idx) > 0:
-                adata_val = tagged(val_idx, "validation")
-                val_modality = f"{modality_name}_validation"
-                data_manager.store_modality(
-                    name=val_modality,
-                    adata=adata_val,
-                    parent_name=modality_name,
-                    step_summary=f"Validation split: {len(val_idx)} samples",
-                )
+        # Create split annotations
+        adata.obs["ml_split"] = "unassigned"
+        adata.obs.loc[adata.obs_names[train_idx], "ml_split"] = "train"
+        adata.obs.loc[adata.obs_names[test_idx], "ml_split"] = "test"
+        if len(val_idx) > 0:
+            adata.obs.loc[adata.obs_names[val_idx], "ml_split"] = "validation"
 
-            data_manager.store_modality(
-                name=modality_name,
-                adata=adata,
-                step_summary="Added ML split info",
-            )
+        # Tag this split generation, so each split modality can later be
+        # matched to exactly the split cell that produced it.
+        split_id = uuid.uuid4().hex
+        adata.uns["ml_split_id"] = split_id
 
-            if save_result:
-                data_manager.save_modality(train_modality, f"{train_modality}.h5ad")
-                data_manager.save_modality(test_modality, f"{test_modality}.h5ad")
-                if len(val_idx) > 0:
-                    data_manager.save_modality(val_modality, f"{val_modality}.h5ad")
-
-            data_manager.log_tool_usage(
-                tool_name="create_ml_splits",
-                parameters={
-                    "modality_name": modality_name,
-                    "test_size": test_size,
-                    "validation_size": validation_size,
-                    "stratify_by": stratify_by,
-                    "random_state": random_state,
-                },
-                description=f"Created ML splits: train={len(train_idx)}, test={len(test_idx)}, val={len(val_idx)}",
-                ir=_ml_split_ir(
-                    modality_name,
-                    test_size,
-                    validation_size,
-                    stratify_by,
-                    random_state,
-                    split_id,
-                    save_result=save_result,
-                ),
-                agent=agent_name,
-            )
-
-            split_stats = {
-                "train": len(train_idx),
-                "test": len(test_idx),
-                "validation": len(val_idx) if len(val_idx) > 0 else 0,
+        def tagged(split_idx, split_name):
+            view = adata[split_idx, :].copy()
+            view.uns["ml_split_source"] = {
+                "modality": f"{modality_name}_{split_name}",
+                "parent": modality_name,
+                "split": split_name,
+                "split_id": split_id,
             }
+            return view
 
-            response = f"""Successfully created ML data splits for '{modality_name}'!
+        # Create separate modalities for each split
+        adata_train = tagged(train_idx, "train")
+        adata_test = tagged(test_idx, "test")
+
+        train_modality = f"{modality_name}_train"
+        test_modality = f"{modality_name}_test"
+        data_manager.store_modality(
+            name=train_modality,
+            adata=adata_train,
+            parent_name=modality_name,
+            step_summary=f"Train split: {len(train_idx)} samples",
+        )
+        data_manager.store_modality(
+            name=test_modality,
+            adata=adata_test,
+            parent_name=modality_name,
+            step_summary=f"Test split: {len(test_idx)} samples",
+        )
+
+        if len(val_idx) > 0:
+            adata_val = tagged(val_idx, "validation")
+            val_modality = f"{modality_name}_validation"
+            data_manager.store_modality(
+                name=val_modality,
+                adata=adata_val,
+                parent_name=modality_name,
+                step_summary=f"Validation split: {len(val_idx)} samples",
+            )
+
+        data_manager.store_modality(
+            name=modality_name,
+            adata=adata,
+            step_summary="Added ML split info",
+        )
+
+        if save_result:
+            data_manager.save_modality(train_modality, f"{train_modality}.h5ad")
+            data_manager.save_modality(test_modality, f"{test_modality}.h5ad")
+            if len(val_idx) > 0:
+                data_manager.save_modality(val_modality, f"{val_modality}.h5ad")
+
+        data_manager.log_tool_usage(
+            tool_name="create_ml_splits",
+            parameters={
+                "modality_name": modality_name,
+                "test_size": test_size,
+                "validation_size": validation_size,
+                "stratify_by": stratify_by,
+                "random_state": random_state,
+            },
+            description=f"Created ML splits: train={len(train_idx)}, test={len(test_idx)}, val={len(val_idx)}",
+            ir=_ml_split_ir(
+                modality_name,
+                test_size,
+                validation_size,
+                stratify_by,
+                random_state,
+                split_id,
+                save_result=save_result,
+            ),
+            agent=agent_name,
+        )
+
+        split_stats = {
+            "train": len(train_idx),
+            "test": len(test_idx),
+            "validation": len(val_idx) if len(val_idx) > 0 else 0,
+        }
+
+        response = f"""Successfully created ML data splits for '{modality_name}'!
 
 **Split Statistics:**
 - Training set: {split_stats["train"]} samples ({split_stats["train"] / n_samples * 100:.1f}%)
 - Test set: {split_stats["test"]} samples ({split_stats["test"] / n_samples * 100:.1f}%)"""
 
-            if split_stats["validation"] > 0:
-                response += f"\n- Validation set: {split_stats['validation']} samples ({split_stats['validation'] / n_samples * 100:.1f}%)"
+        if split_stats["validation"] > 0:
+            response += f"\n- Validation set: {split_stats['validation']} samples ({split_stats['validation'] / n_samples * 100:.1f}%)"
 
-            if stratify_by:
-                response += f"\n- Stratified by: {stratify_by}"
+        if stratify_by:
+            response += f"\n- Stratified by: {stratify_by}"
 
-            response += "\n\n**New modalities created**:"
-            response += f"\n- '{train_modality}' (training data)"
-            response += f"\n- '{test_modality}' (test data)"
-            if split_stats["validation"] > 0:
-                response += f"\n- '{val_modality}' (validation data)"
+        response += "\n\n**New modalities created**:"
+        response += f"\n- '{train_modality}' (training data)"
+        response += f"\n- '{test_modality}' (test data)"
+        if split_stats["validation"] > 0:
+            response += f"\n- '{val_modality}' (validation data)"
 
-            ml_results["details"]["data_splitting"] = response
-            return response
-
-        except Exception as e:
-            logger.error(f"Error creating ML splits: {e}")
-            return f"Error creating ML splits: {str(e)}"
+        ml_results["details"]["data_splitting"] = response
+        return response
 
     create_ml_splits.metadata = {"categories": ["PREPROCESS"], "provenance": True}
     create_ml_splits.tags = ["PREPROCESS"]
@@ -716,12 +761,7 @@ def machine_learning_expert(
             str: Summary of exported files
         """
         try:
-            if modality_name not in data_manager.list_modalities():
-                raise ModalityNotFoundError(
-                    f"Modality '{modality_name}' not found. Available: {data_manager.list_modalities()}"
-                )
-
-            adata = data_manager.get_modality(modality_name)
+            adata = require_modality(data_manager, modality_name)
 
             import os
 
@@ -894,19 +934,30 @@ def machine_learning_expert(
 
                 except (ManagedPathError, WorkspaceExportError):
                     raise  # the fixed refusal below, not the TensorFlow error text
-                except Exception as e:
-                    return f"Error exporting for TensorFlow: {str(e)}"
 
+            export_parameters = {
+                "modality_name": modality_name,
+                "format": format,
+                "include_labels": include_labels,
+                "label_column": label_column,
+                "output_dir": output_dir,
+            }
             data_manager.log_tool_usage(
                 tool_name="export_for_ml_framework",
-                parameters={
-                    "modality_name": modality_name,
-                    "format": format,
-                    "include_labels": include_labels,
-                    "label_column": label_column,
-                    "output_dir": output_dir,
-                },
+                parameters=export_parameters,
                 description=f"Exported {len(exported_files)} files for {format}",
+                ir=AnalysisStep(
+                    operation="ml.export_for_ml_framework",
+                    tool_name="export_for_ml_framework",
+                    description=f"Export of '{modality_name}' for {format} (not replayed)",
+                    library="lobster",
+                    code_template="# export_for_ml_framework: files written to the workspace, not replayed",
+                    imports=[],
+                    parameters=dict(export_parameters),
+                    parameter_schema={},
+                    exportable=False,
+                    replayable=False,
+                ),
                 agent=agent_name,
             )
 
@@ -938,77 +989,85 @@ def machine_learning_expert(
         except ManagedPathError:
             # A late write-time refusal: the fixed message, no error log.
             return MANAGED_EXPORT_MESSAGE
-        except Exception as e:
-            logger.error(f"Error exporting for ML framework: {e}")
-            return f"Error exporting for ML framework: {str(e)}"
 
-    export_for_ml_framework.metadata = {"categories": ["UTILITY"], "provenance": False}
+    export_for_ml_framework.metadata = {"categories": ["UTILITY"], "provenance": True}
     export_for_ml_framework.tags = ["UTILITY"]
 
     @tool
     def create_ml_analysis_summary() -> str:
         """Create a comprehensive summary of all ML preprocessing steps performed."""
-        try:
-            if not ml_results["details"]:
-                return "No ML preprocessing steps have been performed yet. Run some ML tools first."
-
-            summary = "# Machine Learning Data Preparation Summary\n\n"
-
-            for step, details in ml_results["details"].items():
-                summary += f"## {step.replace('_', ' ').title()}\n"
-                summary += f"{details}\n\n"
-
-            modalities = data_manager.list_modalities()
-            if modalities:
-                ml_modalities = [
-                    mod
-                    for mod in modalities
-                    if "ml_features" in mod.lower()
-                    or "train" in mod.lower()
-                    or "test" in mod.lower()
-                ]
-
-                summary += "## Current ML-Ready Modalities\n"
-                summary += f"ML-prepared modalities ({len(ml_modalities)}): {', '.join(ml_modalities)}\n\n"
-
-                summary += "### ML Modality Details:\n"
-                for mod_name in ml_modalities:
-                    try:
-                        adata = data_manager.get_modality(mod_name)
-                        summary += f"- **{mod_name}**: {adata.n_obs} samples x {adata.n_vars} features\n"
-
-                        key_cols = [
-                            col
-                            for col in adata.obs.columns
-                            if col.lower()
-                            in [
-                                "ml_split",
-                                "condition",
-                                "cell_type",
-                                "treatment",
-                                "group",
-                            ]
-                        ]
-                        if key_cols:
-                            summary += f"  - ML annotations: {', '.join(key_cols)}\n"
-                    except Exception:
-                        summary += f"- **{mod_name}**: Error accessing modality\n"
-
-            ml_results["summary"] = summary
-            logger.info(
-                f"Created ML analysis summary with {len(ml_results['details'])} processing steps"
+        summarised = list(ml_results["details"])
+        if not summarised:
+            data_manager.log_tool_usage(
+                tool_name="create_ml_analysis_summary",
+                parameters={},
+                description="Summarised 0 earlier steps",
+                ir=create_summary_ir("create_ml_analysis_summary", summarised),
+                agent=agent_name,
             )
-            return summary
+            return "No ML preprocessing steps have been performed yet. Run some ML tools first."
 
-        except Exception as e:
-            logger.error(f"Error creating ML analysis summary: {e}")
-            return f"Error creating ML summary: {str(e)}"
+        summary = "# Machine Learning Data Preparation Summary\n\n"
+
+        for step, details in ml_results["details"].items():
+            summary += f"## {step.replace('_', ' ').title()}\n"
+            summary += f"{details}\n\n"
+
+        modalities = data_manager.list_modalities()
+        if modalities:
+            ml_modalities = [
+                mod
+                for mod in modalities
+                if "ml_features" in mod.lower()
+                or "train" in mod.lower()
+                or "test" in mod.lower()
+            ]
+
+            summarised += ml_modalities
+            summary += "## Current ML-Ready Modalities\n"
+            summary += f"ML-prepared modalities ({len(ml_modalities)}): {', '.join(ml_modalities)}\n\n"
+
+            summary += "### ML Modality Details:\n"
+            for mod_name in ml_modalities:
+                try:
+                    adata = data_manager.get_modality(mod_name)
+                    summary += f"- **{mod_name}**: {adata.n_obs} samples x {adata.n_vars} features\n"
+
+                    key_cols = [
+                        col
+                        for col in adata.obs.columns
+                        if col.lower()
+                        in [
+                            "ml_split",
+                            "condition",
+                            "cell_type",
+                            "treatment",
+                            "group",
+                        ]
+                    ]
+                    if key_cols:
+                        summary += f"  - ML annotations: {', '.join(key_cols)}\n"
+                except Exception:
+                    summary += f"- **{mod_name}**: Error accessing modality\n"
+
+        ml_results["summary"] = summary
+        logger.info(
+            f"Created ML analysis summary with {len(ml_results['details'])} processing steps"
+        )
+        data_manager.log_tool_usage(
+            tool_name="create_ml_analysis_summary",
+            parameters={},
+            description=f"Summarised {len(ml_results['details'])} earlier steps",
+            ir=create_summary_ir("create_ml_analysis_summary", summarised),
+            agent=agent_name,
+        )
+        return summary
 
     create_ml_analysis_summary.metadata = {
-        "categories": ["UTILITY"],
-        "provenance": False,
+        "categories": ["SYNTHESIZE"],
+        "provenance": True,
     }
-    create_ml_analysis_summary.tags = ["UTILITY"]
+    create_ml_analysis_summary.tags = ["SYNTHESIZE"]
 
     # -------------------------
     # DEEP LEARNING EMBEDDING TOOLS (scVI Integration)
@@ -1021,19 +1080,18 @@ def machine_learning_expert(
         Returns:
             str: Status message with availability and installation guidance
         """
-        try:
-            from lobster.services.analysis.scvi_embedding_service import (
-                ScviEmbeddingService,
-            )
+        from lobster.services.analysis.scvi_embedding_service import (
+            ScviEmbeddingService,
+        )
 
-            service = ScviEmbeddingService()
-            availability_info = service.check_availability()
+        service = ScviEmbeddingService()
+        availability_info = service.check_availability()
 
-            if availability_info["ready_for_scvi"]:
-                device = availability_info["hardware_recommendation"]["device"]
-                info = availability_info["hardware_recommendation"]["info"]
+        if availability_info["ready_for_scvi"]:
+            device = availability_info["hardware_recommendation"]["device"]
+            info = availability_info["hardware_recommendation"]["info"]
 
-                return f"""scVI is ready for deep learning embeddings!
+            return f"""scVI is ready for deep learning embeddings!
 
 **Hardware Configuration:**
 - Compute device: {device.upper()}
@@ -1046,15 +1104,15 @@ def machine_learning_expert(
 - GPU acceleration (if available)
 
 You can now use `train_scvi_embedding()` to create deep learning embeddings."""
-            else:
-                hardware_rec = availability_info["hardware_recommendation"]
-                missing = []
-                if not availability_info["torch_available"]:
-                    missing.append("PyTorch")
-                if not availability_info["scvi_available"]:
-                    missing.append("scVI")
+        else:
+            hardware_rec = availability_info["hardware_recommendation"]
+            missing = []
+            if not availability_info["torch_available"]:
+                missing.append("PyTorch")
+            if not availability_info["scvi_available"]:
+                missing.append("scVI")
 
-                return f"""scVI dependencies not available
+            return f"""scVI dependencies not available
 
 **Missing Dependencies:** {", ".join(missing)}
 
@@ -1064,10 +1122,6 @@ You can now use `train_scvi_embedding()` to create deep learning embeddings."""
 **Hardware Detected:** {hardware_rec["info"]}
 
 After installation, restart your session and run this tool again."""
-
-        except Exception as e:
-            logger.error(f"Error checking scVI availability: {e}")
-            return f"Error checking scVI availability: {str(e)}"
 
     check_scvi_availability.metadata = {"categories": ["UTILITY"], "provenance": False}
     check_scvi_availability.tags = ["UTILITY"]
@@ -1086,9 +1140,13 @@ After installation, restart your session and run this tool again."""
         early_stopping_patience: int = 10,
         dropout_rate: float = 0.1,
         gene_likelihood: str = "zinb",
+        layer: Optional[str] = None,
     ) -> str:
         """
         Train scVI model for deep learning-based embedding and dimensionality reduction.
+
+        scVI models raw counts. The data it trains on must hold non-negative
+        integers; pass ``layer`` when the counts are in a layer.
 
         Args:
             modality_name: Name of the modality to process
@@ -1103,6 +1161,8 @@ After installation, restart your session and run this tool again."""
             early_stopping_patience: Epochs to wait before early stopping (default: 10)
             dropout_rate: Dropout rate for regularization (default: 0.1)
             gene_likelihood: Gene expression likelihood ("nb", "zinb", "poisson", default: "zinb")
+            layer: Layer holding the raw counts to train on (None: X). Refused when
+                the matrix holds negative or non-integer values
 
         Returns:
             str: Summary of scVI training results with embedding information
@@ -1115,24 +1175,29 @@ After installation, restart your session and run this tool again."""
 
             service = ScviEmbeddingService()
             if not service.check_availability()["ready_for_scvi"]:
-                return check_scvi_availability()
+                missing = [
+                    name
+                    for key, name in (
+                        ("torch_available", "torch"),
+                        ("scvi_available", "scvi-tools"),
+                    )
+                    if not service.check_availability().get(key, False)
+                ]
+                raise ToolRefusal(
+                    "cannot train a scVI embedding",
+                    f"{', '.join(missing) or 'the scVI dependencies'} are not installed.",
+                    "Install lobster-ml[ml], then call the tool again.",
+                )
 
-            if modality_name not in data_manager.list_modalities():
-                available = data_manager.list_modalities()
-                return f"Modality '{modality_name}' not found.\n\nAvailable modalities: {', '.join(available)}"
-
-            adata = data_manager.get_modality(modality_name)
+            adata = require_modality(data_manager, modality_name)
 
             if batch_key and batch_key not in adata.obs.columns:
-                available_cols = [
-                    col
-                    for col in adata.obs.columns
-                    if any(
-                        keyword in col.lower()
-                        for keyword in ["batch", "sample", "donor", "replicate"]
-                    )
-                ]
-                return f"Batch key '{batch_key}' not found.\n\nAvailable batch-related columns: {available_cols}"
+                raise ToolRefusal(
+                    f"cannot correct for batch '{batch_key}'",
+                    f"obs has no column '{batch_key}'.",
+                    "Call the tool again with one of the obs columns, or without batch_key.",
+                    list(adata.obs.columns),
+                )
 
             model_save_path = None
             if save_model:
@@ -1161,21 +1226,27 @@ After installation, restart your session and run this tool again."""
             model_kwargs = {
                 "n_layers": n_layers,
                 "n_hidden": n_hidden,
-                "max_epochs": max_epochs,
-                "early_stopping_patience": early_stopping_patience,
-                "batch_size": batch_size,
+                "n_latent": n_latent,
                 "dropout_rate": dropout_rate,
-                "gene_likelihood": gene_likelihood,
+            }
+            train_kwargs = {
+                "batch_size": batch_size,
+                "early_stopping_patience": early_stopping_patience,
             }
 
-            result = service.train_scvi_embedding(
-                adata=adata,
-                batch_key=batch_key,
-                force_cpu=not use_gpu,
-                save_path=model_save_path,
-                workspace_path=data_manager.workspace_path,
-                **model_kwargs,
-            )
+            with _scvi_refusals():
+                result = service.train_scvi_embedding(
+                    adata=adata,
+                    batch_key=batch_key,
+                    layer=layer,
+                    gene_likelihood=gene_likelihood,
+                    max_epochs=max_epochs,
+                    force_cpu=not use_gpu,
+                    save_path=model_save_path,
+                    train_kwargs=train_kwargs,
+                    workspace_path=data_manager.workspace_path,
+                    **model_kwargs,
+                )
 
             # Handle error case (returns 2-tuple with None, error_info)
             if len(result) == 2:
@@ -1239,49 +1310,142 @@ The scVI embeddings are now available in modality.obsm['X_scvi'] and can be used
         except ManagedPathError:
             # The model folder is inside the managed figure folder: nothing was saved.
             return MANAGED_EXPORT_MESSAGE
-        except ImportError as e:
-            return f"scVI dependencies not available: {str(e)}\n\nRun `check_scvi_availability()` for installation instructions."
-        except Exception as e:
-            logger.error(f"Error training scVI embedding: {e}")
-            return f"Error training scVI embedding: {str(e)}"
+        except ImportError as error:
+            # The service names what is missing
+            raise ToolRefusal(
+                "cannot train a scVI embedding",
+                str(error),
+                "Install the named library, then call the tool again.",
+            ) from error
 
     train_scvi_embedding.metadata = {"categories": ["ANALYZE"], "provenance": True}
     train_scvi_embedding.tags = ["ANALYZE"]
 
+    @tool
+    def cross_validate_classifier(
+        modality_name: str,
+        target_column: str,
+        model_class: str = "LogisticRegression",
+        n_splits: int = 5,
+        feature_space_key: Optional[str] = None,
+    ) -> str:
+        """
+        Estimate how well a classifier generalises: stratified k-fold cross-validation.
+
+        Each fold trains on the rest of the data and scores the held-out rows, so
+        the metrics are out-of-fold estimates, not the fit on all rows.
+
+        Args:
+            modality_name: Modality with features in X and the target in obs
+            target_column: Column in obs with the class labels
+            model_class: Classifier built fresh for every fold; one of
+                LogisticRegression, RandomForestClassifier, XGBClassifier, SVC,
+                GradientBoostingClassifier
+            n_splits: Number of folds; every class needs at least this many rows
+            feature_space_key: Use adata.obsm[key] instead of X (e.g. 'X_scvi')
+
+        Returns:
+            str: Fold count, model class and out-of-fold AUC
+        """
+        from lobster.services.quality.cross_validation_service import (
+            CV_MODEL_CLASSES,
+            CrossValidationService,
+        )
+
+        adata = require_modality(data_manager, modality_name)
+        if model_class not in CV_MODEL_CLASSES:
+            raise ToolRefusal(
+                f"cannot cross-validate {model_class!r}",
+                f"{model_class!r} is not a classifier the notebook cell can build.",
+                f"Use one of: {', '.join(CV_MODEL_CLASSES)}.",
+            )
+        if target_column not in adata.obs.columns:
+            raise ToolRefusal(
+                "cannot cross-validate",
+                f"target column {target_column!r} is not in obs.",
+                f"Use a column of obs: {list(adata.obs.columns)[:10]}.",
+            )
+        class_sizes = adata.obs[target_column].value_counts()
+        if class_sizes.min() < n_splits:
+            raise ToolRefusal(
+                "cannot cross-validate",
+                f"the smallest class has {int(class_sizes.min())} rows; "
+                f"{n_splits} folds need at least {n_splits} per class.",
+                "Lower n_splits, or use a target with more rows per class.",
+            )
+
+        service = CrossValidationService()
+        adata_out, stats, ir = service.stratified_kfold_cv(
+            adata=adata,
+            target_column=target_column,
+            model_factory=_cv_model_factory(model_class),
+            n_splits=n_splits,
+            model_class=model_class,
+            feature_space_key=feature_space_key,
+        )
+        data_manager.store_modality(
+            name=modality_name,
+            adata=adata_out,
+            step_summary=f"{n_splits}-fold cross-validation of {model_class}",
+        )
+        data_manager.log_tool_usage(
+            tool_name="cross_validate_classifier",
+            parameters={
+                "modality_name": modality_name,
+                "target_column": target_column,
+                "model_class": model_class,
+                "n_splits": n_splits,
+            },
+            description=f"{n_splits}-fold cross-validation of {model_class}",
+            ir=ir,
+        )
+
+        auc = stats["metrics"].get("roc_auc")
+        auc_text = (
+            f"AUC {auc['mean']:.3f} ± {auc['std']:.3f}" if auc else "AUC not computed"
+        )
+        return (
+            f"Cross-validated {model_class} on '{target_column}': {n_splits} folds.\n"
+            f"Out-of-fold {auc_text}.\n"
+            f"Stored in adata.uns['cross_validation_{model_class}'] of '{modality_name}'."
+        )
+
+    cross_validate_classifier.metadata = {"categories": ["ANALYZE"], "provenance": True}
+    cross_validate_classifier.tags = ["ANALYZE"]
+
     # -------------------------
     # TOOL REGISTRY
     # -------------------------
-    base_tools = [
-        check_ml_ready_modalities,
-        prepare_ml_features,
-        create_ml_splits,
-        export_for_ml_framework,
-        create_ml_analysis_summary,
-        check_scvi_availability,
-        train_scvi_embedding,
-    ]
-
-    tools = base_tools + (delegation_tools or [])
-
-    # -------------------------
-    # SYSTEM PROMPT
-    # -------------------------
-    system_prompt = create_ml_expert_prompt()
-
-    from lobster.tools.code_tool_switch import attach_code_tool
-
-    tools = attach_code_tool(
-        tools,
-        data_manager,
-        AGENT_CONFIG.name,
-        default=AGENT_CONFIG.code_tool_default,
-        tool_agent_name=agent_name,
+    # Feature selection is part of this agent (ST-1): the selection tools run on *_train
+    fs_tools = create_feature_selection_tools(data_manager, agent_name=agent_name)
+    base_tools = (
+        [
+            check_ml_ready_modalities,
+            prepare_ml_features,
+            create_ml_splits,
+            export_for_ml_framework,
+            create_ml_analysis_summary,
+            check_scvi_availability,
+            train_scvi_embedding,
+            cross_validate_classifier,
+        ]
+        + fs_tools
+        + [create_feature_selection_results_tool(data_manager)]
     )
 
-    return create_react_agent(
-        model=llm,
-        tools=tools,
-        prompt=system_prompt,
-        name=agent_name,
+    return build_expert(
+        AGENT_CONFIG.name,
+        data_manager,
+        with_tool_contract(base_tools),
+        create_ml_expert_prompt(),
+        agent_name=agent_name,
         state_schema=MachineLearningExpertState,
+        callback_handler=callback_handler,
+        delegation_tools=delegation_tools,
+        workspace_path=workspace_path,
+        provider_override=provider_override,
+        model_override=model_override,
+        inference_context=inference_context,
+        model_factory=model_factory,
+        code_tool_default=AGENT_CONFIG.code_tool_default,
     )

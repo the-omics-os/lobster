@@ -94,9 +94,15 @@ def _cells(tmp_path, monkeypatch):
          "min_cells_per_gene": 3, "max_mito_percent": 100, "save_result": True}
     )  # fmt: skip
     normalized = dm.list_modalities()[-1]
+    # Full clustering needs raw counts: the normalized cells are clustered from
+    # their own feature selection and PCA.
+    tools["select_variable_features"].invoke(
+        {"modality_name": normalized, "n_top_genes": 100}
+    )  # fmt: skip
+    tools["run_pca"].invoke({"modality_name": dm.list_modalities()[-1], "n_comps": 10})
     tools["cluster_cells"].invoke(
-        {"modality_name": normalized, "resolution": 0.5, "n_pcs": 10,
-         "n_neighbors": 10, "n_features": 100, "save_result": True}
+        {"modality_name": dm.list_modalities()[-1], "use_rep": "X_pca",
+         "resolution": 0.5, "n_pcs": 10, "n_neighbors": 10, "save_result": True}
     )  # fmt: skip
     clustered = dm.list_modalities()[-1]
     key = [c for c in dm.get_modality(clustered).obs.columns if "leiden" in c][0]

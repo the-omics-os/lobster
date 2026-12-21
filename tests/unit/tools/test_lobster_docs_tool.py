@@ -12,7 +12,7 @@ from lobster.tools.lobster_docs_tool import create_lobster_docs_tool
 
 # The description goes into the supervisor's tool list on every request: a
 # change must be deliberate (token-cost rule 10). Update the hash with care.
-DESCRIPTION_SHA256 = "a4c85e6bd6d9dda88b2118d5afd045d4298dfb0c6a02da65904bcaf99b88eb98"
+DESCRIPTION_SHA256 = "9ce96dfb3139c3cdb041c74d68929ccc3eef276c1b0ffa3cea4b624330fe550c"
 
 
 def read(**args):

@@ -15,13 +15,18 @@ def _build_routing_table() -> str:
     try:
         from lobster.core.omics_registry import OMICS_TYPE_REGISTRY
 
+        # shortcut: current documented repositories only, expand when discovery providers change.
+        searchable = {"geo", "sra", "pride", "massive"}
         lines = []
-        for name, config in OMICS_TYPE_REGISTRY.items():
+        for config in OMICS_TYPE_REGISTRY.values():
             if config.preferred_databases:
-                dbs = ", ".join(config.preferred_databases)
-                lines.append(
-                    f'  - {config.display_name}: search {dbs} (data_type="{name}")'
+                dbs = "; ".join(
+                    f'data_type="{db}"'
+                    if db in searchable
+                    else f"{db} not searchable; use geo"
+                    for db in config.preferred_databases
                 )
+                lines.append(f"  - {config.display_name}: search {dbs}")
         if lines:
             return "\n".join(lines)
     except ImportError:
@@ -29,11 +34,11 @@ def _build_routing_table() -> str:
 
     # Fallback: hardcoded routing if registry unavailable
     return (
-        '  - Transcriptomics: search geo, sra (data_type="transcriptomics")\n'
-        '  - Proteomics: search pride, massive, geo (data_type="proteomics")\n'
-        '  - Genomics: search geo, sra, dbgap (data_type="genomics")\n'
-        '  - Metabolomics: search metabolights, metabolomics_workbench, geo (data_type="metabolomics")\n'
-        '  - Metagenomics: search sra, geo (data_type="metagenomics")'
+        '  - Transcriptomics: search data_type="geo", data_type="sra"\n'
+        '  - Proteomics: search data_type="pride", data_type="massive", data_type="geo"\n'
+        '  - Genomics: search data_type="geo", data_type="sra"; dbgap not searchable; use geo\n'
+        '  - Metabolomics: search data_type="geo"; metabolights and metabolomics_workbench not searchable; use geo\n'
+        '  - Metagenomics: search data_type="sra", data_type="geo"'
     )
 
 
@@ -104,7 +109,7 @@ Every delegation instruction MUST include:
 4. Expected outputs (filtered subset, mapping report, validation report)
 5. Explicit filter criteria (assay, host, sample type, disease, required fields)
 
-Tier restriction: FREE tier blocks handoff_to_metadata_assistant. If tool missing, inform supervisor "Requires premium subscription".
+If the handoff tool is missing, tell the supervisor metadata_assistant is not available in this session (not installed, disabled or failed to build). Do not infer a subscription limit.
 </delegation_protocol>
 
 <workflow>
@@ -137,6 +142,7 @@ Your responses are read by the supervisor AI, not end users. Optimize for machin
 - Use key=value pairs and compact lists, not prose
 - Omit markdown headers, decorations, and filler text
 - Include: metrics, identifiers, modality names, warnings, next steps
+- failed_reads=[identifier:reason,...] lists every read_full_publication or extract_methods call that did not finish; summarise that paper from its abstract only and say so
 - The supervisor will reformulate your output for the user
 Report: datasets=[accession:year:n_samples:gaps,...], recommendation (sample-level/cohort-level), next_agent, next_action.
 </Response_Format>

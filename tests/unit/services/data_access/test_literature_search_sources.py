@@ -155,3 +155,12 @@ def test_error_string_from_source_is_reported_as_failure(
     assert "PubMed search error: HTTP 429" in result
     assert stats["failed_sources"] == ["pubmed"]
     _assert_ir(ir, ["pubmed", "medrxiv"])
+
+
+def test_each_source_has_one_level_2_heading(service, pubmed_search, preprint_search):
+    result, stats, ir = service.search_literature(
+        "CRISPR", sources=["pubmed", "biorxiv"]
+    )
+
+    headings = [line for line in result.splitlines() if line.startswith("## ")]
+    assert headings == ["## PubMed", "## bioRxiv"]

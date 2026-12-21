@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lobster-ml"
-version = "1.3.7"
+version = "1.3.8"
 description = "Machine learning agents for Lobster AI (feature selection, survival analysis, interpretability)"
 readme = "README.md"
 license = "AGPL-3.0-or-later"
@@ -32,7 +32,7 @@ classifiers = [
 ]
 requires-python = ">=3.12,<3.14"
 dependencies = [
-    "lobster-ai~=1.3",
+    "lobster-ai>=1.3.8,<2",  # imports lobster.agents.expert_builder and lobster.core.tool_contract (new in 1.3.8)
     "anndata>=0.12.7",
     "h5py>=3.9.0",
     "numpy>=1.23.0",
@@ -78,9 +78,14 @@ imbalanced = [
 tuning = [
     "hyperopt>=0.2.7",
 ]
+# Single-cell feature preparation (highly variable genes); scanpy brings numba and
+# llvmlite, so it stays optional.
+singlecell = [
+    "scanpy>=1.12",
+]
 # All ML dependencies
 full = [
-    "lobster-ml[xgboost,multiomics,ml,survival,interpretability,imbalanced,tuning]",
+    "lobster-ml[xgboost,multiomics,ml,survival,interpretability,imbalanced,tuning,singlecell]",
 ]
 
 [project.urls]
@@ -91,7 +96,6 @@ Repository = "https://github.com/the-omics-os/lobster"
 # Agent entry points - discovered by ComponentRegistry
 [project.entry-points."lobster.agents"]
 machine_learning_expert = "lobster.agents.machine_learning.machine_learning_expert:AGENT_CONFIG"
-feature_selection_expert = "lobster.agents.machine_learning.feature_selection_expert:AGENT_CONFIG"
 survival_analysis_expert = "lobster.agents.machine_learning.survival_analysis_expert:AGENT_CONFIG"
 
 # State entry points

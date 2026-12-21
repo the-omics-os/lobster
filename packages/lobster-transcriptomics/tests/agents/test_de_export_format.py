@@ -15,6 +15,7 @@ import pytest
 
 from lobster.agents.transcriptomics.de_analysis_expert import de_analysis_expert
 from lobster.core.notebooks.written_templates import outdated_tool, template_hash
+from lobster.core.tool_contract.protocol import parse_tool_error
 from lobster.testing.provenance_replay import RecordingDataManager, factory_tools
 
 MODULE = "lobster.agents.transcriptomics.de_analysis_expert"
@@ -51,9 +52,12 @@ def test_another_format_is_refused_before_anything_is_written(
         {"modality_name": "de", "output_format": output_format, **TOOLS[tool]}
     )
 
-    assert reply == (
+    refusal = parse_tool_error(reply)
+    assert refusal.refused, reply
+    assert refusal.why == (
         f"Unknown output_format {output_format!r}: use 'csv' or 'xlsx'."
     ), reply
+    assert refusal.valid_values == ("csv", "xlsx")
     assert dm.calls == []
     assert not dm.exports_dir.exists() or not any(dm.exports_dir.iterdir())
 

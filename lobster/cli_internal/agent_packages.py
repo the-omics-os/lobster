@@ -61,7 +61,6 @@ AVAILABLE_AGENT_PACKAGES = [
         "Machine learning, feature selection, and survival analysis",
         [
             "machine_learning_expert",
-            "feature_selection_expert",
             "survival_analysis_expert",
         ],
         True,
@@ -73,8 +72,6 @@ AVAILABLE_AGENT_PACKAGES = [
         [
             "drug_discovery_expert",
             "cheminformatics_expert",
-            "clinical_dev_expert",
-            "pharmacogenomics_expert",
         ],
         True,
         True,
@@ -107,10 +104,6 @@ CHILD_AGENTS = {
         "biomarker_discovery_expert",
         "peptide_expert",
     ),
-    "machine_learning_expert": ("feature_selection_expert", "survival_analysis_expert"),
-    "drug_discovery_expert": (
-        "cheminformatics_expert",
-        "clinical_dev_expert",
-        "pharmacogenomics_expert",
-    ),
+    "machine_learning_expert": ("survival_analysis_expert",),
+    "drug_discovery_expert": ("cheminformatics_expert",),
 }

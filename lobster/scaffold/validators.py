@@ -4,7 +4,7 @@ Post-generation plugin validation.
 Provides AST-level and structural checks for generated plugin packages.
 Used by `lobster validate-plugin <dir>` CLI command.
 
-Nine validation checks (ordered by severity):
+Ten validation checks (ordered by severity):
 1. PEP 420 compliance — no __init__.py at lobster/ or lobster/agents/ level
 2. pyproject.toml entry points — lobster.agents group exists with correct format
 3. AGENT_CONFIG position — before heavy imports in an agent module; a separate config
@@ -17,14 +17,22 @@ Nine validation checks (ordered by severity):
    with an ir other than None
 7. No core imports — no module under lobster/agents/ imports another package's
    lobster.agents.<domain>.<module>; the package's own domains may import one another
-8. No ImportError guards — domain __init__.py must not use try/except ImportError
-9. Figure contract — tests use FigureContractTestMixin and every tool whose primary
-   AQUADIF category requires provenance has a FigureToolCase or a skip with a reason.
+8. No ImportError guards — no ImportError-based discovery or optional-import guards
+   that remove tools; service availability flags alone do not imply missing tools
+9. Figure contract — tests use FigureContractTestMixin or ToolContractTestMixin and
+   every provenance-primary tool has a case or a skip declaration.
    This is a PRESENCE check only, never behavioural acceptance: the contract assertion itself is
    executed by the package's own pytest run
    (lobster.testing.contract_mixins.FigureContractTestMixin). Only LITERAL tool names in
-   ``FigureToolCase(...)`` and literal ``figure_contract_skips`` keys are seen (no AST
-   evaluation); non-literal ones are reported as "not checked".
+   ``FigureToolCase``, ``ToolCase``, ``RecordedResponseCase`` and ``ChainStep`` calls
+   and literal skip keys are seen, including called package-local recipe helpers
+   (no execution); non-literal ones are reported as "not checked". A
+   ToolContractTestMixin class with non-literal declarations can also name tools
+   in literal expected_tools; these warn and defer coverage to the executed kit.
+10. Prompt size — system prompt plus tool descriptions of each expert, against
+   PROMPT_BUDGET_CHARS; a warning, never a failure. The one check that runs the
+   package's code: it builds each agent with an inert model, so the package must
+   be installed from this folder.
 
 The lobster-dev skill's scripts/validate_plugin.py runs ``lobster validate-plugin``, so it
 has no checks of its own to keep aligned.
@@ -37,6 +45,7 @@ import stat
 import sys
 import tokenize
 import traceback
+from collections import Counter
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -62,8 +71,8 @@ class ValidationResult:
 def validate_plugin(plugin_dir: Path) -> List[ValidationResult]:
     """Validate a plugin package for contract compliance.
 
-    Runs 9 structural checks against the plugin directory. Each check runs on
-    its own: one that raises is a named warning, and the others still run.
+    Runs 10 checks against the plugin directory. Each check runs on
+    its own: one that raises is a named failure, and the others still run.
     Entries that are not regular files are never opened; a last "Files read"
     result names them.
 
@@ -83,6 +92,7 @@ def validate_plugin(plugin_dir: Path) -> List[ValidationResult]:
         ("Import boundaries", _check_import_boundaries),
         ("No ImportError guard", _check_no_import_error_guard),
         ("Figure contract (D8)", _check_figure_contract),
+        ("Prompt size", _check_prompt_size),
     )
     results = []
     passed_over = set()
@@ -94,10 +104,10 @@ def validate_plugin(plugin_dir: Path) -> List[ValidationResult]:
             except Exception as e:  # one check's bug must not hide the others
                 found = ValidationResult(
                     name,
-                    True,
+                    False,
                     f"check {number} could not finish: {type(e).__name__} at "
                     f"{_raised_at(e)}",
-                    "warning",
+                    "error",
                 )
             results.extend(found if isinstance(found, list) else [found])
     finally:
@@ -207,17 +217,8 @@ def _listdir(folder: Path) -> List[Path]:
 
 
 def _find_agent_modules(plugin_dir: Path) -> List[Path]:
-    """Find all Python files in lobster/agents/*/: regular files only (see
-    ``_regular_file``)."""
-    modules = []
-    for d in _listdir(plugin_dir / "lobster" / "agents"):
-        if d.name != "__pycache__" and os.path.isdir(d):
-            modules.extend(
-                p
-                for p in _listdir(d)
-                if p.suffix == ".py" and p.name != "__init__.py" and _regular_file(p)
-            )
-    return modules
+    """Find agent modules in flat and domain layouts, excluding test modules."""
+    return [p for p in _agent_python_files(plugin_dir) if p.name != "__init__.py"]
 
 
 def _check_pep420(plugin_dir: Path) -> ValidationResult:
@@ -841,10 +842,14 @@ def _python_files(root: Path, skip_tests: bool = False) -> List[Path]:
     found = []
     for folder, subfolders, files in os.walk(root):
         tests = ("tests", "test") if Path(folder) != root else ("tests",)
+        for name in subfolders:
+            if name.endswith(".py"):
+                _regular_file(Path(folder) / name)
         subfolders[:] = [
             d
             for d in subfolders
             if d != "__pycache__"
+            and not d.endswith(".py")
             and not d.startswith(".")
             and not (skip_tests and d in tests)
         ]
@@ -1623,12 +1628,33 @@ def _module_tools(
             if not isinstance(target, ast.Name):
                 continue
             key = (id(scope), target.id)
+            source = value
             if (
-                isinstance(value, ast.Name)
+                isinstance(value, ast.Call)
+                and isinstance(value.func, ast.Name)
+                and len(value.args) == 1
+                and not value.keywords
+            ):
+                where = resolve(scope, value.func.id)
+                imported = _top_level(where, value.func.id)
+                if (
+                    isinstance(imported, ast.ImportFrom)
+                    and imported.level == 0
+                    and imported.module == "lobster.tools._async_compat"
+                    and any(
+                        a.name == "enable_sync_fallback"
+                        and (a.asname or a.name) == value.func.id
+                        for a in imported.names
+                    )
+                    and binds(where, value.func.id) == 1
+                ):
+                    source = value.args[0]  # this helper returns the same tool
+            if (
+                isinstance(source, ast.Name)
                 and key not in functions
                 and key not in built
             ):
-                plain.append((scope, key, value.id))
+                plain.append((scope, key, source.id))
             owner = _metadata_owner(value)
             if owner is not None:
                 held[key] = owner
@@ -2402,25 +2428,127 @@ def _check_import_boundaries(plugin_dir: Path) -> List[ValidationResult]:
     return results
 
 
-def _check_no_import_error_guard(plugin_dir: Path) -> List[ValidationResult]:
-    """Check 8: Domain __init__.py must not use try/except ImportError.
+def _optional_tool_omissions(tree: ast.AST) -> set:
+    """Lines where optional imports control tool creation or the bound inventory."""
+    tools = [t for t in _module_tools("", tree) if t.identified]
+    definitions = {id(t.node) for t in tools if t.node is not None}
+    names = {t.name for t in tools}
+    factories = {
+        n.name
+        for n in ast.walk(tree)
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and id(n) not in definitions
+        and any(id(child) in definitions for child in ast.walk(n))
+    }
+    guards = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, (ast.Try, ast.TryStar))
+        and any(
+            h.type is None
+            or any(
+                isinstance(t, ast.Name) and t.id == "ImportError"
+                for t in ast.walk(h.type)
+            )
+            for h in n.handlers
+        )
+    ]
+    flags = {
+        target.id
+        for guard in guards
+        for handler in guard.handlers
+        for statement in ast.walk(handler)
+        for target, value in _assignments(statement)
+        if isinstance(target, ast.Name)
+        and isinstance(value, ast.Constant)
+        and value.value is False
+    }
 
-    Agent discovery uses entry points, not eager imports. The try/except
-    ImportError pattern contradicts PEP 420 and Hard Rule #8.
+    def binds_tool(nodes):
+        for node in nodes:
+            for n in ast.walk(node):
+                if id(n) in definitions or (
+                    isinstance(n, ast.Name)
+                    and isinstance(n.ctx, ast.Store)
+                    and n.id in names
+                ):
+                    return True
+                values = []
+                if isinstance(n, ast.Call):
+                    if isinstance(n.func, ast.Name) and n.func.id in factories:
+                        return True
+                    if isinstance(n.func, ast.Attribute) and n.func.attr in (
+                        "append",
+                        "extend",
+                        "insert",
+                    ):
+                        values = n.args
+                elif isinstance(n, (ast.Assign, ast.AnnAssign, ast.Return)):
+                    if isinstance(
+                        getattr(n, "value", None),
+                        (ast.Name, ast.List, ast.Tuple, ast.Set),
+                    ):
+                        values = [n.value]
+                if any(
+                    isinstance(ref, ast.Name) and ref.id in names | factories
+                    for value in values
+                    for ref in ast.walk(value)
+                ):
+                    return True
+        return False
+
+    lines = {g.lineno for g in guards if binds_tool(g.body)}
+    for scope, node in _scoped_nodes(tree):
+        if id(scope) in definitions or not isinstance(node, (ast.If, ast.IfExp)):
+            continue  # an install refusal inside an already-bound tool is valid
+        if not any(
+            isinstance(n, ast.Name) and n.id in flags for n in ast.walk(node.test)
+        ):
+            continue
+        if binds_tool([node]) or (
+            getattr(scope, "name", None) in factories
+            and any(isinstance(n, ast.Return) for n in ast.walk(node))
+        ):
+            lines.add(node.lineno)
+    return lines
+
+
+def _check_no_import_error_guard(plugin_dir: Path) -> List[ValidationResult]:
+    """Check 8: no ImportError discovery or optional-import tool omissions.
+
+    Discovery uses entry points. Optional dependencies may refuse a bound tool's
+    call with an install hint, but must not decide whether that tool exists.
+    A service availability flag alone says nothing about the bound inventory.
     """
     results = []
 
-    for domain_dir in _listdir(plugin_dir / "lobster" / "agents"):
-        if domain_dir.name == "__pycache__" or not os.path.isdir(domain_dir):
-            continue
-
-        init_file = domain_dir / "__init__.py"
-        if not _regular_file(init_file):
-            continue
-
+    modules = sorted(
+        set(_agent_python_files(plugin_dir))
+        | set(_python_files(plugin_dir / "lobster" / "services", skip_tests=True))
+        | set(_python_files(plugin_dir / "lobster" / "tools", skip_tests=True))
+    )
+    for init_file in modules:
+        shown = init_file.relative_to(plugin_dir).as_posix()
         try:
             tree = _parse_module(init_file)
         except SyntaxError:
+            continue
+
+        if init_file.name != "__init__.py":
+            omissions = _optional_tool_omissions(tree)
+            results.append(
+                ValidationResult(
+                    "No ImportError guard",
+                    not omissions,
+                    (
+                        f"{shown}: optional dependency controls tool creation or binding at "
+                        f"line(s) {', '.join(str(n) for n in sorted(omissions))}; "
+                        "keep the tool bound and refuse with an install hint"
+                        if omissions
+                        else f"{shown}: no optional-import tool omissions found"
+                    ),
+                )
+            )
             continue
 
         # Walk AST looking for except ImportError handlers
@@ -2434,7 +2562,7 @@ def _check_no_import_error_guard(plugin_dir: Path) -> List[ValidationResult]:
                         ValidationResult(
                             check="No ImportError guard",
                             passed=False,
-                            message=f"{domain_dir.name}/__init__.py: bare except handler (line {node.lineno})",
+                            message=f"{shown}: bare except handler (line {node.lineno})",
                         )
                     )
                     break
@@ -2443,7 +2571,7 @@ def _check_no_import_error_guard(plugin_dir: Path) -> List[ValidationResult]:
                         ValidationResult(
                             check="No ImportError guard",
                             passed=False,
-                            message=f"{domain_dir.name}/__init__.py: except ImportError at line {node.lineno} — use entry points for agent discovery",
+                            message=f"{shown}: except ImportError at line {node.lineno} — use entry points for agent discovery",
                         )
                     )
                     break
@@ -2454,7 +2582,7 @@ def _check_no_import_error_guard(plugin_dir: Path) -> List[ValidationResult]:
                                 ValidationResult(
                                     check="No ImportError guard",
                                     passed=False,
-                                    message=f"{domain_dir.name}/__init__.py: except (..., ImportError) at line {node.lineno} — use entry points for agent discovery",
+                                    message=f"{shown}: except (..., ImportError) at line {node.lineno} — use entry points for agent discovery",
                                 )
                             )
                             break
@@ -2466,7 +2594,7 @@ def _check_no_import_error_guard(plugin_dir: Path) -> List[ValidationResult]:
                 ValidationResult(
                     check="No ImportError guard",
                     passed=True,
-                    message=f"{domain_dir.name}/__init__.py: clean (no ImportError guards)",
+                    message=f"{shown}: clean (no ImportError guards)",
                 )
             )
 
@@ -2474,87 +2602,146 @@ def _check_no_import_error_guard(plugin_dir: Path) -> List[ValidationResult]:
 
 
 def _declared_tool_categories(plugin_dir: Path) -> dict:
-    """``tool name -> primary category`` from ``<tool>.metadata = {"categories": [...]}``."""
+    """``(module, line, public name) -> primary category``, preserving duplicates."""
     out = {}
-    for module_path in _find_agent_modules(plugin_dir):
-        try:
-            tree = _parse_module(module_path)
-        except SyntaxError:
+    for tool in _tool_definitions(plugin_dir, []):
+        metadata, unread, wrong = _literal_metadata(tool)
+        if unread or wrong or not metadata:
             continue
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Dict):
-                continue
-            for target in node.targets:
-                if not (
-                    isinstance(target, ast.Attribute)
-                    and target.attr == "metadata"
-                    and isinstance(target.value, ast.Name)
+        categories = metadata.get("categories")
+        if not isinstance(categories, list) or not categories:
+            continue
+        name = tool.name
+        if isinstance(tool.node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for decorator in tool.node.decorator_list:
+                if (
+                    isinstance(decorator, ast.Call)
+                    and _callee(decorator.func) == "tool"
+                    and decorator.args
+                    and isinstance(decorator.args[0], ast.Constant)
+                    and isinstance(decorator.args[0].value, str)
                 ):
-                    continue
-                for key, value in zip(node.value.keys, node.value.values):
-                    if (
-                        isinstance(key, ast.Constant)
-                        and key.value == "categories"
-                        and isinstance(value, ast.List)
-                        and value.elts
-                        and isinstance(value.elts[0], ast.Constant)
-                    ):
-                        out[target.value.id] = value.elts[0].value
+                    name = decorator.args[0].value
+        out[(tool.module, getattr(tool.node, "lineno", 0), name)] = categories[0]
     return out
 
 
-def _figure_contract_declarations(plugin_dir: Path):
-    """``(uses_mixin, literal case names, literal skip names, non-literal count)`` (AST).
+def _contract_nodes(plugin_dir: Path, path: Path, node: ast.AST, seen=None):
+    """Read literal declarations through called recipe helpers, never import them."""
+    seen = set() if seen is None else seen
+    pending = [(path, node)]
+    while pending:
+        path, node = pending.pop()
+        yield from ast.walk(node)
+        for call in ast.walk(node):
+            if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+                continue
+            key = (path, call.func.id)
+            if key in seen:
+                continue
+            seen.add(key)
+            function, source, _ = _function_in(plugin_dir, path, call.func.id, 0)
+            if function is not None:
+                pending.append((source, function))
 
-    Literal-only: a case name or skips mapping that is not a literal is counted as
-    dynamic and is NOT evaluated.
+
+def _figure_contract_declarations(plugin_dir: Path):
+    """Mixin use, literal cases/skips, deferred inventories, non-literal count (AST).
+
+    Follow called package-local helpers without importing them. Only kit classes
+    with non-literal declarations can defer their literal inventory to pytest.
     """
-    uses_mixin, cases, skips, dynamic = False, set(), set(), 0
+    uses_mixin, cases, skips, expected, dynamic = False, set(), set(), set(), 0
     for test_file in _python_files(plugin_dir / "tests"):
         try:
             tree = _parse_module(test_file)
         except SyntaxError:
             continue
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ClassDef):
-                for base in node.bases:
-                    name = getattr(base, "id", None) or getattr(base, "attr", None)
-                    if name == "FigureContractTestMixin":
-                        uses_mixin = True
-            elif isinstance(node, ast.Call):
-                fname = getattr(node.func, "id", None) or getattr(
-                    node.func, "attr", None
-                )
-                if fname != "FigureToolCase":
-                    continue
-                first = node.args[0] if node.args else None
-                for kw in node.keywords:
-                    if kw.arg == "tool_name":
-                        first = kw.value
-                if isinstance(first, ast.Constant) and isinstance(first.value, str):
-                    cases.add(first.value)
-                else:
-                    dynamic += 1
-            elif isinstance(node, ast.Assign) and any(
-                getattr(t, "id", None) == "figure_contract_skips" for t in node.targets
+        for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)):
+            if not any(
+                _callee(base) in ("FigureContractTestMixin", "ToolContractTestMixin")
+                for base in cls.bases
             ):
-                if not isinstance(node.value, ast.Dict):
-                    dynamic += 1
-                    continue
-                for k in node.value.keys:
-                    if isinstance(k, ast.Constant) and isinstance(k.value, str):
-                        skips.add(k.value)
+                continue
+            uses_mixin = True
+            identity = (str(test_file), cls.name)
+            attributes = {
+                t.id: value.value
+                for statement in cls.body
+                for t, value in _assignments(statement)
+                if isinstance(t, ast.Name)
+                and isinstance(value, ast.Constant)
+                and isinstance(value.value, str)
+            }
+            if "agent_module" in attributes:
+                identity = (
+                    attributes["agent_module"],
+                    attributes.get("factory_name", ""),
+                )
+            before_dynamic = dynamic
+            expected_names = set()
+            for node in _contract_nodes(plugin_dir, test_file, cls):
+                if isinstance(node, ast.Call):
+                    fname = _callee(node.func)
+                    if fname not in (
+                        "FigureToolCase",
+                        "ToolCase",
+                        "RecordedResponseCase",
+                        "ChainStep",
+                    ):
+                        continue
+                    first = node.args[0] if node.args else None
+                    for kw in node.keywords:
+                        if kw.arg == "tool_name":
+                            first = kw.value
+                    if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                        cases.add((identity, first.value))
                     else:
                         dynamic += 1
-    return uses_mixin, cases, skips, dynamic
+            for statement in cls.body:
+                for target, value in _assignments(statement):
+                    if getattr(target, "id", None) == "expected_tools" and isinstance(
+                        value, (ast.Set, ast.List, ast.Tuple)
+                    ):
+                        expected_names.update(
+                            item.value
+                            for item in value.elts
+                            if isinstance(item, ast.Constant)
+                            and isinstance(item.value, str)
+                        )
+                    if getattr(target, "id", None) not in (
+                        "figure_contract_skips",
+                        "tool_contract_skips",
+                    ):
+                        continue
+                    mappings = [
+                        n
+                        for n in _contract_nodes(plugin_dir, test_file, value)
+                        if isinstance(n, ast.Dict)
+                    ]
+                    if not mappings:
+                        dynamic += 1
+                    for mapping in mappings:
+                        for key in mapping.keys:
+                            if isinstance(key, ast.Constant) and isinstance(
+                                key.value, str
+                            ):
+                                skips.add((identity, key.value))
+                            else:
+                                dynamic += 1
+            if dynamic > before_dynamic and any(
+                _callee(base) == "ToolContractTestMixin" for base in cls.bases
+            ):
+                expected.update((identity, name) for name in expected_names)
+    return uses_mixin, cases, skips, expected, dynamic
 
 
 def _check_figure_contract(plugin_dir: Path) -> List[ValidationResult]:
     """Check 9: figure contract is wired (presence only; pytest executes it)."""
     check = "Figure contract (D8)"
     covered = sorted(
-        name
-        for name, primary in _declared_tool_categories(plugin_dir).items()
+        key[2]
+        for key, primary in _declared_tool_categories(plugin_dir).items()
         if primary in {c.value for c in PROVENANCE_REQUIRED}
         or primary not in {c.value for c in AquadifCategory}
     )
@@ -2567,13 +2754,15 @@ def _check_figure_contract(plugin_dir: Path) -> List[ValidationResult]:
                 severity="warning",
             )
         ]
-    uses_mixin, cases, skips, dynamic = _figure_contract_declarations(plugin_dir)
+    uses_mixin, cases, skips, expected, dynamic = _figure_contract_declarations(
+        plugin_dir
+    )
     if not uses_mixin:
         return [
             ValidationResult(
                 check=check,
                 passed=False,
-                message="tests do not use FigureContractTestMixin (lobster.testing.contract_mixins)",
+                message="tests do not use FigureContractTestMixin or ToolContractTestMixin",
             )
         ]
     results = []
@@ -2589,19 +2778,37 @@ def _check_figure_contract(plugin_dir: Path) -> List[ValidationResult]:
                 severity="warning",
             )
         )
-    for name in covered:
-        if name in cases:
+    # A declaration for one agent cannot cover identical tool names in several
+    # implementations. Runtime contracts still decide which factory binds each one.
+    required = Counter(covered)
+    case_counts = Counter(name for _, name in cases)
+    skip_counts = Counter(name for _, name in skips - cases)
+    expected_counts = Counter(name for _, name in expected - cases - skips)
+    for name, count in sorted(required.items()):
+        if case_counts[name] >= count:
             results.append(
                 ValidationResult(
                     check=check, passed=True, message=f"{name}: has a case"
                 )
             )
-        elif name in skips:
+        elif case_counts[name] + skip_counts[name] >= count:
             results.append(
                 ValidationResult(
                     check=check,
                     passed=True,
-                    message=f"{name}: skipped (reason in figure_contract_skips)",
+                    message=f"{name}: skipped (reason in contract skip declaration)",
+                    severity="warning",
+                )
+            )
+        elif case_counts[name] + skip_counts[name] + expected_counts[name] >= count:
+            results.append(
+                ValidationResult(
+                    check=check,
+                    passed=True,
+                    message=(
+                        f"{name}: declared in expected_tools; coverage enforced by "
+                        "ToolContractTestMixin.test_tool_contract_coverage"
+                    ),
                     severity="warning",
                 )
             )
@@ -2610,7 +2817,88 @@ def _check_figure_contract(plugin_dir: Path) -> List[ValidationResult]:
                 ValidationResult(
                     check=check,
                     passed=False,
-                    message=f"{name}: no FigureToolCase and no figure_contract_skips entry",
+                    message=f"{name}: no contract case and no skip declaration",
                 )
             )
+    return results
+
+
+# System prompt plus tool descriptions, per expert: what the model receives on
+# every call. 16,000 marks the clear outliers of 1.3.8.
+PROMPT_BUDGET_CHARS = 16_000
+
+
+def _check_prompt_size(plugin_dir: Path) -> List[ValidationResult]:
+    """Check 10: what each expert sends the model on every call, against
+    PROMPT_BUDGET_CHARS. Unlike the other checks this one runs the package's
+    code: it imports each entry point and builds the agent with an inert model,
+    as the snapshot tests do. A package that is not importable from this
+    folder (not installed, or installed from elsewhere) is not measured. Never
+    a failure: over the budget is a warning."""
+    import importlib
+
+    from lobster.testing.agent_snapshot import measure_like_cloud
+
+    check = "Prompt size"
+    results = []
+    root = plugin_dir.resolve()
+    entry_points = _entry_points(plugin_dir)
+    if not entry_points:
+        results.append(
+            ValidationResult(
+                check,
+                True,
+                "no lobster.agents entry point names a config, so no prompt is "
+                "measured",
+                "warning",
+            )
+        )
+    for name, value in entry_points:
+        module_name, _, attr = value.partition(":")
+        try:
+            module = importlib.import_module(module_name.strip())
+            here = Path(module.__file__).resolve().is_relative_to(root)
+            config = getattr(module, attr.strip()) if here else None
+        except Exception as e:
+            config, why = None, type(e).__name__
+        else:
+            why = "imported from another folder"
+        if config is None:
+            results.append(
+                ValidationResult(
+                    check,
+                    True,
+                    f"{name}: not measured ({why}); install this package with "
+                    f"'uv pip install -e {plugin_dir}' to measure it",
+                    "warning",
+                )
+            )
+            continue
+        try:
+            size = measure_like_cloud(config.factory_function, config.name)
+        except Exception as e:
+            results.append(
+                ValidationResult(
+                    check,
+                    True,
+                    f"{name}: not measured, the agent could not be built "
+                    f"({type(e).__name__} at {_raised_at(e)})",
+                    "warning",
+                )
+            )
+            continue
+        total = size["prompt"] + size["tool_descriptions"]
+        over = total > PROMPT_BUDGET_CHARS
+        results.append(
+            ValidationResult(
+                check,
+                True,
+                f"{config.name}: {total:,} characters per call (system prompt "
+                f"{size['prompt']:,} + tool descriptions "
+                f"{size['tool_descriptions']:,}); "
+                + ("over the budget" if over else "budget")
+                + f" of {PROMPT_BUDGET_CHARS:,}",
+                "warning" if over else "error",
+            )
+        )
     return results

@@ -154,6 +154,12 @@ def detect_platform_type(
             )
         return force_type
 
+    # The import records the platform; processing changes the clues below
+    # (imputation fills gaps, filtering drops proteins), so the record wins.
+    stored = adata.uns.get("platform_type")
+    if stored in PLATFORM_CONFIGS:
+        return stored
+
     detection_scores = {"mass_spec": 0, "affinity": 0}
 
     # 1. Check for MS-specific columns in var

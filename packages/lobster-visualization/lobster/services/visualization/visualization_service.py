@@ -7,6 +7,9 @@ generating interactive and publication-quality plots using Plotly.
 
 from typing import Dict, List, Optional, Tuple, Union
 
+from lobster.core.provenance.analysis_ir import AnalysisStep
+from lobster.core.utils.cluster_keys import ClusterKeyError, resolve_cluster_key
+
 import anndata
 import numpy as np
 import pandas as pd
@@ -65,6 +68,115 @@ def _add_centroid_labels(fig: go.Figure) -> None:
         )
 
 
+#: Obs columns assess_data_quality writes; create_qc_plots draws these per metric.
+QC_COLUMNS = (
+    "n_genes",
+    "n_counts",
+    "gene_detection_rate",
+    "log10_counts",
+    "log10_genes",
+    "percent_mito",
+    "percent_ribo",
+    "percent_hb",
+)
+#: A drawing above UMAP_DOWNSAMPLE_ABOVE cells keeps UMAP_DOWNSAMPLE_TARGET points.
+UMAP_DOWNSAMPLE_ABOVE = 50000
+UMAP_DOWNSAMPLE_TARGET = 20000
+UMAP_DOWNSAMPLE_SEED = 0
+#: Obs columns create_cluster_composition_plot reads as the sample when none is given.
+SAMPLE_COLUMNS = ("batch", "sample", "patient", "Patient_ID")
+
+
+def plot_step(
+    tool_name: str,
+    service_method: str,
+    plot_kwargs: dict,
+    description: str,
+    replayable: bool = False,
+) -> AnalysisStep:
+    """Notebook drawing recipe; QC computations belong to their analysis step."""
+    kwargs_template = "".join(
+        f"    {name}={{{{ plot_kwargs[{name!r}] | repr }}}},\n" for name in plot_kwargs
+    )
+    return AnalysisStep(
+        operation=f"lobster.visualization.{service_method}",
+        tool_name=tool_name,
+        description=description,
+        library="plotly",
+        code_template=(
+            "from lobster.services.visualization.visualization_service import (\n"
+            "    SingleCellVisualizationService,\n"
+            ")\n\n"
+            f"fig = SingleCellVisualizationService().{service_method}(\n"
+            "    adata=adata,\n"
+            f"{kwargs_template}"
+            ")\n"
+            "fig.show()"
+        ),
+        imports=[],
+        parameters={"plot_kwargs": dict(plot_kwargs)},
+        parameter_schema={},
+        input_entities=["adata"],
+        output_entities=["adata", "fig"] if replayable else ["fig"],
+        replayable=replayable,
+    )
+
+
+def group_column(adata: anndata.AnnData, key: Optional[str], argument: str = "groupby") -> str:
+    """The obs column to group or colour by.
+
+    ``None`` resolves the cluster column (``leiden``/``louvain`` or a unique
+    resolution-suffixed column). A column that is not in ``obs`` raises.
+    """
+    if key is None:
+        try:
+            return resolve_cluster_key(adata)
+        except ClusterKeyError as e:
+            raise VisualizationError(f"{argument}: {e}") from e
+    if key in adata.obs.columns:
+        return key
+    raise VisualizationError(f"{argument}: '{key}' not found in obs columns")
+
+
+def matrix_source(adata: anndata.AnnData, use_raw: Optional[bool]) -> Tuple[anndata.AnnData, str]:
+    """The matrix expression is read from and its name (``raw`` or ``X``).
+
+    ``None`` and ``True`` read ``.raw`` when the data has it; ``None`` falls back
+    to ``X`` and says so, while an explicit ``True`` without ``.raw`` is an error.
+    """
+    if adata.raw is not None and (use_raw or use_raw is None):
+        return adata.raw, "raw"
+    if use_raw:
+        raise VisualizationError(
+            "use_raw=True but this data has no .raw; pass use_raw=False to read X"
+        )
+    return adata, "X"
+
+
+def embedding_axes(adata: anndata.AnnData, basis: str) -> Tuple[str, str, str]:
+    """Axis titles of a 2-D embedding; PCA axes carry the variance explained."""
+    names = {"X_umap": "UMAP", "X_tsne": "t-SNE", "X_pca": "PC"}
+    label = names.get(basis, basis)
+    if basis == "X_pca" and "pca" in adata.uns:
+        ratio = adata.uns["pca"].get("variance_ratio")
+        if ratio is not None and len(ratio) >= 2:
+            return (
+                f"PC1 ({ratio[0] * 100:.1f}%)",
+                f"PC2 ({ratio[1] * 100:.1f}%)",
+                "PCA",
+            )
+    return f"{label} 1", f"{label} 2", label
+
+
+def _is_categorical(color_data: "pd.Series") -> bool:
+    return (
+        pd.api.types.is_categorical_dtype(color_data)
+        or pd.api.types.is_object_dtype(color_data)
+        or pd.api.types.is_bool_dtype(color_data)
+        or color_data.nunique() < 50
+    )
+
+
 class SingleCellVisualizationService:
     """
     Professional visualization service for single-cell RNA-seq data.
@@ -109,13 +221,15 @@ class SingleCellVisualizationService:
         height: Optional[int] = None,
         show_legend: bool = True,
         alpha: float = 0.8,
+        basis: str = "X_umap",
     ) -> go.Figure:
         """
-        Create an interactive UMAP plot.
+        Create an interactive plot of a 2-D embedding (UMAP by default).
 
         Args:
-            adata: AnnData object with UMAP coordinates
+            adata: AnnData object with the embedding in obsm
             color_by: Column in adata.obs to color by (default: 'leiden')
+            basis: obsm key of a 2-D embedding: X_umap, X_tsne or X_pca
             point_size: Size of points (default: auto-scaled)
             title: Plot title
             width: Plot width
@@ -130,12 +244,13 @@ class SingleCellVisualizationService:
             VisualizationError: If UMAP coordinates not found
         """
         try:
-            if "X_umap" not in adata.obsm:
+            if basis not in adata.obsm:
                 raise VisualizationError(
-                    "UMAP coordinates not found. Run clustering first."
+                    f"UMAP coordinates not found: basis '{basis}' is not in "
+                    f"obsm. Stored embeddings: {sorted(adata.obsm.keys())}"
                 )
-
-            umap_coords = adata.obsm["X_umap"]
+            x_label, y_label, label = embedding_axes(adata, basis)
+            umap_coords = adata.obsm[basis]
 
             # Auto-scale point size based on number of cells
             if point_size is None:
@@ -153,11 +268,7 @@ class SingleCellVisualizationService:
             if color_by in adata.obs.columns:
                 color_data = adata.obs[color_by]
                 # Check if categorical or continuous
-                is_categorical = (
-                    pd.api.types.is_categorical_dtype(color_data)
-                    or pd.api.types.is_object_dtype(color_data)
-                    or color_data.nunique() < 50
-                )
+                is_categorical = _is_categorical(color_data)
             elif color_by in adata.var_names:
                 # Color by gene expression
                 gene_idx = adata.var_names.get_loc(color_by)
@@ -166,10 +277,10 @@ class SingleCellVisualizationService:
                 else:
                     color_data = adata.X[:, gene_idx]
                 is_categorical = False
-                title = title or f"UMAP - {color_by} Expression"
+                title = title or f"{label} - {color_by} Expression"
             else:
                 raise VisualizationError(
-                    f"'{color_by}' not found in obs columns or gene names"
+                    f"color_by '{color_by}' not found in obs columns or gene names"
                 )
 
             # Track mapping from visualization indices to original adata indices
@@ -180,8 +291,8 @@ class SingleCellVisualizationService:
             # Reduces file sizes (257 MB → ~25 MB) and improves browser rendering
             # Uses stratified sampling to preserve cluster proportions (scientifically valid)
             original_n_obs = adata.n_obs
-            downsample_threshold = 50000  # Downsample if >50K cells
-            target_n_points = 20000  # Target 20K points for optimal performance
+            downsample_threshold = UMAP_DOWNSAMPLE_ABOVE
+            target_n_points = UMAP_DOWNSAMPLE_TARGET
 
             if adata.n_obs > downsample_threshold:
                 logger.debug(
@@ -191,7 +302,7 @@ class SingleCellVisualizationService:
 
                 # Seeded so the same data always yields the same figure (an
                 # exported notebook must redraw what the tool showed).
-                rng = np.random.default_rng(0)
+                rng = np.random.default_rng(UMAP_DOWNSAMPLE_SEED)
 
                 # Stratified sampling by color_by variable (preserves cluster proportions)
                 if is_categorical and isinstance(color_data, pd.Series):
@@ -236,7 +347,7 @@ class SingleCellVisualizationService:
 
                 # Create downsampled view (important: use indices to maintain alignment)
                 adata = adata[sampled_indices, :].copy()
-                umap_coords = adata.obsm["X_umap"]
+                umap_coords = adata.obsm[basis]
                 color_data = (
                     adata.obs[color_by]
                     if color_by in adata.obs
@@ -267,8 +378,8 @@ class SingleCellVisualizationService:
                     y="y",
                     color="color",
                     symbol="color",
-                    title=title or f"UMAP colored by {color_by}",
-                    labels={"x": "UMAP 1", "y": "UMAP 2", "color": color_by},
+                    title=title or f"{label} colored by {color_by}",
+                    labels={"x": x_label, "y": y_label, "color": color_by},
                     width=width or self.default_width,
                     height=height or self.default_height,
                     color_discrete_sequence=self.cluster_colors,
@@ -288,8 +399,8 @@ class SingleCellVisualizationService:
                     x=umap_coords[:, 0],
                     y=umap_coords[:, 1],
                     color=color_data,
-                    title=title or f"UMAP colored by {color_by}",
-                    labels={"x": "UMAP 1", "y": "UMAP 2", "color": color_by},
+                    title=title or f"{label} colored by {color_by}",
+                    labels={"x": x_label, "y": y_label, "color": color_by},
                     width=width or self.default_width,
                     height=height or self.default_height,
                     color_continuous_scale=scale,
@@ -299,7 +410,7 @@ class SingleCellVisualizationService:
             # Update traces
             fig.update_traces(
                 marker=dict(size=point_size, opacity=alpha),
-                hovertemplate="UMAP1: %{x:.2f}<br>UMAP2: %{y:.2f}<br>Cell: %{customdata[1]}<extra></extra>",
+                hovertemplate=f"{label}1: %{{x:.2f}}<br>{label}2: %{{y:.2f}}<br>Cell: %{{customdata[1]}}<extra></extra>",
             )
 
             # Embed global AnnData indices as customdata for accurate selection mapping.
@@ -567,7 +678,7 @@ class SingleCellVisualizationService:
         adata: anndata.AnnData,
         genes: Union[str, List[str]],
         groupby: str = "leiden",
-        use_raw: bool = True,
+        use_raw: Optional[bool] = None,
         log_scale: bool = False,
         title: Optional[str] = None,
     ) -> go.Figure:
@@ -591,14 +702,12 @@ class SingleCellVisualizationService:
                 genes = [genes]
 
             # Validate genes exist
-            data_source = adata.raw if use_raw and adata.raw else adata
+            data_source, _ = matrix_source(adata, use_raw)
             missing_genes = [g for g in genes if g not in data_source.var_names]
             if missing_genes:
                 raise VisualizationError(f"Genes not found: {missing_genes}")
 
-            # Validate groupby
-            if groupby not in adata.obs.columns:
-                raise VisualizationError(f"'{groupby}' not found in obs columns")
+            groupby = group_column(adata, groupby)
 
             # Create subplots for multiple genes
             n_genes = len(genes)
@@ -669,7 +778,7 @@ class SingleCellVisualizationService:
         self,
         adata: anndata.AnnData,
         genes: Union[str, List[str]],
-        use_raw: bool = True,
+        use_raw: Optional[bool] = None,
         ncols: int = 2,
         point_size: Optional[int] = None,
         vmin: Optional[float] = None,
@@ -699,7 +808,7 @@ class SingleCellVisualizationService:
                 genes = [genes]
 
             # Validate genes
-            data_source = adata.raw if use_raw and adata.raw else adata
+            data_source, _ = matrix_source(adata, use_raw)
             missing_genes = [g for g in genes if g not in data_source.var_names]
             if missing_genes:
                 raise VisualizationError(f"Genes not found: {missing_genes}")
@@ -816,7 +925,7 @@ class SingleCellVisualizationService:
         adata: anndata.AnnData,
         genes: List[str],
         groupby: str = "leiden",
-        use_raw: bool = True,
+        use_raw: Optional[bool] = None,
         standard_scale: str = "var",
         title: Optional[str] = None,
     ) -> go.Figure:
@@ -836,13 +945,12 @@ class SingleCellVisualizationService:
         """
         try:
             # Validate inputs
-            data_source = adata.raw if use_raw and adata.raw else adata
+            data_source, _ = matrix_source(adata, use_raw)
             missing_genes = [g for g in genes if g not in data_source.var_names]
             if missing_genes:
                 raise VisualizationError(f"Genes not found: {missing_genes}")
 
-            if groupby not in adata.obs.columns:
-                raise VisualizationError(f"'{groupby}' not found in obs columns")
+            groupby = group_column(adata, groupby)
 
             # Get groups
             groups = adata.obs[groupby].astype(str).unique()
@@ -1003,7 +1111,7 @@ class SingleCellVisualizationService:
         adata: anndata.AnnData,
         genes: Optional[List[str]] = None,
         groupby: str = "leiden",
-        use_raw: bool = True,
+        use_raw: Optional[bool] = None,
         n_top_genes: int = 5,
         standard_scale: bool = True,
         title: Optional[str] = None,
@@ -1033,7 +1141,7 @@ class SingleCellVisualizationService:
 
                 # Get top genes from each group
                 genes = []
-                for group in adata.obs[groupby].astype(str).unique():
+                for group in adata.obs[group_column(adata, groupby)].astype(str).unique():
                     group_genes = adata.uns["rank_genes_groups"]["names"][group][
                         :n_top_genes
                     ]
@@ -1042,8 +1150,10 @@ class SingleCellVisualizationService:
                     dict.fromkeys(genes)
                 )  # Remove duplicates while preserving order
 
+            groupby = group_column(adata, groupby)
+
             # Validate genes
-            data_source = adata.raw if use_raw and adata.raw else adata
+            data_source, _ = matrix_source(adata, use_raw)
             missing_genes = [g for g in genes if g not in data_source.var_names]
             if missing_genes:
                 logger.warning(f"Genes not found: {missing_genes}")
@@ -1122,10 +1232,16 @@ class SingleCellVisualizationService:
             raise VisualizationError(f"Failed to create heatmap: {str(e)}")
 
     def create_qc_plots(
-        self, adata: anndata.AnnData, title: Optional[str] = None
+        self,
+        adata: anndata.AnnData,
+        title: Optional[str] = None,
+        metrics: Optional[List[str]] = None,
     ) -> go.Figure:
         """
         Create comprehensive, publication-quality QC plots for single-cell transcriptomics data.
+
+        With ``metrics``, draw one distribution panel per named metric instead of
+        the full 16-panel figure; a metric is one of ``QC_COLUMNS``.
 
         This method generates a sophisticated multi-panel figure with all essential QC metrics
         for single-cell RNA-seq analysis, including advanced visualizations and statistical summaries.
@@ -1155,6 +1271,17 @@ class SingleCellVisualizationService:
                     "Run assess_data_quality before drawing QC; missing metrics: "
                     + ", ".join(missing)
                 )
+
+            if metrics is not None:
+                unknown = [m for m in metrics if m not in required]
+                if unknown:
+                    raise VisualizationError(
+                        f"Unknown QC metrics: {unknown}. Known metrics: "
+                        f"{[c for c in QC_COLUMNS if c in adata.obs.columns]}"
+                    )
+                if not metrics:
+                    raise VisualizationError("No QC metrics given")
+                return self._qc_metric_panels(adata, metrics, title)
 
             # Calculate doublet scores if available
             has_doublet = "doublet_score" in adata.obs.columns
@@ -1917,6 +2044,32 @@ class SingleCellVisualizationService:
             logger.error(f"Error creating QC plots: {e}")
             raise VisualizationError(f"Failed to create QC plots: {str(e)}")
 
+    def _qc_metric_panels(
+        self, adata: anndata.AnnData, metrics: List[str], title: Optional[str]
+    ) -> go.Figure:
+        """One violin panel per stored QC metric."""
+        fig = make_subplots(
+            rows=1,
+            cols=len(metrics),
+            subplot_titles=list(metrics),
+            horizontal_spacing=0.1,
+        )
+        for index, metric in enumerate(metrics):
+            values = np.asarray(adata.obs[metric], dtype=float)
+            fig.add_trace(
+                go.Violin(y=values, name=metric, box_visible=True, meanline_visible=True),
+                row=1,
+                col=index + 1,
+            )
+            fig.update_yaxes(title_text=metric, row=1, col=index + 1)
+        fig.update_layout(
+            title=title or "QC Plots",
+            width=max(400, 400 * len(metrics)),
+            height=500,
+            showlegend=False,
+        )
+        return fig
+
     def create_cluster_composition_plot(
         self,
         adata: anndata.AnnData,
@@ -1939,13 +2092,11 @@ class SingleCellVisualizationService:
             go.Figure: Stacked bar plot
         """
         try:
-            # Validate cluster column
-            if cluster_col not in adata.obs.columns:
-                raise VisualizationError(f"'{cluster_col}' not found in obs columns")
+            cluster_col = group_column(adata, cluster_col, "cluster_col")
 
             # Auto-detect sample column if not specified
             if sample_col is None:
-                for col in ["batch", "sample", "patient", "Patient_ID"]:
+                for col in SAMPLE_COLUMNS:
                     if col in adata.obs.columns:
                         sample_col = col
                         break

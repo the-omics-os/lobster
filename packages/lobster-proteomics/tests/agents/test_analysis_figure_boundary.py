@@ -61,9 +61,15 @@ def test_analysis_preserves_outputs_without_figure(
     manager.list_modalities.return_value = ["proteins"]
     manager.get_modality.return_value = data
 
+    from lobster.agents import expert_builder
+
+    assert hasattr(expert_builder, "create_llm")
+    assert hasattr(expert_builder, "create_react_agent")
     with (
-        patch.object(module, "create_llm", return_value=MagicMock()),
-        patch.object(module, "create_react_agent", side_effect=lambda **kwargs: kwargs),
+        patch.object(expert_builder, "create_llm", return_value=MagicMock()),
+        patch.object(
+            expert_builder, "create_react_agent", side_effect=lambda **kwargs: kwargs
+        ),
         patch(f"{service_module}.{service_class}", return_value=service),
         patch.object(module, service_class, return_value=service, create=True),
     ):

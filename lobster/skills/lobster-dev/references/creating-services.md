@@ -1,4 +1,4 @@
-# Creating Stateless Services — Lobster AI 1.2
+# Creating Stateless Services — Lobster AI 1.3
 
 A scientific service performs a bounded operation on supplied data. It does not
 own the session, route agents, construct an LLM or silently save a figure.
@@ -87,6 +87,7 @@ def filter_features_by_total(modality_name: str, min_total: int = 1) -> str:
         {"modality_name": modality_name, "min_total": min_total},
         description="Filtered features by matrix total",
         ir=ir,
+        agent=AGENT_CONFIG.name,
     )
     return str(stats)
 

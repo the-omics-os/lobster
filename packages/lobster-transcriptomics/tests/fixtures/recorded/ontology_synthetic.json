@@ -1,0 +1,4 @@
+{
+  "description": "Synthetic vector-backend transport reply for annotation-application contracts, not cell identity evidence.",
+  "matches": [{"term":"Synthetic T cell","ontology_id":"CL:synthetic","score":0.9}]
+}

@@ -1,0 +1,94 @@
+{
+  "create_llm_names": [
+    "machine_learning_expert"
+  ],
+  "graph_name": "machine_learning_expert",
+  "graph_nodes": [
+    "agent",
+    "tools"
+  ],
+  "prompt_sha256_normalized": "ca94ffe5eac7784b46a4f364593c1b2af29468cb2c9e10b7b9c9755b775b9454",
+  "state_class": "lobster.agents.machine_learning.state.MachineLearningExpertState",
+  "tool_names": [
+    "check_ml_ready_modalities",
+    "prepare_ml_features",
+    "create_ml_splits",
+    "export_for_ml_framework",
+    "create_ml_analysis_summary",
+    "check_scvi_availability",
+    "train_scvi_embedding",
+    "cross_validate_classifier",
+    "run_stability_selection",
+    "run_lasso_selection",
+    "run_variance_filter",
+    "enrich_pathways_for_selected_features",
+    "get_feature_selection_results"
+  ],
+  "tools": [
+    {
+      "args_schema_sha256": "b38546e6648cc948a3392c9ec88a310dd52feb6fc6eb75c2510cc34ba116dcf7",
+      "description_sha256": "ebe707474f2731f746c30d2cb35093a12570ccf8ddf1367db9c711192c0ac248",
+      "name": "check_ml_ready_modalities"
+    },
+    {
+      "args_schema_sha256": "ecfcaf15fd1256c51b5d25663f628df8319c4dd3d5c35643c976c4206ccfcbb8",
+      "description_sha256": "1c0eaa0600dd9a1af1800d97c0a85aa61c01cf2c26a3064ed5d0b992369acee3",
+      "name": "prepare_ml_features"
+    },
+    {
+      "args_schema_sha256": "b7dca4b447b7f84713540348bb34e11319532596a0dc365c380d08551379aad8",
+      "description_sha256": "b3f237bc0026a528c45f7e32f5884daaeabbfb7a8157db589ba20479dcb9fd79",
+      "name": "create_ml_splits"
+    },
+    {
+      "args_schema_sha256": "3e0b97c8ca49b35f6a24ae03ac2d05abffcea4f3bb094dbae61cbdc524a54f26",
+      "description_sha256": "c23724a5cbb6330767c76b47b3cf341f28bea3e037460f3271990b59bdda9c0c",
+      "name": "export_for_ml_framework"
+    },
+    {
+      "args_schema_sha256": "a6e0c2600653b55341355e699b9f516d7fe15170781c962ff09026cbb4f6e13d",
+      "description_sha256": "6a1f1e6dc90bf62b42260a88a45b68fac124cc1bfa2fa7463f465f6de8a4b290",
+      "name": "create_ml_analysis_summary"
+    },
+    {
+      "args_schema_sha256": "7b574e2980a711942abffaae8f5f255f89c8e3e637515d8089c516ddeca23074",
+      "description_sha256": "630efa23d4fe7caf268bd229aeef8a02a3f63197e8c4368f05d485ee4d17ce60",
+      "name": "check_scvi_availability"
+    },
+    {
+      "args_schema_sha256": "38ddb2fcb52054c7f80690631a8974a3d27467a376b21f31387f2b37cb723be0",
+      "description_sha256": "a5abf9a663d5bb5dd09a83c41d3ddd23e8aa87481ac1e5684423c9ff79324bef",
+      "name": "train_scvi_embedding"
+    },
+    {
+      "args_schema_sha256": "121895505009764fc9239c3810a97d43394212acdcd3373e411bd19f8f10e2ed",
+      "description_sha256": "fe2c42cc8d531ea0301ca8e4c3c5bc9342123279d835b13e7d5d8ece2dd4a44e",
+      "name": "cross_validate_classifier"
+    },
+    {
+      "args_schema_sha256": "32039f5a2651ae444868ec19d7606ad8ceec7b03a634deb32bdc6a51570f6f90",
+      "description_sha256": "aefd04f57f510caa1a67c40ca5ccfd11cba385581033ca96b15274b3191f8b96",
+      "name": "run_stability_selection"
+    },
+    {
+      "args_schema_sha256": "3e36138ae71da3abfc8856730348d69d63877eebdba7a90c0a699a99a41cf5e0",
+      "description_sha256": "8de8e0e4e173b2f96959ac99ff313ebd32f8f126c46279cb13c1d4a27f61196e",
+      "name": "run_lasso_selection"
+    },
+    {
+      "args_schema_sha256": "f216ca8b6b2b758233842a96bff2ba9eced232db91fd85eb4c545176fb3f32c0",
+      "description_sha256": "d805508be7b1d00447a9e6153190c9448328d7c293aad8552116cceb41412e19",
+      "name": "run_variance_filter"
+    },
+    {
+      "args_schema_sha256": "c45d2f10b5c5dd2719ac88fb533ee08938afbb0caa99b64b9a6ec2aad963ed45",
+      "description_sha256": "b8c072fe24a5df91d0003f33d4b19bde92d113ec6b4a7b9253457c6b65c3ec32",
+      "name": "enrich_pathways_for_selected_features"
+    },
+    {
+      "args_schema_sha256": "6a97c530ae583cd49151cff516597e279ee218b1516b2d587741150aeceb9676",
+      "description_sha256": "3d810abb41b88e5920251532c5570a76619a8eac009d0ed061d9e5dbf5b1ec91",
+      "name": "get_feature_selection_results"
+    }
+  ]
+}

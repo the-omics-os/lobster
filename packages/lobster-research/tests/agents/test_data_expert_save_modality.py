@@ -25,18 +25,21 @@ def _tools(dm, tmp_path):
     llm.with_config.return_value = llm
     with (
         patch(
-            "lobster.agents.data_expert.data_expert.get_settings", return_value=settings
+            "lobster.agents.expert_builder.get_settings", return_value=settings
         ),
-        patch("lobster.agents.data_expert.data_expert.create_llm", return_value=llm),
+        patch("lobster.agents.expert_builder.create_llm", return_value=llm),
         patch(
-            "lobster.agents.data_expert.data_expert.create_react_agent",
+            "lobster.agents.expert_builder.create_react_agent",
             side_effect=capture_agent,
         ),
     ):
         from lobster.agents.data_expert.data_expert import data_expert
 
         data_expert(data_manager=dm, workspace_path=tmp_path)
-    return {t.name: t for t in captured["tools"]}
+    from lobster.core.tool_contract.apply import apply_tool_contract
+
+    # the graph applies the error contract to every bound tool
+    return {t.name: apply_tool_contract(t) for t in captured["tools"]}
 
 
 @pytest.fixture
@@ -94,13 +97,14 @@ def test_the_save_is_logged_with_its_step(dm, save):
 def test_a_name_outside_the_data_folder_is_refused(dm, save, tmp_path, filename):
     filename = filename.format(tmp=tmp_path)
     reply = save.invoke({"modality_name": "pbmc_clustered", "filename": filename})
-    assert reply.startswith("Error"), reply
+    assert reply.startswith("Tool error (refused): save_modality cannot write"), reply
     assert not list(dm.data_dir.parent.parent.glob("**/x.h5ad"))
 
 
 def test_an_unknown_modality_is_refused_with_the_loaded_ones(save):
     reply = save.invoke({"modality_name": "nope", "filename": "x.h5ad"})
-    assert reply.startswith("Error") and "pbmc_clustered" in reply
+    assert reply.startswith("Tool error (refused): save_modality cannot save 'nope'"), reply
+    assert "Valid values: pbmc_clustered" in reply, reply
 
 
 def test_save_modality_is_a_utility_tool(save):

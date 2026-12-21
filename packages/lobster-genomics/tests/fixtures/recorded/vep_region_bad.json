@@ -1,0 +1,1 @@
+[{"input":"17 999999999 999999999 N/C 1","assembly_name":"GRCh38","allele_string":"N/C","most_severe_consequence":"intergenic_variant","id":"17_999999999_N/C","strand":1,"seq_region_name":"17","end":999999999,"intergenic_consequences":[{"variant_allele":"C","impact":"MODIFIER","consequence_terms":["intergenic_variant"]}],"start":999999999}]

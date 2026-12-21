@@ -19,10 +19,12 @@ import pytest
 import lobster.core.export_scope as scope
 from lobster.core.export_scope import (
     WORKSPACE_EXPORT_MESSAGE,
+    WORKSPACE_EXPORT_REASON,
     InvalidModalityNameError,
     WorkspaceExportError,
 )
 from lobster.core.runtime.data_manager import DataManagerV2
+from lobster.core.tool_contract.protocol import parse_tool_error
 from lobster.testing.provenance_replay import factory_tools
 from tests.unit.services.test_scvi_export_guard import fake_scvi  # noqa: F401
 from tests.unit.services.test_native_export_sink_guard import indra  # noqa: F401
@@ -40,6 +42,12 @@ RESULTS_KEY = "de_results_condition_sample_b_vs_sample_a"
 ESCAPING_NAME = "../../outside/evil"
 #: The auto-save summary line for one refused target outside the workspace.
 NOT_SAVED_OUTSIDE = "Not saved: 1 modalities refused (outside the workspace)"
+
+
+def _refused(response, reason):
+    """True for the typed refusal transcriptomics tools return with ``reason``."""
+    error = parse_tool_error(response)
+    return error is not None and error.refused and error.why == reason
 
 
 def _modality():
@@ -146,7 +154,7 @@ def test_de_exports_refuse_a_target_outside_the_workspace(s, tool_name, which, f
     if tool_name == "extract_and_export_de_results":
         args["shrink_lfc"] = False
     response = _de_tools(s)[tool_name].invoke(args)
-    assert response == WORKSPACE_EXPORT_MESSAGE
+    assert _refused(response, WORKSPACE_EXPORT_REASON), response
     assert str(s.root) not in response
     s.nothing_outside()
 
@@ -183,7 +191,7 @@ def test_annotation_export_refuses_a_target_outside_the_workspace(s, which, fmt)
             "output_filename": s.targets(f"m.{fmt}")[which],
         }
     )
-    assert response == WORKSPACE_EXPORT_MESSAGE
+    assert _refused(response, WORKSPACE_EXPORT_REASON), response
     s.nothing_outside()
 
 
@@ -286,7 +294,7 @@ def test_pseudobulk_de_refuses_a_modality_name_leading_out(s, monkeypatch):
     response = _de_tools(s)["run_differential_expression"].invoke(
         {**DE_ARGS, "modality_name": ESCAPING_NAME}
     )
-    assert response == WORKSPACE_EXPORT_MESSAGE
+    assert _refused(response, WORKSPACE_EXPORT_REASON), response
     science.run_pydeseq2_from_pseudobulk.assert_not_called()
     assert list(s.dm.list_modalities()) == modalities
     s.nothing_outside()
@@ -303,7 +311,7 @@ def test_formula_de_refuses_a_modality_name_leading_out(s, monkeypatch):
             "contrast": ["condition", "sample_b", "sample_a"],
         }
     )
-    assert response == WORKSPACE_EXPORT_MESSAGE
+    assert _refused(response, WORKSPACE_EXPORT_REASON), response
     science.validate_experimental_design.assert_not_called()
     science.run_pydeseq2_from_pseudobulk.assert_not_called()
     s.nothing_outside()
@@ -505,7 +513,7 @@ def test_de_export_creates_no_folder_outside_on_the_way_back_in(s, tool_name):
     if tool_name == "extract_and_export_de_results":
         args["shrink_lfc"] = False
     response = _de_tools(s)[tool_name].invoke(args)
-    assert response == WORKSPACE_EXPORT_MESSAGE
+    assert _refused(response, WORKSPACE_EXPORT_REASON), response
     _only_the_link_outside(s)
     assert not (s.dm.exports_dir / "sub").exists()
 
@@ -525,7 +533,7 @@ def test_annotation_export_creates_no_folder_outside_on_the_way_back_in(s, shape
     response = tools["export_annotation_mapping"].invoke(
         {"modality_name": "de_results", "format": "json", "output_filename": spelled}
     )
-    assert response == WORKSPACE_EXPORT_MESSAGE
+    assert _refused(response, WORKSPACE_EXPORT_REASON), response
     _only_the_link_outside(s)
     assert not (s.dm.exports_dir / "sub").exists()
 
@@ -725,7 +733,7 @@ def test_a_derived_name_over_the_limit_is_refused_before_the_analysis(s, monkeyp
             "method": "t_test",
         }
     )
-    assert response == "Error: " + scope.MODALITY_NAME_REASON
+    assert _refused(response, scope.MODALITY_NAME_REASON), response
     science.run_differential_expression_analysis.assert_not_called()
 
 
@@ -746,5 +754,5 @@ def test_annotation_export_through_a_link_loop_is_the_fixed_refusal(s, caplog):
                 "output_filename": "loop/x.json",
             }
         )
-    assert response == WORKSPACE_EXPORT_MESSAGE
+    assert _refused(response, WORKSPACE_EXPORT_REASON), response
     assert not [r for r in caplog.records if str(s.root) in r.getMessage()]

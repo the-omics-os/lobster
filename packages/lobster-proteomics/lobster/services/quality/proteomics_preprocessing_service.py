@@ -72,6 +72,7 @@ class ProteomicsPreprocessingService:
         min_prob_percentile: float,
         mnar_width: float,
         mnar_downshift: float,
+        random_state: int,
     ) -> AnalysisStep:
         """Create IR for missing value imputation."""
         return AnalysisStep(
@@ -89,7 +90,8 @@ adata_imputed, stats, _ = service.impute_missing_values(
     knn_neighbors={{ knn_neighbors }},
     min_prob_percentile={{ min_prob_percentile }},
     mnar_width={{ mnar_width }},
-    mnar_downshift={{ mnar_downshift }}
+    mnar_downshift={{ mnar_downshift }},
+    random_state={{ random_state }},
 )
 print(f"Imputed {stats['original_missing_count']} values using", {{ method | repr }})""",
             imports=[
@@ -101,6 +103,7 @@ print(f"Imputed {stats['original_missing_count']} values using", {{ method | rep
                 "min_prob_percentile": min_prob_percentile,
                 "mnar_width": mnar_width,
                 "mnar_downshift": mnar_downshift,
+                "random_state": random_state,
             },
             parameter_schema={
                 "method": ParameterSpec(
@@ -110,6 +113,13 @@ print(f"Imputed {stats['original_missing_count']} values using", {{ method | rep
                     required=False,
                     validation_rule="method in ['knn', 'min_prob', 'mnar', 'mixed']",
                     description="Imputation method: knn, min_prob, mnar, or mixed",
+                ),
+                "random_state": ParameterSpec(
+                    param_type="int",
+                    papermill_injectable=True,
+                    default_value=0,
+                    required=False,
+                    description="Seed of the random draws of mnar and mixed",
                 ),
                 "knn_neighbors": ParameterSpec(
                     param_type="int",
@@ -506,10 +516,22 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
                     unique_site_ids.append(sid)
             site_ids = unique_site_ids
 
-            # 8. Build intensity matrix (sites as rows in MaxQuant -> transpose to samples x sites)
-            intensity_matrix = df[intensity_cols].values.astype(np.float64)
-            # Transpose: MaxQuant has sites as rows, we want samples (columns) as obs
-            X = intensity_matrix.T  # shape: (n_samples, n_sites)
+            # 8. Build intensity matrix (sites as rows in MaxQuant -> transpose to samples x sites).
+            # MaxQuant splits each site by multiplicity into "<sample>___1/2/3"
+            # columns; those are features of the site, not extra samples.
+            sample_names, blocks = self._split_multiplicity(
+                intensity_cols, sample_names
+            )
+            site_rows = df.reset_index(drop=True)
+            if len(blocks) > 1:
+                X = np.hstack(
+                    [
+                        site_rows.reindex(columns=cols).values.astype(np.float64).T
+                        for cols in blocks.values()
+                    ]
+                )
+            else:
+                X = site_rows[next(iter(blocks.values()))].values.astype(np.float64).T
 
             # 9. Replace 0 values with NaN (MaxQuant convention: 0 = undetected)
             X[X == 0] = np.nan
@@ -528,6 +550,15 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
                 var_data["multiplicity"] = df[col_map["multiplicity"]].values
 
             var_df = pd.DataFrame(var_data, index=site_ids)
+            multiplicities = [m for m in blocks if m is not None]
+            if multiplicities:
+                var_df = pd.concat(
+                    [var_df.assign(multiplicity=m) for m in multiplicities]
+                )
+                var_df.index = [
+                    f"{sid}___{m}" for m in multiplicities for sid in site_ids
+                ]
+                var_df["site_id"] = var_df.index
 
             # 11. Build obs metadata
             obs_df = pd.DataFrame(index=sample_names)
@@ -559,6 +590,7 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
                 "missing_percentage": float(missing_percentage),
                 "ptm_type": ptm_type,
                 "intensity_type": "lfq" if "LFQ" in intensity_cols[0] else "intensity",
+                "multiplicities": multiplicities,
                 "analysis_type": "ptm_site_import",
             }
 
@@ -581,6 +613,32 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
         except Exception as e:
             logger.exception(f"Error in PTM site data import: {e}")
             raise ProteomicsPreprocessingError(f"PTM site data import failed: {str(e)}")
+
+    @staticmethod
+    def _split_multiplicity(
+        intensity_cols: List[str], sample_names: List[str]
+    ) -> Tuple[List[str], Dict[Optional[int], List[Optional[str]]]]:
+        """Samples and their intensity columns per site multiplicity.
+
+        MaxQuant site tables hold ``Intensity <s>`` (summed over multiplicity)
+        and ``Intensity <s>___1/2/3``. When the ``___n`` columns exist they are
+        used and the summed column is dropped; the result maps each
+        multiplicity to one column per sample (None where a column is absent).
+        Without them the only key is None.
+        """
+        split = {}
+        for col, name in zip(intensity_cols, sample_names):
+            m = re.match(r"^(.*)___(\d+)$", name)
+            if m:
+                split.setdefault(int(m.group(2)), {})[m.group(1)] = col
+        if not split:
+            return sample_names, {None: intensity_cols}
+        samples = [n for n in sample_names if not re.match(r"^.*___\d+$", n)]
+        for cols in split.values():
+            samples += [n for n in cols if n not in samples]
+        return samples, {
+            m: [split[m].get(n) for n in samples] for m in sorted(split)
+        }
 
     def _identify_ptm_columns(self, df: pd.DataFrame) -> Dict[str, Optional[str]]:
         """Identify key PTM columns in a MaxQuant-style site file."""
@@ -703,9 +761,14 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
         min_prob_percentile: float = 2.5,
         mnar_width: float = 0.3,
         mnar_downshift: float = 1.8,
+        random_state: Optional[int] = None,
     ) -> Tuple[anndata.AnnData, Dict[str, Any], AnalysisStep]:
         """
         Impute missing values using proteomics-appropriate methods.
+
+        ``random_state`` seeds the random draws of 'mnar' and 'mixed'; when it is
+        None a seed is drawn, used and recorded in the stats and the IR, so the
+        result can be reproduced.
 
         Args:
             adata: AnnData object with proteomics data
@@ -724,6 +787,16 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
         """
         try:
             logger.info(f"Starting missing value imputation with method: {method}")
+            if method not in self.IMPUTATION_METHODS:
+                raise ProteomicsPreprocessingError(
+                    f"Unknown imputation method: {method}"
+                )
+            if random_state is None:
+                random_state = int(np.random.randint(0, 2**31 - 1))
+            rng = np.random.default_rng(random_state)
+            if method not in ("mnar", "mixed"):
+                # knn and min_prob draw nothing, so no seed is reported for them
+                random_state = None
 
             # Create working copy
             adata_imputed = adata.copy()
@@ -746,6 +819,7 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
                     min_prob_percentile,
                     mnar_width,
                     mnar_downshift,
+                    random_state,
                 )
                 return (
                     adata_imputed,
@@ -773,14 +847,15 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
             elif method == "min_prob":
                 X_imputed = self._min_prob_imputation(X, min_prob_percentile)
             elif method == "mnar":
-                X_imputed = self._mnar_imputation(X, mnar_width, mnar_downshift)
-            elif method == "mixed":
-                X_imputed = self._mixed_imputation(
-                    X, knn_neighbors, min_prob_percentile, mnar_width, mnar_downshift
-                )
+                X_imputed = self._mnar_imputation(X, mnar_width, mnar_downshift, rng)
             else:
-                raise ProteomicsPreprocessingError(
-                    f"Unknown imputation method: {method}"
+                X_imputed = self._mixed_imputation(
+                    X,
+                    knn_neighbors,
+                    min_prob_percentile,
+                    mnar_width,
+                    mnar_downshift,
+                    rng,
                 )
 
             # Update the data
@@ -800,6 +875,7 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
                 "min_prob_percentile": (
                     min_prob_percentile if method in ["min_prob", "mixed"] else None
                 ),
+                "random_state": random_state,
                 "analysis_type": "missing_value_imputation",
             }
 
@@ -809,7 +885,12 @@ print(f"Imported {stats['n_sites_after_filter']} {ptm_type} sites from {stats['n
 
             # Create IR for provenance tracking
             ir = self._create_ir_impute_missing_values(
-                method, knn_neighbors, min_prob_percentile, mnar_width, mnar_downshift
+                method,
+                knn_neighbors,
+                min_prob_percentile,
+                mnar_width,
+                mnar_downshift,
+                random_state,
             )
             return adata_imputed, imputation_stats, ir
 
@@ -1267,6 +1348,8 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
                 obs=adata.obs.copy(),  # Preserve obs metadata exactly
                 var=var_df,
             )
+            if "platform_type" in adata.uns:
+                adata_protein.uns["platform_type"] = adata.uns["platform_type"]
 
             # 6. Compute stats
             stats = {
@@ -1348,6 +1431,29 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
                     reason=f"PTM values: {ptm_space.reason}; protein values: "
                     f"{protein_space.reason}",
                 )
+
+            # Pair samples by name: the protein table may list them in another
+            # order, or hold more of them.
+            for label, names in (
+                ("PTM", ptm_adata.obs_names),
+                ("protein", protein_adata.obs_names),
+            ):
+                repeated = names[names.duplicated()].unique().tolist()
+                if repeated:
+                    raise ProteomicsPreprocessingError(
+                        f"The {label} table repeats the sample names "
+                        f"{', '.join(map(str, repeated[:10]))}; samples are "
+                        "paired by name."
+                    )
+            missing = ptm_adata.obs_names.difference(protein_adata.obs_names)
+            if len(missing):
+                raise ProteomicsPreprocessingError(
+                    f"{len(missing)} PTM sample(s) are not in the protein table: "
+                    f"{', '.join(map(str, missing[:10]))}. Samples are paired by name."
+                )
+            samples_reordered = not protein_adata.obs_names.equals(ptm_adata.obs_names)
+            if samples_reordered:
+                protein_adata = protein_adata[ptm_adata.obs_names]
 
             # Get matrices
             ptm_X = safe_toarray(ptm_adata.X)
@@ -1465,7 +1571,12 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
             adata_norm.uns["ptm_normalization_method"] = method
 
             # Copy over PTM-specific uns from input
-            for key in ["ptm_type", "localization_threshold", "source_file"]:
+            for key in [
+                "ptm_type",
+                "localization_threshold",
+                "source_file",
+                "platform_type",
+            ]:
                 if key in ptm_adata.uns:
                     adata_norm.uns[key] = ptm_adata.uns[key]
 
@@ -1477,6 +1588,7 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
                 "method": method,
                 "n_sites_total": n_sites,
                 "n_proteins_available": protein_adata.n_vars,
+                "samples_reordered": samples_reordered,
                 "analysis_type": "ptm_to_protein_normalization",
                 **space_stats(
                     verdict,
@@ -1504,6 +1616,9 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
                 f"PTM-to-protein normalization failed: {str(e)}"
             )
 
+    # Methods impute_missing_values runs; the tool lists the same names.
+    IMPUTATION_METHODS = ("knn", "min_prob", "mnar", "mixed")
+
     # Helper methods for missing value imputation
     def _knn_imputation(self, X: np.ndarray, n_neighbors: int) -> np.ndarray:
         """Apply KNN imputation."""
@@ -1512,9 +1627,9 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
         return imputer.fit_transform(X)
 
     def _min_prob_imputation(self, X: np.ndarray, percentile: float) -> np.ndarray:
-        """Apply minimum probability imputation."""
+        """Fill each protein's gaps with one constant: its observed percentile."""
         logger.info(
-            f"Applying minimum probability imputation at {percentile}th percentile"
+            f"Filling missing values with a per-protein constant at the {percentile}th percentile"
         )
         X_imputed = X.copy()
 
@@ -1530,8 +1645,13 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
         return X_imputed
 
     def _mnar_imputation(
-        self, X: np.ndarray, width: float, downshift: float
+        self,
+        X: np.ndarray,
+        width: float,
+        downshift: float,
+        rng: Optional[np.random.Generator] = None,
     ) -> np.ndarray:
+        rng = rng if rng is not None else np.random.default_rng()
         """Apply MNAR (Missing Not At Random) imputation."""
         logger.info(f"Applying MNAR imputation (width={width}, downshift={downshift})")
         X_imputed = X.copy()
@@ -1552,7 +1672,7 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
                 # Generate random values from truncated normal
                 n_missing = np.isnan(protein_values).sum()
                 if n_missing > 0:
-                    impute_values = np.random.normal(mnar_mean, mnar_std, n_missing)
+                    impute_values = rng.normal(mnar_mean, mnar_std, n_missing)
                     # Ensure values are below the minimum observed value
                     min_obs = np.min(observed_values)
                     impute_values = np.minimum(impute_values, min_obs - 0.1 * std_obs)
@@ -1570,9 +1690,11 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
         min_prob_percentile: float,
         mnar_width: float,
         mnar_downshift: float,
+        rng: Optional[np.random.Generator] = None,
         mcar_threshold: float = 0.4,
     ) -> np.ndarray:
         """Apply mixed imputation strategy based on missing value patterns."""
+        rng = rng if rng is not None else np.random.default_rng()
         logger.info("Applying mixed imputation strategy")
         X_imputed = X.copy()
 
@@ -1599,7 +1721,7 @@ print(f"Normalized {stats['n_sites_matched']} sites (matching rate: {stats['matc
                         mnar_std = mnar_width * std_obs
 
                         n_missing = np.isnan(protein_values).sum()
-                        impute_values = np.random.normal(mnar_mean, mnar_std, n_missing)
+                        impute_values = rng.normal(mnar_mean, mnar_std, n_missing)
                         impute_values = self._preserve_observed_value_domain(
                             impute_values, observed_values
                         )

@@ -1,0 +1,64 @@
+{
+ "create_llm_names": [
+  "peptide_expert"
+ ],
+ "graph_name": "peptide_expert",
+ "graph_nodes": [
+  "agent",
+  "tools"
+ ],
+ "prompt_sha256_normalized": "f25c3483a3141f26caf8a6262c3e52c879c13576e956baf5c1153400c36a95fb",
+ "state_class": "lobster.agents.proteomics.state.PeptideExpertState",
+ "tool_names": [
+  "import_peptide_sequences",
+  "calculate_peptide_properties",
+  "predict_peptide_activity",
+  "simulate_enzymatic_digestion",
+  "filter_peptides",
+  "annotate_peptide_activity",
+  "generate_peptide_variants",
+  "export_peptide_report"
+ ],
+ "tools": [
+  {
+   "args_schema_sha256": "cea658eacdfd6b94e0f203cf0123c351a35eea1c40e9418f066890d799e57b05",
+   "description_sha256": "d29a8e94f9d030695d10a65a31f0c96823cfd65cbca34c4ed298b73430db2e40",
+   "name": "import_peptide_sequences"
+  },
+  {
+   "args_schema_sha256": "2d6d41a58324b2337bfd32065552fa477cb14958fa74c5ca81ce20bad1242450",
+   "description_sha256": "da49c062e582eb24636e86ca38e83709d8e36a381048abc2378319d133094d21",
+   "name": "calculate_peptide_properties"
+  },
+  {
+   "args_schema_sha256": "2093f3fed316588f567f5610ecd014717d19bed22c371fc89594f1ce0de78d5a",
+   "description_sha256": "4c04ffb352a5b5786a5e846a8ab54e30b65a5725c7ff5765dc25b991d317e664",
+   "name": "predict_peptide_activity"
+  },
+  {
+   "args_schema_sha256": "3851ab2fd40730785292f64364cc5b86b991eec36b34ba04ca7f478263930b8c",
+   "description_sha256": "ac63c460095c110b40c1173ae5dc09701620f7df5c82afccc2cc7308f4e11788",
+   "name": "simulate_enzymatic_digestion"
+  },
+  {
+   "args_schema_sha256": "54519416e76dc09f51e180d4d973414185567a028266eef59d306b1796c4d1c1",
+   "description_sha256": "a86d1e0ebe0d7b83b496f7c7284cd62c75edb2ee364bfa70c5ea9095d3212a9d",
+   "name": "filter_peptides"
+  },
+  {
+   "args_schema_sha256": "846be12e5d32a01a178182207582a53d86a7c4cd2108dbb1090fbc4fb8fff855",
+   "description_sha256": "e65d6f33925b322ee00a4c6335e402a770cc811c7c11c96fa555d2100702b8e4",
+   "name": "annotate_peptide_activity"
+  },
+  {
+   "args_schema_sha256": "283c58c1a490d70bbf464041bc5fc2f77396cc8d34daf70b4b2203a35bfb1e30",
+   "description_sha256": "f2c370b6fd3a19a938c36eec8d434a2757d1d4859669cb5339791a554afceb60",
+   "name": "generate_peptide_variants"
+  },
+  {
+   "args_schema_sha256": "182d4b7e49b70e6269ba1b649ca9531f470063d4406b5a8963849c141f38fbbd",
+   "description_sha256": "27208f1f69e1e85e2d3002f4d7bf132f1dfda2e57b038e4f51cefae84a514ae8",
+   "name": "export_peptide_report"
+  }
+ ]
+}
