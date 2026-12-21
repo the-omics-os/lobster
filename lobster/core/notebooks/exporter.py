@@ -166,6 +166,9 @@ def _inside(path: Path, folder: Path) -> bool:
     """Whether ``path`` is in ``folder``, by its name and where it really is."""
     try:
         path.relative_to(folder)
+    except ValueError:
+        return False
+    try:
         path.resolve().relative_to(folder.resolve())
     except ValueError:
         return False
