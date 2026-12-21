@@ -668,6 +668,44 @@ def test_parents_need_a_chain_and_the_minimum(tmp_path):
     _run(Alone(), "test_chain_cases", tmp_path / "alone_chain")
 
 
+@pytest.mark.parametrize(
+    "mapped,installed,passes",
+    [(True, False, True), (False, False, False), (True, True, False)],
+    ids=["package-not-installed", "unknown-name", "installed-but-unregistered"],
+)
+def test_a_child_from_an_uninstalled_package_is_reported_not_failed(
+    monkeypatch, tmp_path, mapped, installed, passes
+):
+    from lobster.core import component_registry as registry_module
+    from lobster.testing import contract_kit
+
+    _install(
+        monkeypatch,
+        "lobster_kit_toy_optchild",
+        _good_tools,
+        GOOD_PROMPT,
+        ["toy_child", "toy_missing"],
+    )
+    if mapped:
+        monkeypatch.setitem(
+            registry_module.AGENT_TO_PACKAGE, "toy_missing", "lobster-toy-missing"
+        )
+    monkeypatch.setattr(contract_kit, "_distribution_installed", lambda _: installed)
+
+    class OptionalChild(GoodToy):
+        agent_module = "lobster_kit_toy_optchild"
+
+    if passes:
+        reports = _run(OptionalChild(), "test_parent_and_handoffs", tmp_path)
+        assert reports["tool_contract"] == (
+            "toy_expert: child toy_missing not checked: its package "
+            "lobster-toy-missing is not installed"
+        )
+    else:
+        message = _failure(OptionalChild(), "test_parent_and_handoffs", tmp_path)
+        assert "child is not in the agent registry" in message
+
+
 def test_a_parameter_that_changes_nothing_fails(tmp_path):
     class Ignoring(BadToy):
         def param_effect_cases(self):
