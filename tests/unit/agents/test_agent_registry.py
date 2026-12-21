@@ -78,19 +78,6 @@ def mock_data_expert_factory(**kwargs) -> MockAgent:
 
 
 @pytest.fixture
-def mock_agent_config():
-    """Create mock agent configuration."""
-    return AgentRegistryConfig(
-        name="test_agent",
-        display_name="Test Agent",
-        description="A test agent for unit testing",
-        factory_function="tests.unit.agents.test_agent_registry.mock_agent_factory",
-        handoff_tool_name="handoff_to_test_agent",
-        handoff_tool_description="Handoff tasks to the test agent",
-    )
-
-
-@pytest.fixture
 def temp_agent_registry():
     """Create temporary agent registry for testing (backed by ComponentRegistry)."""
     from lobster.core.component_registry import component_registry
@@ -290,66 +277,6 @@ class TestAgentRegistryManagement:
             assert config.name
             assert config.display_name
             assert config.factory_function
-
-    @pytest.mark.skip(reason="register_agent function not implemented yet")
-    def test_register_agent_new(self, temp_agent_registry, mock_agent_config):
-        """Test registering a new agent."""
-        # Registry should be empty initially
-        assert len(temp_agent_registry) == 0
-
-        # Register the agent
-        # register_agent(mock_agent_config)  # Function not implemented
-
-        # Verify registration
-        # assert len(temp_agent_registry) == 1
-        # assert 'test_agent' in temp_agent_registry
-        # assert temp_agent_registry['test_agent'] == mock_agent_config
-
-    @pytest.mark.skip(reason="register_agent function not implemented yet")
-    def test_register_agent_duplicate(self, temp_agent_registry, mock_agent_config):
-        """Test registering duplicate agent."""
-        # Register agent first time
-        # register_agent(mock_agent_config)  # Function not implemented
-        assert len(temp_agent_registry) == 1
-
-        # Try to register again - should raise error
-        with pytest.raises(
-            ValueError, match="Agent 'test_agent' is already registered"
-        ):
-            # register_agent(mock_agent_config)  # Function not implemented
-            pass
-
-    @pytest.mark.skip(reason="register_agent function not implemented yet")
-    def test_register_agent_override(self, temp_agent_registry, mock_agent_config):
-        """Test registering agent with override flag."""
-        # Register agent first time
-        # register_agent(mock_agent_config)  # Function not implemented
-
-        # Create modified config
-        AgentRegistryConfig(
-            name="test_agent",
-            display_name="Modified Test Agent",
-            description="Modified description",
-            factory_function="modified.function",
-            handoff_tool_name="modified_handoff",
-            handoff_tool_description="Modified handoff",
-        )
-
-        # Register with override
-        # register_agent(modified_config, override=True)  # Function not implemented
-
-    @pytest.mark.skip(reason="validate_agent_config function not implemented yet")
-    def test_validate_agent_config_valid(self, mock_agent_config):
-        """Test validation of valid agent config."""
-        # Should not raise any exceptions
-        # validate_agent_config(mock_agent_config)  # Function not implemented
-
-    @pytest.mark.skip(reason="validate_agent_config function not implemented yet")
-    def test_validate_agent_config_invalid(self):
-        """Test validation of invalid agent config."""
-        with pytest.raises(ValueError):
-            # validate_agent_config(invalid_config)  # Function not implemented
-            pass
 
 
 # ===============================================================================
