@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import threading
+import warnings
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -116,9 +117,18 @@ def _strip_dirs(text: str) -> str:
 
 
 class SuppressKaleidoLogging:
-    """Context manager to suppress Kaleido's verbose logging during PNG export."""
+    """Suppress Kaleido and Plotly logging during PNG export.
+
+    Deprecated: This context manager will be removed in a future release.
+    """
 
     def __init__(self):
+        warnings.warn(
+            "lobster.core.plot_manager.SuppressKaleidoLogging is deprecated "
+            "and will be removed in a future release.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         self.original_level = logging.WARNING
 
     def __enter__(self):
