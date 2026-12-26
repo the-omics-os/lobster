@@ -836,9 +836,18 @@ class MetadataEntry(TypedDict, total=False):
 
 
 class SuppressKaleidoLogging:
-    """Context manager to temporarily suppress verbose Kaleido logging during image generation."""
+    """Temporarily suppress Kaleido logging during image generation.
+
+    Deprecated: This context manager will be removed in a future release.
+    """
 
     def __init__(self):
+        warnings.warn(
+            "lobster.core.runtime.data_manager.SuppressKaleidoLogging is deprecated "
+            "and will be removed in a future release.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         self.kaleido_logger = logging.getLogger("kaleido")
         self.original_level = None
 
