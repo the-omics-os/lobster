@@ -55,7 +55,8 @@ def _bar() -> go.Figure:
 
 def _tool(workspace, plot_manager):
     dm = SimpleNamespace(plot_manager=plot_manager)
-    (tool,) = create_plot_tools(dm, workspace)
+    with pytest.warns(DeprecationWarning, match="create_plot_tools is deprecated"):
+        (tool,) = create_plot_tools(dm, workspace)
     return tool
 
 

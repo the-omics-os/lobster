@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import warnings
 from pathlib import Path
 from typing import Annotated, Callable, List
 
@@ -284,6 +285,9 @@ def _raised_summary(exc: BaseException) -> str:
 def create_plot_tools(data_manager, workspace_path: Path) -> List[Callable]:
     """Factory: create interactive plot tools bound to a data_manager and workspace.
 
+    Deprecated:
+        This factory will be removed in a future release.
+
     Args:
         data_manager: DataManagerV2 instance (must have .plot_manager attribute)
         workspace_path: Root directory for resolving file paths
@@ -291,6 +295,11 @@ def create_plot_tools(data_manager, workspace_path: Path) -> List[Callable]:
     Returns:
         List of tool callables with AQUADIF metadata
     """
+    warnings.warn(
+        "create_plot_tools is deprecated and will be removed in a future release.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
 
     @tool
     def create_interactive_plot(
