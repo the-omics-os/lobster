@@ -3,8 +3,7 @@
 Regression for the Cloud report "the agent couldn't confirm the plot file":
 the HTML was written to ``<workspace>/plots`` but the workspace listing (and
 therefore the handoff artifact manifest) never looked there, and the tool
-returned no path. PNG export failures logged an apparently empty reason
-because the exporter starts its message with a newline.
+returned no path.
 
 Deterministic; real PlotManager / DataManagerV2 / plotly, no model calls.
 """
@@ -18,35 +17,9 @@ import plotly.graph_objects as go
 import pytest
 
 from lobster.agents.artifact_manifest import diff_snapshots, take_snapshot
-from lobster.core.plot_manager import PlotManager, _one_line_reason
+from lobster.core.plot_manager import PlotManager
 from lobster.core.runtime.data_manager import DataManagerV2
 from lobster.tools.plot_tools import create_plot_tools
-
-KALEIDO_MESSAGE = (
-    "\nImage export requires the Kaleido package, v1.0.0 or greater,\n"
-    '    $ pip install --upgrade "kaleido>=1"\n'
-)
-
-
-@pytest.fixture
-def no_png(monkeypatch):
-    """Make PNG export fail the way an old kaleido does in the Cloud worker."""
-    import plotly.io as pio
-
-    def _fail(*_args, **_kwargs):
-        raise ValueError(KALEIDO_MESSAGE)
-
-    monkeypatch.setattr(pio, "write_image", _fail)
-
-
-@pytest.fixture
-def png_ok(monkeypatch):
-    import plotly.io as pio
-
-    def _write(_fig, path, *_args, **_kwargs):
-        open(path, "wb").write(b"\x89PNG")
-
-    monkeypatch.setattr(pio, "write_image", _write)
 
 
 def _bar() -> go.Figure:
@@ -75,87 +48,6 @@ def _invoke(tool, title="Simple Bar Chart", call_id="call_1"):
         {"args": args, "id": call_id, "name": tool.name, "type": "tool_call"}
     )
     return msg.content
-
-
-# --- one-line reason -------------------------------------------------------
-
-
-def test_one_line_reason_skips_leading_newline_and_trailing_comma():
-    assert (
-        _one_line_reason(ValueError(KALEIDO_MESSAGE))
-        == "Image export requires the Kaleido package, v1.0.0 or greater"
-    )
-
-
-def test_one_line_reason_falls_back_to_type_name():
-    assert _one_line_reason(RuntimeError("  \n ")) == "RuntimeError"
-
-
-@pytest.mark.parametrize(
-    "exc, expected",
-    [
-        (
-            PermissionError(13, "Permission denied", "/abs/ws/p.html"),
-            "Permission denied: p.html",
-        ),
-        (PermissionError(13, None, "/abs/ws/p.html"), "PermissionError: p.html"),
-        (OSError(28, "No space left", b"/abs/ws/p.png"), "No space left: p.png"),
-        (OSError(9, "Bad file descriptor", 7), "Bad file descriptor"),
-        (OSError("\ndisk full"), "disk full"),
-    ],
-)
-def test_one_line_reason_for_os_errors_never_shows_a_path(exc, expected):
-    reason = _one_line_reason(exc)
-    assert reason == expected
-    assert "/abs/" not in reason
-
-
-@pytest.mark.parametrize(
-    "message, expected",
-    [
-        (
-            "Failed to write /Users/someone/ws/plots/plot_1.html: disk full",
-            "Failed to write plot_1.html: disk full",
-        ),
-        ("C:\\Users\\someone\\ws\\p.png not writable", "p.png not writable"),
-        ("path '/var/folders/ab/T/tmpx/file.json' bad", "path 'file.json' bad"),
-        (
-            "\nChrome is required at /opt/google/chrome/chrome",
-            "Chrome is required at chrome",
-        ),
-        ("path:/home/someone/ws/plot.png bad", "path:plot.png bad"),
-        ("\\\\server\\share\\dir\\p.png gone", "p.png gone"),
-        ("/abs/dir/ trailing", "dir trailing"),
-        ("cannot read file:///Users/someone/ws/p.png", "cannot read file:p.png"),
-        ("//server/share/dir/p.png gone", "p.png gone"),
-    ],
-)
-def test_one_line_reason_strips_directories_from_any_message(message, expected):
-    assert _one_line_reason(ValueError(message)) == expected
-
-
-@pytest.mark.parametrize(
-    "message",
-    [
-        "see https://plotly.com/python/static-image-export/ for help",
-        "saved under plots/plot_1.html",
-        "and / or 1 / 2",
-        "1 /2",
-        "~/plots/a.html",
-        "see https://example.org/a/b?next=/c/d for help",
-        "/srv",
-    ],
-)
-def test_one_line_reason_keeps_urls_relative_paths_and_slashes(message):
-    assert _one_line_reason(RuntimeError(message)) == message
-
-
-def test_one_line_reason_os_error_without_filename_strips_directories():
-    assert _one_line_reason(OSError("cannot open /tmp/x/y.png")) == "cannot open y.png"
-
-
-def test_one_line_reason_is_bounded():
-    assert len(_one_line_reason(ValueError("x" * 1000))) == 200
 
 
 # --- PlotManager per-plot outcome -----------------------------------------

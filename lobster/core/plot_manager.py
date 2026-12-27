@@ -12,7 +12,6 @@ Lobster's standard service pattern and enable provenance tracking.
 import json
 import logging
 import os
-import re
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -49,70 +48,6 @@ def _ensure_plotly():
                 f"Install with: {cmd}"
             ) from exc
     return _plotly_go, _plotly_io
-
-
-def _one_line_reason(exc: BaseException, limit: int = 200) -> str:
-    """First non-empty line of an exception message, bounded.
-
-    Some exporters (Kaleido) put the reason on the line after a leading
-    newline, which made the log and any relay look like an empty reason.
-    Filesystem errors keep only their description and the file name, and
-    any other message has absolute paths cut to their last component: the
-    reason is shown to the model, which must not see absolute paths.
-    """
-    if isinstance(exc, OSError) and exc.filename is not None:
-        # str(exc) would embed the full path; never fall back to it here.
-        description = (exc.strerror or "").strip() or type(exc).__name__
-        filename = exc.filename
-        if isinstance(filename, bytes):
-            filename = os.fsdecode(filename)
-        name = Path(filename).name if isinstance(filename, str) else ""
-        return (f"{description}: {name}" if name else description)[:limit]
-    for line in str(exc).splitlines():
-        line = line.strip().rstrip(",;:").strip()
-        if line:
-            return _strip_dirs(line)[:limit]
-    return type(exc).__name__
-
-
-# URLs are left alone (file: URLs are paths); only the text between them is
-# scanned for paths. Paths containing spaces are only partly reduced.
-_URL = re.compile(
-    r"(?<![A-Za-z0-9+.-])(?![Ff][Ii][Ll][Ee]:)[A-Za-z][A-Za-z0-9+.-]*://\S+"
-)
-
-# An absolute path with at least one directory: POSIX ("/a/b"), Windows drive
-# ("C:\\a\\b") or UNC ("\\\\host\\share\\b", "//host/share/b"). Relative paths ("plots/x.html",
-# "~/x") and bare slashes ("1 /2") do not match. Segments exclude separators,
-# so matching stays linear.
-_ABSOLUTE_PATH = re.compile(
-    r"(?<![\w.~\\/])(?:[A-Za-z]:[\\/]|\\\\|/{1,3})"
-    r"(?:[^\s'\"<>|:;,()\[\]{}\\/]+[\\/])+"
-    r"[^\s'\"<>|:;,()\[\]{}\\/]*"
-)
-
-
-def _last_component(path: str) -> str:
-    parts = [p for p in re.split(r"[\\/]+", path) if p]
-    return parts[-1] if parts else path
-
-
-def _strip_dirs(text: str) -> str:
-    """Replace absolute paths in an error message with their final component."""
-    pieces = []
-    last = 0
-    for url in _URL.finditer(text):
-        pieces.append(
-            _ABSOLUTE_PATH.sub(
-                lambda m: _last_component(m.group(0)), text[last : url.start()]
-            )
-        )
-        pieces.append(url.group(0))
-        last = url.end()
-    pieces.append(
-        _ABSOLUTE_PATH.sub(lambda m: _last_component(m.group(0)), text[last:])
-    )
-    return "".join(pieces)
 
 
 class SuppressKaleidoLogging:
