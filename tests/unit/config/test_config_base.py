@@ -16,7 +16,8 @@ def test_valid_providers_includes_all():
     assert "openrouter" in VALID_PROVIDERS
     assert "omics-os" in VALID_PROVIDERS
     assert "nebius" in VALID_PROVIDERS
-    assert len(VALID_PROVIDERS) == 10
+    assert "trustedrouter" in VALID_PROVIDERS
+    assert len(VALID_PROVIDERS) == 11
 
 
 def test_valid_profiles_includes_all():

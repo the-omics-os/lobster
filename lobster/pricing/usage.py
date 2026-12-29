@@ -222,7 +222,9 @@ def _raw(data: Mapping, provider: str | None) -> NormalizedUsage:
             if native and openai_fields:
                 return UNKNOWN
             openai = openai_fields or (
-                not native and provider in {"openai", "azure", "openrouter", "nebius"}
+                not native
+                and provider
+                in {"openai", "azure", "openrouter", "nebius", "trustedrouter"}
             )
             if openai:
                 read = _nullable_counter(

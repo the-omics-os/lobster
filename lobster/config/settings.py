@@ -46,6 +46,7 @@ _LOBSTER_WRITTEN_NAMES = frozenset(
         "OLLAMA_DEFAULT_MODEL",
         "OPENAI_API_KEY",
         "OPENROUTER_API_KEY",
+        "TRUSTEDROUTER_API_KEY",
     }
 )
 

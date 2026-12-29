@@ -158,6 +158,7 @@ _MODEL_SELECTION: dict[str, Literal["explicit", "profile", "local", "managed"]] 
     "omics-os": "managed",
     "nebius": "explicit",
     "ollama-cloud": "explicit",
+    "trustedrouter": "explicit",
 }
 
 _PROVIDER_DISPLAY: dict[str, tuple[str, str]] = {
@@ -171,6 +172,7 @@ _PROVIDER_DISPLAY: dict[str, tuple[str, str]] = {
     "omics-os": ("Omics-OS Cloud", "Omics-OS Cloud account"),
     "nebius": ("Nebius AI Studio", "Open-weight models"),
     "ollama-cloud": ("Ollama Cloud", "Hosted models, requires API key"),
+    "trustedrouter": ("TrustedRouter", "Many models via one API key"),
 }
 
 _PROVIDER_CREDENTIALS: dict[str, list[CredentialField]] = {
@@ -227,6 +229,13 @@ _PROVIDER_CREDENTIALS: dict[str, list[CredentialField]] = {
     ],
     "nebius": [
         CredentialField(key="NEBIUS_API_KEY", label=h("Nebius API Key")),
+    ],
+    "trustedrouter": [
+        CredentialField(
+            key="TRUSTEDROUTER_API_KEY",
+            label=h("TrustedRouter API Key"),
+            help_url="https://trustedrouter.com/console/api-keys",
+        ),
     ],
 }
 

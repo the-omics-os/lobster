@@ -762,7 +762,9 @@ def _build_uv_tool_init_command(
                 importlib.import_module(module_name)
             except ImportError:
                 extras.append(
-                    "openai" if provider_name == "ollama-cloud" else provider_name
+                    "openai"
+                    if provider_name in ("ollama-cloud", "trustedrouter")
+                    else provider_name
                 )
 
     if include_vector_search and not _vector_search_ready():
@@ -1258,6 +1260,7 @@ _PROVIDER_PACKAGES = {
     "openrouter": "langchain-openai",
     "nebius": "langchain-openai",
     "ollama-cloud": "langchain-openai",
+    "trustedrouter": "langchain-openai",
 }
 
 # Map provider choice → Python import module name
@@ -1271,6 +1274,7 @@ _PROVIDER_IMPORT_NAMES = {
     "openrouter": "langchain_openai",
     "nebius": "langchain_openai",
     "ollama-cloud": "langchain_openai",
+    "trustedrouter": "langchain_openai",
 }
 
 
@@ -2093,6 +2097,7 @@ _KEY_FLAG_NAMES = (
     "openrouter_key",
     "nebius_key",
     "ollama_cloud_key",
+    "trustedrouter_key",
     "azure_endpoint",
     "azure_credential",
     "use_omics_os",
@@ -2701,6 +2706,11 @@ def init_impl(
         "--ollama-cloud-key",
         help=h("Ollama Cloud API key (non-interactive mode)"),
     ),
+    trustedrouter_key: Optional[str] = typer.Option(
+        None,
+        "--trustedrouter-key",
+        help=h("TrustedRouter API key (non-interactive mode)"),
+    ),
     azure_endpoint: Optional[str] = typer.Option(
         None, "--azure-endpoint", help=h("Azure AI endpoint URL (non-interactive mode)")
     ),
@@ -2843,6 +2853,8 @@ def init_impl(
         --openrouter-key=sk-or-xxx                   # CI/CD: OpenRouter (600+ models)
       lobster init --non-interactive \\
         --nebius-key=xxx                             # CI/CD: Nebius AI Studio (open-weight models)
+      lobster init --non-interactive \\
+        --trustedrouter-key=sk-tr-xxx                # CI/CD: TrustedRouter
       lobster init --non-interactive \\
         --azure-endpoint=https://xxx.inference.ai.azure.com/ \\
         --azure-credential=xxx                       # CI/CD: Azure AI
@@ -3047,6 +3059,8 @@ def init_impl(
     # can falsely look like a completed change to the gateway provider.
     if not isinstance(ollama_cloud_key, str):
         ollama_cloud_key = None
+    if not isinstance(trustedrouter_key, str):
+        trustedrouter_key = None
 
     cloud_selected = (
         non_interactive
@@ -3061,6 +3075,7 @@ def init_impl(
                 openrouter_key is not None,
                 nebius_key is not None,
                 ollama_cloud_key is not None,
+                trustedrouter_key is not None,
                 azure_endpoint is not None and azure_credential is not None,
             )
         )
@@ -3335,6 +3350,10 @@ def init_impl(
             console.print(h("[red]Ollama Cloud API key cannot be empty[/red]"))
             raise typer.Exit(1)
         has_ollama_cloud = ollama_cloud_key is not None
+        if trustedrouter_key is not None and not trustedrouter_key.strip():
+            console.print(h("[red]TrustedRouter API key cannot be empty[/red]"))
+            raise typer.Exit(1)
+        has_trustedrouter = trustedrouter_key is not None
         has_nebius = nebius_key is not None
         has_azure = azure_endpoint is not None and azure_credential is not None
 
@@ -3348,6 +3367,7 @@ def init_impl(
             has_openrouter=has_openrouter,
             has_nebius=has_nebius,
             has_ollama_cloud=has_ollama_cloud,
+            has_trustedrouter=has_trustedrouter,
             has_azure=has_azure,
         )
         if cloud_selected:
@@ -3368,6 +3388,7 @@ def init_impl(
             console.print(h("  • OpenRouter: --openrouter-key=xxx"))
             console.print(h("  • Nebius AI Studio: --nebius-key=xxx"))
             console.print(h("  • Ollama Cloud: --ollama-cloud-key=xxx"))
+            console.print(h("  • TrustedRouter: --trustedrouter-key=xxx"))
             console.print(
                 h("  • Azure AI: --azure-endpoint=xxx --azure-credential=xxx")
             )
@@ -3383,6 +3404,7 @@ def init_impl(
             has_openrouter=has_openrouter,
             has_nebius=has_nebius,
             has_ollama_cloud=has_ollama_cloud,
+            has_trustedrouter=has_trustedrouter,
             has_azure=has_azure,
         )
         if priority_warning:
@@ -3519,6 +3541,13 @@ def init_impl(
                     env_lines.append(f"{key}={value}")
                 config_dict["provider"] = "ollama-cloud"
                 console.print(h("[green]✓ Ollama Cloud provider configured[/green]"))
+        elif has_trustedrouter:
+            config = provider_setup.create_trustedrouter_config(trustedrouter_key)
+            if config.success:
+                for key, value in config.env_vars.items():
+                    env_lines.append(f"{key}={value}")
+                config_dict["provider"] = "trustedrouter"
+                console.print(h("[green]✓ TrustedRouter provider configured[/green]"))
 
         # Write profile configuration (only for Anthropic/Bedrock)
         if selected_profile:
@@ -3635,6 +3664,8 @@ def init_impl(
                 _ensure_provider_installed("ollama-cloud")
             elif has_azure:
                 _ensure_provider_installed("azure")
+            elif has_trustedrouter:
+                _ensure_provider_installed("trustedrouter")
 
             # Install docling if requested
             if install_docling:
@@ -3810,6 +3841,8 @@ def init_impl(
                 provider_name_ni = "ollama-cloud"
             elif has_azure:
                 provider_name_ni = "azure"
+            elif has_trustedrouter:
+                provider_name_ni = "trustedrouter"
             _uv_tool_env_handoff(
                 provider_name_ni,
                 locals().get("installed_agents"),
@@ -4150,6 +4183,7 @@ def init_impl(
             h("OpenRouter              — 600+ models via one API key"),
             h("Nebius AI Studio        — open-weight models"),
             h("Ollama Cloud            — hosted models, requires API key"),
+            h("TrustedRouter           — many models via one API key"),
         ]
         provider_map = {
             "1": "omics-os",
@@ -4162,6 +4196,7 @@ def init_impl(
             "8": "openrouter",
             "9": "nebius",
             "10": "ollama-cloud",
+            "11": "trustedrouter",
         }
         default = {"default": "1"}
         while True:
@@ -4444,6 +4479,33 @@ def init_impl(
                     env_lines.append(f"{key}={value}")
                 config_dict["provider"] = "ollama-cloud"
                 console.print(h("[green]✓ Ollama Cloud provider configured[/green]"))
+            else:
+                console.print(
+                    h("[red]❌ Configuration failed: {message}[/red]").format(
+                        message=config.message
+                    )
+                )
+                raise typer.Exit(1)
+
+        elif provider_name == "trustedrouter":
+            console.print(
+                h("\n[bold white]🔀 TrustedRouter Configuration[/bold white]")
+            )
+            console.print(
+                h(
+                    "Get your API key from: [link]https://trustedrouter.com/console/api-keys[/link]\n"
+                )
+            )
+            api_key = _ask_required(
+                h("[bold white]Enter your TrustedRouter API key[/bold white]"),
+                h("[red]❌ API key cannot be empty[/red]"),
+            )
+            config = provider_setup.create_trustedrouter_config(api_key)
+            if config.success:
+                for key, value in config.env_vars.items():
+                    env_lines.append(f"{key}={value}")
+                config_dict["provider"] = "trustedrouter"
+                console.print(h("[green]✓ TrustedRouter provider configured[/green]"))
             else:
                 console.print(
                     h("[red]❌ Configuration failed: {message}[/red]").format(

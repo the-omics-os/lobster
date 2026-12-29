@@ -189,7 +189,7 @@ func matchDeepSubcommands(cmd, sub, typed string) []string {
 	case "/workspace save":
 		candidates = []string{"--force"}
 	case "/config provider":
-		candidates = []string{"list", "switch", "anthropic", "bedrock", "ollama", "gemini", "azure", "openai", "openrouter", "nebius"}
+		candidates = []string{"list", "switch", "anthropic", "bedrock", "ollama", "gemini", "azure", "openai", "openrouter", "nebius", "trustedrouter"}
 	case "/config model":
 		candidates = []string{"list", "switch"}
 	default:

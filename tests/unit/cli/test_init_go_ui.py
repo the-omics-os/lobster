@@ -481,6 +481,7 @@ def test_go_fallback_offers_each_providers_python_default():
         "openrouter",
         "ollama-cloud",
         "nebius",
+        "trustedrouter",
     }
     for const, block in blocks:
         provider = names[const]

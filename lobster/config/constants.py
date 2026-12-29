@@ -19,6 +19,7 @@ VALID_PROVIDERS: Final[List[str]] = [
     "omics-os",
     "nebius",
     "ollama-cloud",
+    "trustedrouter",
 ]
 
 # Valid agent configuration profiles
@@ -48,6 +49,7 @@ PROVIDER_DISPLAY_NAMES: Final[dict] = {
     "omics-os": "Omics-OS Cloud",
     "nebius": "Nebius AI Studio",
     "ollama-cloud": "Ollama Cloud",
+    "trustedrouter": "TrustedRouter",
 }
 
 # Provider icons for UI. Single palette shared by every surface (status line,
@@ -64,6 +66,7 @@ PROVIDER_ICONS: Final[dict] = {
     "omics-os": "🦞",
     "nebius": "🔹",
     "ollama-cloud": "☁️",
+    "trustedrouter": "🔘",
 }
 
 PROVIDER_ICON_FALLBACK: Final[str] = "⚪"

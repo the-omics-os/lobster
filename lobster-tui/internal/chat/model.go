@@ -2899,6 +2899,8 @@ func providerIcon(provider string) string {
 		return "☁️"
 	case "nebius":
 		return "🔹"
+	case "trustedrouter":
+		return "🔘"
 	case "azure":
 		return "🔷"
 	case "gemini":

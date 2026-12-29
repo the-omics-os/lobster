@@ -77,7 +77,7 @@ class WorkspaceProviderConfig(ProviderConfigBase):
 
     global_provider: Optional[str] = Field(
         None,
-        description="Global LLM provider (bedrock | anthropic | ollama | gemini | azure | openai | openrouter | nebius)",
+        description="Global LLM provider (bedrock | anthropic | ollama | gemini | azure | openai | openrouter | nebius | trustedrouter)",
     )
 
     # Per-provider model settings
@@ -121,6 +121,11 @@ class WorkspaceProviderConfig(ProviderConfigBase):
     nebius_model: Optional[str] = Field(
         None,
         description="Nebius model (e.g., 'Qwen/Qwen3-30B-A3B-Instruct-2507', 'deepseek-ai/DeepSeek-V4-Pro')",
+    )
+
+    trustedrouter_model: Optional[str] = Field(
+        None,
+        description="TrustedRouter model (e.g., 'anthropic/claude-sonnet-5.5', 'z-ai/glm-5.3')",
     )
 
     ollama_host: str = Field("http://localhost:11434", description="Ollama server URL")
@@ -273,6 +278,7 @@ class WorkspaceProviderConfig(ProviderConfigBase):
         self.openrouter_model = None
         self.nebius_model = None
         self.ollama_cloud_model = None
+        self.trustedrouter_model = None
         self.ollama_host = "http://localhost:11434"
         self.model_context_windows = {}
         self.per_agent_providers = {}

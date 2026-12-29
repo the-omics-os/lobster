@@ -396,7 +396,7 @@ _PROVIDER_CODE = re.compile(
 )
 _PROVIDER_TEXT = re.compile(
     r"\berror code: \d{3} - |authentication_error|incorrect api key provided"
-    r"|\b(?:anthropic|openai|ollama|bedrock|gemini|openrouter|azure|nebius)\b",
+    r"|\b(?:anthropic|openai|ollama|bedrock|gemini|openrouter|azure|nebius|trustedrouter)\b",
     re.IGNORECASE,
 )
 # The Omics-OS Cloud gateway client raises a 401 as botocore's ClientError with

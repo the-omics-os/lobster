@@ -87,6 +87,7 @@ HOSTS = [
     ("ollama-cloud", "OLLAMA_API_KEY", "glm-5.2"),
     ("nebius", "NEBIUS_API_KEY", None),
     ("openrouter", "OPENROUTER_API_KEY", "anthropic/claude-sonnet-4-5"),
+    ("trustedrouter", "TRUSTEDROUTER_API_KEY", None),
 ]
 
 

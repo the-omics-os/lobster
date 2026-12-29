@@ -83,6 +83,8 @@ def test_without_a_resolver_the_merged_table_decides_as_today():
         ("azure", "gpt-4o", 20.0),  # 5 + 15
         ("openai", "gpt-4o", 12.5),
         ("ollama-cloud", "deepseek-v4.1-flash", 1.5),  # 0.3 + 1.2
+        ("openrouter", "anthropic/claude-sonnet-5.5", 12.0),  # 2 + 10
+        ("trustedrouter", "anthropic/claude-sonnet-5.5", 12.66),  # 2.11 + 10.55
     ],
 )
 @pytest.mark.usefixtures("azure_gpt4o_5_15")

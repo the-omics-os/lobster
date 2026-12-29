@@ -60,6 +60,7 @@ class ProviderRegistry:
         ("lobster.config.providers.gemini_provider", "GeminiProvider"),
         ("lobster.config.providers.azure_provider", "AzureProvider"),
         ("lobster.config.providers.openai_provider", "OpenAIProvider"),
+        ("lobster.config.providers.trustedrouter_provider", "TrustedRouterProvider"),
         ("lobster.config.providers.openrouter_provider", "OpenRouterProvider"),
         ("lobster.config.providers.omics_os_provider", "OmicsOSProvider"),
         ("lobster.config.providers.nebius_provider", "NebiusProvider"),

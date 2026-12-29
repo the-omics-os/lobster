@@ -31,7 +31,7 @@ cd ~/my-study
 
 `lobster init` 会问你用哪个大语言模型服务，以及需要哪些分析包。项目把这些设置保存在数据和运行结果旁边，所以在这个文件夹里的对话、运行和 MCP 调用都用同一套设置。详见 [Lobster projects](https://docs.omics-os.com/docs/guides/lobster-projects)。
 
-可选的服务：Omics-OS Cloud（默认）、Anthropic、AWS Bedrock、Google Gemini、OpenAI、OpenRouter、Nebius AI Studio、Azure AI、Ollama Cloud，或本机的 Ollama。用本机 Ollama 时，对话内容不会发给任何模型服务（在线数据库检索仍然需要联网）。用云端服务时，对话内容和工具结果会发给那个服务。
+可选的服务：Omics-OS Cloud（默认）、Anthropic、AWS Bedrock、Google Gemini、OpenAI、OpenRouter、Nebius AI Studio、TrustedRouter、Azure AI、Ollama Cloud，或本机的 Ollama。用本机 Ollama 时，对话内容不会发给任何模型服务（在线数据库检索仍然需要联网）。用云端服务时，对话内容和工具结果会发给那个服务。
 
 ## 3. 用平常的话提问
 
