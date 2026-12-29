@@ -21,6 +21,7 @@ env_vars = [
   "OMICS_OS_API_KEY",
   "NEBIUS_API_KEY",
   "OLLAMA_API_KEY",
+  "TRUSTEDROUTER_API_KEY",
 ]
 
 # lobster_overview reads the project's state; lobster_status and lobster_wait

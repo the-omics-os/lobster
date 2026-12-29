@@ -156,6 +156,7 @@ def status() -> None:
         ("openrouter", "OPENROUTER_API_KEY"),
         ("nebius", "NEBIUS_API_KEY"),
         ("ollama-cloud", "OLLAMA_API_KEY"),
+        ("trustedrouter", "TRUSTEDROUTER_API_KEY"),
         ("azure", "AZURE_AI_CREDENTIAL"),
     ]
     for name, env_var in _env_providers:

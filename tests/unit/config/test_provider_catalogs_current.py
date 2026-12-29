@@ -18,7 +18,7 @@ from lobster.pricing import get_rates
 
 # Engine providers whose models are priced from a market price list.
 MARKET = ("anthropic", "azure", "bedrock", "gemini", "nebius", "openai", "openrouter")
-STATIC = MARKET + ("ollama-cloud",)
+STATIC = MARKET + ("ollama-cloud", "trustedrouter")
 
 EXPECTED_DEFAULTS = {
     "ollama-cloud": "glm-5.3",
@@ -26,6 +26,7 @@ EXPECTED_DEFAULTS = {
     "gemini": "gemini-4-neon",
     "azure": "gpt-6.2-sol",
     "openrouter": "anthropic/claude-sonnet-5.5",
+    "trustedrouter": "anthropic/claude-sonnet-5.5",
 }
 
 # Retired or shut down by the vendor before 2026-11-27 (each vendor's deprecation page).

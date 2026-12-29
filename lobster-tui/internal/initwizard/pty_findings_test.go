@@ -122,7 +122,7 @@ func TestCtrlCWhileTheBrowserLoginWaitsStopsTheWait(t *testing.T) {
 func TestAnEmptyKeyIsRefusedForEveryKeyProvider(t *testing.T) {
 	providers := []string{
 		providerAnthropic, providerBedrock, providerGemini, providerAzure, providerOpenAI,
-		providerOpenRouter, providerOllamaCloud, providerNebius, providerOmicsOS,
+		providerOpenRouter, providerOllamaCloud, providerNebius, providerTrustedRouter, providerOmicsOS,
 	}
 	for _, provider := range providers {
 		m := atProvider(t, provider)
@@ -269,7 +269,7 @@ func TestListsWrapInChinese(t *testing.T) {
 func TestPlaceholdersShowWhole(t *testing.T) {
 	providers := []string{
 		providerAnthropic, providerBedrock, providerGemini, providerAzure, providerOpenAI,
-		providerOpenRouter, providerOllamaCloud, providerNebius, providerOmicsOS,
+		providerOpenRouter, providerOllamaCloud, providerNebius, providerTrustedRouter, providerOmicsOS,
 	}
 	for _, provider := range providers {
 		m := sized(atProvider(t, provider), 80)

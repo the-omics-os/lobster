@@ -31,7 +31,7 @@ git checkout -b feature/your-feature-name
 | Python 3.12 or 3.13 | Required |
 | Git | Required |
 | `uv` | **Mandatory** -- all Python tooling uses `uv`. Never bare `pip`. |
-| LLM provider | Omics-OS Cloud, Anthropic, AWS Bedrock, Google Gemini, OpenAI, OpenRouter, Nebius AI Studio, Azure AI or Ollama Cloud (each needs a key), or a local Ollama (no key). See `.env.example`. |
+| LLM provider | Omics-OS Cloud, Anthropic, AWS Bedrock, Google Gemini, OpenAI, OpenRouter, Nebius AI Studio, TrustedRouter, Azure AI or Ollama Cloud (each needs a key), or a local Ollama (no key). See `.env.example`. |
 
 ## Architecture Overview
 

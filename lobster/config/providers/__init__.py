@@ -27,6 +27,7 @@ from lobster.config.providers.nebius_provider import NebiusProvider
 from lobster.config.providers.ollama_cloud_provider import OllamaCloudProvider
 from lobster.config.providers.openrouter_provider import OpenRouterProvider
 from lobster.config.providers.registry import ProviderRegistry, get_provider
+from lobster.config.providers.trustedrouter_provider import TrustedRouterProvider
 
 __all__ = [
     "ILLMProvider",
@@ -36,4 +37,5 @@ __all__ = [
     "OpenRouterProvider",
     "NebiusProvider",
     "OllamaCloudProvider",
+    "TrustedRouterProvider",
 ]

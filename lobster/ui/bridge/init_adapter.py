@@ -4,7 +4,7 @@ The Go wizard (and the questionary fallback) both return a dict with this
 contract::
 
     {
-        "provider":           str,   # "anthropic"|"bedrock"|"ollama"|"gemini"|"azure"|"openai"|"openrouter"|"nebius"
+        "provider":           str,   # "anthropic"|"bedrock"|"ollama"|"gemini"|"azure"|"openai"|"openrouter"|"nebius"|"trustedrouter"
         "api_key":            str,   # primary API key (empty for Ollama/Bedrock)
         "api_key_secondary":  str,   # secondary key (e.g. AWS secret; empty otherwise)
         "profile":            str,   # "development"|"production"|"performance"|"max"|""
@@ -54,6 +54,7 @@ _PROVIDER_ENV_KEYS: Dict[str, list[str]] = {
     "omics-os": ["OMICS_OS_API_KEY"],
     "nebius": ["NEBIUS_API_KEY"],
     "ollama-cloud": ["OLLAMA_API_KEY"],
+    "trustedrouter": ["TRUSTEDROUTER_API_KEY"],
 }
 
 # Providers that support the LOBSTER_PROFILE env var
@@ -164,6 +165,10 @@ def apply_tui_init_result(
     elif provider == "nebius":
         if api_key:
             env_lines.append(f"NEBIUS_API_KEY={api_key}")
+
+    elif provider == "trustedrouter":
+        if api_key:
+            env_lines.append(f"TRUSTEDROUTER_API_KEY={api_key}")
 
     elif provider == "omics-os":
         if api_key:

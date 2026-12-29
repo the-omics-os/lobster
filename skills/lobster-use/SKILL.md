@@ -54,7 +54,8 @@ establish that Python is installed or that its local provider is configured.
 
 - Local engine: Python 3.12+, an installed `lobster-ai` and relevant domain packages.
 - Local inference: choose a configured provider. Examples: `ANTHROPIC_API_KEY`,
-  `GOOGLE_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `NEBIUS_API_KEY`;
+  `GOOGLE_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `NEBIUS_API_KEY`,
+  `TRUSTEDROUTER_API_KEY`;
   Bedrock uses `AWS_BEDROCK_ACCESS_KEY` + `AWS_BEDROCK_SECRET_ACCESS_KEY`;
   Azure uses `AZURE_AI_ENDPOINT` + `AZURE_AI_CREDENTIAL`. Ollama requires a
   running local model rather than an API key.

@@ -336,6 +336,37 @@ def create_nebius_config(api_key: str) -> ProviderConfig:
     )
 
 
+def create_trustedrouter_config(api_key: str) -> ProviderConfig:
+    """
+    Create configuration for TrustedRouter.
+
+    TrustedRouter gives access to models from many vendors via a single API key.
+    Browse models at: https://trustedrouter.com/models
+
+    Args:
+        api_key: TrustedRouter API key (format: sk-tr-...)
+
+    Returns:
+        ProviderConfig with environment variables
+    """
+    if not api_key or not api_key.strip():
+        return ProviderConfig(
+            provider_type="trustedrouter",
+            env_vars={},
+            success=False,
+            message="API key cannot be empty",
+        )
+
+    return ProviderConfig(
+        provider_type="trustedrouter",
+        env_vars={
+            "LOBSTER_LLM_PROVIDER": "trustedrouter",
+            "TRUSTEDROUTER_API_KEY": api_key.strip(),
+        },
+        success=True,
+    )
+
+
 def create_ollama_cloud_config(api_key: str) -> ProviderConfig:
     """
     Create configuration for Ollama Cloud.
@@ -498,6 +529,7 @@ def validate_provider_choice(
     has_nebius: bool = False,
     has_azure: bool = False,
     has_ollama_cloud: bool = False,
+    has_trustedrouter: bool = False,
 ) -> Tuple[bool, Optional[str]]:
     """
     Validate that at least one provider is configured.
@@ -511,6 +543,7 @@ def validate_provider_choice(
         has_openrouter: Whether OpenRouter API key is provided
         has_nebius: Whether Nebius API key is provided
         has_azure: Whether Azure AI credentials are provided
+        has_trustedrouter: Whether TrustedRouter API key is provided
 
     Returns:
         Tuple of (valid: bool, error_message: Optional[str])
@@ -524,6 +557,7 @@ def validate_provider_choice(
         and not has_openrouter
         and not has_nebius
         and not has_ollama_cloud
+        and not has_trustedrouter
         and not has_azure
     ):
         return (
@@ -544,6 +578,7 @@ def get_provider_priority_warning(
     has_nebius: bool = False,
     has_azure: bool = False,
     has_ollama_cloud: bool = False,
+    has_trustedrouter: bool = False,
 ) -> Optional[str]:
     """
     Get warning message if multiple providers are configured.
@@ -560,6 +595,7 @@ def get_provider_priority_warning(
         has_openrouter: Whether OpenRouter is configured
         has_nebius: Whether Nebius is configured
         has_azure: Whether Azure AI is configured
+        has_trustedrouter: Whether TrustedRouter is configured
 
     Returns:
         Optional warning message if multiple providers detected
@@ -575,6 +611,7 @@ def get_provider_priority_warning(
             has_nebius,
             has_azure,
             has_ollama_cloud,
+            has_trustedrouter,
         ]
     )
 

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/the-omics-os/lobster-tui/internal/i18n"
@@ -699,6 +700,36 @@ func TestResolveDefaultOllamaSelectChoice(t *testing.T) {
 	idx2 := resolveDefaultOllamaSelectChoice(items2)
 	if idx2 != 0 {
 		t.Fatalf("expected index 0 when default not found, got %d", idx2)
+	}
+}
+
+func TestTrustedRouterWizardSelectionAndCredentials(t *testing.T) {
+	m := NewWizardModel("", "")
+	found := false
+	for _, item := range m.providerSelect.items {
+		if item.value == providerTrustedRouter {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("TrustedRouter missing from provider selector")
+	}
+	m.result.Provider = providerTrustedRouter
+	m.initAPIKeyStep()
+	if len(m.apiKeyInputs) != 1 || m.apiKeyInputs[0].EchoMode != textinput.EchoPassword {
+		t.Fatal("TrustedRouter requires one masked key field")
+	}
+	m.apiKeyInputs[0].SetValue("test-only-key")
+	m.collectAPIKeys()
+	m.advanceFromAPIKey()
+	if m.step != stepModelSelect {
+		t.Fatal("TrustedRouter should offer model selection")
+	}
+	if got := m.modelSelect.items[m.modelSelect.cursor].value; got != "anthropic/claude-sonnet-5.5" {
+		t.Fatalf("wrong TrustedRouter default %q", got)
+	}
+	if m.result.APIKey != "test-only-key" {
+		t.Fatal("key not collected")
 	}
 }
 

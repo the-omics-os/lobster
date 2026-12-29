@@ -249,7 +249,7 @@ def chat_impl(
         "--provider",
         "-p",
         help=h(
-            "LLM provider to use (anthropic, bedrock, ollama, gemini, azure, openai, openrouter, nebius, ollama-cloud, omics-os). Overrides auto-detection."
+            "LLM provider to use (anthropic, bedrock, ollama, gemini, azure, openai, openrouter, nebius, ollama-cloud, trustedrouter, omics-os). Overrides auto-detection."
         ),
     ),
     model: Optional[str] = typer.Option(

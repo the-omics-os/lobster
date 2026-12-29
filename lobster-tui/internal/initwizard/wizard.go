@@ -62,18 +62,19 @@ type WizardResult struct {
 // ---------------------------------------------------------------------------
 
 const (
-	providerAnthropic   = "anthropic"
-	providerBedrock     = "bedrock"
-	providerOllama      = "ollama"
-	providerGemini      = "gemini"
-	providerAzure       = "azure"
-	providerOpenAI      = "openai"
-	providerOmicsOS     = "omics-os"
-	providerOpenRouter  = "openrouter"
-	providerNebius      = "nebius"
-	providerOllamaCloud = "ollama-cloud"
-	customOllamaModel   = "__custom_ollama_model__"
-	defaultOllamaModel  = "gpt-oss:20b"
+	providerAnthropic     = "anthropic"
+	providerBedrock       = "bedrock"
+	providerOllama        = "ollama"
+	providerGemini        = "gemini"
+	providerAzure         = "azure"
+	providerOpenAI        = "openai"
+	providerOmicsOS       = "omics-os"
+	providerOpenRouter    = "openrouter"
+	providerNebius        = "nebius"
+	providerOllamaCloud   = "ollama-cloud"
+	providerTrustedRouter = "trustedrouter"
+	customOllamaModel     = "__custom_ollama_model__"
+	defaultOllamaModel    = "gpt-oss:20b"
 )
 
 type initAgentPackage struct {
@@ -230,6 +231,9 @@ func providerModels() map[string][]modelChoice {
 		},
 		providerNebius: {
 			{Name: "Qwen/Qwen3-30B-A3B-Instruct-2507", Description: i18n.P("Qwen3 30B A3B — versatile, 262k context"), IsDefault: true},
+		},
+		providerTrustedRouter: {
+			{Name: "anthropic/claude-sonnet-5.5", Description: i18n.P("Default - best balance of capability, speed and cost"), IsDefault: true},
 		},
 	}
 }
@@ -673,6 +677,7 @@ func NewWizardModel(themeName string, resultPath string) WizardModel {
 			{label: "OpenAI              -- GPT models", value: providerOpenAI},
 			{label: "OpenRouter          -- 600+ models via one API key", value: providerOpenRouter},
 			{label: "Nebius AI Studio    -- Open-weight models", value: providerNebius},
+			{label: "TrustedRouter       -- Many models via one API key", value: providerTrustedRouter},
 		},
 	}
 
@@ -1091,6 +1096,13 @@ func (m *WizardModel) initAPIKeyStep() {
 		ti.Focus()
 		m.apiKeyInputs = []textinput.Model{ti}
 		m.apiKeyLabels = []string{"Nebius API Key"}
+
+	case providerTrustedRouter:
+		ti := newInput("sk-tr-...")
+		ti.EchoMode = textinput.EchoPassword
+		ti.Focus()
+		m.apiKeyInputs = []textinput.Model{ti}
+		m.apiKeyLabels = []string{"TrustedRouter API Key"}
 
 	case providerOmicsOS:
 		ti := newInput(i18n.P("Paste your API key from app.omics-os.com/account"))

@@ -34,6 +34,7 @@ _RATE_LIMIT_DOC_URLS: Dict[str, str] = {
     "openai": "https://platform.openai.com/docs/guides/rate-limits",
     "openrouter": "https://openrouter.ai/docs/api-reference/limits",
     "nebius": "https://docs.nebius.com/studio/inference/quotas-limits",
+    "trustedrouter": "https://trustedrouter.com/docs",
 }
 
 _CONTEXT_LIMIT_DOC_URLS: Dict[str, str] = {
@@ -43,6 +44,7 @@ _CONTEXT_LIMIT_DOC_URLS: Dict[str, str] = {
     "openai": "https://platform.openai.com/docs/models",
     "openrouter": "https://openrouter.ai/docs/limits",
     "nebius": "https://docs.nebius.com/studio/inference",
+    "trustedrouter": "https://trustedrouter.com/docs",
 }
 
 
@@ -244,6 +246,8 @@ class StructuredErrorParser:
             return "openrouter"
         if "nebius" in error_lower or "tokenfactory" in error_lower:
             return "nebius"
+        if "trustedrouter" in error_lower:
+            return "trustedrouter"
 
         return None
 
@@ -1096,6 +1100,8 @@ class RateLimitErrorHandler(ErrorHandler):
             provider = "openrouter"
         elif os.environ.get("NEBIUS_API_KEY"):
             provider = "nebius"
+        elif os.environ.get("TRUSTEDROUTER_API_KEY"):
+            provider = "trustedrouter"
 
         from lobster.config.constants import PROVIDER_DISPLAY_NAMES
 
@@ -1441,7 +1447,7 @@ class ContextLimitErrorHandler(ErrorHandler):
                     "Consider a model with larger context window",
                 ]
             )
-        elif provider in ("openai", "openrouter", "nebius", "azure"):
+        elif provider in ("openai", "openrouter", "nebius", "trustedrouter", "azure"):
             solutions.append(
                 "Switch to a larger-context model: '/config model' lists each "
                 "model's context window"

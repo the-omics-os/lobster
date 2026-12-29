@@ -794,6 +794,11 @@ def init(
         "--ollama-cloud-key",
         help=h("Ollama Cloud API key (non-interactive mode)"),
     ),
+    trustedrouter_key: Optional[str] = typer.Option(
+        None,
+        "--trustedrouter-key",
+        help=h("TrustedRouter API key (non-interactive mode)"),
+    ),
     azure_endpoint: Optional[str] = typer.Option(
         None, "--azure-endpoint", help=h("Azure AI endpoint URL (non-interactive mode)")
     ),
@@ -955,6 +960,8 @@ def init(
         --openrouter-key=sk-or-xxx                   # CI/CD: OpenRouter (600+ models)
       lobster init --non-interactive \\
         --nebius-key=xxx                             # CI/CD: Nebius AI Studio (open-weight models)
+      lobster init --non-interactive \\
+        --trustedrouter-key=sk-tr-xxx                # CI/CD: TrustedRouter
       lobster init --non-interactive \\
         --azure-endpoint=https://xxx.inference.ai.azure.com/ \\
         --azure-credential=xxx                       # CI/CD: Azure AI
@@ -1209,7 +1216,7 @@ def chat(
         "--provider",
         "-p",
         help=h(
-            "LLM provider to use (anthropic, bedrock, ollama, gemini, azure, openai, openrouter, nebius, ollama-cloud, omics-os). Overrides auto-detection."
+            "LLM provider to use (anthropic, bedrock, ollama, gemini, azure, openai, openrouter, nebius, ollama-cloud, trustedrouter, omics-os). Overrides auto-detection."
         ),
     ),
     model: Optional[str] = typer.Option(

@@ -52,7 +52,8 @@ def test_provider_registry_initialization():
     assert "openrouter" in providers
     assert "omics-os" in providers
     assert "nebius" in providers
-    assert len(providers) == 10
+    assert "trustedrouter" in providers
+    assert len(providers) == 11
 
 
 def test_get_provider():

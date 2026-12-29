@@ -18,6 +18,7 @@ from lobster.config.providers import (  # noqa: E402
     nebius_provider,
     ollama_cloud_provider,
     openrouter_provider,
+    trustedrouter_provider,
 )
 from lobster.config.providers.openai_provider import OpenAIProvider  # noqa: E402
 from lobster.config.providers.request_bounds import ProviderIdleTimeout  # noqa: E402
@@ -215,6 +216,7 @@ def test_zero_disables_the_idle_bound(env, monkeypatch):
         (nebius_provider, "NebiusProvider", "NEBIUS_API_KEY"),
         (openrouter_provider, "OpenRouterProvider", "OPENROUTER_API_KEY"),
         (ollama_cloud_provider, "OllamaCloudProvider", "OLLAMA_API_KEY"),
+        (trustedrouter_provider, "TrustedRouterProvider", "TRUSTEDROUTER_API_KEY"),
     ],
 )
 def test_every_openai_compatible_provider_is_bounded(

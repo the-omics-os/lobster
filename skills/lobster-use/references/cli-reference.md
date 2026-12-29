@@ -211,6 +211,7 @@ lobster init --non-interactive --gemini-key "$GOOGLE_API_KEY"
 lobster init --non-interactive --openai-key "$OPENAI_API_KEY"
 lobster init --non-interactive --openrouter-key "$OPENROUTER_API_KEY"
 lobster init --non-interactive --nebius-key "$NEBIUS_API_KEY"
+lobster init --non-interactive --trustedrouter-key "$TRUSTEDROUTER_API_KEY"
 lobster init --non-interactive --bedrock-access-key "$AWS_BEDROCK_ACCESS_KEY" \
   --bedrock-secret-key "$AWS_BEDROCK_SECRET_ACCESS_KEY"
 lobster init --non-interactive --azure-endpoint "$AZURE_AI_ENDPOINT" \

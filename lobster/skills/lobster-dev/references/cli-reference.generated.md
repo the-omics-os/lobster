@@ -11,7 +11,7 @@ Run Lobster as a machine interface for other programs (NDJSON on stdin and stdou
   - `stdio` (boolean, optional) - Speak protocol v1 NDJSON on stdin and stdout.
   - `workspace` (path, optional) - Workspace directory. Can also be set via LOBSTER_WORKSPACE env var. Default: ./.lobster_workspace
   - `session-id` (string, optional) - Session ID to continue (use 'latest' for most recent session in workspace)
-  - `provider` (string, optional) - LLM provider to use (anthropic, bedrock, ollama, gemini, azure, openai, openrouter, nebius, ollama-cloud, omics-os). Overrides auto-detection.
+  - `provider` (string, optional) - LLM provider to use (anthropic, bedrock, ollama, gemini, azure, openai, openrouter, nebius, ollama-cloud, trustedrouter, omics-os). Overrides auto-detection.
   - `model` (string, optional) - Model to use (e.g., claude-sonnet-5-5, gpt-6.2-sol, glm-5.3). Overrides configuration.
 
 ### `lobster agents info`
@@ -68,7 +68,7 @@ Start an interactive chat session with the multi-agent system.
   - `verbose` (boolean, optional) - Show detailed tool usage and agent activity
   - `debug` (boolean, optional) - Enable debug mode with enhanced error reporting
   - `profile-timings` (boolean, optional) - Enable timing diagnostics for data manager operations
-  - `provider` (string, optional) - LLM provider to use (anthropic, bedrock, ollama, gemini, azure, openai, openrouter, nebius, ollama-cloud, omics-os). Overrides auto-detection.
+  - `provider` (string, optional) - LLM provider to use (anthropic, bedrock, ollama, gemini, azure, openai, openrouter, nebius, ollama-cloud, trustedrouter, omics-os). Overrides auto-detection.
   - `model` (string, optional) - Model to use (e.g., claude-sonnet-5-5, gpt-6.2-sol, glm-5.3). Overrides configuration.
   - `no-intro` (boolean, optional) - Disable the Go TUI inline intro animation (useful for automation and PTY capture).
   - `stream` (boolean, optional) - Enable real-time text streaming (default: on)
@@ -220,6 +220,7 @@ Initialize Lobster AI configuration.
   - `openrouter-key` (string, optional) - OpenRouter API key (non-interactive mode)
   - `nebius-key` (string, optional) - Nebius AI Studio API key (non-interactive mode)
   - `ollama-cloud-key` (string, optional) - Ollama Cloud API key (non-interactive mode)
+  - `trustedrouter-key` (string, optional) - TrustedRouter API key (non-interactive mode)
   - `azure-endpoint` (string, optional) - Azure AI endpoint URL (non-interactive mode)
   - `azure-credential` (string, optional) - Azure AI API credential (non-interactive mode)
   - `profile` (string, optional) - Agent profile (development, production, performance, max). Only for Anthropic/Bedrock providers.

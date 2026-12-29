@@ -259,7 +259,7 @@ class GlobalProviderConfig(ProviderConfigBase):
 
     default_provider: Optional[str] = Field(
         None,
-        description="Default LLM provider (bedrock | anthropic | ollama | gemini | azure | openai | openrouter | nebius)",
+        description="Default LLM provider (bedrock | anthropic | ollama | gemini | azure | openai | openrouter | nebius | trustedrouter)",
     )
 
     default_profile: str = Field(
@@ -305,6 +305,11 @@ class GlobalProviderConfig(ProviderConfigBase):
     nebius_default_model: Optional[str] = Field(
         None,
         description="Default Nebius model (e.g., 'Qwen/Qwen3-30B-A3B-Instruct-2507')",
+    )
+
+    trustedrouter_default_model: Optional[str] = Field(
+        None,
+        description="Default TrustedRouter model (e.g., 'anthropic/claude-sonnet-5.5')",
     )
 
     ollama_default_host: str = Field(
@@ -451,6 +456,7 @@ class GlobalProviderConfig(ProviderConfigBase):
         self.openrouter_default_model = None
         self.nebius_default_model = None
         self.ollama_cloud_default_model = None
+        self.trustedrouter_default_model = None
         self.ollama_default_host = "http://localhost:11434"
         self.lamin_enabled = None
         self.typed_questions = None
